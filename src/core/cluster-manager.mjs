@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
+import { loadWorkspaceRoadmap, serializeRoadmapMarkdown } from './roadmap-markdown.mjs';
 import { elevateSession } from './session-manager.mjs';
 
 /**
@@ -211,7 +212,7 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   }
 
   const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
-  const roadmap = Array.isArray(workspace.roadmap) ? workspace.roadmap : [];
+  const roadmap = loadWorkspaceRoadmap(root, workspace);
   const cleanItem = {
     id: item.id.trim(),
     title: item.title.trim(),
@@ -227,6 +228,9 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   } else {
     roadmap.push(cleanItem);
   }
+
+  const roadmapMdPath = join(root, '.solony', 'ROADMAP.md');
+  writeFileSync(roadmapMdPath, serializeRoadmapMarkdown(roadmap, workspace.name || 'Workspace'), 'utf8');
 
   workspace.roadmap = roadmap;
   writeFileSync(workspaceFile, JSON.stringify(workspace, null, 2) + '\n', 'utf8');

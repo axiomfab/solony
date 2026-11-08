@@ -6,7 +6,7 @@
   let isDragging = false;
   let lastStateSignature = '';
 
-  const { escapeHtml, buildRoadmapOptions, renderRoadmapCard, renderClusterCard, renderSessionCard } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderRoadmapRow, renderClusterCard, renderSessionCard } = window.SolonyCards;
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -117,7 +117,7 @@
     const roadmap = ws.roadmap || [];
     headerTitle.textContent = ws.name;
 
-    const roadmapHtml = roadmap.map((r) => renderRoadmapCard(r)).join('');
+    const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r)).join('');
     const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c)).join('');
     const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
     const scratchList = currentState.scratchSessions || [];
@@ -126,10 +126,13 @@
     main.innerHTML = `
       <div>
         <div class="section-header">
-          <h4 class="section-title">1. Workspace Roadmap (${roadmap.length})</h4>
+          <div>
+            <h4 class="section-title">1. Workspace Roadmap (${roadmap.length})</h4>
+            <span class="section-hint">.solony/ROADMAP.md</span>
+          </div>
           <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
         </div>
-        <div class="card-grid" data-empty-hint="No roadmap milestones yet. Click + Milestone to add one.">${roadmapHtml}</div>
+        <div class="roadmap-list" data-empty-hint="No roadmap milestones yet. Click + Milestone to add one.">${roadmapHtml}</div>
       </div>
       <div>
         <div class="section-header">
@@ -352,6 +355,24 @@
         if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
           window.sidecar.ui.toggleConversation(convId);
         }
+      };
+    });
+
+    document.querySelectorAll('[data-toggle-roadmap]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const rmId = btn.getAttribute('data-toggle-roadmap');
+        const item = roadmap.find((r) => r.id === rmId);
+        if (!item) return;
+        const nextStatus = item.status === 'SHIPPED' ? 'PLANNED' : 'SHIPPED';
+        currentState = await apiCall('/api/roadmap', 'POST', {
+          id: item.id,
+          title: item.title,
+          status: nextStatus,
+          targetDate: item.targetDate,
+          timeframe: item.timeframe
+        });
+        render();
       };
     });
 

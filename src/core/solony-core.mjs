@@ -35,3 +35,9 @@ export {
   getWorkspaceBoardState,
   getProgramPortfolioState
 } from './portfolio-aggregator.mjs';
+
+export {
+  parseRoadmapMarkdown,
+  serializeRoadmapMarkdown,
+  loadWorkspaceRoadmap
+} from './roadmap-markdown.mjs';

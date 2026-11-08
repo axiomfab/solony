@@ -12,6 +12,7 @@ import {
   harvestArtifactMetadata,
   writeScratchSession
 } from '../src/core/session-manager.mjs';
+import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
 
 /**
  * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`.
@@ -105,7 +106,8 @@ export function processHookEvent(eventName, payload) {
       ? JSON.parse(readFileSync(existingFile, 'utf8'))
       : { tier: 'SCRATCH', clusterId: null };
 
-    const roadmapLines = (Array.isArray(workspace.roadmap) ? workspace.roadmap : [])
+    const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
+    const roadmapLines = roadmapItems
       .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''})`)
       .join('\n');
 
@@ -118,7 +120,7 @@ export function processHookEvent(eventName, payload) {
       `- Chat Project Management Paths:`,
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
       `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
-      `  * Workspace Roadmap file: ${canonicalRoot}/.solony/workspace.json`,
+      `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
     ].join('\n');
 

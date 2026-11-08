@@ -10,6 +10,11 @@ import {
   upsertClusterDeliverable,
   upsertRoadmapItem
 } from '../src/core/cluster-manager.mjs';
+import {
+  parseRoadmapMarkdown,
+  serializeRoadmapMarkdown,
+  loadWorkspaceRoadmap
+} from '../src/core/roadmap-markdown.mjs';
 
 test('bundleSessionsToCluster & unbundleSession - Happy Path: bundles sessions and unbundles cleanly', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-cluster-'));
@@ -119,4 +124,42 @@ test('upsertClusterDeliverable & upsertRoadmapItem - Happy Path & Failure Paths'
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('parseRoadmapMarkdown, serializeRoadmapMarkdown & loadWorkspaceRoadmap - Happy Path & Failure Paths', () => {
+  const md = [
+    '# Radio — Workspace Roadmap',
+    '- [/] **[R1]** Folk & Roots *(2026-12-15 | Q4 2026)*',
+    '  - [x] Bob Dylan / Big Pink',
+    '  - [ ] Neil Young',
+    '- [x] **[R2]** Jazz Foundations *(2026-11-01)*',
+    '- [ ] **[R3]** Synthwave *(Q1 2027)*'
+  ].join('\n');
+
+  const items = parseRoadmapMarkdown(md);
+  assert.equal(items.length, 3);
+  assert.equal(items[0].id, 'R1');
+  assert.equal(items[0].status, 'IN_PROGRESS');
+  assert.equal(items[0].targetDate, '2026-12-15');
+  assert.equal(items[0].timeframe, 'Q4 2026');
+  assert.equal(items[0].subProgress.percent, 50);
+  assert.equal(items[1].status, 'SHIPPED');
+  assert.equal(items[2].status, 'PLANNED');
+
+  const roundTrip = parseRoadmapMarkdown(serializeRoadmapMarkdown(items, 'Radio'));
+  assert.equal(roundTrip.length, 3);
+  assert.equal(roundTrip[0].subProgress.percent, 50);
+
+  assert.throws(() => parseRoadmapMarkdown(null), {
+    name: 'TypeError',
+    message: /CRITICAL: markdown must be a string\./
+  });
+  assert.throws(() => serializeRoadmapMarkdown('not-array', 'Radio'), {
+    name: 'TypeError',
+    message: /CRITICAL: items must be an Array\./
+  });
+  assert.throws(() => loadWorkspaceRoadmap('', {}), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
 });

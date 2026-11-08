@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath, resolveCanonicalRoot } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
+import { loadWorkspaceRoadmap } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
 
 /**
@@ -177,20 +178,37 @@ export function getWorkspaceBoardState(canonicalRoot) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   );
 
-  const roadmap = (Array.isArray(workspace.roadmap) ? workspace.roadmap : []).map((item) => {
+  const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
+  const roadmap = rawRoadmap.map((item) => {
     const linkedClusters = clusters.filter((c) => c.roadmapItemId === item.id);
     const linkedAtomics = atomicProjects.filter((a) => a.roadmapItemId === item.id);
     const allLinked = [...linkedClusters, ...linkedAtomics];
 
     let derivedPercent = item.status === 'SHIPPED' ? 100 : 0;
-    if (item.status !== 'SHIPPED' && allLinked.length > 0) {
-      derivedPercent = Math.round(
-        allLinked.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / allLinked.length
-      );
+    if (item.status !== 'SHIPPED') {
+      const signals = [];
+      if (allLinked.length > 0) {
+        signals.push(
+          Math.round(
+            allLinked.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / allLinked.length
+          )
+        );
+      }
+      if (item.subProgress && typeof item.subProgress.percent === 'number') {
+        signals.push(item.subProgress.percent);
+      }
+      if (signals.length > 0) {
+        derivedPercent = Math.round(signals.reduce((a, b) => a + b, 0) / signals.length);
+      }
     }
+
+    const effectiveStatus = item.status === 'SHIPPED'
+      ? 'SHIPPED'
+      : (derivedPercent > 0 || allLinked.length > 0 ? 'IN_PROGRESS' : item.status);
 
     return {
       ...item,
+      status: effectiveStatus,
       progress: { percent: derivedPercent, source: 'DERIVED' },
       activeClusters: linkedClusters.map((c) => ({
         clusterId: c.clusterId,

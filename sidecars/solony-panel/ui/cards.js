@@ -7,6 +7,7 @@
   const MILESTONE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
   const ISSUE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>`;
   const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
+  const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
 
   function escapeHtml(str) {
@@ -40,28 +41,33 @@
     return opts.join('');
   }
 
-  function renderRoadmapCard(r) {
+  function renderRoadmapRow(r) {
     const linkedCount = (r.activeClusters?.length || 0) + (r.activeAtomicProjects?.length || 0);
+    const pct = r.progress?.percent || 0;
+    const isShipped = r.status === 'SHIPPED';
+    const isInProgress = r.status === 'IN_PROGRESS' || pct > 0;
+    const checkSymbol = isShipped ? '✓' : (isInProgress ? '•' : '');
+    const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
+
     return `
-      <div class="project-card">
-        <div class="card-header">
-          <div>
-            <span class="badge">${escapeHtml(r.id)}</span>
-            <strong style="margin-left:6px;font-size:13.5px">${escapeHtml(r.title)}</strong>
-          </div>
-          <span class="badge ${r.status === 'SHIPPED' ? 'badge-green' : ''}">${escapeHtml(r.status)}</span>
+      <div class="roadmap-row ${isShipped ? 'is-shipped' : ''}">
+        <div class="roadmap-left">
+          <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status in .solony/ROADMAP.md">${checkSymbol}</button>
+          <span class="badge">${escapeHtml(r.id)}</span>
+          <span class="roadmap-title">${escapeHtml(r.title)}</span>
         </div>
-        <div class="meta-row">
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-            ${r.targetDate ? `<span style="display:inline-flex;align-items:center;gap:4px">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
-            ${r.timeframe ? `<span>${escapeHtml(r.timeframe)}</span>` : ''}
-            <span>Linked: ${linkedCount}</span>
+        <div class="roadmap-right">
+          ${r.targetDate ? `<span class="roadmap-meta">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
+          ${r.timeframe ? `<span class="roadmap-meta">${escapeHtml(r.timeframe)}</span>` : ''}
+          ${linkedCount > 0 ? `<span class="roadmap-meta" title="Linked Active Projects">Linked: ${linkedCount}</span>` : ''}
+          ${r.subProgress ? `<span class="roadmap-meta" title="ROADMAP.md sub-items">${r.subProgress.done}/${r.subProgress.total}</span>` : ''}
+          <div class="roadmap-progress-wrap" title="${pct}% complete">
+            <div class="roadmap-progress-track">
+              <div class="progress-fill" style="width:${pct}%"></div>
+            </div>
+            <span class="roadmap-pct">${pct}%</span>
           </div>
-          <strong>${r.progress?.percent || 0}%</strong>
-        </div>
-        <div class="progress-track"><div class="progress-fill" style="width:${r.progress?.percent || 0}%"></div></div>
-        <div style="display:flex;justify-content:flex-end">
-          <button class="btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}">+ New Session</button>
+          <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>
         </div>
       </div>
     `;
@@ -150,7 +156,7 @@
   window.SolonyCards = {
     escapeHtml,
     buildRoadmapOptions,
-    renderRoadmapCard,
+    renderRoadmapRow,
     renderClusterCard,
     renderSessionCard
   };
