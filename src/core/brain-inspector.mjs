@@ -34,9 +34,13 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
   const convId = conversationId.trim();
   const annotationsDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
     ? normalizePath(explicitAnnotationsDir)
+    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', '..', 'annotations'));
+
+  const resolvedAnnotDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
+    ? normalizePath(explicitAnnotationsDir)
     : normalizePath(join(homedir(), '.gemini', 'antigravity', 'annotations'));
 
-  const pbtxtPath = join(annotationsDir, `${convId}.pbtxt`);
+  const pbtxtPath = join(resolvedAnnotDir, `${convId}.pbtxt`);
   if (!existsSync(pbtxtPath)) {
     return { annotationTitle: '', pinned: false, archived: false };
   }
@@ -79,8 +83,79 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
 }
 
 /**
+ * Derives actual completion progress (`0..100`) from a session's brain directory:
+ * 1. `task.md` checkboxes (`[x]` vs `[ ]`/`[/]`)
+ * 2. Numbered stage artifacts (`01_...` through `09_...`), accounting for pipeline resets via mtime ordering
+ * 3. `walkthrough.md` (100%) or `implementation_plan.md` (25%)
+ */
+export function deriveSessionProgress(brainDir) {
+  if (typeof brainDir !== 'string' || !brainDir.trim()) {
+    throw new TypeError('CRITICAL: brainDir must be a non-empty string.');
+  }
+  const dir = normalizePath(brainDir);
+  if (!existsSync(dir)) {
+    return null;
+  }
+
+  // 1. Check task.md checkboxes
+  const taskFile = join(dir, 'task.md');
+  if (existsSync(taskFile)) {
+    const taskContent = readFileSync(taskFile, 'utf8');
+    const doneCount = (taskContent.match(/^\s*[-*]\s*\[[xX]\]/gm) || []).length;
+    const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
+    const total = doneCount + openCount;
+    if (total > 0) {
+      return { percent: Math.round((doneCount / total) * 100), source: 'DERIVED_TASKS' };
+    }
+  }
+
+  // 2. Check numbered stage artifacts (e.g. 02_concept.md .. 09_publication_manifest.md)
+  const stageMap = new Map();
+  const entries = readdirSync(dir);
+  for (const entry of entries) {
+    if (entry.endsWith('.metadata.json')) continue;
+    const m = entry.match(/^0?([1-9])_[a-zA-Z0-9_-]+\.(md|json)$/i);
+    if (m) {
+      const stageNum = Number(m[1]);
+      const mtimeMs = statSync(join(dir, entry)).mtimeMs;
+      const prev = stageMap.get(stageNum) || 0;
+      if (mtimeMs > prev) stageMap.set(stageNum, mtimeMs);
+    }
+  }
+
+  if (stageMap.size > 0) {
+    const sortedStages = [...stageMap.keys()].sort((a, b) => a - b);
+    const maxStage = Math.max(9, sortedStages[sortedStages.length - 1]);
+    // Find the highest stage that is part of the current chronological run
+    let activeStage = sortedStages[0];
+    let baseTime = stageMap.get(activeStage);
+    for (const st of sortedStages) {
+      const t = stageMap.get(st);
+      if (t >= baseTime - 60_000) {
+        activeStage = st;
+        baseTime = t;
+      }
+    }
+    return {
+      percent: Math.min(100, Math.round((activeStage / maxStage) * 100)),
+      source: 'DERIVED_STAGES'
+    };
+  }
+
+  // 3. Fallback to standard Antigravity lifecycle artifacts
+  if (existsSync(join(dir, 'walkthrough.md'))) {
+    return { percent: 100, source: 'DERIVED_WALKTHROUGH' };
+  }
+  if (existsSync(join(dir, 'implementation_plan.md'))) {
+    return { percent: 25, source: 'DERIVED_PLAN' };
+  }
+
+  return null;
+}
+
+/**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
- * artifact count, and real-time `isWorking` execution state.
+ * artifact count, derived progress, and real-time `isWorking` execution state.
  */
 export function extractSessionSummaryFromBrain(
   conversationId,
@@ -109,8 +184,11 @@ export function extractSessionSummaryFromBrain(
   let artifactCount = 0;
   let firstArtifactSummary = '';
   let isWorking = false;
+  let derivedProgress = null;
 
   if (existsSync(brainDir)) {
+    derivedProgress = deriveSessionProgress(brainDir);
+
     for (const entry of readdirSync(brainDir)) {
       if (entry.endsWith('.metadata.json')) {
         artifactCount += 1;
@@ -173,6 +251,7 @@ export function extractSessionSummaryFromBrain(
     pinned,
     archived,
     artifactCount,
+    derivedProgress,
     isWorking
   };
 }

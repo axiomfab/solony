@@ -71,6 +71,11 @@ function enrichSessionForRead(sess) {
     sess.updatedAt &&
     (Date.now() - new Date(sess.updatedAt).getTime() < 180_000)
   );
+  const isManualProgress = sess.progress && sess.progress.source === 'MANUAL';
+  const resolvedProgress = isManualProgress
+    ? sess.progress
+    : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
+
   return {
     ...sess,
     summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
@@ -80,6 +85,7 @@ function enrichSessionForRead(sess) {
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
     pinned: Boolean(brainInfo.pinned || sess.pinned),
     artifactCount: brainInfo.artifactCount || sess.artifactCount || 0,
+    progress: resolvedProgress,
     isWorking: Boolean(brainInfo.isWorking || hookWorkingRecent)
   };
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  deriveSessionProgress,
   readAnnotationMetadata,
   extractSessionSummaryFromBrain,
   isTranscriptStepWorking,
@@ -268,4 +269,31 @@ test('isTranscriptStepWorking - Failure Path 1 & 2: invalid lastStep or timestam
     name: 'TypeError',
     message: /CRITICAL: mtimeMs and nowMs must be numbers\./
   });
+});
+
+test('deriveSessionProgress - Happy Path & Failure Paths: computes stage and task progress', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-prog-'));
+  try {
+    fs.writeFileSync(path.join(tmpBrain, '02_concept.md'), '# Concept\n', 'utf8');
+    fs.writeFileSync(path.join(tmpBrain, '06_promo.md'), '# Promo\n', 'utf8');
+    const stageProg = deriveSessionProgress(tmpBrain);
+    assert.equal(stageProg.percent, 67);
+    assert.equal(stageProg.source, 'DERIVED_STAGES');
+
+    fs.writeFileSync(path.join(tmpBrain, 'task.md'), '- [x] Step 1\n- [x] Step 2\n- [x] Step 3\n- [ ] Step 4\n', 'utf8');
+    const taskProg = deriveSessionProgress(tmpBrain);
+    assert.equal(taskProg.percent, 75);
+    assert.equal(taskProg.source, 'DERIVED_TASKS');
+
+    assert.throws(() => deriveSessionProgress(''), {
+      name: 'TypeError',
+      message: /CRITICAL: brainDir must be a non-empty string\./
+    });
+    assert.throws(() => deriveSessionProgress(null), {
+      name: 'TypeError',
+      message: /CRITICAL: brainDir must be a non-empty string\./
+    });
+  } finally {
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
 });

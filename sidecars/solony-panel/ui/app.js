@@ -292,16 +292,22 @@
         const sess = findSessionById(convId);
         if (!sess) return;
         const currentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+        const currentPct = sess.progress?.percent ?? 0;
         openModal(
           'Edit Project Details',
           `<div class="form-group"><label>Project Title</label><input id="inp-ed-title" value="${escapeHtml(currentTitle)}" /></div>
            <div class="form-group"><label>Roadmap Milestone</label><select id="inp-ed-rm">${buildRoadmapOptions(roadmap, sess.roadmapItemId)}</select></div>
-           <div class="form-group"><label>Issue / Ticket ID</label><input id="inp-ed-issue" value="${escapeHtml(sess.issue || '')}" placeholder="#42" /></div>`,
+           <div class="form-group"><label>Issue / Ticket ID</label><input id="inp-ed-issue" value="${escapeHtml(sess.issue || '')}" placeholder="#42" /></div>
+           <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${currentPct}" /></div>`,
           async () => {
             const title = document.getElementById('inp-ed-title').value.trim();
             const roadmapItemId = document.getElementById('inp-ed-rm').value || null;
             const issue = document.getElementById('inp-ed-issue').value.trim() || null;
-            currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue });
+            const rawPct = Number(document.getElementById('inp-ed-prog').value);
+            const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
+              ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), source: 'MANUAL' }
+              : undefined;
+            currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, ...(progress ? { progress } : {}) });
             closeModal();
             render();
           }

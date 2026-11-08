@@ -2,12 +2,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
 import {
+  deriveSessionProgress,
   extractSessionSummaryFromBrain,
-   isTranscriptStepWorking,
+  isTranscriptStepWorking,
   readAnnotationMetadata
 } from './brain-inspector.mjs';
 
 export {
+  deriveSessionProgress,
   extractSessionSummaryFromBrain,
   isTranscriptStepWorking,
   readAnnotationMetadata
