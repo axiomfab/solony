@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath, resolveCanonicalRoot } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
-import { loadWorkspaceRoadmap } from './roadmap-markdown.mjs';
+import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
 
 /**
@@ -180,28 +180,43 @@ export function getWorkspaceBoardState(canonicalRoot) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   );
 
+  const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
   const roadmap = rawRoadmap.map((item) => {
-    const linkedClusters = clusters.filter((c) => c.roadmapItemId === item.id);
-    const linkedAtomics = atomicProjects.filter((a) => a.roadmapItemId === item.id);
+    const matchesItemOrChild = (rmId) => rmId === item.id || (typeof rmId === 'string' && rmId.startsWith(`${item.id}.`));
+    const linkedClusters = clusters.filter((c) => matchesItemOrChild(c.roadmapItemId));
+    const linkedAtomics = atomicProjects.filter((a) => matchesItemOrChild(a.roadmapItemId));
     const allLinked = [...linkedClusters, ...linkedAtomics];
 
+    const enrichedSubTasks = (item.subTasks || []).map((st) => {
+      const subLinked = [
+        ...clusters.filter((c) => c.roadmapItemId === st.id),
+        ...atomicProjects.filter((a) => a.roadmapItemId === st.id)
+      ];
+      let subPct = st.done ? 100 : 0;
+      if (!st.done && subLinked.length > 0) {
+        subPct = Math.round(subLinked.reduce((s, p) => s + (p.progress?.percent || 0), 0) / subLinked.length);
+      }
+      return {
+        ...st,
+        progressPercent: subPct,
+        linkedCount: subLinked.length
+      };
+    });
+
     let derivedPercent = item.status === 'SHIPPED' ? 100 : 0;
-    if (item.status !== 'SHIPPED') {
-      const signals = [];
-      if (allLinked.length > 0) {
-        signals.push(
-          Math.round(
-            allLinked.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / allLinked.length
-          )
-        );
-      }
-      if (item.subProgress && typeof item.subProgress.percent === 'number') {
-        signals.push(item.subProgress.percent);
-      }
-      if (signals.length > 0) {
-        derivedPercent = Math.round(signals.reduce((a, b) => a + b, 0) / signals.length);
-      }
+    let subProgress = item.subProgress;
+
+    if (enrichedSubTasks.length > 0) {
+      const doneCount = enrichedSubTasks.filter((t) => t.done || t.progressPercent === 100).length;
+      const total = enrichedSubTasks.length;
+      const weightedSum = enrichedSubTasks.reduce((sum, t) => sum + (t.progressPercent || 0), 0);
+      derivedPercent = item.status === 'SHIPPED' ? 100 : Math.round(weightedSum / total);
+      subProgress = { percent: derivedPercent, done: doneCount, total };
+    } else if (item.status !== 'SHIPPED' && allLinked.length > 0) {
+      derivedPercent = Math.round(
+        allLinked.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / allLinked.length
+      );
     }
 
     const effectiveStatus = item.status === 'SHIPPED'
@@ -211,6 +226,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
     return {
       ...item,
       status: effectiveStatus,
+      subTasks: enrichedSubTasks,
+      subProgress,
       progress: { percent: derivedPercent, source: 'DERIVED' },
       activeClusters: linkedClusters.map((c) => ({
         clusterId: c.clusterId,
@@ -231,6 +248,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
     canonicalRoot: root,
     workspace: {
       ...workspace,
+      roadmapFile: roadmapFileDisplay,
       roadmap
     },
     clusters,

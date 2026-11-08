@@ -5,6 +5,7 @@
   let sortableInstances = [];
   let isDragging = false;
   let lastStateSignature = '';
+  const expandedMilestones = new Set();
 
   const { escapeHtml, buildRoadmapOptions, renderRoadmapRow, renderClusterCard, renderSessionCard } = window.SolonyCards;
 
@@ -117,7 +118,7 @@
     const roadmap = ws.roadmap || [];
     headerTitle.textContent = ws.name;
 
-    const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r)).join('');
+    const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r, expandedMilestones.has(r.id))).join('');
     const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c)).join('');
     const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
     const scratchList = currentState.scratchSessions || [];
@@ -128,7 +129,7 @@
         <div class="section-header">
           <div>
             <h4 class="section-title">1. Workspace Roadmap (${roadmap.length})</h4>
-            <span class="section-hint">.solony/ROADMAP.md</span>
+            <span class="section-hint">${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')} • Click a milestone to expand sub-items</span>
           </div>
           <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
         </div>
@@ -358,19 +359,26 @@
       };
     });
 
+    document.querySelectorAll('[data-expand-roadmap]').forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target.closest('button')) return;
+        const rmId = row.getAttribute('data-expand-roadmap');
+        if (expandedMilestones.has(rmId)) expandedMilestones.delete(rmId);
+        else expandedMilestones.add(rmId);
+        render();
+      };
+    });
+
     document.querySelectorAll('[data-toggle-roadmap]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
         const rmId = btn.getAttribute('data-toggle-roadmap');
-        const item = roadmap.find((r) => r.id === rmId);
-        if (!item) return;
-        const nextStatus = item.status === 'SHIPPED' ? 'PLANNED' : 'SHIPPED';
+        const currentStatus = btn.getAttribute('data-current-status');
+        const nextStatus = currentStatus === 'SHIPPED' ? 'PLANNED' : 'SHIPPED';
         currentState = await apiCall('/api/roadmap', 'POST', {
-          id: item.id,
-          title: item.title,
-          status: nextStatus,
-          targetDate: item.targetDate,
-          timeframe: item.timeframe
+          id: rmId,
+          title: rmId,
+          status: nextStatus
         });
         render();
       };

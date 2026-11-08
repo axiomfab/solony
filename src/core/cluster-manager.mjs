@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
-import { loadWorkspaceRoadmap, serializeRoadmapMarkdown } from './roadmap-markdown.mjs';
+import { resolveRoadmapFilePath, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
 import { elevateSession } from './session-manager.mjs';
 
 /**
@@ -212,7 +212,6 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   }
 
   const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
-  const roadmap = loadWorkspaceRoadmap(root, workspace);
   const cleanItem = {
     id: item.id.trim(),
     title: item.title.trim(),
@@ -222,17 +221,10 @@ export function upsertRoadmapItem(canonicalRoot, item) {
     horizon: item.horizon ? String(item.horizon).trim() : 'NOW'
   };
 
-  const idx = roadmap.findIndex((r) => r.id === cleanItem.id);
-  if (idx >= 0) {
-    roadmap[idx] = { ...roadmap[idx], ...cleanItem };
-  } else {
-    roadmap.push(cleanItem);
-  }
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
+  const updatedRoadmap = updateRoadmapMarkdownInPlace(roadmapMdPath, cleanItem, workspace.name || 'Workspace');
 
-  const roadmapMdPath = join(root, '.solony', 'ROADMAP.md');
-  writeFileSync(roadmapMdPath, serializeRoadmapMarkdown(roadmap, workspace.name || 'Workspace'), 'utf8');
-
-  workspace.roadmap = roadmap;
+  workspace.roadmap = updatedRoadmap;
   writeFileSync(workspaceFile, JSON.stringify(workspace, null, 2) + '\n', 'utf8');
   return workspace;
 }

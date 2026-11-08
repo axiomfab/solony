@@ -150,6 +150,25 @@ test('parseRoadmapMarkdown, serializeRoadmapMarkdown & loadWorkspaceRoadmap - Ha
   assert.equal(roundTrip.length, 3);
   assert.equal(roundTrip[0].subProgress.percent, 50);
 
+  // Heading-based hierarchy (e.g., backlog/topics.md) -> R1 -> R1.1, R1.2
+  const headingMd = [
+    '# Radio Show Backlog',
+    '## 7. Heavy Riffs & Proto-Metal',
+    '- [x] **Jimi Hendrix: The Sonic Alchemist**: Monterey and Electric Lady.',
+    '- [ ] **Black Sabbath**: Birmingham Foundry.',
+    '## 9. Cosmic Country & Folk Roots',
+    '- [ ] **The Band at Big Pink**: Upstate New York.'
+  ].join('\n');
+  const hItems = parseRoadmapMarkdown(headingMd);
+  assert.equal(hItems.length, 2);
+  assert.equal(hItems[0].id, 'R7');
+  assert.equal(hItems[0].subTasks[0].id, 'R7.1');
+  assert.equal(hItems[0].subTasks[0].title, 'Jimi Hendrix: The Sonic Alchemist');
+  assert.equal(hItems[0].subTasks[0].done, true);
+  assert.equal(hItems[0].subProgress.percent, 50);
+  assert.equal(hItems[1].id, 'R9');
+  assert.equal(hItems[1].subTasks[0].id, 'R9.1');
+
   assert.throws(() => parseRoadmapMarkdown(null), {
     name: 'TypeError',
     message: /CRITICAL: markdown must be a string\./

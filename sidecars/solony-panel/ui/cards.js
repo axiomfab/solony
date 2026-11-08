@@ -37,38 +37,71 @@
     for (const item of roadmap || []) {
       const sel = item.id === selectedId ? 'selected' : '';
       opts.push(`<option value="${escapeHtml(item.id)}" ${sel}>${escapeHtml(item.id)}: ${escapeHtml(item.title)}</option>`);
+      for (const st of item.subTasks || []) {
+        const subSel = st.id === selectedId ? 'selected' : '';
+        opts.push(`<option value="${escapeHtml(st.id)}" ${subSel}>&nbsp;&nbsp;↳ ${escapeHtml(st.id)}: ${escapeHtml(st.title)}</option>`);
+      }
     }
     return opts.join('');
   }
 
-  function renderRoadmapRow(r) {
+  function renderRoadmapRow(r, isExpanded) {
     const linkedCount = (r.activeClusters?.length || 0) + (r.activeAtomicProjects?.length || 0);
     const pct = r.progress?.percent || 0;
     const isShipped = r.status === 'SHIPPED';
     const isInProgress = r.status === 'IN_PROGRESS' || pct > 0;
     const checkSymbol = isShipped ? '✓' : (isInProgress ? '•' : '');
     const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
+    const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
+
+    const subHtml = (hasSub && isExpanded)
+      ? `<div class="roadmap-sublist">
+          ${r.subTasks.map((st) => {
+            const stDone = Boolean(st.done || st.progressPercent === 100);
+            const stProg = st.progressPercent || 0;
+            const stSym = stDone ? '✓' : (stProg > 0 ? '•' : '');
+            const stCls = stDone ? 'checked' : (stProg > 0 ? 'in-progress' : '');
+            return `
+              <div class="roadmap-subrow ${stDone ? 'is-shipped' : ''}">
+                <div class="roadmap-left">
+                  <button class="roadmap-check ${stCls}" data-toggle-roadmap="${escapeHtml(st.id)}" data-current-status="${stDone ? 'SHIPPED' : 'PLANNED'}" title="Toggle ${escapeHtml(st.id)}">${stSym}</button>
+                  <span class="badge" style="opacity:0.85">${escapeHtml(st.id)}</span>
+                  <span class="roadmap-title" title="${escapeHtml(st.description || st.title)}">${escapeHtml(st.title)}</span>
+                </div>
+                <div class="roadmap-right">
+                  ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
+                  <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(st.title)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>`
+      : '';
 
     return `
-      <div class="roadmap-row ${isShipped ? 'is-shipped' : ''}">
-        <div class="roadmap-left">
-          <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status in .solony/ROADMAP.md">${checkSymbol}</button>
-          <span class="badge">${escapeHtml(r.id)}</span>
-          <span class="roadmap-title">${escapeHtml(r.title)}</span>
-        </div>
-        <div class="roadmap-right">
-          ${r.targetDate ? `<span class="roadmap-meta">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
-          ${r.timeframe ? `<span class="roadmap-meta">${escapeHtml(r.timeframe)}</span>` : ''}
-          ${linkedCount > 0 ? `<span class="roadmap-meta" title="Linked Active Projects">Linked: ${linkedCount}</span>` : ''}
-          ${r.subProgress ? `<span class="roadmap-meta" title="ROADMAP.md sub-items">${r.subProgress.done}/${r.subProgress.total}</span>` : ''}
-          <div class="roadmap-progress-wrap" title="${pct}% complete">
-            <div class="roadmap-progress-track">
-              <div class="progress-fill" style="width:${pct}%"></div>
-            </div>
-            <span class="roadmap-pct">${pct}%</span>
+      <div class="roadmap-group">
+        <div class="roadmap-row ${isShipped ? 'is-shipped' : ''}" ${hasSub ? `data-expand-roadmap="${escapeHtml(r.id)}" style="cursor:pointer"` : ''}>
+          <div class="roadmap-left">
+            ${hasSub ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : ''}
+            <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status">${checkSymbol}</button>
+            <span class="badge">${escapeHtml(r.id)}</span>
+            <span class="roadmap-title">${escapeHtml(r.title)}</span>
           </div>
-          <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>
+          <div class="roadmap-right">
+            ${r.targetDate ? `<span class="roadmap-meta">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
+            ${r.timeframe ? `<span class="roadmap-meta">${escapeHtml(r.timeframe)}</span>` : ''}
+            ${linkedCount > 0 ? `<span class="roadmap-meta" title="Linked Active Projects">Linked: ${linkedCount}</span>` : ''}
+            ${r.subProgress ? `<span class="roadmap-meta" title="Completed sub-items">${r.subProgress.done}/${r.subProgress.total}</span>` : ''}
+            <div class="roadmap-progress-wrap" title="${pct}% complete">
+              <div class="roadmap-progress-track">
+                <div class="progress-fill" style="width:${pct}%"></div>
+              </div>
+              <span class="roadmap-pct">${pct}%</span>
+            </div>
+            <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>
+          </div>
         </div>
+        ${subHtml}
       </div>
     `;
   }
