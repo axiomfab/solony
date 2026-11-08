@@ -3,6 +3,7 @@
   let scratchExpanded = true;
   let activeModalAction = null;
   let sortableInstances = [];
+  const editingCardIds = new Set();
 
   const { escapeHtml, renderRoadmapCard, renderClusterCard, renderSessionCard } = window.SolonyCards;
 
@@ -138,10 +139,16 @@
     headerTitle.textContent = ws.name;
 
     const roadmapHtml = roadmap.map((r) => renderRoadmapCard(r)).join('');
-    const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c, roadmap)).join('');
-    const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, roadmap, false)).join('');
+    const clustersHtml = (currentState.clusters || [])
+      .map((c) => renderClusterCard(c, roadmap, editingCardIds.has(`cluster:${c.clusterId}`)))
+      .join('');
+    const atomicsHtml = (currentState.atomicProjects || [])
+      .map((a) => renderSessionCard(a, roadmap, false, editingCardIds.has(a.conversationId)))
+      .join('');
     const scratchList = currentState.scratchSessions || [];
-    const scratchHtml = scratchList.map((s) => renderSessionCard(s, roadmap, true)).join('');
+    const scratchHtml = scratchList
+      .map((s) => renderSessionCard(s, roadmap, true, editingCardIds.has(s.conversationId)))
+      .join('');
 
     main.innerHTML = `
       <div>
@@ -156,11 +163,11 @@
         <div class="section-header">
           <div>
             <h4 class="section-title">2. Active Work Board</h4>
-            <span class="section-hint">Drag Scratch cards here to promote to Atomic, or drop cards into a Cluster</span>
+            <span class="section-hint">Drag Scratch cards here to promote, or drop cards into a Cluster</span>
           </div>
           <button class="btn btn-primary" id="btn-new-cluster">+ New Cluster</button>
         </div>
-        <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Atomic Project.">
+        <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">
           ${clustersHtml}${atomicsHtml}
         </div>
       </div>
@@ -184,17 +191,23 @@
   function initDragAndDrop() {
     if (typeof window.Sortable !== 'function') return;
 
+    const commonSortableOpts = {
+      group: 'solony-projects',
+      animation: 150,
+      filter: 'button, input, select, .card-edit-panel',
+      preventOnFilter: false,
+      ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen'
+    };
+
     const activeGrid = document.getElementById('active-board-grid');
     const scratchGrid = document.getElementById('scratch-tray-grid');
 
     if (activeGrid) {
       sortableInstances.push(
         window.Sortable.create(activeGrid, {
-          group: 'solony-projects',
-          animation: 150,
+          ...commonSortableOpts,
           draggable: '.session-card, .bundled-mini-card',
-          ghostClass: 'sortable-ghost',
-          chosenClass: 'sortable-chosen',
           onAdd: async (evt) => {
             const sessionId = evt.item.getAttribute('data-session-id');
             const fromCluster = evt.item.getAttribute('data-from-cluster');
@@ -213,11 +226,8 @@
     if (scratchGrid) {
       sortableInstances.push(
         window.Sortable.create(scratchGrid, {
-          group: 'solony-projects',
-          animation: 150,
+          ...commonSortableOpts,
           draggable: '.session-card, .bundled-mini-card',
-          ghostClass: 'sortable-ghost',
-          chosenClass: 'sortable-chosen',
           onAdd: async (evt) => {
             const sessionId = evt.item.getAttribute('data-session-id');
             const fromCluster = evt.item.getAttribute('data-from-cluster');
@@ -237,10 +247,8 @@
       const clusterObj = (currentState.clusters || []).find((c) => c.clusterId === clusterId);
       sortableInstances.push(
         window.Sortable.create(zone, {
-          group: 'solony-projects',
-          animation: 150,
+          ...commonSortableOpts,
           draggable: '.bundled-mini-card, .session-card',
-          ghostClass: 'sortable-ghost',
           onAdd: async (evt) => {
             const sessionId = evt.item.getAttribute('data-session-id');
             if (!sessionId || !clusterObj) return;
@@ -283,8 +291,10 @@
     if (newClusterBtn) {
       newClusterBtn.onclick = async () => {
         const idx = (currentState.clusters || []).length + 1;
+        const newId = `cluster-${idx}`;
+        editingCardIds.add(`cluster:${newId}`);
         currentState = await apiCall('/api/bundle', 'POST', {
-          clusterId: `cluster-${idx}`,
+          clusterId: newId,
           title: `Cluster Initiative ${idx}`,
           sessionIds: []
         });
@@ -300,39 +310,46 @@
       };
     }
 
-    // Inline session title edit (saves on blur or Enter)
-    document.querySelectorAll('[data-inline-title]').forEach((el) => {
-      const convId = el.getAttribute('data-inline-title');
-      el.onkeydown = (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          el.blur();
-        }
+    // Toggle edit drawer on card
+    document.querySelectorAll('[data-toggle-edit]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const key = btn.getAttribute('data-toggle-edit');
+        if (editingCardIds.has(key)) editingCardIds.delete(key);
+        else editingCardIds.add(key);
+        render();
       };
-      el.onblur = async () => {
-        const cleanTitle = el.textContent.replace(/^📌\s*/, '').trim();
+    });
+
+    // Session title input inside edit drawer
+    document.querySelectorAll('[data-inline-title]').forEach((inp) => {
+      const convId = inp.getAttribute('data-inline-title');
+      inp.onkeydown = (e) => {
+        if (e.key === 'Enter') inp.blur();
+      };
+      inp.onblur = async () => {
+        const cleanTitle = inp.value.trim();
         if (!cleanTitle) return;
         currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title: cleanTitle });
+        render();
       };
     });
 
-    // Inline cluster title edit
-    document.querySelectorAll('[data-cluster-title]').forEach((el) => {
-      const clusterId = el.getAttribute('data-cluster-title');
-      el.onkeydown = (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          el.blur();
-        }
+    // Cluster title input inside edit drawer
+    document.querySelectorAll('[data-cluster-title]').forEach((inp) => {
+      const clusterId = inp.getAttribute('data-cluster-title');
+      inp.onkeydown = (e) => {
+        if (e.key === 'Enter') inp.blur();
       };
-      el.onblur = async () => {
-        const cleanTitle = el.textContent.trim();
+      inp.onblur = async () => {
+        const cleanTitle = inp.value.trim();
         if (!cleanTitle) return;
         currentState = await apiCall('/api/bundle', 'POST', { clusterId, title: cleanTitle, sessionIds: [] });
+        render();
       };
     });
 
-    // Inline session roadmap dropdown
+    // Session roadmap select inside edit drawer
     document.querySelectorAll('[data-inline-roadmap]').forEach((sel) => {
       sel.onchange = async () => {
         const convId = sel.getAttribute('data-inline-roadmap');
@@ -344,7 +361,7 @@
       };
     });
 
-    // Inline cluster roadmap dropdown
+    // Cluster roadmap select inside edit drawer
     document.querySelectorAll('[data-cluster-roadmap]').forEach((sel) => {
       sel.onchange = async () => {
         const clusterId = sel.getAttribute('data-cluster-roadmap');
@@ -360,7 +377,7 @@
       };
     });
 
-    // Inline session issue tag input
+    // Session issue input inside edit drawer
     document.querySelectorAll('[data-inline-issue]').forEach((inp) => {
       const convId = inp.getAttribute('data-inline-issue');
       inp.onkeydown = (e) => {
@@ -371,28 +388,13 @@
           conversationId: convId,
           issue: inp.value.trim() || null
         });
-      };
-    });
-
-    // Quick 1-click promote / demote buttons (zero popup)
-    document.querySelectorAll('[data-quick-promote]').forEach((btn) => {
-      btn.onclick = async () => {
-        const convId = btn.getAttribute('data-quick-promote');
-        currentState = await apiCall('/api/elevate', 'POST', { conversationId: convId });
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-quick-demote]').forEach((btn) => {
-      btn.onclick = async () => {
-        const convId = btn.getAttribute('data-quick-demote');
-        currentState = await apiCall('/api/demote', 'POST', { conversationId: convId });
         render();
       };
     });
 
     document.querySelectorAll('[data-unbundle]').forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
         const conversationId = btn.getAttribute('data-unbundle');
         const clusterId = btn.getAttribute('data-cluster');
         currentState = await apiCall('/api/unbundle', 'POST', { conversationId, clusterId });
@@ -401,7 +403,8 @@
     });
 
     document.querySelectorAll('[data-open-chat]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const convId = btn.getAttribute('data-open-chat');
         if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
           window.sidecar.ui.toggleConversation(convId);

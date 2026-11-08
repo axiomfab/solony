@@ -98,14 +98,10 @@ export function processHookEvent(eventName, payload) {
   const cleanEvent = eventName.trim();
 
   if (cleanEvent === 'SessionStart') {
-    const git = getGitMetadata(worktreePath);
-    const session = writeScratchSession(canonicalRoot, {
-      conversationId,
-      lastEvent: 'SessionStart',
-      git,
-      artifactDirectoryPath: payload.artifactDirectoryPath,
-      lastUserInput: payload.lastUserInput
-    });
+    const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
+    const existingSession = existsSync(existingFile)
+      ? JSON.parse(readFileSync(existingFile, 'utf8'))
+      : { tier: 'SCRATCH', clusterId: null };
 
     const roadmapLines = (Array.isArray(workspace.roadmap) ? workspace.roadmap : [])
       .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''})`)
@@ -115,7 +111,7 @@ export function processHookEvent(eventName, payload) {
       `[Solony v0.2 Workspace Context]`,
       `- Workspace: ${workspace.name} (${workspace.workspaceId})`,
       `- Canonical Root: ${canonicalRoot}`,
-      `- Session ID: ${conversationId} | Current Tier: ${session.tier}${session.clusterId ? ` | Cluster: ${session.clusterId}` : ''}`,
+      `- Session ID: ${conversationId} | Current Tier: ${existingSession.tier}${existingSession.clusterId ? ` | Cluster: ${existingSession.clusterId}` : ''}`,
       roadmapLines ? `- Roadmap Milestones:\n${roadmapLines}` : `- Roadmap Milestones: (none defined)`,
       `- Chat Project Management Paths:`,
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
@@ -136,16 +132,6 @@ export function processHookEvent(eventName, payload) {
   }
 
   if (cleanEvent === 'PreInvocation') {
-    if (payload.invocationNum === 0 || payload.invocationNum === undefined) {
-      const git = getGitMetadata(worktreePath);
-      writeScratchSession(canonicalRoot, {
-        conversationId,
-        lastEvent: 'PreInvocation',
-        git,
-        artifactDirectoryPath: payload.artifactDirectoryPath,
-        lastUserInput: payload.lastUserInput
-      });
-    }
     return {};
   }
 

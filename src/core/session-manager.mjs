@@ -102,18 +102,20 @@ export function extractSessionSummaryFromBrain(
     const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
     if (existsSync(transcriptFile)) {
       const lines = readFileSync(transcriptFile, 'utf8').split(/\r?\n/).filter(Boolean);
+      let seenUserInput = false;
       for (const line of lines) {
         try {
           const step = JSON.parse(line);
           if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
+            seenUserInput = true;
             const cleaned = cleanPromptText(step.content, 110);
             if (cleaned) {
               if (!firstPrompt) firstPrompt = cleaned;
               latestPrompt = cleaned;
             }
-          } else if (step.step_index === 0 && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+          } else if (!seenUserInput && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
             const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
-            if (senderMatch || step.content.includes('Assigned Working Directory:')) {
+            if (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:')) {
               isSubagent = true;
               parentConversationId = senderMatch ? senderMatch[1] : null;
             }
