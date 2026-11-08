@@ -5,9 +5,8 @@
   let sortableInstances = [];
   let isDragging = false;
   let lastStateSignature = '';
-  const editingCardIds = new Set();
 
-  const { escapeHtml, renderRoadmapCard, renderClusterCard, renderSessionCard } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderRoadmapCard, renderClusterCard, renderSessionCard } = window.SolonyCards;
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -46,6 +45,8 @@
     document.getElementById('modal-body').innerHTML = html;
     document.getElementById('modal-overlay').classList.remove('hidden');
     activeModalAction = onConfirm;
+    const firstInput = document.querySelector('#modal-body input, #modal-body select');
+    if (firstInput) firstInput.focus();
   }
 
   function closeModal() {
@@ -117,10 +118,10 @@
     headerTitle.textContent = ws.name;
 
     const roadmapHtml = roadmap.map((r) => renderRoadmapCard(r)).join('');
-    const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c, roadmap, editingCardIds.has(`cluster:${c.clusterId}`))).join('');
-    const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, roadmap, false, editingCardIds.has(a.conversationId))).join('');
+    const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c)).join('');
+    const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
     const scratchList = currentState.scratchSessions || [];
-    const scratchHtml = scratchList.map((s) => renderSessionCard(s, roadmap, true, editingCardIds.has(s.conversationId))).join('');
+    const scratchHtml = scratchList.map((s) => renderSessionCard(s, true)).join('');
 
     main.innerHTML = `
       <div>
@@ -162,7 +163,7 @@
     const commonSortableOpts = {
       group: 'solony-projects',
       animation: 150,
-      filter: 'button, input, select, .card-edit-panel',
+      filter: 'button',
       preventOnFilter: false,
       ghostClass: 'sortable-ghost',
       chosenClass: 'sortable-chosen',
@@ -224,11 +225,22 @@
     });
   }
 
+  function findSessionById(convId) {
+    const all = [
+      ...(currentState.atomicProjects || []),
+      ...(currentState.scratchSessions || []),
+      ...((currentState.clusters || []).flatMap((c) => c.sessions || []))
+    ];
+    return all.find((s) => s.conversationId === convId);
+  }
+
   function bindWorkspaceEvents() {
+    const roadmap = currentState.workspace?.roadmap || [];
+
     const addRoadmapBtn = document.getElementById('btn-add-roadmap');
     if (addRoadmapBtn) {
       addRoadmapBtn.onclick = () => {
-        const nextNum = ((currentState.workspace?.roadmap || []).length + 1);
+        const nextNum = roadmap.length + 1;
         openModal(
           'Add Roadmap Milestone',
           `<div class="form-group"><label>ID</label><input id="inp-rm-id" value="R${nextNum}" /></div>
@@ -248,12 +260,23 @@
 
     const newClusterBtn = document.getElementById('btn-new-cluster');
     if (newClusterBtn) {
-      newClusterBtn.onclick = async () => {
+      newClusterBtn.onclick = () => {
         const idx = (currentState.clusters || []).length + 1;
-        const newId = `cluster-${idx}`;
-        editingCardIds.add(`cluster:${newId}`);
-        currentState = await apiCall('/api/bundle', 'POST', { clusterId: newId, title: `Cluster Initiative ${idx}`, sessionIds: [] });
-        render();
+        openModal(
+          'Create Cluster Project',
+          `<div class="form-group"><label>Cluster ID</label><input id="inp-cl-id" value="cluster-${idx}" /></div>
+           <div class="form-group"><label>Cluster Title</label><input id="inp-cl-title" value="Cluster Initiative ${idx}" /></div>
+           <div class="form-group"><label>Roadmap Milestone</label><select id="inp-cl-rm">${buildRoadmapOptions(roadmap, '')}</select></div>`,
+          async () => {
+            const clusterId = document.getElementById('inp-cl-id').value.trim();
+            const title = document.getElementById('inp-cl-title').value.trim();
+            const roadmapItemId = document.getElementById('inp-cl-rm').value || null;
+            if (!clusterId || !title) return;
+            currentState = await apiCall('/api/bundle', 'POST', { clusterId, title, roadmapItemId, sessionIds: [] });
+            closeModal();
+            render();
+          }
+        );
       };
     }
 
@@ -262,62 +285,49 @@
       toggleScratch.onclick = () => { scratchExpanded = !scratchExpanded; render(); };
     }
 
-    document.querySelectorAll('[data-toggle-edit]').forEach((btn) => {
+    document.querySelectorAll('[data-edit-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        const key = btn.getAttribute('data-toggle-edit');
-        if (editingCardIds.has(key)) editingCardIds.delete(key);
-        else editingCardIds.add(key);
-        render();
+        const convId = btn.getAttribute('data-edit-session');
+        const sess = findSessionById(convId);
+        if (!sess) return;
+        const currentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+        openModal(
+          'Edit Project Details',
+          `<div class="form-group"><label>Project Title</label><input id="inp-ed-title" value="${escapeHtml(currentTitle)}" /></div>
+           <div class="form-group"><label>Roadmap Milestone</label><select id="inp-ed-rm">${buildRoadmapOptions(roadmap, sess.roadmapItemId)}</select></div>
+           <div class="form-group"><label>Issue / Ticket ID</label><input id="inp-ed-issue" value="${escapeHtml(sess.issue || '')}" placeholder="#42" /></div>`,
+          async () => {
+            const title = document.getElementById('inp-ed-title').value.trim();
+            const roadmapItemId = document.getElementById('inp-ed-rm').value || null;
+            const issue = document.getElementById('inp-ed-issue').value.trim() || null;
+            currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue });
+            closeModal();
+            render();
+          }
+        );
       };
     });
 
-    document.querySelectorAll('[data-inline-title]').forEach((inp) => {
-      const convId = inp.getAttribute('data-inline-title');
-      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
-      inp.onblur = async () => {
-        const cleanTitle = inp.value.trim();
-        if (!cleanTitle) return;
-        currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title: cleanTitle });
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-cluster-title]').forEach((inp) => {
-      const clusterId = inp.getAttribute('data-cluster-title');
-      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
-      inp.onblur = async () => {
-        const cleanTitle = inp.value.trim();
-        if (!cleanTitle) return;
-        currentState = await apiCall('/api/bundle', 'POST', { clusterId, title: cleanTitle, sessionIds: [] });
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-inline-roadmap]').forEach((sel) => {
-      sel.onchange = async () => {
-        const convId = sel.getAttribute('data-inline-roadmap');
-        currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, roadmapItemId: sel.value || null });
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-cluster-roadmap]').forEach((sel) => {
-      sel.onchange = async () => {
-        const clusterId = sel.getAttribute('data-cluster-roadmap');
+    document.querySelectorAll('[data-edit-cluster]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const clusterId = btn.getAttribute('data-edit-cluster');
         const clusterObj = (currentState.clusters || []).find((c) => c.clusterId === clusterId);
         if (!clusterObj) return;
-        currentState = await apiCall('/api/bundle', 'POST', { clusterId, title: clusterObj.title, roadmapItemId: sel.value || null, sessionIds: [] });
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-inline-issue]').forEach((inp) => {
-      const convId = inp.getAttribute('data-inline-issue');
-      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
-      inp.onblur = async () => {
-        currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, issue: inp.value.trim() || null });
-        render();
+        openModal(
+          'Edit Cluster Project',
+          `<div class="form-group"><label>Cluster Title</label><input id="inp-cl-title" value="${escapeHtml(clusterObj.title)}" /></div>
+           <div class="form-group"><label>Roadmap Milestone</label><select id="inp-cl-rm">${buildRoadmapOptions(roadmap, clusterObj.roadmapItemId)}</select></div>`,
+          async () => {
+            const title = document.getElementById('inp-cl-title').value.trim();
+            const roadmapItemId = document.getElementById('inp-cl-rm').value || null;
+            if (!title) return;
+            currentState = await apiCall('/api/bundle', 'POST', { clusterId, title, roadmapItemId, sessionIds: [] });
+            closeModal();
+            render();
+          }
+        );
       };
     });
 
@@ -353,15 +363,16 @@
   document.getElementById('btn-refresh').onclick = () => refresh(false);
   document.getElementById('modal-cancel').onclick = closeModal;
   document.getElementById('modal-confirm').onclick = () => { if (typeof activeModalAction === 'function') activeModalAction(); };
+  document.getElementById('modal-overlay').onclick = (e) => {
+    if (e.target && e.target.id === 'modal-overlay') closeModal();
+  };
 
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
     window.sidecar.onWorkspaceChange(() => refresh(false));
   }
 
   setInterval(() => {
-    const activeEl = document.activeElement;
-    const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT');
-    if (!isDragging && !activeModalAction && !isTyping && editingCardIds.size === 0) {
+    if (!isDragging && !activeModalAction) {
       refresh(true);
     }
   }, 3000);

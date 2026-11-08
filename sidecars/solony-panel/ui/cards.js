@@ -1,7 +1,13 @@
 (function () {
   const EDIT_SVG = `<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
   const CHAT_SVG = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
-  const LOADER_HTML = `<span class="working-spinner" title="Agent is actively working..."></span>`;
+  const PIN_SVG = `<svg class="pin-icon" viewBox="0 0 24 24" title="Pinned"><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7z"/><path d="M12 15v6"/></svg>`;
+  const GIT_BRANCH_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
+  const DOC_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
+  const MILESTONE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
+  const ISSUE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>`;
+  const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
+  const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
 
   function escapeHtml(str) {
     return String(str || '')
@@ -46,9 +52,9 @@
           <span class="badge ${r.status === 'SHIPPED' ? 'badge-green' : ''}">${escapeHtml(r.status)}</span>
         </div>
         <div class="meta-row">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            ${r.targetDate ? `<span>📅 ${escapeHtml(r.targetDate)}</span>` : ''}
-            ${r.timeframe ? `<span>⏳ ${escapeHtml(r.timeframe)}</span>` : ''}
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            ${r.targetDate ? `<span style="display:inline-flex;align-items:center;gap:4px">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
+            ${r.timeframe ? `<span>${escapeHtml(r.timeframe)}</span>` : ''}
             <span>Linked: ${linkedCount}</span>
           </div>
           <strong>${r.progress?.percent || 0}%</strong>
@@ -61,7 +67,7 @@
     `;
   }
 
-  function renderClusterCard(c, roadmap, isEditing) {
+  function renderClusterCard(c) {
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       return `
@@ -77,40 +83,21 @@
       `;
     }).join('');
 
-    const editDrawer = isEditing
-      ? `
-        <div class="card-edit-panel">
-          <div class="edit-row">
-            <label>Cluster Title</label>
-            <input class="edit-input" data-cluster-title="${escapeHtml(c.clusterId)}" value="${escapeHtml(c.title)}" />
-          </div>
-          <div class="edit-row">
-            <label>Roadmap Milestone</label>
-            <select class="edit-select" data-cluster-roadmap="${escapeHtml(c.clusterId)}">
-              ${buildRoadmapOptions(roadmap, c.roadmapItemId)}
-            </select>
-          </div>
-        </div>
-      `
-      : '';
-
     return `
       <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}">
         <div class="card-header">
-          <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
             ${c.isWorking ? LOADER_HTML : ''}
             <span class="badge badge-purple">CLUSTER</span>
             <div class="card-title-text">${escapeHtml(c.title)}</div>
           </div>
           <div class="card-top-actions">
-            <button class="icon-btn ${isEditing ? 'active' : ''}" data-toggle-edit="cluster:${escapeHtml(c.clusterId)}" title="Edit Cluster details">${EDIT_SVG}</button>
+            <button class="icon-btn" data-edit-cluster="${escapeHtml(c.clusterId)}" title="Edit Cluster details">${EDIT_SVG}</button>
           </div>
         </div>
 
-        ${editDrawer}
-
         <div class="inline-controls-row">
-          ${c.roadmapItemId ? `<span class="inline-pill">🗺️ ${escapeHtml(c.roadmapItemId)}</span>` : ''}
+          ${c.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
           <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
           <span class="inline-pill">${c.progress?.percent || 0}%</span>
         </div>
@@ -124,57 +111,34 @@
     `;
   }
 
-  function renderSessionCard(s, roadmap, isScratch, isEditing) {
+  function renderSessionCard(s, isScratch) {
     const label = s.title || s.annotationTitle || s.summary || `Session ${s.conversationId.slice(0, 8)}`;
     const relTime = formatRelativeTime(s.updatedAt);
-
-    const editDrawer = isEditing
-      ? `
-        <div class="card-edit-panel">
-          <div class="edit-row">
-            <label>Project Title</label>
-            <input class="edit-input" data-inline-title="${escapeHtml(s.conversationId)}" value="${escapeHtml(label)}" />
-          </div>
-          <div class="edit-row">
-            <label>Roadmap Milestone</label>
-            <select class="edit-select" data-inline-roadmap="${escapeHtml(s.conversationId)}">
-              ${buildRoadmapOptions(roadmap, s.roadmapItemId)}
-            </select>
-          </div>
-          <div class="edit-row">
-            <label>Issue / Ticket ID</label>
-            <input class="edit-input" data-inline-issue="${escapeHtml(s.conversationId)}" value="${escapeHtml(s.issue || '')}" placeholder="#42" />
-          </div>
-        </div>
-      `
-      : '';
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
         <div class="card-header">
-          <div class="card-title-text" style="display:flex;align-items:center;gap:6px">
-            ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? '📌 ' : ''}<span>${escapeHtml(label)}</span>
+          <div class="card-title-text" style="display:flex;align-items:center;gap:7px">
+            ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
           </div>
           <div class="card-top-actions">
-            <button class="icon-btn ${isEditing ? 'active' : ''}" data-toggle-edit="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
+            <button class="icon-btn" data-edit-session="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
             <button class="icon-btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open conversation">${CHAT_SVG}</button>
           </div>
         </div>
 
-        ${editDrawer}
-
         <div class="inline-controls-row">
-          ${s.roadmapItemId ? `<span class="inline-pill">🗺️ ${escapeHtml(s.roadmapItemId)}</span>` : ''}
-          ${s.issue ? `<span class="inline-pill">🎯 ${escapeHtml(s.issue)}</span>` : ''}
-          <span class="inline-pill">🌿 ${escapeHtml(s.git?.branch || 'main')}</span>
-          ${s.artifactCount ? `<span class="inline-pill">📄 ${s.artifactCount}</span>` : ''}
+          ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
+          ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
+          <span class="inline-pill">${GIT_BRANCH_SVG} ${escapeHtml(s.git?.branch || 'main')}</span>
+          ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
 
         ${!isScratch ? `<div class="progress-track"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
 
         <div class="meta-row">
           <span>
-            ${relTime ? `🕒 ${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code>
+            ${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code>
           </span>
           ${!isScratch ? `<span>${s.progress?.percent || 0}%</span>` : ''}
         </div>
@@ -184,6 +148,7 @@
 
   window.SolonyCards = {
     escapeHtml,
+    buildRoadmapOptions,
     renderRoadmapCard,
     renderClusterCard,
     renderSessionCard
