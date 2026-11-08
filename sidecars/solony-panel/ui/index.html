@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solony Board</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <div id="solony-app">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-title" id="header-title">Solony</span>
+        <span class="badge" id="mode-badge">LOADING</span>
+      </div>
+      <div class="top-actions">
+        <button class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
+      </div>
+    </header>
+
+    <main id="main-content" class="content-area">
+      <div class="empty-state">Loading workspace state...</div>
+    </main>
+
+    <!-- Modal for Adding Roadmap Item or Bundling Cluster -->
+    <div id="modal-overlay" class="modal-overlay hidden">
+      <div class="modal-card">
+        <h3 id="modal-title">Action</h3>
+        <div id="modal-body"></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="modal-cancel">Cancel</button>
+          <button class="btn btn-primary" id="modal-confirm">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/ui/app.js"></script>
+</body>
+</html>

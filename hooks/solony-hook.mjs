@@ -1,0 +1,218 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  getGitMetadata,
+  normalizePath,
+  resolveCanonicalRoot
+} from '../src/core/git-resolver.mjs';
+import {
+  evaluateAutoElevation,
+  harvestArtifactMetadata,
+  writeScratchSession
+} from '../src/core/session-manager.mjs';
+
+/**
+ * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`.
+ * @param {string} canonicalRoot
+ * @returns {Array<object>}
+ */
+function loadClusters(canonicalRoot) {
+  const projectsDir = join(canonicalRoot, '.solony', 'projects');
+  if (!existsSync(projectsDir)) {
+    return [];
+  }
+  const clusters = [];
+  for (const entry of readdirSync(projectsDir)) {
+    if (entry.endsWith('.json')) {
+      clusters.push(JSON.parse(readFileSync(join(projectsDir, entry), 'utf8')));
+    }
+  }
+  return clusters;
+}
+
+/**
+ * Processes a Solony lifecycle hook event (`SessionStart`, `PreInvocation`, `Stop`).
+ * @param {string} eventName
+ * @param {object} payload
+ * @returns {object} Hook stdout JSON response
+ */
+export function processHookEvent(eventName, payload) {
+  if (typeof eventName !== 'string' || !eventName.trim()) {
+    throw new TypeError('CRITICAL: eventName must be a non-empty string.');
+  }
+  if (!payload || typeof payload !== 'object') {
+    throw new TypeError('CRITICAL: payload must be a non-null object.');
+  }
+
+  const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+  if (workspacePaths.length === 0 || typeof workspacePaths[0] !== 'string' || !workspacePaths[0].trim()) {
+    return {};
+  }
+
+  const rawWsPath = workspacePaths[0].trim();
+  if (!existsSync(rawWsPath)) {
+    return {};
+  }
+
+  const { canonicalRoot, worktreePath, isLinkedWorktree } = resolveCanonicalRoot(rawWsPath);
+  const workspaceFile = join(canonicalRoot, '.solony', 'workspace.json');
+
+  // Fast Gatekeeper: exit immediately if Solony is not initialized or disabled on this workspace
+  if (!existsSync(workspaceFile)) {
+    return {};
+  }
+
+  const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+  if (workspace.enabled === false) {
+    return {};
+  }
+
+  const conversationId = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
+  if (!conversationId) {
+    return {};
+  }
+
+  const cleanEvent = eventName.trim();
+
+  if (cleanEvent === 'SessionStart') {
+    const git = getGitMetadata(worktreePath);
+    const session = writeScratchSession(canonicalRoot, {
+      conversationId,
+      lastEvent: 'SessionStart',
+      git
+    });
+
+    const roadmapLines = (Array.isArray(workspace.roadmap) ? workspace.roadmap : [])
+      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''})`)
+      .join('\n');
+
+    const msg = [
+      `[Solony v0.2 Workspace Context]`,
+      `- Workspace: ${workspace.name} (${workspace.workspaceId})`,
+      `- Canonical Root: ${canonicalRoot}`,
+      `- Session ID: ${conversationId} | Current Tier: ${session.tier}${session.clusterId ? ` | Cluster: ${session.clusterId}` : ''}`,
+      roadmapLines ? `- Roadmap Milestones:\n${roadmapLines}` : `- Roadmap Milestones: (none defined)`,
+      `- Chat Project Management Paths:`,
+      `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
+      `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
+      `  * Workspace Roadmap file: ${canonicalRoot}/.solony/workspace.json`,
+      `  * To elevate this session to ATOMIC, set "tier": "ATOMIC" and enrich "title", "issue", "roadmapItemId" in the session file.`
+    ].join('\n');
+
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: msg
+          }
+        }
+      ]
+    };
+  }
+
+  if (cleanEvent === 'PreInvocation') {
+    if (payload.invocationNum === 0 || payload.invocationNum === undefined) {
+      const git = getGitMetadata(worktreePath);
+      writeScratchSession(canonicalRoot, {
+        conversationId,
+        lastEvent: 'PreInvocation',
+        git
+      });
+    }
+    return {};
+  }
+
+  if (cleanEvent === 'Stop') {
+    const git = getGitMetadata(worktreePath);
+    const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const sessionFile = join(sessionsDir, `${conversationId}.json`);
+
+    const existing = existsSync(sessionFile)
+      ? JSON.parse(readFileSync(sessionFile, 'utf8'))
+      : writeScratchSession(canonicalRoot, { conversationId, lastEvent: 'Stop', git });
+
+    let harvested = { artifacts: {}, taskProgress: null };
+    if (typeof payload.artifactDirectoryPath === 'string' && payload.artifactDirectoryPath.trim()) {
+      harvested = harvestArtifactMetadata(payload.artifactDirectoryPath);
+    }
+
+    const clusters = loadClusters(canonicalRoot);
+    const candidate = {
+      ...existing,
+      workspaceRoot: canonicalRoot,
+      worktreePath,
+      isLinkedWorktree,
+      lastEvent: 'Stop',
+      git,
+      ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
+      ...(payload.transcriptPath ? { transcriptPath: normalizePath(payload.transcriptPath) } : {}),
+      ...(Object.keys(harvested.artifacts).length > 0 ? { artifacts: harvested.artifacts } : {}),
+      ...(harvested.taskProgress ? { progress: harvested.taskProgress } : {})
+    };
+
+    const evaluated = evaluateAutoElevation(candidate, clusters);
+    const finalSession = evaluated.tier === 'SCRATCH'
+      ? {
+          schemaVersion: '0.2.0',
+          conversationId,
+          workspaceRoot: canonicalRoot,
+          tier: 'SCRATCH',
+          status: 'IDLE',
+          lastEvent: 'Stop',
+          git: {
+            branch: git.branch,
+            uncommittedFiles: git.uncommittedFiles
+          },
+          updatedAt: new Date().toISOString()
+        }
+      : {
+          ...evaluated,
+          updatedAt: new Date().toISOString()
+        };
+
+    writeFileSync(sessionFile, JSON.stringify(finalSession, null, 2) + '\n', 'utf8');
+
+    // If auto-elevation matched a cluster pattern, ensure session is listed in cluster's bundledSessions
+    if (finalSession.clusterId) {
+      const clusterFile = join(canonicalRoot, '.solony', 'projects', `${finalSession.clusterId}.json`);
+      if (existsSync(clusterFile)) {
+        const clusterData = JSON.parse(readFileSync(clusterFile, 'utf8'));
+        const bundled = Array.isArray(clusterData.bundledSessions) ? clusterData.bundledSessions : [];
+        if (!bundled.includes(conversationId)) {
+          clusterData.bundledSessions = [...bundled, conversationId];
+          writeFileSync(clusterFile, JSON.stringify(clusterData, null, 2) + '\n', 'utf8');
+        }
+      }
+    }
+
+    return {};
+  }
+
+  return {};
+}
+
+// CLI execution handler when invoked by Antigravity hook runner
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const eventArgIdx = process.argv.indexOf('--event');
+  const eventName = eventArgIdx >= 0 && process.argv[eventArgIdx + 1]
+    ? process.argv[eventArgIdx + 1]
+    : 'Stop';
+
+  let rawStdin = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    rawStdin += chunk;
+  });
+  process.stdin.on('end', () => {
+    try {
+      const payload = rawStdin.trim() ? JSON.parse(rawStdin) : {};
+      const out = processHookEvent(eventName, payload);
+      process.stdout.write(JSON.stringify(out) + '\n');
+    } catch {
+      process.stdout.write('{}\n');
+    }
+  });
+}

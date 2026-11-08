@@ -1,0 +1,281 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { normalizePath } from './git-resolver.mjs';
+
+const DEFAULT_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
+
+/**
+ * Matches a branch name against a simple wildcard pattern (e.g., `feat/webgpu*`).
+ * @param {string} branch
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function matchBranchPattern(branch, pattern) {
+  if (typeof branch !== 'string' || typeof pattern !== 'string') {
+    throw new TypeError('CRITICAL: branch and pattern must be strings.');
+  }
+  const cleanBranch = branch.trim();
+  const cleanPattern = pattern.trim();
+  if (!cleanBranch || !cleanPattern) {
+    return false;
+  }
+  const escaped = cleanPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  const regex = new RegExp(`^${escaped}$`, 'i');
+  return regex.test(cleanBranch);
+}
+
+/**
+ * Harvests `*.metadata.json` sidecar files and task checkbox progress from an artifact directory.
+ * @param {string} artifactDirectoryPath
+ * @returns {{ artifacts: Record<string, object>, taskProgress: { percent: number, source: 'DERIVED' } | null }}
+ */
+export function harvestArtifactMetadata(artifactDirectoryPath) {
+  if (typeof artifactDirectoryPath !== 'string' || !artifactDirectoryPath.trim()) {
+    throw new TypeError('CRITICAL: artifactDirectoryPath must be a non-empty string.');
+  }
+  const dir = normalizePath(artifactDirectoryPath);
+  if (!existsSync(dir)) {
+    return { artifacts: {}, taskProgress: null };
+  }
+
+  const artifacts = {};
+  const entries = readdirSync(dir);
+
+  for (const entry of entries) {
+    if (entry.endsWith('.metadata.json')) {
+      const fullPath = join(dir, entry);
+      const artifactName = entry.slice(0, -'.metadata.json'.length);
+      const raw = JSON.parse(readFileSync(fullPath, 'utf8'));
+      const fileStat = statSync(fullPath);
+      artifacts[artifactName] = {
+        artifactType: raw.artifactType || 'ARTIFACT_TYPE_OTHER',
+        summary: raw.summary || '',
+        updatedAt: raw.updatedAt || fileStat.mtime.toISOString()
+      };
+    }
+  }
+
+  let taskProgress = null;
+  const taskFile = join(dir, 'task.md');
+  if (existsSync(taskFile)) {
+    const taskContent = readFileSync(taskFile, 'utf8');
+    const doneMatches = taskContent.match(/^\s*[-*]\s*\[[xX]\]/gm);
+    const openMatches = taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm);
+    const doneCount = doneMatches ? doneMatches.length : 0;
+    const openCount = openMatches ? openMatches.length : 0;
+    const total = doneCount + openCount;
+    if (total > 0) {
+      taskProgress = {
+        percent: Math.round((doneCount / total) * 100),
+        source: 'DERIVED'
+      };
+    }
+    if (!artifacts['task.md']) {
+      const taskStat = statSync(taskFile);
+      artifacts['task.md'] = {
+        artifactType: 'ARTIFACT_TYPE_TASK',
+        summary: `${doneCount}/${total} tasks completed`,
+        updatedAt: taskStat.mtime.toISOString()
+      };
+    }
+  }
+
+  const planFile = join(dir, 'implementation_plan.md');
+  if (existsSync(planFile) && !artifacts['implementation_plan.md']) {
+    const planStat = statSync(planFile);
+    artifacts['implementation_plan.md'] = {
+      artifactType: 'ARTIFACT_TYPE_IMPLEMENTATION_PLAN',
+      summary: 'Implementation plan present',
+      updatedAt: planStat.mtime.toISOString()
+    };
+  }
+
+  return { artifacts, taskProgress };
+}
+
+/**
+ * Writes or updates a thin SCRATCH session (or preserves existing tier if already elevated).
+ * @param {string} canonicalRoot
+ * @param {{ conversationId: string, lastEvent: string, git: { branch: string, uncommittedFiles: number, lastCommit?: string } }} payload
+ * @returns {object}
+ */
+export function writeScratchSession(canonicalRoot, payload) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!payload || typeof payload !== 'object') {
+    throw new TypeError('CRITICAL: payload must be a non-null object.');
+  }
+  if (typeof payload.conversationId !== 'string' || !payload.conversationId.trim()) {
+    throw new TypeError('CRITICAL: payload.conversationId must be a non-empty string.');
+  }
+  if (!payload.git || typeof payload.git !== 'object' || typeof payload.git.branch !== 'string') {
+    throw new TypeError('CRITICAL: payload.git with a valid branch string is required.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const sessionsDir = join(root, '.solony', 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+
+  const convId = payload.conversationId.trim();
+  const sessionFile = join(sessionsDir, `${convId}.json`);
+  const now = new Date().toISOString();
+
+  if (existsSync(sessionFile)) {
+    const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+    existing.lastEvent = payload.lastEvent || existing.lastEvent;
+    existing.git = {
+      branch: payload.git.branch,
+      uncommittedFiles: Number(payload.git.uncommittedFiles) || 0,
+      ...(payload.git.lastCommit ? { lastCommit: payload.git.lastCommit } : {})
+    };
+    existing.updatedAt = now;
+    writeFileSync(sessionFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+    return existing;
+  }
+
+  const thinSession = {
+    schemaVersion: '0.2.0',
+    conversationId: convId,
+    workspaceRoot: root,
+    tier: 'SCRATCH',
+    status: 'IDLE',
+    lastEvent: payload.lastEvent || 'PreInvocation',
+    git: {
+      branch: payload.git.branch,
+      uncommittedFiles: Number(payload.git.uncommittedFiles) || 0
+    },
+    updatedAt: now
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(thinSession, null, 2) + '\n', 'utf8');
+  return thinSession;
+}
+
+/**
+ * Evaluates deterministic auto-elevation rules (`SCRATCH` -> `ATOMIC`) and enriches session data.
+ * @param {object} sessionData
+ * @param {Array<object>} clusters
+ * @returns {object}
+ */
+export function evaluateAutoElevation(sessionData, clusters) {
+  if (!sessionData || typeof sessionData !== 'object') {
+    throw new TypeError('CRITICAL: sessionData must be a non-null object.');
+  }
+  if (!Array.isArray(clusters)) {
+    throw new TypeError('CRITICAL: clusters must be an Array.');
+  }
+
+  const lockedTiers = new Set(['ATOMIC', 'ARCHIVED', 'SCRATCH_LOCKED']);
+  const branch = sessionData.git && typeof sessionData.git.branch === 'string'
+    ? sessionData.git.branch.trim()
+    : '';
+  const uncommitted = sessionData.git ? Number(sessionData.git.uncommittedFiles) || 0 : 0;
+  const artifacts = sessionData.artifacts || {};
+
+  let matchedCluster = null;
+  if (branch) {
+    for (const cluster of clusters) {
+      if (cluster.status === 'ACTIVE' && Array.isArray(cluster.branchPatterns)) {
+        const hit = cluster.branchPatterns.some((pat) => matchBranchPattern(branch, pat));
+        if (hit) {
+          matchedCluster = cluster;
+          break;
+        }
+      }
+    }
+  }
+
+  let shouldElevate = false;
+  let elevationReason = sessionData.elevationReason || null;
+
+  if (!lockedTiers.has(sessionData.tier)) {
+    if (matchedCluster) {
+      shouldElevate = true;
+      elevationReason = 'cluster_pattern_match';
+    } else if (branch && !DEFAULT_BRANCHES.has(branch)) {
+      shouldElevate = true;
+      elevationReason = 'feature_or_issue_branch';
+    } else if (
+      Boolean(artifacts['implementation_plan.md']) ||
+      (Boolean(artifacts['task.md']) && uncommitted > 0)
+    ) {
+      shouldElevate = true;
+      elevationReason = 'artifact_and_code_activity';
+    }
+  }
+
+  if (!shouldElevate && sessionData.tier !== 'ATOMIC') {
+    return sessionData;
+  }
+
+  const issueMatch = branch.match(/(?:#|GH-|issue-)(\d+)/i);
+  const extractedIssue = issueMatch ? `#${issueMatch[1]}` : (sessionData.issue || null);
+  const firstArtifactSummary = artifacts['task.md']?.summary || artifacts['implementation_plan.md']?.summary;
+
+  return {
+    ...sessionData,
+    tier: 'ATOMIC',
+    elevationReason: elevationReason || 'manual_promotion',
+    clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
+    roadmapItemId: sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null),
+    issue: extractedIssue,
+    title: sessionData.title || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${sessionData.conversationId.slice(0, 8)}`),
+    status: sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'),
+    progress: sessionData.progress || { percent: 0, source: 'DERIVED' },
+    decisions: Array.isArray(sessionData.decisions) ? sessionData.decisions : []
+  };
+}
+
+/**
+ * Manually or programmatically promotes a session to ATOMIC and persists enriched metadata.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {object} enrichment
+ * @returns {object}
+ */
+export function elevateSession(canonicalRoot, conversationId, enrichment) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!enrichment || typeof enrichment !== 'object') {
+    throw new TypeError('CRITICAL: enrichment must be a non-null object.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const sessionsDir = join(root, '.solony', 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+
+  const convId = conversationId.trim();
+  const sessionFile = join(sessionsDir, `${convId}.json`);
+  const existing = existsSync(sessionFile)
+    ? JSON.parse(readFileSync(sessionFile, 'utf8'))
+    : {
+        schemaVersion: '0.2.0',
+        conversationId: convId,
+        workspaceRoot: root,
+        git: { branch: 'main', uncommittedFiles: 0 }
+      };
+
+  const updated = {
+    ...existing,
+    tier: 'ATOMIC',
+    elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
+    clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
+    roadmapItemId: enrichment.roadmapItemId !== undefined ? enrichment.roadmapItemId : (existing.roadmapItemId || null),
+    issue: enrichment.issue !== undefined ? enrichment.issue : (existing.issue || null),
+    title: enrichment.title || existing.title || `Atomic Project ${convId.slice(0, 8)}`,
+    status: enrichment.status || existing.status || 'IN_PROGRESS',
+    progress: enrichment.progress || existing.progress || { percent: 0, source: 'DERIVED' },
+    decisions: Array.isArray(enrichment.decisions)
+      ? enrichment.decisions
+      : (Array.isArray(existing.decisions) ? existing.decisions : []),
+    updatedAt: new Date().toISOString()
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+  return updated;
+}

@@ -1,0 +1,12 @@
+{
+  "name": "solony",
+  "displayName": "Solony",
+  "version": "0.2.0",
+  "description": "Local-first, worktree-safe Program, Workspace, and Fluid Project management sidecar and lifecycle tracker for Antigravity.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Initialize this repository as a Solony Workspace and set up the initial roadmap",
+    "Elevate this session to an Atomic Project and link it to a roadmap milestone",
+    "Show the current Solony Workspace board state and active projects"
+  ]
+}

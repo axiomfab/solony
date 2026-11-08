@@ -1,0 +1,234 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { normalizePath } from './git-resolver.mjs';
+import { computeProgress } from './initializers.mjs';
+import { elevateSession } from './session-manager.mjs';
+
+/**
+ * Bundles 1..N sessions into a Cluster Project (.solony/projects/<clusterId>.json)
+ * and links each member session's `clusterId` and `tier: "ATOMIC"`.
+ * @param {string} canonicalRoot
+ * @param {{ clusterId: string, title: string, sessionIds: Array<string>, roadmapItemId?: string | null, branchPatterns?: Array<string>, deliverables?: Array<object>, decisions?: Array<string> }} clusterConfig
+ * @returns {object}
+ */
+export function bundleSessionsToCluster(canonicalRoot, clusterConfig) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!clusterConfig || typeof clusterConfig !== 'object') {
+    throw new TypeError('CRITICAL: clusterConfig must be a non-null object.');
+  }
+  if (typeof clusterConfig.clusterId !== 'string' || !clusterConfig.clusterId.trim()) {
+    throw new TypeError('CRITICAL: clusterConfig.clusterId must be a non-empty string.');
+  }
+  if (typeof clusterConfig.title !== 'string' || !clusterConfig.title.trim()) {
+    throw new TypeError('CRITICAL: clusterConfig.title must be a non-empty string.');
+  }
+  if (!Array.isArray(clusterConfig.sessionIds)) {
+    throw new TypeError('CRITICAL: clusterConfig.sessionIds must be an Array.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const projectsDir = join(root, '.solony', 'projects');
+  mkdirSync(projectsDir, { recursive: true });
+
+  const clusterId = clusterConfig.clusterId.trim();
+  const clusterFile = join(projectsDir, `${clusterId}.json`);
+  const now = new Date().toISOString();
+
+  const existing = existsSync(clusterFile)
+    ? JSON.parse(readFileSync(clusterFile, 'utf8'))
+    : null;
+
+  const mergedSessions = Array.from(
+    new Set([
+      ...(existing && Array.isArray(existing.bundledSessions) ? existing.bundledSessions : []),
+      ...clusterConfig.sessionIds.map((id) => String(id).trim()).filter(Boolean)
+    ])
+  );
+
+  const deliverables = Array.isArray(clusterConfig.deliverables)
+    ? clusterConfig.deliverables
+    : (existing && Array.isArray(existing.deliverables) ? existing.deliverables : []);
+
+  const progress = clusterConfig.progress && clusterConfig.progress.source === 'MANUAL'
+    ? clusterConfig.progress
+    : computeProgress(deliverables, 'done');
+
+  const clusterData = {
+    schemaVersion: '0.2.0',
+    clusterId,
+    title: clusterConfig.title.trim(),
+    roadmapItemId: clusterConfig.roadmapItemId !== undefined
+      ? clusterConfig.roadmapItemId
+      : (existing ? existing.roadmapItemId : null),
+    status: clusterConfig.status || (existing ? existing.status : 'ACTIVE'),
+    progress,
+    createdAt: existing ? existing.createdAt : now,
+    completedAt: clusterConfig.status === 'COMPLETED' ? now : null,
+    branchPatterns: Array.isArray(clusterConfig.branchPatterns)
+      ? clusterConfig.branchPatterns
+      : (existing && Array.isArray(existing.branchPatterns) ? existing.branchPatterns : []),
+    bundledSessions: mergedSessions,
+    deliverables,
+    decisions: Array.isArray(clusterConfig.decisions)
+      ? clusterConfig.decisions
+      : (existing && Array.isArray(existing.decisions) ? existing.decisions : [])
+  };
+
+  writeFileSync(clusterFile, JSON.stringify(clusterData, null, 2) + '\n', 'utf8');
+
+  for (const sessionId of mergedSessions) {
+    elevateSession(root, sessionId, {
+      clusterId,
+      ...(clusterData.roadmapItemId ? { roadmapItemId: clusterData.roadmapItemId } : {})
+    });
+  }
+
+  return clusterData;
+}
+
+/**
+ * Unbundles a session from a Cluster Project and returns it to a standalone Atomic Project.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {string} clusterId
+ * @returns {{ cluster: object, session: object }}
+ */
+export function unbundleSession(canonicalRoot, conversationId, clusterId) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (typeof clusterId !== 'string' || !clusterId.trim()) {
+    throw new TypeError('CRITICAL: clusterId must be a non-empty string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const cleanClusterId = clusterId.trim();
+  const cleanConvId = conversationId.trim();
+  const clusterFile = join(root, '.solony', 'projects', `${cleanClusterId}.json`);
+
+  if (!existsSync(clusterFile)) {
+    throw new Error(`CRITICAL: Cluster file not found: '${clusterFile}'.`);
+  }
+
+  const cluster = JSON.parse(readFileSync(clusterFile, 'utf8'));
+  cluster.bundledSessions = Array.isArray(cluster.bundledSessions)
+    ? cluster.bundledSessions.filter((id) => id !== cleanConvId)
+    : [];
+
+  writeFileSync(clusterFile, JSON.stringify(cluster, null, 2) + '\n', 'utf8');
+
+  const session = elevateSession(root, cleanConvId, {
+    clusterId: null
+  });
+
+  return { cluster, session };
+}
+
+/**
+ * Adds or toggles a deliverable on a Cluster Project and recomputes derived progress.
+ * @param {string} canonicalRoot
+ * @param {string} clusterId
+ * @param {{ id: string, title?: string, done: boolean }} deliverableUpdate
+ * @returns {object}
+ */
+export function upsertClusterDeliverable(canonicalRoot, clusterId, deliverableUpdate) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof clusterId !== 'string' || !clusterId.trim()) {
+    throw new TypeError('CRITICAL: clusterId must be a non-empty string.');
+  }
+  if (!deliverableUpdate || typeof deliverableUpdate !== 'object' || typeof deliverableUpdate.id !== 'string' || !deliverableUpdate.id.trim()) {
+    throw new TypeError('CRITICAL: deliverableUpdate with a non-empty id string is required.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const clusterFile = join(root, '.solony', 'projects', `${clusterId.trim()}.json`);
+  if (!existsSync(clusterFile)) {
+    throw new Error(`CRITICAL: Cluster file not found: '${clusterFile}'.`);
+  }
+
+  const cluster = JSON.parse(readFileSync(clusterFile, 'utf8'));
+  const deliverables = Array.isArray(cluster.deliverables) ? cluster.deliverables : [];
+  const targetId = deliverableUpdate.id.trim();
+  const idx = deliverables.findIndex((d) => d.id === targetId);
+
+  if (idx >= 0) {
+    deliverables[idx] = {
+      ...deliverables[idx],
+      ...(deliverableUpdate.title ? { title: deliverableUpdate.title.trim() } : {}),
+      done: Boolean(deliverableUpdate.done)
+    };
+  } else {
+    if (typeof deliverableUpdate.title !== 'string' || !deliverableUpdate.title.trim()) {
+      throw new TypeError('CRITICAL: deliverableUpdate.title is required when adding a new deliverable.');
+    }
+    deliverables.push({
+      id: targetId,
+      title: deliverableUpdate.title.trim(),
+      done: Boolean(deliverableUpdate.done)
+    });
+  }
+
+  cluster.deliverables = deliverables;
+  cluster.progress = computeProgress(deliverables, 'done');
+  writeFileSync(clusterFile, JSON.stringify(cluster, null, 2) + '\n', 'utf8');
+  return cluster;
+}
+
+/**
+ * Adds or updates a Roadmap milestone item in `.solony/workspace.json`.
+ * @param {string} canonicalRoot
+ * @param {{ id: string, title: string, status: string, targetDate?: string, timeframe?: string, horizon?: string }} item
+ * @returns {object}
+ */
+export function upsertRoadmapItem(canonicalRoot, item) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!item || typeof item !== 'object') {
+    throw new TypeError('CRITICAL: item must be a non-null object.');
+  }
+  if (typeof item.id !== 'string' || !item.id.trim()) {
+    throw new TypeError('CRITICAL: item.id must be a non-empty string.');
+  }
+  if (typeof item.title !== 'string' || !item.title.trim()) {
+    throw new TypeError('CRITICAL: item.title must be a non-empty string.');
+  }
+  if (typeof item.status !== 'string' || !item.status.trim()) {
+    throw new TypeError('CRITICAL: item.status must be a non-empty string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const workspaceFile = join(root, '.solony', 'workspace.json');
+  if (!existsSync(workspaceFile)) {
+    throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
+  }
+
+  const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+  const roadmap = Array.isArray(workspace.roadmap) ? workspace.roadmap : [];
+  const cleanItem = {
+    id: item.id.trim(),
+    title: item.title.trim(),
+    status: item.status.trim(),
+    targetDate: item.targetDate ? String(item.targetDate).trim() : null,
+    timeframe: item.timeframe ? String(item.timeframe).trim() : null,
+    horizon: item.horizon ? String(item.horizon).trim() : 'NOW'
+  };
+
+  const idx = roadmap.findIndex((r) => r.id === cleanItem.id);
+  if (idx >= 0) {
+    roadmap[idx] = { ...roadmap[idx], ...cleanItem };
+  } else {
+    roadmap.push(cleanItem);
+  }
+
+  workspace.roadmap = roadmap;
+  writeFileSync(workspaceFile, JSON.stringify(workspace, null, 2) + '\n', 'utf8');
+  return workspace;
+}

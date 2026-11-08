@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { initWorkspace } from '../src/core/initializers.mjs';
+import {
+  bundleSessionsToCluster,
+  unbundleSession,
+  upsertClusterDeliverable,
+  upsertRoadmapItem
+} from '../src/core/cluster-manager.mjs';
+
+test('bundleSessionsToCluster & unbundleSession - Happy Path: bundles sessions and unbundles cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-cluster-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'diorama',
+      name: 'Diorama',
+      description: '3D builder'
+    });
+
+    const cluster = bundleSessionsToCluster(tmpDir, {
+      clusterId: 'webgpu-migration',
+      title: 'WebGPU Migration',
+      roadmapItemId: 'R2',
+      sessionIds: ['sess-1', 'sess-2'],
+      deliverables: [
+        { id: 'D1', title: 'Init WebGPU', done: true },
+        { id: 'D2', title: 'Water Shader', done: false }
+      ]
+    });
+
+    assert.equal(cluster.clusterId, 'webgpu-migration');
+    assert.equal(cluster.progress.percent, 50);
+    assert.deepEqual(cluster.bundledSessions, ['sess-1', 'sess-2']);
+
+    const sess1 = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'sess-1.json'), 'utf8')
+    );
+    assert.equal(sess1.tier, 'ATOMIC');
+    assert.equal(sess1.clusterId, 'webgpu-migration');
+
+    const { cluster: afterUnbundle, session: unbundledSess } = unbundleSession(
+      tmpDir,
+      'sess-2',
+      'webgpu-migration'
+    );
+    assert.deepEqual(afterUnbundle.bundledSessions, ['sess-1']);
+    assert.equal(unbundledSess.clusterId, null);
+    assert.equal(unbundledSess.tier, 'ATOMIC');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('bundleSessionsToCluster - Failure Path 1 & 2: missing clusterId or sessionIds throws TypeError', () => {
+  assert.throws(() => bundleSessionsToCluster('C:/tmp', null), {
+    name: 'TypeError',
+    message: /CRITICAL: clusterConfig must be a non-null object\./
+  });
+  assert.throws(
+    () => bundleSessionsToCluster('C:/tmp', { clusterId: 'c1', title: 'T1', sessionIds: null }),
+    {
+      name: 'TypeError',
+      message: /CRITICAL: clusterConfig\.sessionIds must be an Array\./
+    }
+  );
+});
+
+test('unbundleSession - Failure Path 1 & 2: invalid arguments or missing cluster file', () => {
+  assert.throws(() => unbundleSession('', 'sess-1', 'c1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => unbundleSession('C:/tmp', 'sess-1', 'nonexistent-cluster-999'), {
+    name: 'Error',
+    message: /CRITICAL: Cluster file not found/
+  });
+});
+
+test('upsertClusterDeliverable & upsertRoadmapItem - Happy Path & Failure Paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-deliv-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'diorama',
+      name: 'Diorama',
+      description: '3D builder'
+    });
+    bundleSessionsToCluster(tmpDir, {
+      clusterId: 'c1',
+      title: 'Cluster 1',
+      sessionIds: [],
+      deliverables: [{ id: 'D1', title: 'First step', done: false }]
+    });
+
+    const updatedCluster = upsertClusterDeliverable(tmpDir, 'c1', { id: 'D1', done: true });
+    assert.equal(updatedCluster.progress.percent, 100);
+
+    const updatedWs = upsertRoadmapItem(tmpDir, {
+      id: 'R2',
+      title: 'WebGPU Pipeline',
+      status: 'IN_PROGRESS',
+      targetDate: '2026-12-31',
+      timeframe: 'Q4 2026',
+      horizon: 'NOW'
+    });
+    assert.equal(updatedWs.roadmap.length, 1);
+    assert.equal(updatedWs.roadmap[0].targetDate, '2026-12-31');
+
+    assert.throws(() => upsertClusterDeliverable(tmpDir, 'c1', null), {
+      name: 'TypeError',
+      message: /CRITICAL: deliverableUpdate with a non-empty id string is required\./
+    });
+    assert.throws(() => upsertRoadmapItem(tmpDir, { id: '', title: 'X', status: 'PLANNED' }), {
+      name: 'TypeError',
+      message: /CRITICAL: item\.id must be a non-empty string\./
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

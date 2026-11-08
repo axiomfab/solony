@@ -1,0 +1,26 @@
+{
+  "solony-lifecycle": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/solony-hook.mjs --event SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/solony-hook.mjs --event PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/solony-hook.mjs --event Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}
