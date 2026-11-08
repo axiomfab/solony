@@ -1,6 +1,7 @@
 (function () {
   const EDIT_SVG = `<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
   const CHAT_SVG = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+  const LOADER_HTML = `<span class="working-spinner" title="Agent is actively working..."></span>`;
 
   function escapeHtml(str) {
     return String(str || '')
@@ -64,8 +65,10 @@
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       return `
-        <div class="bundled-mini-card" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">${escapeHtml(label)}</span>
+        <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
+          <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
+            ${s.isWorking ? LOADER_HTML : ''}${escapeHtml(label)}
+          </span>
           <div class="card-top-actions">
             <button class="icon-btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open conversation">${CHAT_SVG}</button>
             <button class="icon-btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}" title="Unbundle from Cluster">✕</button>
@@ -92,9 +95,10 @@
       : '';
 
     return `
-      <div class="project-card cluster-card" data-cluster-card="${escapeHtml(c.clusterId)}">
+      <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}">
         <div class="card-header">
           <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0">
+            ${c.isWorking ? LOADER_HTML : ''}
             <span class="badge badge-purple">CLUSTER</span>
             <div class="card-title-text">${escapeHtml(c.title)}</div>
           </div>
@@ -146,9 +150,11 @@
       : '';
 
     return `
-      <div class="project-card session-card" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
         <div class="card-header">
-          <div class="card-title-text">${s.pinned ? '📌 ' : ''}${escapeHtml(label)}</div>
+          <div class="card-title-text" style="display:flex;align-items:center;gap:6px">
+            ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? '📌 ' : ''}<span>${escapeHtml(label)}</span>
+          </div>
           <div class="card-top-actions">
             <button class="icon-btn ${isEditing ? 'active' : ''}" data-toggle-edit="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
             <button class="icon-btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open conversation">${CHAT_SVG}</button>

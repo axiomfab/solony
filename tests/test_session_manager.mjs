@@ -6,6 +6,7 @@ import path from 'node:path';
 import {
   readAnnotationMetadata,
   extractSessionSummaryFromBrain,
+  isTranscriptStepWorking,
   matchBranchPattern,
   harvestArtifactMetadata,
   writeScratchSession,
@@ -248,4 +249,23 @@ test('elevateSession, demoteSessionToScratch & updateSessionInline - Happy Path 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('isTranscriptStepWorking - Happy Path: detects active tool call turn vs idle final response', () => {
+  const now = Date.now();
+  assert.equal(isTranscriptStepWorking({ type: 'USER_INPUT', status: 'DONE' }, now, now), true);
+  assert.equal(isTranscriptStepWorking({ type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command' }] }, now, now), true);
+  assert.equal(isTranscriptStepWorking({ type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [] }, now, now), false);
+  assert.equal(isTranscriptStepWorking({ type: 'USER_INPUT', status: 'DONE' }, now - 300_000, now), false);
+});
+
+test('isTranscriptStepWorking - Failure Path 1 & 2: invalid lastStep or timestamps throw TypeError', () => {
+  assert.throws(() => isTranscriptStepWorking(null, 100, 100), {
+    name: 'TypeError',
+    message: /CRITICAL: lastStep must be a non-null object\./
+  });
+  assert.throws(() => isTranscriptStepWorking({ type: 'USER_INPUT' }, '100', 100), {
+    name: 'TypeError',
+    message: /CRITICAL: mtimeMs and nowMs must be numbers\./
+  });
 });

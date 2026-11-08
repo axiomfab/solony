@@ -63,7 +63,13 @@ function enrichSessionForRead(sess) {
   const brainInfo = extractSessionSummaryFromBrain(
     sess.conversationId,
     sess.artifactDirectoryPath || null,
+    null,
     null
+  );
+  const hookWorkingRecent = Boolean(
+    sess.isWorking &&
+    sess.updatedAt &&
+    (Date.now() - new Date(sess.updatedAt).getTime() < 180_000)
   );
   return {
     ...sess,
@@ -73,7 +79,8 @@ function enrichSessionForRead(sess) {
     isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
     pinned: Boolean(brainInfo.pinned || sess.pinned),
-    artifactCount: brainInfo.artifactCount || sess.artifactCount || 0
+    artifactCount: brainInfo.artifactCount || sess.artifactCount || 0,
+    isWorking: Boolean(brainInfo.isWorking || hookWorkingRecent)
   };
 }
 
@@ -146,6 +153,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
 
     return {
       ...cluster,
+      isWorking: memberSessions.some((s) => Boolean(s.isWorking)),
       progress,
       sessions: memberSessions
     };

@@ -3,6 +3,8 @@
   let scratchExpanded = true;
   let activeModalAction = null;
   let sortableInstances = [];
+  let isDragging = false;
+  let lastStateSignature = '';
   const editingCardIds = new Set();
 
   const { escapeHtml, renderRoadmapCard, renderClusterCard, renderSessionCard } = window.SolonyCards;
@@ -10,35 +12,32 @@
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
       const uris = await window.sidecar.getWorkspaceUris();
-      if (uris && uris.length > 0) {
-        return `?workspaceUri=${encodeURIComponent(uris[0])}`;
-      }
+      if (uris && uris.length > 0) return `?workspaceUri=${encodeURIComponent(uris[0])}`;
     }
     return '';
   }
 
   async function apiCall(path, method, body) {
     const query = await getWorkspaceQuery();
-    const fetchFn = (window.sidecar && window.sidecar.fetch)
-      ? window.sidecar.fetch.bind(window.sidecar)
-      : window.fetch;
+    const fetchFn = (window.sidecar && window.sidecar.fetch) ? window.sidecar.fetch.bind(window.sidecar) : window.fetch;
     const opts = { method };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetchFn(path + query, opts);
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(errText || `HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
     return res.json();
   }
 
-  async function refresh() {
+  async function refresh(silent) {
     const main = document.getElementById('main-content');
     try {
-      currentState = await apiCall('/api/state', 'GET');
+      const nextState = await apiCall('/api/state', 'GET');
+      const nextSig = JSON.stringify(nextState);
+      if (silent && nextSig === lastStateSignature) return;
+      lastStateSignature = nextSig;
+      currentState = nextState;
       render();
     } catch (err) {
-      main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
+      if (!silent) main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -83,50 +82,29 @@
         </div>
       `;
       document.getElementById('btn-init-ws').onclick = async () => {
-        currentState = await apiCall('/api/init-workspace', 'POST', {
-          name: currentState.suggestedName,
-          description: ''
-        });
+        currentState = await apiCall('/api/init-workspace', 'POST', { name: currentState.suggestedName, description: '' });
         render();
       };
       document.getElementById('btn-init-prog').onclick = async () => {
-        currentState = await apiCall('/api/init-program', 'POST', {
-          name: `${currentState.suggestedName} Portfolio`,
-          objective: 'Cross-workspace program portfolio'
-        });
+        currentState = await apiCall('/api/init-program', 'POST', { name: `${currentState.suggestedName} Portfolio`, objective: 'Cross-workspace program portfolio' });
         render();
       };
       return;
     }
 
     if (currentState.mode === 'PROGRAM') {
-      const prog = currentState.program;
-      headerTitle.textContent = prog.name;
+      headerTitle.textContent = currentState.program.name;
       const wsCards = (currentState.workspaces || []).map((w) => {
-        if (!w.reachable) {
-          return `<div class="project-card"><strong>${escapeHtml(w.workspaceId)} (Unreachable)</strong><div class="meta-row">${escapeHtml(w.path)}</div></div>`;
-        }
+        if (!w.reachable) return `<div class="project-card"><strong>${escapeHtml(w.workspaceId)} (Unreachable)</strong><div class="meta-row">${escapeHtml(w.path)}</div></div>`;
         const b = w.board;
         return `
           <div class="project-card">
-            <div class="card-header">
-              <strong>${escapeHtml(b.workspace.name)}</strong>
-              <span class="badge">${escapeHtml(w.priority || 'P1')}</span>
-            </div>
-            <div class="meta-row">
-              <span>Clusters: ${b.clusters.length}</span>
-              <span>Atomic: ${b.atomicProjects.length}</span>
-              <span>Milestones: ${b.workspace.roadmap.length}</span>
-            </div>
+            <div class="card-header"><strong>${escapeHtml(b.workspace.name)}</strong><span class="badge">${escapeHtml(w.priority || 'P1')}</span></div>
+            <div class="meta-row"><span>Clusters: ${b.clusters.length}</span><span>Atomic: ${b.atomicProjects.length}</span><span>Milestones: ${b.workspace.roadmap.length}</span></div>
           </div>
         `;
       }).join('');
-      main.innerHTML = `
-        <div>
-          <div class="section-header"><h4 class="section-title">Enrolled Workspaces</h4></div>
-          <div class="card-grid" data-empty-hint="No workspaces enrolled yet.">${wsCards}</div>
-        </div>
-      `;
+      main.innerHTML = `<div><div class="section-header"><h4 class="section-title">Enrolled Workspaces</h4></div><div class="card-grid" data-empty-hint="No workspaces enrolled yet.">${wsCards}</div></div>`;
       return;
     }
 
@@ -139,16 +117,10 @@
     headerTitle.textContent = ws.name;
 
     const roadmapHtml = roadmap.map((r) => renderRoadmapCard(r)).join('');
-    const clustersHtml = (currentState.clusters || [])
-      .map((c) => renderClusterCard(c, roadmap, editingCardIds.has(`cluster:${c.clusterId}`)))
-      .join('');
-    const atomicsHtml = (currentState.atomicProjects || [])
-      .map((a) => renderSessionCard(a, roadmap, false, editingCardIds.has(a.conversationId)))
-      .join('');
+    const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c, roadmap, editingCardIds.has(`cluster:${c.clusterId}`))).join('');
+    const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, roadmap, false, editingCardIds.has(a.conversationId))).join('');
     const scratchList = currentState.scratchSessions || [];
-    const scratchHtml = scratchList
-      .map((s) => renderSessionCard(s, roadmap, true, editingCardIds.has(s.conversationId)))
-      .join('');
+    const scratchHtml = scratchList.map((s) => renderSessionCard(s, roadmap, true, editingCardIds.has(s.conversationId))).join('');
 
     main.innerHTML = `
       <div>
@@ -158,7 +130,6 @@
         </div>
         <div class="card-grid" data-empty-hint="No roadmap milestones yet. Click + Milestone to add one.">${roadmapHtml}</div>
       </div>
-
       <div>
         <div class="section-header">
           <div>
@@ -167,11 +138,8 @@
           </div>
           <button class="btn btn-primary" id="btn-new-cluster">+ New Cluster</button>
         </div>
-        <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">
-          ${clustersHtml}${atomicsHtml}
-        </div>
+        <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${clustersHtml}${atomicsHtml}</div>
       </div>
-
       <div>
         <div class="section-header">
           <div>
@@ -197,71 +165,62 @@
       filter: 'button, input, select, .card-edit-panel',
       preventOnFilter: false,
       ghostClass: 'sortable-ghost',
-      chosenClass: 'sortable-chosen'
+      chosenClass: 'sortable-chosen',
+      onStart: () => { isDragging = true; },
+      onEnd: () => { isDragging = false; }
     };
 
     const activeGrid = document.getElementById('active-board-grid');
     const scratchGrid = document.getElementById('scratch-tray-grid');
 
     if (activeGrid) {
-      sortableInstances.push(
-        window.Sortable.create(activeGrid, {
-          ...commonSortableOpts,
-          draggable: '.session-card, .bundled-mini-card',
-          onAdd: async (evt) => {
-            const sessionId = evt.item.getAttribute('data-session-id');
-            const fromCluster = evt.item.getAttribute('data-from-cluster');
-            if (!sessionId) return;
-            if (fromCluster) {
-              currentState = await apiCall('/api/unbundle', 'POST', { conversationId: sessionId, clusterId: fromCluster });
-            } else {
-              currentState = await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
-            }
-            render();
-          }
-        })
-      );
+      sortableInstances.push(window.Sortable.create(activeGrid, {
+        ...commonSortableOpts,
+        draggable: '.session-card, .bundled-mini-card',
+        onAdd: async (evt) => {
+          const sessionId = evt.item.getAttribute('data-session-id');
+          const fromCluster = evt.item.getAttribute('data-from-cluster');
+          if (!sessionId) return;
+          currentState = fromCluster
+            ? await apiCall('/api/unbundle', 'POST', { conversationId: sessionId, clusterId: fromCluster })
+            : await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
+          render();
+        }
+      }));
     }
 
     if (scratchGrid) {
-      sortableInstances.push(
-        window.Sortable.create(scratchGrid, {
-          ...commonSortableOpts,
-          draggable: '.session-card, .bundled-mini-card',
-          onAdd: async (evt) => {
-            const sessionId = evt.item.getAttribute('data-session-id');
-            const fromCluster = evt.item.getAttribute('data-from-cluster');
-            if (!sessionId) return;
-            currentState = await apiCall('/api/demote', 'POST', {
-              conversationId: sessionId,
-              clusterId: fromCluster || null
-            });
-            render();
-          }
-        })
-      );
+      sortableInstances.push(window.Sortable.create(scratchGrid, {
+        ...commonSortableOpts,
+        draggable: '.session-card, .bundled-mini-card',
+        onAdd: async (evt) => {
+          const sessionId = evt.item.getAttribute('data-session-id');
+          const fromCluster = evt.item.getAttribute('data-from-cluster');
+          if (!sessionId) return;
+          currentState = await apiCall('/api/demote', 'POST', { conversationId: sessionId, clusterId: fromCluster || null });
+          render();
+        }
+      }));
     }
 
     document.querySelectorAll('[data-cluster-dropzone]').forEach((zone) => {
       const clusterId = zone.getAttribute('data-cluster-dropzone');
       const clusterObj = (currentState.clusters || []).find((c) => c.clusterId === clusterId);
-      sortableInstances.push(
-        window.Sortable.create(zone, {
-          ...commonSortableOpts,
-          draggable: '.bundled-mini-card, .session-card',
-          onAdd: async (evt) => {
-            const sessionId = evt.item.getAttribute('data-session-id');
-            if (!sessionId || !clusterObj) return;
-            currentState = await apiCall('/api/bundle', 'POST', {
-              clusterId: clusterObj.clusterId,
-              title: clusterObj.title,
-              roadmapItemId: clusterObj.roadmapItemId,
-              sessionIds: [sessionId]
-            });
-            render();
-          }
-        })
-      );
+      sortableInstances.push(window.Sortable.create(zone, {
+        ...commonSortableOpts,
+        draggable: '.bundled-mini-card, .session-card',
+        onAdd: async (evt) => {
+          const sessionId = evt.item.getAttribute('data-session-id');
+          if (!sessionId || !clusterObj) return;
+          currentState = await apiCall('/api/bundle', 'POST', {
+            clusterId: clusterObj.clusterId,
+            title: clusterObj.title,
+            roadmapItemId: clusterObj.roadmapItemId,
+            sessionIds: [sessionId]
+          });
+          render();
+        }
+      }));
     });
   }
 
@@ -293,24 +252,16 @@
         const idx = (currentState.clusters || []).length + 1;
         const newId = `cluster-${idx}`;
         editingCardIds.add(`cluster:${newId}`);
-        currentState = await apiCall('/api/bundle', 'POST', {
-          clusterId: newId,
-          title: `Cluster Initiative ${idx}`,
-          sessionIds: []
-        });
+        currentState = await apiCall('/api/bundle', 'POST', { clusterId: newId, title: `Cluster Initiative ${idx}`, sessionIds: [] });
         render();
       };
     }
 
     const toggleScratch = document.getElementById('btn-toggle-scratch');
     if (toggleScratch) {
-      toggleScratch.onclick = () => {
-        scratchExpanded = !scratchExpanded;
-        render();
-      };
+      toggleScratch.onclick = () => { scratchExpanded = !scratchExpanded; render(); };
     }
 
-    // Toggle edit drawer on card
     document.querySelectorAll('[data-toggle-edit]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -321,12 +272,9 @@
       };
     });
 
-    // Session title input inside edit drawer
     document.querySelectorAll('[data-inline-title]').forEach((inp) => {
       const convId = inp.getAttribute('data-inline-title');
-      inp.onkeydown = (e) => {
-        if (e.key === 'Enter') inp.blur();
-      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
       inp.onblur = async () => {
         const cleanTitle = inp.value.trim();
         if (!cleanTitle) return;
@@ -335,12 +283,9 @@
       };
     });
 
-    // Cluster title input inside edit drawer
     document.querySelectorAll('[data-cluster-title]').forEach((inp) => {
       const clusterId = inp.getAttribute('data-cluster-title');
-      inp.onkeydown = (e) => {
-        if (e.key === 'Enter') inp.blur();
-      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
       inp.onblur = async () => {
         const cleanTitle = inp.value.trim();
         if (!cleanTitle) return;
@@ -349,45 +294,29 @@
       };
     });
 
-    // Session roadmap select inside edit drawer
     document.querySelectorAll('[data-inline-roadmap]').forEach((sel) => {
       sel.onchange = async () => {
         const convId = sel.getAttribute('data-inline-roadmap');
-        currentState = await apiCall('/api/session-update', 'POST', {
-          conversationId: convId,
-          roadmapItemId: sel.value || null
-        });
+        currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, roadmapItemId: sel.value || null });
         render();
       };
     });
 
-    // Cluster roadmap select inside edit drawer
     document.querySelectorAll('[data-cluster-roadmap]').forEach((sel) => {
       sel.onchange = async () => {
         const clusterId = sel.getAttribute('data-cluster-roadmap');
         const clusterObj = (currentState.clusters || []).find((c) => c.clusterId === clusterId);
         if (!clusterObj) return;
-        currentState = await apiCall('/api/bundle', 'POST', {
-          clusterId,
-          title: clusterObj.title,
-          roadmapItemId: sel.value || null,
-          sessionIds: []
-        });
+        currentState = await apiCall('/api/bundle', 'POST', { clusterId, title: clusterObj.title, roadmapItemId: sel.value || null, sessionIds: [] });
         render();
       };
     });
 
-    // Session issue input inside edit drawer
     document.querySelectorAll('[data-inline-issue]').forEach((inp) => {
       const convId = inp.getAttribute('data-inline-issue');
-      inp.onkeydown = (e) => {
-        if (e.key === 'Enter') inp.blur();
-      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
       inp.onblur = async () => {
-        currentState = await apiCall('/api/session-update', 'POST', {
-          conversationId: convId,
-          issue: inp.value.trim() || null
-        });
+        currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, issue: inp.value.trim() || null });
         render();
       };
     });
@@ -395,9 +324,7 @@
     document.querySelectorAll('[data-unbundle]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const conversationId = btn.getAttribute('data-unbundle');
-        const clusterId = btn.getAttribute('data-cluster');
-        currentState = await apiCall('/api/unbundle', 'POST', { conversationId, clusterId });
+        currentState = await apiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
         render();
       };
     });
@@ -417,24 +344,27 @@
         const rmId = btn.getAttribute('data-new-sess-roadmap');
         const rmTitle = btn.getAttribute('data-roadmap-title');
         if (window.sidecar && window.sidecar.agent) {
-          await window.sidecar.agent.startConversation(
-            `Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`,
-            `${rmId}: ${rmTitle}`
-          );
+          await window.sidecar.agent.startConversation(`Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`, `${rmId}: ${rmTitle}`);
         }
       };
     });
   }
 
-  document.getElementById('btn-refresh').onclick = refresh;
+  document.getElementById('btn-refresh').onclick = () => refresh(false);
   document.getElementById('modal-cancel').onclick = closeModal;
-  document.getElementById('modal-confirm').onclick = () => {
-    if (typeof activeModalAction === 'function') activeModalAction();
-  };
+  document.getElementById('modal-confirm').onclick = () => { if (typeof activeModalAction === 'function') activeModalAction(); };
 
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
-    window.sidecar.onWorkspaceChange(() => refresh());
+    window.sidecar.onWorkspaceChange(() => refresh(false));
   }
 
-  refresh();
+  setInterval(() => {
+    const activeEl = document.activeElement;
+    const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT');
+    if (!isDragging && !activeModalAction && !isTyping && editingCardIds.size === 0) {
+      refresh(true);
+    }
+  }, 3000);
+
+  refresh(false);
 })();

@@ -1,144 +1,19 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
+import {
+  extractSessionSummaryFromBrain,
+   isTranscriptStepWorking,
+  readAnnotationMetadata
+} from './brain-inspector.mjs';
+
+export {
+  extractSessionSummaryFromBrain,
+  isTranscriptStepWorking,
+  readAnnotationMetadata
+};
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
-
-function cleanPromptText(rawText, maxLen) {
-  if (typeof rawText !== 'string') return '';
-  let text = rawText;
-  const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
-  if (reqMatch) {
-    text = reqMatch[1];
-  } else {
-    text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '');
-  }
-  const singleLine = text.replace(/\s+/g, ' ').trim();
-  if (!singleLine) return '';
-  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine;
-}
-
-/**
- * Reads the official Antigravity conversation title and flags from
- * `~/.gemini/antigravity/annotations/<conversationId>.pbtxt`.
- */
-export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
-  if (typeof conversationId !== 'string' || !conversationId.trim()) {
-    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
-  }
-  if (explicitAnnotationsDir !== undefined && explicitAnnotationsDir !== null && typeof explicitAnnotationsDir !== 'string') {
-    throw new TypeError('CRITICAL: explicitAnnotationsDir must be a string or null.');
-  }
-
-  const convId = conversationId.trim();
-  const annotationsDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
-    ? normalizePath(explicitAnnotationsDir)
-    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'annotations'));
-
-  const pbtxtPath = join(annotationsDir, `${convId}.pbtxt`);
-  if (!existsSync(pbtxtPath)) {
-    return { annotationTitle: '', pinned: false, archived: false };
-  }
-
-  const raw = readFileSync(pbtxtPath, 'utf8');
-  const titleMatch = raw.match(/title:\s*"((?:[^"\\]|\\.)*)"/);
-  const annotationTitle = titleMatch
-    ? titleMatch[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim()
-    : '';
-  const pinned = /\bpinned:\s*true\b/.test(raw);
-  const archived = /\barchived:\s*true\b/.test(raw);
-
-  return { annotationTitle, pinned, archived };
-}
-
-/**
- * Extracts human-readable session title, latest user prompt, subagent status/parent, and artifact count.
- */
-export function extractSessionSummaryFromBrain(
-  conversationId,
-  explicitBrainDir,
-  lastUserInput,
-  explicitAnnotationsDir
-) {
-  if (typeof conversationId !== 'string' || !conversationId.trim()) {
-    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
-  }
-  if (explicitBrainDir !== null && typeof explicitBrainDir !== 'string') {
-    throw new TypeError('CRITICAL: explicitBrainDir must be a string or null.');
-  }
-
-  const convId = conversationId.trim();
-  const { annotationTitle, pinned, archived } = readAnnotationMetadata(convId, explicitAnnotationsDir);
-
-  const brainDir = (explicitBrainDir && explicitBrainDir.trim())
-    ? normalizePath(explicitBrainDir)
-    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
-
-  let firstPrompt = '';
-  let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput, 110) : '';
-  let isSubagent = false;
-  let parentConversationId = null;
-  let artifactCount = 0;
-  let firstArtifactSummary = '';
-
-  if (existsSync(brainDir)) {
-    for (const entry of readdirSync(brainDir)) {
-      if (entry.endsWith('.metadata.json')) {
-        artifactCount += 1;
-        if (!firstArtifactSummary) {
-          try {
-            const meta = JSON.parse(readFileSync(join(brainDir, entry), 'utf8'));
-            if (meta && typeof meta.summary === 'string' && meta.summary.trim()) {
-              firstArtifactSummary = cleanPromptText(meta.summary, 100);
-            }
-          } catch {
-            // ignore malformed metadata sidecar
-          }
-        }
-      }
-    }
-
-    const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
-    if (existsSync(transcriptFile)) {
-      const lines = readFileSync(transcriptFile, 'utf8').split(/\r?\n/).filter(Boolean);
-      let seenUserInput = false;
-      for (const line of lines) {
-        try {
-          const step = JSON.parse(line);
-          if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
-            seenUserInput = true;
-            const cleaned = cleanPromptText(step.content, 110);
-            if (cleaned) {
-              if (!firstPrompt) firstPrompt = cleaned;
-              latestPrompt = cleaned;
-            }
-          } else if (!seenUserInput && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
-            const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
-            if (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:')) {
-              isSubagent = true;
-              parentConversationId = senderMatch ? senderMatch[1] : null;
-            }
-          }
-        } catch {
-          // ignore partial jsonl line
-        }
-      }
-    }
-  }
-
-  const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
-  return {
-    summary,
-    annotationTitle,
-    lastPrompt: latestPrompt || firstPrompt || summary,
-    isSubagent,
-    parentConversationId,
-    pinned,
-    archived,
-    artifactCount
-  };
-}
 
 export function matchBranchPattern(branch, pattern) {
   if (typeof branch !== 'string' || typeof pattern !== 'string') {
@@ -226,10 +101,12 @@ export function writeScratchSession(canonicalRoot, payload) {
   const sessionFile = join(sessionsDir, `${convId}.json`);
   const now = new Date().toISOString();
   const brainInfo = extractSessionSummaryFromBrain(convId, payload.artifactDirectoryPath || null, payload.lastUserInput || null, null);
+  const isWorking = payload.isWorking !== undefined ? Boolean(payload.isWorking) : brainInfo.isWorking;
 
   if (existsSync(sessionFile)) {
     const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
+    existing.isWorking = isWorking;
     existing.summary = brainInfo.summary || existing.summary;
     existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
     existing.isSubagent = brainInfo.isSubagent || Boolean(existing.isSubagent);
@@ -255,6 +132,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     isSubagent: brainInfo.isSubagent,
     pinned: brainInfo.pinned,
     artifactCount: brainInfo.artifactCount,
+    isWorking,
     status: 'IDLE',
     lastEvent: payload.lastEvent || 'PreInvocation',
     git: { branch: payload.git.branch, uncommittedFiles: Number(payload.git.uncommittedFiles) || 0 },
@@ -371,9 +249,6 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
   return updated;
 }
 
-/**
- * Demotes an ATOMIC session back to SCRATCH_LOCKED (via drag-and-drop to Scratch Tray).
- */
 export function demoteSessionToScratch(canonicalRoot, conversationId) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -402,9 +277,6 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
   return demoted;
 }
 
-/**
- * Updates inline editable fields (`title`, `issue`, `roadmapItemId`, `progress`) on a session independently of promotion.
- */
 export function updateSessionInline(canonicalRoot, conversationId, patch) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');

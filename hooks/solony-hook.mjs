@@ -81,13 +81,16 @@ export function processHookEvent(eventName, payload) {
     payload.lastUserInput || null
   );
 
+  const cleanEvent = eventName.trim();
+
   // Never create standalone session entries for child subagents
   if (initialBrainCheck.isSubagent) {
     if (initialBrainCheck.parentConversationId) {
       const git = getGitMetadata(worktreePath);
       writeScratchSession(canonicalRoot, {
         conversationId: initialBrainCheck.parentConversationId,
-        lastEvent: eventName.trim(),
+        lastEvent: cleanEvent,
+        isWorking: cleanEvent !== 'Stop',
         git
       });
     }
@@ -95,7 +98,6 @@ export function processHookEvent(eventName, payload) {
   }
 
   const conversationId = rawConvId;
-  const cleanEvent = eventName.trim();
 
   if (cleanEvent === 'SessionStart') {
     const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
@@ -132,6 +134,14 @@ export function processHookEvent(eventName, payload) {
   }
 
   if (cleanEvent === 'PreInvocation') {
+    const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
+    if (existsSync(existingFile)) {
+      const existing = JSON.parse(readFileSync(existingFile, 'utf8'));
+      existing.lastEvent = 'PreInvocation';
+      existing.isWorking = true;
+      existing.updatedAt = new Date().toISOString();
+      writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+    }
     return {};
   }
 
@@ -146,6 +156,7 @@ export function processHookEvent(eventName, payload) {
       : writeScratchSession(canonicalRoot, {
           conversationId,
           lastEvent: 'Stop',
+          isWorking: false,
           git,
           artifactDirectoryPath: payload.artifactDirectoryPath,
           lastUserInput: payload.lastUserInput
@@ -166,6 +177,7 @@ export function processHookEvent(eventName, payload) {
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,
       pinned: initialBrainCheck.pinned,
       artifactCount: initialBrainCheck.artifactCount,
+      isWorking: false,
       lastEvent: 'Stop',
       git,
       ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
@@ -185,6 +197,7 @@ export function processHookEvent(eventName, payload) {
           lastPrompt: candidate.lastPrompt,
           pinned: candidate.pinned,
           artifactCount: candidate.artifactCount,
+          isWorking: false,
           status: 'IDLE',
           lastEvent: 'Stop',
           git: {
@@ -195,6 +208,7 @@ export function processHookEvent(eventName, payload) {
         }
       : {
           ...evaluated,
+          isWorking: false,
           updatedAt: new Date().toISOString()
         };
 
