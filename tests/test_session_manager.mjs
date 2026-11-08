@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  readAnnotationMetadata,
   extractSessionSummaryFromBrain,
   matchBranchPattern,
   harvestArtifactMetadata,
@@ -12,8 +13,37 @@ import {
   elevateSession
 } from '../src/core/session-manager.mjs';
 
-test('extractSessionSummaryFromBrain - Happy Path: extracts prompt from transcript.jsonl and counts artifacts', () => {
+test('readAnnotationMetadata - Happy Path: parses title and pinned flag from pbtxt', () => {
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpAnnot, '78fc1052.pbtxt'),
+      'title:"Show: The Band / Big Pink" last_user_view_time:{seconds:1794173656} pinned:true\n',
+      'utf8'
+    );
+    const meta = readAnnotationMetadata('78fc1052', tmpAnnot);
+    assert.equal(meta.annotationTitle, 'Show: The Band / Big Pink');
+    assert.equal(meta.pinned, true);
+    assert.equal(meta.archived, false);
+  } finally {
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});
+
+test('readAnnotationMetadata - Failure Path 1 & 2: invalid conversationId or explicitAnnotationsDir throws TypeError', () => {
+  assert.throws(() => readAnnotationMetadata('', null), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => readAnnotationMetadata('78fc1052', 999), {
+    name: 'TypeError',
+    message: /CRITICAL: explicitAnnotationsDir must be a string or null\./
+  });
+});
+
+test('extractSessionSummaryFromBrain - Happy Path: prefers annotation title and detects subagent parent', () => {
   const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-extract-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-extract-'));
   try {
     const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
@@ -31,13 +61,21 @@ test('extractSessionSummaryFromBrain - Happy Path: extracts prompt from transcri
       JSON.stringify({ summary: 'Show concept' }),
       'utf8'
     );
+    fs.writeFileSync(
+      path.join(tmpAnnot, '78fc1052-aed9.pbtxt'),
+      'title:"Show: The Band / Big Pink" pinned:true\n',
+      'utf8'
+    );
 
-    const res = extractSessionSummaryFromBrain('78fc1052-aed9', tmpBrain, null);
-    assert.equal(res.summary, 'Create a list of 100 radio show topics');
+    const res = extractSessionSummaryFromBrain('78fc1052-aed9', tmpBrain, null, tmpAnnot);
+    assert.equal(res.summary, 'Show: The Band / Big Pink');
+    assert.equal(res.annotationTitle, 'Show: The Band / Big Pink');
+    assert.equal(res.pinned, true);
     assert.equal(res.artifactCount, 1);
     assert.equal(res.isSubagent, false);
   } finally {
     fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
   }
 });
 

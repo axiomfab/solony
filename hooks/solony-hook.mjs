@@ -34,6 +34,7 @@ function loadClusters(canonicalRoot) {
 
 /**
  * Processes a Solony lifecycle hook event (`SessionStart`, `PreInvocation`, `Stop`).
+ * Ignores child subagents (or attributes their activity to the parent conversation).
  * @param {string} eventName
  * @param {object} payload
  * @returns {object} Hook stdout JSON response
@@ -69,11 +70,31 @@ export function processHookEvent(eventName, payload) {
     return {};
   }
 
-  const conversationId = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
-  if (!conversationId) {
+  const rawConvId = typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
+  if (!rawConvId) {
     return {};
   }
 
+  const initialBrainCheck = extractSessionSummaryFromBrain(
+    rawConvId,
+    payload.artifactDirectoryPath || null,
+    payload.lastUserInput || null
+  );
+
+  // Never create standalone session entries for child subagents
+  if (initialBrainCheck.isSubagent) {
+    if (initialBrainCheck.parentConversationId) {
+      const git = getGitMetadata(worktreePath);
+      writeScratchSession(canonicalRoot, {
+        conversationId: initialBrainCheck.parentConversationId,
+        lastEvent: eventName.trim(),
+        git
+      });
+    }
+    return {};
+  }
+
+  const conversationId = rawConvId;
   const cleanEvent = eventName.trim();
 
   if (cleanEvent === 'SessionStart') {
@@ -149,22 +170,16 @@ export function processHookEvent(eventName, payload) {
       harvested = harvestArtifactMetadata(payload.artifactDirectoryPath);
     }
 
-    const brainInfo = extractSessionSummaryFromBrain(
-      conversationId,
-      payload.artifactDirectoryPath || existing.artifactDirectoryPath || null,
-      payload.lastUserInput || null
-    );
-
     const clusters = loadClusters(canonicalRoot);
     const candidate = {
       ...existing,
       workspaceRoot: canonicalRoot,
       worktreePath,
       isLinkedWorktree,
-      summary: brainInfo.summary || existing.summary,
-      lastPrompt: brainInfo.lastPrompt || existing.lastPrompt,
-      isSubagent: brainInfo.isSubagent || Boolean(existing.isSubagent),
-      artifactCount: brainInfo.artifactCount,
+      summary: initialBrainCheck.summary || existing.summary,
+      lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,
+      pinned: initialBrainCheck.pinned,
+      artifactCount: initialBrainCheck.artifactCount,
       lastEvent: 'Stop',
       git,
       ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
@@ -182,7 +197,7 @@ export function processHookEvent(eventName, payload) {
           tier: 'SCRATCH',
           summary: candidate.summary,
           lastPrompt: candidate.lastPrompt,
-          isSubagent: candidate.isSubagent,
+          pinned: candidate.pinned,
           artifactCount: candidate.artifactCount,
           status: 'IDLE',
           lastEvent: 'Stop',

@@ -26,14 +26,56 @@ function cleanPromptText(rawText, maxLen) {
 }
 
 /**
- * Extracts human-readable session summary, latest user prompt, subagent status, and artifact count
- * from the Antigravity brain directory (`~/.gemini/antigravity/brain/<conversationId>`).
+ * Reads the official Antigravity conversation title and flags from
+ * `~/.gemini/antigravity/annotations/<conversationId>.pbtxt`.
+ * @param {string} conversationId
+ * @param {string | null} explicitAnnotationsDir
+ * @returns {{ annotationTitle: string, pinned: boolean, archived: boolean }}
+ */
+export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (explicitAnnotationsDir !== undefined && explicitAnnotationsDir !== null && typeof explicitAnnotationsDir !== 'string') {
+    throw new TypeError('CRITICAL: explicitAnnotationsDir must be a string or null.');
+  }
+
+  const convId = conversationId.trim();
+  const annotationsDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
+    ? normalizePath(explicitAnnotationsDir)
+    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'annotations'));
+
+  const pbtxtPath = join(annotationsDir, `${convId}.pbtxt`);
+  if (!existsSync(pbtxtPath)) {
+    return { annotationTitle: '', pinned: false, archived: false };
+  }
+
+  const raw = readFileSync(pbtxtPath, 'utf8');
+  const titleMatch = raw.match(/title:\s*"((?:[^"\\]|\\.)*)"/);
+  const annotationTitle = titleMatch
+    ? titleMatch[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim()
+    : '';
+  const pinned = /\bpinned:\s*true\b/.test(raw);
+  const archived = /\barchived:\s*true\b/.test(raw);
+
+  return { annotationTitle, pinned, archived };
+}
+
+/**
+ * Extracts human-readable session title (preferring Antigravity's annotation title),
+ * latest user prompt, subagent status/parent, and artifact count.
  * @param {string} conversationId
  * @param {string | null} explicitBrainDir
  * @param {string | null} lastUserInput
- * @returns {{ summary: string, lastPrompt: string, isSubagent: boolean, artifactCount: number }}
+ * @param {string | null} [explicitAnnotationsDir=null]
+ * @returns {{ summary: string, annotationTitle: string, lastPrompt: string, isSubagent: boolean, parentConversationId: string | null, pinned: boolean, archived: boolean, artifactCount: number }}
  */
-export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir, lastUserInput) {
+export function extractSessionSummaryFromBrain(
+  conversationId,
+  explicitBrainDir,
+  lastUserInput,
+  explicitAnnotationsDir
+) {
   if (typeof conversationId !== 'string' || !conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
   }
@@ -42,6 +84,8 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   }
 
   const convId = conversationId.trim();
+  const { annotationTitle, pinned, archived } = readAnnotationMetadata(convId, explicitAnnotationsDir);
+
   const brainDir = (explicitBrainDir && explicitBrainDir.trim())
     ? normalizePath(explicitBrainDir)
     : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
@@ -49,6 +93,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   let firstPrompt = '';
   let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput, 110) : '';
   let isSubagent = false;
+  let parentConversationId = null;
   let artifactCount = 0;
   let firstArtifactSummary = '';
 
@@ -84,17 +129,10 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
               latestPrompt = cleaned;
             }
           } else if (step.step_index === 0 && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
-            if (step.content.includes('sender=') || step.content.includes('Assigned Working Directory:')) {
+            const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
+            if (senderMatch || step.content.includes('Assigned Working Directory:')) {
               isSubagent = true;
-              const roleMatch = step.content.match(/agents[\\/]([^\\/\r\n]+)/i);
-              const contextMatch = step.content.match(/context_slug:\s*([^\r\n]+)/i);
-              const outMatch = step.content.match(/Required Output:\s*([^\r\n]+)/i);
-              const parts = [
-                roleMatch ? `Subagent: ${roleMatch[1]}` : 'Subagent task',
-                contextMatch ? `(${contextMatch[1].trim()})` : '',
-                outMatch ? `→ ${outMatch[1].trim()}` : ''
-              ].filter(Boolean);
-              firstPrompt = parts.join(' ');
+              parentConversationId = senderMatch ? senderMatch[1] : null;
             }
           }
         } catch {
@@ -104,11 +142,15 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
     }
   }
 
-  const summary = firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
+  const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
     summary,
-    lastPrompt: latestPrompt || summary,
+    annotationTitle,
+    lastPrompt: latestPrompt || firstPrompt || summary,
     isSubagent,
+    parentConversationId,
+    pinned,
+    archived,
     artifactCount
   };
 }
@@ -241,6 +283,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     existing.summary = brainInfo.summary || existing.summary;
     existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
     existing.isSubagent = brainInfo.isSubagent || Boolean(existing.isSubagent);
+    existing.pinned = brainInfo.pinned;
     existing.artifactCount = brainInfo.artifactCount;
     existing.git = {
       branch: payload.git.branch,
@@ -260,6 +303,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     summary: brainInfo.summary,
     lastPrompt: brainInfo.lastPrompt,
     isSubagent: brainInfo.isSubagent,
+    pinned: brainInfo.pinned,
     artifactCount: brainInfo.artifactCount,
     status: 'IDLE',
     lastEvent: payload.lastEvent || 'PreInvocation',
@@ -342,7 +386,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
     clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
     roadmapItemId: sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null),
     issue: extractedIssue,
-    title: sessionData.title || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${ basename(sessionData.conversationId).slice(0, 8)}`),
+    title: sessionData.title || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
     status: sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'),
     progress: sessionData.progress || { percent: 0, source: 'DERIVED' },
     decisions: Array.isArray(sessionData.decisions) ? sessionData.decisions : []
@@ -383,7 +427,7 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
       };
 
   const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null);
-  const resolvedSummary = existing.summary || brainInfo.summary;
+  const resolvedSummary = brainInfo.annotationTitle || existing.summary || brainInfo.summary;
 
   const updated = {
     ...existing,

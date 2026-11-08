@@ -208,7 +208,7 @@
         <div class="bundled-list">
           ${(c.sessions || []).map((s) => `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⚡ ${escapeHtml(s.title || s.summary || s.conversationId.slice(0, 8))} ${s.issue ? `(${escapeHtml(s.issue)})` : ''}</span>
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⚡ ${escapeHtml(s.annotationTitle || s.title || s.summary || s.conversationId.slice(0, 8))} ${s.issue ? `(${escapeHtml(s.issue)})` : ''}</span>
               <div style="display:flex;gap:4px">
                 <button class="btn" data-open-chat="${escapeHtml(s.conversationId)}">Open</button>
                 <button class="btn" data-nudge="${escapeHtml(s.conversationId)}">Nudge</button>
@@ -226,7 +226,7 @@
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
             <input type="checkbox" class="atomic-check" value="${escapeHtml(a.conversationId)}" ${selectedAtomics.has(a.conversationId) ? 'checked' : ''}/>
             <span class="badge">ATOMIC</span>
-            <strong class="card-title">${escapeHtml(a.title || a.summary || a.conversationId.slice(0, 8))}</strong>
+            <strong class="card-title">${escapeHtml(a.title || a.annotationTitle || a.summary || a.conversationId.slice(0, 8))}</strong>
           </label>
           <span>${a.progress?.percent || 0}%</span>
         </div>
@@ -247,14 +247,13 @@
     const scratchList = currentState.scratchSessions || [];
     const scratchHtml = scratchExpanded
       ? scratchList.map((s) => {
-          const label = s.summary || s.title || `Session ${s.conversationId.slice(0, 8)}`;
+          const label = s.annotationTitle || s.summary || s.title || `Session ${s.conversationId.slice(0, 8)}`;
           const relTime = formatRelativeTime(s.updatedAt);
           return `
             <div class="scratch-item">
               <div class="scratch-info">
                 <div class="scratch-summary">
-                  ${s.isSubagent ? '<span class="badge badge-amber" style="margin-right:5px">SUBAGENT</span>' : ''}
-                  ${escapeHtml(label)}
+                  ${s.pinned ? '<span title="Pinned Conversation">📌 </span>' : ''}${escapeHtml(label)}
                 </div>
                 <div class="meta-row" style="margin-top:2px">
                   <span>🌿 ${escapeHtml(s.git?.branch || 'main')}</span>

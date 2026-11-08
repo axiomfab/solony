@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath, resolveCanonicalRoot } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
@@ -51,15 +51,13 @@ function readJsonDirectory(dirPath) {
 }
 
 /**
- * Enriches a session record on read if `summary` or `artifactCount` is missing.
+ * Enriches a session record on read with the latest Antigravity annotation title (`pbtxt`),
+ * prompt summary, and subagent status.
  * @param {object} sess
  * @returns {object}
  */
 function enrichSessionForRead(sess) {
   if (!sess || typeof sess.conversationId !== 'string') {
-    return sess;
-  }
-  if (sess.summary && sess.artifactCount !== undefined) {
     return sess;
   }
   const brainInfo = extractSessionSummaryFromBrain(
@@ -69,16 +67,20 @@ function enrichSessionForRead(sess) {
   );
   return {
     ...sess,
-    summary: sess.summary || brainInfo.summary,
+    summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
+    annotationTitle: brainInfo.annotationTitle || sess.annotationTitle || '',
     lastPrompt: sess.lastPrompt || brainInfo.lastPrompt,
-    isSubagent: sess.isSubagent !== undefined ? sess.isSubagent : brainInfo.isSubagent,
-    artifactCount: sess.artifactCount !== undefined ? sess.artifactCount : brainInfo.artifactCount
+    isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
+    parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
+    pinned: Boolean(brainInfo.pinned || sess.pinned),
+    artifactCount: brainInfo.artifactCount || sess.artifactCount || 0
   };
 }
 
 /**
  * Aggregates the complete Workspace Board State (Mode 1), including reverse-indexed Roadmap,
  * Cluster Projects with bundled sessions, standalone Atomic Projects, and Scratch Sessions.
+ * Automatically filters out child subagent sessions and removes stale subagent files.
  * @param {string} canonicalRoot
  * @returns {object}
  */
@@ -94,7 +96,25 @@ export function getWorkspaceBoardState(canonicalRoot) {
 
   const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
-  const rawSessions = readJsonDirectory(join(root, '.solony', 'sessions')).map(enrichSessionForRead);
+  const sessionsDir = join(root, '.solony', 'sessions');
+  const enrichedAll = readJsonDirectory(sessionsDir).map(enrichSessionForRead);
+
+  // Filter out child subagents and clean up any stale subagent JSON files on disk
+  const rawSessions = [];
+  for (const sess of enrichedAll) {
+    if (sess.isSubagent) {
+      const stalePath = join(sessionsDir, `${sess.conversationId}.json`);
+      if (existsSync(stalePath)) {
+        try {
+          unlinkSync(stalePath);
+        } catch {
+          // ignore deletion race
+        }
+      }
+      continue;
+    }
+    rawSessions.push(sess);
+  }
 
   rawSessions.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
