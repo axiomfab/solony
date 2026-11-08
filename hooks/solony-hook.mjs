@@ -8,6 +8,7 @@ import {
 } from '../src/core/git-resolver.mjs';
 import {
   evaluateAutoElevation,
+  extractSessionSummaryFromBrain,
   harvestArtifactMetadata,
   writeScratchSession
 } from '../src/core/session-manager.mjs';
@@ -80,7 +81,9 @@ export function processHookEvent(eventName, payload) {
     const session = writeScratchSession(canonicalRoot, {
       conversationId,
       lastEvent: 'SessionStart',
-      git
+      git,
+      artifactDirectoryPath: payload.artifactDirectoryPath,
+      lastUserInput: payload.lastUserInput
     });
 
     const roadmapLines = (Array.isArray(workspace.roadmap) ? workspace.roadmap : [])
@@ -117,7 +120,9 @@ export function processHookEvent(eventName, payload) {
       writeScratchSession(canonicalRoot, {
         conversationId,
         lastEvent: 'PreInvocation',
-        git
+        git,
+        artifactDirectoryPath: payload.artifactDirectoryPath,
+        lastUserInput: payload.lastUserInput
       });
     }
     return {};
@@ -131,12 +136,24 @@ export function processHookEvent(eventName, payload) {
 
     const existing = existsSync(sessionFile)
       ? JSON.parse(readFileSync(sessionFile, 'utf8'))
-      : writeScratchSession(canonicalRoot, { conversationId, lastEvent: 'Stop', git });
+      : writeScratchSession(canonicalRoot, {
+          conversationId,
+          lastEvent: 'Stop',
+          git,
+          artifactDirectoryPath: payload.artifactDirectoryPath,
+          lastUserInput: payload.lastUserInput
+        });
 
     let harvested = { artifacts: {}, taskProgress: null };
     if (typeof payload.artifactDirectoryPath === 'string' && payload.artifactDirectoryPath.trim()) {
       harvested = harvestArtifactMetadata(payload.artifactDirectoryPath);
     }
+
+    const brainInfo = extractSessionSummaryFromBrain(
+      conversationId,
+      payload.artifactDirectoryPath || existing.artifactDirectoryPath || null,
+      payload.lastUserInput || null
+    );
 
     const clusters = loadClusters(canonicalRoot);
     const candidate = {
@@ -144,6 +161,10 @@ export function processHookEvent(eventName, payload) {
       workspaceRoot: canonicalRoot,
       worktreePath,
       isLinkedWorktree,
+      summary: brainInfo.summary || existing.summary,
+      lastPrompt: brainInfo.lastPrompt || existing.lastPrompt,
+      isSubagent: brainInfo.isSubagent || Boolean(existing.isSubagent),
+      artifactCount: brainInfo.artifactCount,
       lastEvent: 'Stop',
       git,
       ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
@@ -159,6 +180,10 @@ export function processHookEvent(eventName, payload) {
           conversationId,
           workspaceRoot: canonicalRoot,
           tier: 'SCRATCH',
+          summary: candidate.summary,
+          lastPrompt: candidate.lastPrompt,
+          isSubagent: candidate.isSubagent,
+          artifactCount: candidate.artifactCount,
           status: 'IDLE',
           lastEvent: 'Stop',
           git: {
@@ -174,7 +199,6 @@ export function processHookEvent(eventName, payload) {
 
     writeFileSync(sessionFile, JSON.stringify(finalSession, null, 2) + '\n', 'utf8');
 
-    // If auto-elevation matched a cluster pattern, ensure session is listed in cluster's bundledSessions
     if (finalSession.clusterId) {
       const clusterFile = join(canonicalRoot, '.solony', 'projects', `${finalSession.clusterId}.json`);
       if (existsSync(clusterFile)) {

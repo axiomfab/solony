@@ -4,12 +4,53 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  extractSessionSummaryFromBrain,
   matchBranchPattern,
   harvestArtifactMetadata,
   writeScratchSession,
   evaluateAutoElevation,
   elevateSession
 } from '../src/core/session-manager.mjs';
+
+test('extractSessionSummaryFromBrain - Happy Path: extracts prompt from transcript.jsonl and counts artifacts', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-extract-'));
+  try {
+    const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>\nCreate a list of 100 radio show topics\n</USER_REQUEST>'
+      }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpBrain, '02_concept.md.metadata.json'),
+      JSON.stringify({ summary: 'Show concept' }),
+      'utf8'
+    );
+
+    const res = extractSessionSummaryFromBrain('78fc1052-aed9', tmpBrain, null);
+    assert.equal(res.summary, 'Create a list of 100 radio show topics');
+    assert.equal(res.artifactCount, 1);
+    assert.equal(res.isSubagent, false);
+  } finally {
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
+});
+
+test('extractSessionSummaryFromBrain - Failure Path 1 & 2: invalid conversationId or explicitBrainDir throws TypeError', () => {
+  assert.throws(() => extractSessionSummaryFromBrain('', null, null), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => extractSessionSummaryFromBrain('conv-1', 12345, null), {
+    name: 'TypeError',
+    message: /CRITICAL: explicitBrainDir must be a string or null\./
+  });
+});
 
 test('matchBranchPattern - Happy Path: matches wildcard patterns', () => {
   assert.equal(matchBranchPattern('feat/webgpu-water', 'feat/webgpu*'), true);
@@ -65,16 +106,17 @@ test('harvestArtifactMetadata - Failure Path 1 & 2: invalid path throws TypeErro
   });
 });
 
-test('writeScratchSession & evaluateAutoElevation - Happy Path: creates thin scratch and auto-elevates on feature branch', () => {
+test('writeScratchSession & evaluateAutoElevation - Happy Path: creates thin scratch with summary and auto-elevates on feature branch', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-sess-'));
   try {
     const scratch = writeScratchSession(tmpDir, {
       conversationId: 'conv-12345678',
       lastEvent: 'PreInvocation',
+      lastUserInput: '<USER_REQUEST>Investigate shader reflection bug</USER_REQUEST>',
       git: { branch: 'main', uncommittedFiles: 0 }
     });
     assert.equal(scratch.tier, 'SCRATCH');
-    assert.equal(scratch.title, undefined);
+    assert.equal(scratch.summary, 'Investigate shader reflection bug');
 
     const elevated = evaluateAutoElevation(
       {
@@ -86,6 +128,7 @@ test('writeScratchSession & evaluateAutoElevation - Happy Path: creates thin scr
     assert.equal(elevated.tier, 'ATOMIC');
     assert.equal(elevated.elevationReason, 'feature_or_issue_branch');
     assert.equal(elevated.issue, '#42');
+    assert.equal(elevated.title, 'Investigate shader reflection bug');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

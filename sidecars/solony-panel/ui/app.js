@@ -1,7 +1,7 @@
 (function () {
   let currentState = null;
   let selectedAtomics = new Set();
-  let scratchExpanded = false;
+  let scratchExpanded = true;
   let activeModalAction = null;
 
   async function getWorkspaceQuery() {
@@ -47,6 +47,20 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function formatRelativeTime(isoStr) {
+    if (!isoStr) return '';
+    const date = new Date(isoStr);
+    if (Number.isNaN(date.getTime())) return '';
+    const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+    if (diffSec < 60) return 'just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDays = Math.floor(diffHr / 24);
+    return `${diffDays}d ago`;
   }
 
   function openModal(title, html, onConfirm) {
@@ -193,9 +207,10 @@
         <div class="progress-track"><div class="progress-fill" style="width:${c.progress?.percent || 0}%"></div></div>
         <div class="bundled-list">
           ${(c.sessions || []).map((s) => `
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span>⚡ ${escapeHtml(s.title || s.conversationId.slice(0, 8))} ${s.issue ? `(${escapeHtml(s.issue)})` : ''}</span>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">⚡ ${escapeHtml(s.title || s.summary || s.conversationId.slice(0, 8))} ${s.issue ? `(${escapeHtml(s.issue)})` : ''}</span>
               <div style="display:flex;gap:4px">
+                <button class="btn" data-open-chat="${escapeHtml(s.conversationId)}">Open</button>
                 <button class="btn" data-nudge="${escapeHtml(s.conversationId)}">Nudge</button>
                 <button class="btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}">Unbundle</button>
               </div>
@@ -211,7 +226,7 @@
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
             <input type="checkbox" class="atomic-check" value="${escapeHtml(a.conversationId)}" ${selectedAtomics.has(a.conversationId) ? 'checked' : ''}/>
             <span class="badge">ATOMIC</span>
-            <strong class="card-title">${escapeHtml(a.title || a.conversationId.slice(0, 8))}</strong>
+            <strong class="card-title">${escapeHtml(a.title || a.summary || a.conversationId.slice(0, 8))}</strong>
           </label>
           <span>${a.progress?.percent || 0}%</span>
         </div>
@@ -219,9 +234,11 @@
           <span>🌿 ${escapeHtml(a.git?.branch || 'main')}</span>
           ${a.issue ? `<span>🎯 ${escapeHtml(a.issue)}</span>` : ''}
           ${a.roadmapItemId ? `<span>🗺️ ${escapeHtml(a.roadmapItemId)}</span>` : ''}
+          <span><code>${escapeHtml(a.conversationId.slice(0, 8))}</code></span>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${a.progress?.percent || 0}%"></div></div>
         <div style="margin-top:8px;display:flex;gap:6px">
+          <button class="btn" data-open-chat="${escapeHtml(a.conversationId)}">Open Chat</button>
           <button class="btn" data-nudge="${escapeHtml(a.conversationId)}">Nudge / Sync</button>
         </div>
       </div>
@@ -229,12 +246,30 @@
 
     const scratchList = currentState.scratchSessions || [];
     const scratchHtml = scratchExpanded
-      ? scratchList.map((s) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border-subtle)">
-            <span><code>${escapeHtml(s.conversationId.slice(0, 8))}</code> (${escapeHtml(s.git?.branch || 'main')})</span>
-            <button class="btn btn-primary" data-elevate="${escapeHtml(s.conversationId)}">[ Elevate ]</button>
-          </div>
-        `).join('')
+      ? scratchList.map((s) => {
+          const label = s.summary || s.title || `Session ${s.conversationId.slice(0, 8)}`;
+          const relTime = formatRelativeTime(s.updatedAt);
+          return `
+            <div class="scratch-item">
+              <div class="scratch-info">
+                <div class="scratch-summary">
+                  ${s.isSubagent ? '<span class="badge badge-amber" style="margin-right:5px">SUBAGENT</span>' : ''}
+                  ${escapeHtml(label)}
+                </div>
+                <div class="meta-row" style="margin-top:2px">
+                  <span>🌿 ${escapeHtml(s.git?.branch || 'main')}</span>
+                  ${s.artifactCount ? `<span>📄 ${s.artifactCount} artifact${s.artifactCount === 1 ? '' : 's'}</span>` : ''}
+                  ${relTime ? `<span>🕒 ${escapeHtml(relTime)}</span>` : ''}
+                  <span><code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
+                </div>
+              </div>
+              <div class="scratch-actions">
+                <button class="btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open this session in Antigravity">Open</button>
+                <button class="btn btn-primary" data-elevate="${escapeHtml(s.conversationId)}" data-summary="${escapeHtml(label)}">[ Elevate ]</button>
+              </div>
+            </div>
+          `;
+        }).join('')
       : '';
 
     main.innerHTML = `
@@ -259,7 +294,7 @@
           <h4 class="section-title">3. Scratch Tray (${scratchList.length})</h4>
           <button class="btn btn-ghost" id="btn-toggle-scratch">${scratchExpanded ? 'Hide' : 'Show'}</button>
         </div>
-        ${scratchExpanded ? `<div style="margin-top:8px">${scratchHtml || 'No scratch sessions.'}</div>` : ''}
+        ${scratchExpanded ? `<div style="margin-top:6px">${scratchHtml || 'No scratch sessions.'}</div>` : ''}
       </div>
     `;
 
@@ -329,11 +364,38 @@
       };
     }
 
+    document.querySelectorAll('[data-open-chat]').forEach((btn) => {
+      btn.onclick = () => {
+        const convId = btn.getAttribute('data-open-chat');
+        if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+          window.sidecar.ui.toggleConversation(convId);
+        }
+      };
+    });
+
     document.querySelectorAll('[data-elevate]').forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = () => {
         const conversationId = btn.getAttribute('data-elevate');
-        currentState = await apiCall('/api/elevate', 'POST', { conversationId });
-        render();
+        const defaultTitle = btn.getAttribute('data-summary') || '';
+        openModal(
+          'Elevate to Atomic Project',
+          `<div class="form-group"><label>Project Title</label><input id="inp-el-title" value="${escapeHtml(defaultTitle)}" /></div>
+           <div class="form-group"><label>Issue / Ticket (optional)</label><input id="inp-el-issue" placeholder="#42" /></div>
+           <div class="form-group"><label>Roadmap Milestone ID (optional)</label><input id="inp-el-rm" placeholder="R1" /></div>`,
+          async () => {
+            const title = document.getElementById('inp-el-title').value;
+            const issue = document.getElementById('inp-el-issue').value || null;
+            const roadmapItemId = document.getElementById('inp-el-rm').value || null;
+            currentState = await apiCall('/api/elevate', 'POST', {
+              conversationId,
+              title,
+              issue,
+              roadmapItemId
+            });
+            closeModal();
+            render();
+          }
+        );
       };
     });
 

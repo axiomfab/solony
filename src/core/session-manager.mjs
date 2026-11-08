@@ -1,8 +1,117 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
+
+/**
+ * Strips `<USER_REQUEST>` wrappers and collapses whitespace into a concise single-line summary.
+ * @param {string} rawText
+ * @param {number} maxLen
+ * @returns {string}
+ */
+function cleanPromptText(rawText, maxLen) {
+  if (typeof rawText !== 'string') return '';
+  let text = rawText;
+  const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+  if (reqMatch) {
+    text = reqMatch[1];
+  } else {
+    text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '');
+  }
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  if (!singleLine) return '';
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine;
+}
+
+/**
+ * Extracts human-readable session summary, latest user prompt, subagent status, and artifact count
+ * from the Antigravity brain directory (`~/.gemini/antigravity/brain/<conversationId>`).
+ * @param {string} conversationId
+ * @param {string | null} explicitBrainDir
+ * @param {string | null} lastUserInput
+ * @returns {{ summary: string, lastPrompt: string, isSubagent: boolean, artifactCount: number }}
+ */
+export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir, lastUserInput) {
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (explicitBrainDir !== null && typeof explicitBrainDir !== 'string') {
+    throw new TypeError('CRITICAL: explicitBrainDir must be a string or null.');
+  }
+
+  const convId = conversationId.trim();
+  const brainDir = (explicitBrainDir && explicitBrainDir.trim())
+    ? normalizePath(explicitBrainDir)
+    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
+
+  let firstPrompt = '';
+  let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput, 110) : '';
+  let isSubagent = false;
+  let artifactCount = 0;
+  let firstArtifactSummary = '';
+
+  if (existsSync(brainDir)) {
+    const entries = readdirSync(brainDir);
+    for (const entry of entries) {
+      if (entry.endsWith('.metadata.json')) {
+        artifactCount += 1;
+        if (!firstArtifactSummary) {
+          try {
+            const meta = JSON.parse(readFileSync(join(brainDir, entry), 'utf8'));
+            if (meta && typeof meta.summary === 'string' && meta.summary.trim()) {
+              firstArtifactSummary = cleanPromptText(meta.summary, 100);
+            }
+          } catch {
+            // ignore malformed metadata sidecar
+          }
+        }
+      }
+    }
+
+    const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
+    if (existsSync(transcriptFile)) {
+      const content = readFileSync(transcriptFile, 'utf8');
+      const lines = content.split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        try {
+          const step = JSON.parse(line);
+          if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
+            const cleaned = cleanPromptText(step.content, 110);
+            if (cleaned) {
+              if (!firstPrompt) firstPrompt = cleaned;
+              latestPrompt = cleaned;
+            }
+          } else if (step.step_index === 0 && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+            if (step.content.includes('sender=') || step.content.includes('Assigned Working Directory:')) {
+              isSubagent = true;
+              const roleMatch = step.content.match(/agents[\\/]([^\\/\r\n]+)/i);
+              const contextMatch = step.content.match(/context_slug:\s*([^\r\n]+)/i);
+              const outMatch = step.content.match(/Required Output:\s*([^\r\n]+)/i);
+              const parts = [
+                roleMatch ? `Subagent: ${roleMatch[1]}` : 'Subagent task',
+                contextMatch ? `(${contextMatch[1].trim()})` : '',
+                outMatch ? `→ ${outMatch[1].trim()}` : ''
+              ].filter(Boolean);
+              firstPrompt = parts.join(' ');
+            }
+          }
+        } catch {
+          // ignore partial jsonl line
+        }
+      }
+    }
+  }
+
+  const summary = firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
+  return {
+    summary,
+    lastPrompt: latestPrompt || summary,
+    isSubagent,
+    artifactCount
+  };
+}
 
 /**
  * Matches a branch name against a simple wildcard pattern (e.g., `feat/webgpu*`).
@@ -96,7 +205,7 @@ export function harvestArtifactMetadata(artifactDirectoryPath) {
 /**
  * Writes or updates a thin SCRATCH session (or preserves existing tier if already elevated).
  * @param {string} canonicalRoot
- * @param {{ conversationId: string, lastEvent: string, git: { branch: string, uncommittedFiles: number, lastCommit?: string } }} payload
+ * @param {{ conversationId: string, lastEvent: string, git: { branch: string, uncommittedFiles: number, lastCommit?: string }, artifactDirectoryPath?: string, lastUserInput?: string }} payload
  * @returns {object}
  */
 export function writeScratchSession(canonicalRoot, payload) {
@@ -120,10 +229,19 @@ export function writeScratchSession(canonicalRoot, payload) {
   const convId = payload.conversationId.trim();
   const sessionFile = join(sessionsDir, `${convId}.json`);
   const now = new Date().toISOString();
+  const brainInfo = extractSessionSummaryFromBrain(
+    convId,
+    payload.artifactDirectoryPath || null,
+    payload.lastUserInput || null
+  );
 
   if (existsSync(sessionFile)) {
     const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
+    existing.summary = brainInfo.summary || existing.summary;
+    existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
+    existing.isSubagent = brainInfo.isSubagent || Boolean(existing.isSubagent);
+    existing.artifactCount = brainInfo.artifactCount;
     existing.git = {
       branch: payload.git.branch,
       uncommittedFiles: Number(payload.git.uncommittedFiles) || 0,
@@ -139,6 +257,10 @@ export function writeScratchSession(canonicalRoot, payload) {
     conversationId: convId,
     workspaceRoot: root,
     tier: 'SCRATCH',
+    summary: brainInfo.summary,
+    lastPrompt: brainInfo.lastPrompt,
+    isSubagent: brainInfo.isSubagent,
+    artifactCount: brainInfo.artifactCount,
     status: 'IDLE',
     lastEvent: payload.lastEvent || 'PreInvocation',
     git: {
@@ -220,7 +342,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
     clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
     roadmapItemId: sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null),
     issue: extractedIssue,
-    title: sessionData.title || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${sessionData.conversationId.slice(0, 8)}`),
+    title: sessionData.title || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${ basename(sessionData.conversationId).slice(0, 8)}`),
     status: sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'),
     progress: sessionData.progress || { percent: 0, source: 'DERIVED' },
     decisions: Array.isArray(sessionData.decisions) ? sessionData.decisions : []
@@ -260,14 +382,18 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
         git: { branch: 'main', uncommittedFiles: 0 }
       };
 
+  const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null);
+  const resolvedSummary = existing.summary || brainInfo.summary;
+
   const updated = {
     ...existing,
     tier: 'ATOMIC',
+    summary: resolvedSummary,
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
     clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
     roadmapItemId: enrichment.roadmapItemId !== undefined ? enrichment.roadmapItemId : (existing.roadmapItemId || null),
     issue: enrichment.issue !== undefined ? enrichment.issue : (existing.issue || null),
-    title: enrichment.title || existing.title || `Atomic Project ${convId.slice(0, 8)}`,
+    title: enrichment.title || existing.title || resolvedSummary || `Atomic Project ${convId.slice(0, 8)}`,
     status: enrichment.status || existing.status || 'IN_PROGRESS',
     progress: enrichment.progress || existing.progress || { percent: 0, source: 'DERIVED' },
     decisions: Array.isArray(enrichment.decisions)

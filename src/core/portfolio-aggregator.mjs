@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath, resolveCanonicalRoot } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
+import { extractSessionSummaryFromBrain } from './session-manager.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -50,6 +51,32 @@ function readJsonDirectory(dirPath) {
 }
 
 /**
+ * Enriches a session record on read if `summary` or `artifactCount` is missing.
+ * @param {object} sess
+ * @returns {object}
+ */
+function enrichSessionForRead(sess) {
+  if (!sess || typeof sess.conversationId !== 'string') {
+    return sess;
+  }
+  if (sess.summary && sess.artifactCount !== undefined) {
+    return sess;
+  }
+  const brainInfo = extractSessionSummaryFromBrain(
+    sess.conversationId,
+    sess.artifactDirectoryPath || null,
+    null
+  );
+  return {
+    ...sess,
+    summary: sess.summary || brainInfo.summary,
+    lastPrompt: sess.lastPrompt || brainInfo.lastPrompt,
+    isSubagent: sess.isSubagent !== undefined ? sess.isSubagent : brainInfo.isSubagent,
+    artifactCount: sess.artifactCount !== undefined ? sess.artifactCount : brainInfo.artifactCount
+  };
+}
+
+/**
  * Aggregates the complete Workspace Board State (Mode 1), including reverse-indexed Roadmap,
  * Cluster Projects with bundled sessions, standalone Atomic Projects, and Scratch Sessions.
  * @param {string} canonicalRoot
@@ -67,7 +94,9 @@ export function getWorkspaceBoardState(canonicalRoot) {
 
   const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
-  const rawSessions = readJsonDirectory(join(root, '.solony', 'sessions'));
+  const rawSessions = readJsonDirectory(join(root, '.solony', 'sessions')).map(enrichSessionForRead);
+
+  rawSessions.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
   const sessionMap = new Map();
   for (const sess of rawSessions) {
