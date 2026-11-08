@@ -278,7 +278,7 @@ test('deriveSessionProgress - Happy Path & Failure Paths: computes stage and tas
     fs.writeFileSync(path.join(tmpBrain, '02_concept.md'), '# Concept\n', 'utf8');
     fs.writeFileSync(path.join(tmpBrain, '06_promo.md'), '# Promo\n', 'utf8');
     const stageProg = deriveSessionProgress(tmpBrain);
-    assert.equal(stageProg.percent, 67);
+    assert.equal(stageProg.percent, 65);
     assert.equal(stageProg.source, 'DERIVED_STAGES');
 
     fs.writeFileSync(path.join(tmpBrain, 'task.md'), '- [x] Step 1\n- [x] Step 2\n- [x] Step 3\n- [ ] Step 4\n', 'utf8');
@@ -336,7 +336,7 @@ test('extractSessionSummaryFromBrain - Chronological Progress: newer stage artif
     );
 
     const info = extractSessionSummaryFromBrain('conv-chrono', tmpBrain, null, tmpAnnot);
-    assert.equal(info.derivedProgress.percent, 89);
+    assert.equal(info.derivedProgress.percent, 95);
     assert.equal(info.derivedProgress.source, 'DERIVED_STAGES');
     assert.match(info.derivedProgress.reason, /Stage 8 YouTube upload complete/);
   } finally {

@@ -5,6 +5,19 @@ import { normalizePath } from './git-resolver.mjs';
 
 const WORKING_STALE_MS = 180_000;
 
+// Realistic cumulative effort curve for a 9-stage pipeline (where Stage 9 is a lightweight 5% final publish step)
+const DEFAULT_9STAGE_CUMULATIVE = {
+  1: 5,
+  2: 15,
+  3: 35,
+  4: 40,
+  5: 55,
+  6: 65,
+  7: 85,
+  8: 95,
+  9: 100
+};
+
 export function cleanPromptText(rawText, maxLen) {
   if (typeof rawText !== 'string') return '';
   let text = rawText;
@@ -81,24 +94,24 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
 /**
  * Parses an agent progress estimate from a `PLANNER_RESPONSE` text block, e.g.:
  * - `**85%** — All creative writing, audio synthesis, ...`
- * - `[Solony Progress: 85% — All creative writing...]`
+ * - `[Solony Progress: 95% — Stage 8 YouTube upload complete...]`
  * - `approximately **85% complete**`
  */
 export function parseAgentProgressFromText(text, updatedAtMs = 0) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const clean = text.trim();
 
-  const leadMatch = clean.match(/^\s*(?:\[Solony Progress:\s*)?\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
-  if (leadMatch) {
-    const pct = Math.max(0, Math.min(100, Number(leadMatch[1])));
-    const reason = leadMatch[2].replace(/\*{1,2}/g, '').trim();
-    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
-  }
-
   const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\]]+)\]/i);
   if (tagMatch) {
     const pct = Math.max(0, Math.min(100, Number(tagMatch[1])));
     const reason = tagMatch[2].trim();
+    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
+  }
+
+  const leadMatch = clean.match(/^\s*\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
+  if (leadMatch) {
+    const pct = Math.max(0, Math.min(100, Number(leadMatch[1])));
+    const reason = leadMatch[2].replace(/\*{1,2}/g, '').trim();
     return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
   }
 
@@ -113,12 +126,28 @@ export function parseAgentProgressFromText(text, updatedAtMs = 0) {
 }
 
 /**
+ * Extracts per-stage weights if the agent provided a Markdown breakdown table
+ * (e.g. `| **Stage 8** | ... | 10% |`).
+ */
+export function parseStageWeightsFromText(text) {
+  if (typeof text !== 'string' || !text.includes('Stage')) return null;
+  const weights = {};
+  const rowRegex = /\|\s*\*{0,2}Stage\s+0?(\d+)\*{0,2}\s*\|[^|\r\n]+\|[^|\r\n]+\|\s*(\d{1,3})%\s*\|/gi;
+  let match = rowRegex.exec(text);
+  while (match) {
+    weights[Number(match[1])] = Number(match[2]);
+    match = rowRegex.exec(text);
+  }
+  return Object.keys(weights).length >= 3 ? weights : null;
+}
+
+/**
  * Derives actual completion progress (`0..100`) and timestamp (`updatedAtMs`) from a session's brain directory:
  * 1. `task.md` checkboxes (`[x]` vs `[ ]`/`[/]`)
- * 2. Numbered stage artifacts (`01_...` through `09_...`), accounting for pipeline resets via mtime ordering
+ * 2. Numbered stage artifacts (`01_...` through `09_...`) using effort-weighted stage percentages
  * 3. `walkthrough.md` (100%) or `implementation_plan.md` (25%)
  */
-export function deriveSessionProgress(brainDir) {
+export function deriveSessionProgress(brainDir, customStageWeights = null) {
   if (typeof brainDir !== 'string' || !brainDir.trim()) {
     throw new TypeError('CRITICAL: brainDir must be a non-empty string.');
   }
@@ -172,7 +201,6 @@ export function deriveSessionProgress(brainDir) {
 
   if (stageMap.size > 0) {
     const sortedStages = [...stageMap.keys()].sort((a, b) => a - b);
-    const maxStage = Math.max(9, sortedStages[sortedStages.length - 1]);
     let activeStage = sortedStages[0];
     let baseTime = stageMap.get(activeStage).mtimeMs;
     for (const st of sortedStages) {
@@ -182,10 +210,20 @@ export function deriveSessionProgress(brainDir) {
         baseTime = t;
       }
     }
+
+    let percent = DEFAULT_9STAGE_CUMULATIVE[activeStage] || Math.min(100, Math.round((activeStage / 9) * 100));
+    if (customStageWeights) {
+      let sum = 0;
+      for (let s = 1; s <= activeStage; s += 1) {
+        sum += Number(customStageWeights[s] || 0);
+      }
+      if (sum > 0) percent = Math.min(100, sum);
+    }
+
     const activeInfo = stageMap.get(activeStage);
     return {
-      percent: Math.min(100, Math.round((activeStage / maxStage) * 100)),
-      reason: activeInfo.metaSummary || `Completed through Stage ${activeStage} of ${maxStage} (${activeInfo.entry})`,
+      percent,
+      reason: activeInfo.metaSummary || `Completed through Stage ${activeStage} (${activeInfo.entry})`,
       source: 'DERIVED_STAGES',
       updatedAtMs: activeInfo.mtimeMs
     };
@@ -215,7 +253,7 @@ export function deriveSessionProgress(brainDir) {
 
 /**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
- * artifact count, derived/estimated progress (selecting whichever is newest), and real-time `isWorking` state.
+ * artifact count, effort-weighted progress, and real-time `isWorking` state.
  */
 export function extractSessionSummaryFromBrain(
   conversationId,
@@ -246,10 +284,9 @@ export function extractSessionSummaryFromBrain(
   let isWorking = false;
   let derivedProgress = null;
   let agentEstimate = null;
+  let customStageWeights = null;
 
   if (existsSync(brainDir)) {
-    derivedProgress = deriveSessionProgress(brainDir);
-
     for (const entry of readdirSync(brainDir)) {
       if (entry.endsWith('.metadata.json')) {
         artifactCount += 1;
@@ -292,6 +329,8 @@ export function extractSessionSummaryFromBrain(
             }
           } else if (step.type === 'PLANNER_RESPONSE' && typeof step.content === 'string') {
             const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
+            const parsedWeights = parseStageWeightsFromText(step.content);
+            if (parsedWeights) customStageWeights = parsedWeights;
             const parsedEst = parseAgentProgressFromText(step.content, Number.isNaN(stepTimeMs) ? 0 : stepTimeMs);
             if (parsedEst) {
               agentEstimate = parsedEst;
@@ -306,6 +345,8 @@ export function extractSessionSummaryFromBrain(
         isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, Date.now());
       }
     }
+
+    derivedProgress = deriveSessionProgress(brainDir, customStageWeights);
   }
 
   let bestProgress = derivedProgress;
