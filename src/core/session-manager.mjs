@@ -5,12 +5,6 @@ import { normalizePath } from './git-resolver.mjs';
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 
-/**
- * Strips `<USER_REQUEST>` wrappers and collapses whitespace into a concise single-line summary.
- * @param {string} rawText
- * @param {number} maxLen
- * @returns {string}
- */
 function cleanPromptText(rawText, maxLen) {
   if (typeof rawText !== 'string') return '';
   let text = rawText;
@@ -28,9 +22,6 @@ function cleanPromptText(rawText, maxLen) {
 /**
  * Reads the official Antigravity conversation title and flags from
  * `~/.gemini/antigravity/annotations/<conversationId>.pbtxt`.
- * @param {string} conversationId
- * @param {string | null} explicitAnnotationsDir
- * @returns {{ annotationTitle: string, pinned: boolean, archived: boolean }}
  */
 export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
   if (typeof conversationId !== 'string' || !conversationId.trim()) {
@@ -62,13 +53,7 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
 }
 
 /**
- * Extracts human-readable session title (preferring Antigravity's annotation title),
- * latest user prompt, subagent status/parent, and artifact count.
- * @param {string} conversationId
- * @param {string | null} explicitBrainDir
- * @param {string | null} lastUserInput
- * @param {string | null} [explicitAnnotationsDir=null]
- * @returns {{ summary: string, annotationTitle: string, lastPrompt: string, isSubagent: boolean, parentConversationId: string | null, pinned: boolean, archived: boolean, artifactCount: number }}
+ * Extracts human-readable session title, latest user prompt, subagent status/parent, and artifact count.
  */
 export function extractSessionSummaryFromBrain(
   conversationId,
@@ -98,8 +83,7 @@ export function extractSessionSummaryFromBrain(
   let firstArtifactSummary = '';
 
   if (existsSync(brainDir)) {
-    const entries = readdirSync(brainDir);
-    for (const entry of entries) {
+    for (const entry of readdirSync(brainDir)) {
       if (entry.endsWith('.metadata.json')) {
         artifactCount += 1;
         if (!firstArtifactSummary) {
@@ -117,8 +101,7 @@ export function extractSessionSummaryFromBrain(
 
     const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
     if (existsSync(transcriptFile)) {
-      const content = readFileSync(transcriptFile, 'utf8');
-      const lines = content.split(/\r?\n/).filter(Boolean);
+      const lines = readFileSync(transcriptFile, 'utf8').split(/\r?\n/).filter(Boolean);
       for (const line of lines) {
         try {
           const step = JSON.parse(line);
@@ -155,44 +138,26 @@ export function extractSessionSummaryFromBrain(
   };
 }
 
-/**
- * Matches a branch name against a simple wildcard pattern (e.g., `feat/webgpu*`).
- * @param {string} branch
- * @param {string} pattern
- * @returns {boolean}
- */
 export function matchBranchPattern(branch, pattern) {
   if (typeof branch !== 'string' || typeof pattern !== 'string') {
     throw new TypeError('CRITICAL: branch and pattern must be strings.');
   }
   const cleanBranch = branch.trim();
   const cleanPattern = pattern.trim();
-  if (!cleanBranch || !cleanPattern) {
-    return false;
-  }
+  if (!cleanBranch || !cleanPattern) return false;
   const escaped = cleanPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  const regex = new RegExp(`^${escaped}$`, 'i');
-  return regex.test(cleanBranch);
+  return new RegExp(`^${escaped}$`, 'i').test(cleanBranch);
 }
 
-/**
- * Harvests `*.metadata.json` sidecar files and task checkbox progress from an artifact directory.
- * @param {string} artifactDirectoryPath
- * @returns {{ artifacts: Record<string, object>, taskProgress: { percent: number, source: 'DERIVED' } | null }}
- */
 export function harvestArtifactMetadata(artifactDirectoryPath) {
   if (typeof artifactDirectoryPath !== 'string' || !artifactDirectoryPath.trim()) {
     throw new TypeError('CRITICAL: artifactDirectoryPath must be a non-empty string.');
   }
   const dir = normalizePath(artifactDirectoryPath);
-  if (!existsSync(dir)) {
-    return { artifacts: {}, taskProgress: null };
-  }
+  if (!existsSync(dir)) return { artifacts: {}, taskProgress: null };
 
   const artifacts = {};
-  const entries = readdirSync(dir);
-
-  for (const entry of entries) {
+  for (const entry of readdirSync(dir)) {
     if (entry.endsWith('.metadata.json')) {
       const fullPath = join(dir, entry);
       const artifactName = entry.slice(0, -'.metadata.json'.length);
@@ -210,46 +175,33 @@ export function harvestArtifactMetadata(artifactDirectoryPath) {
   const taskFile = join(dir, 'task.md');
   if (existsSync(taskFile)) {
     const taskContent = readFileSync(taskFile, 'utf8');
-    const doneMatches = taskContent.match(/^\s*[-*]\s*\[[xX]\]/gm);
-    const openMatches = taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm);
-    const doneCount = doneMatches ? doneMatches.length : 0;
-    const openCount = openMatches ? openMatches.length : 0;
+    const doneCount = (taskContent.match(/^\s*[-*]\s*\[[xX]\]/gm) || []).length;
+    const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
     const total = doneCount + openCount;
     if (total > 0) {
-      taskProgress = {
-        percent: Math.round((doneCount / total) * 100),
-        source: 'DERIVED'
-      };
+      taskProgress = { percent: Math.round((doneCount / total) * 100), source: 'DERIVED' };
     }
     if (!artifacts['task.md']) {
-      const taskStat = statSync(taskFile);
       artifacts['task.md'] = {
         artifactType: 'ARTIFACT_TYPE_TASK',
         summary: `${doneCount}/${total} tasks completed`,
-        updatedAt: taskStat.mtime.toISOString()
+        updatedAt: statSync(taskFile).mtime.toISOString()
       };
     }
   }
 
   const planFile = join(dir, 'implementation_plan.md');
   if (existsSync(planFile) && !artifacts['implementation_plan.md']) {
-    const planStat = statSync(planFile);
     artifacts['implementation_plan.md'] = {
       artifactType: 'ARTIFACT_TYPE_IMPLEMENTATION_PLAN',
       summary: 'Implementation plan present',
-      updatedAt: planStat.mtime.toISOString()
+      updatedAt: statSync(planFile).mtime.toISOString()
     };
   }
 
   return { artifacts, taskProgress };
 }
 
-/**
- * Writes or updates a thin SCRATCH session (or preserves existing tier if already elevated).
- * @param {string} canonicalRoot
- * @param {{ conversationId: string, lastEvent: string, git: { branch: string, uncommittedFiles: number, lastCommit?: string }, artifactDirectoryPath?: string, lastUserInput?: string }} payload
- * @returns {object}
- */
 export function writeScratchSession(canonicalRoot, payload) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -271,11 +223,7 @@ export function writeScratchSession(canonicalRoot, payload) {
   const convId = payload.conversationId.trim();
   const sessionFile = join(sessionsDir, `${convId}.json`);
   const now = new Date().toISOString();
-  const brainInfo = extractSessionSummaryFromBrain(
-    convId,
-    payload.artifactDirectoryPath || null,
-    payload.lastUserInput || null
-  );
+  const brainInfo = extractSessionSummaryFromBrain(convId, payload.artifactDirectoryPath || null, payload.lastUserInput || null, null);
 
   if (existsSync(sessionFile)) {
     const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
@@ -307,10 +255,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     artifactCount: brainInfo.artifactCount,
     status: 'IDLE',
     lastEvent: payload.lastEvent || 'PreInvocation',
-    git: {
-      branch: payload.git.branch,
-      uncommittedFiles: Number(payload.git.uncommittedFiles) || 0
-    },
+    git: { branch: payload.git.branch, uncommittedFiles: Number(payload.git.uncommittedFiles) || 0 },
     updatedAt: now
   };
 
@@ -318,12 +263,6 @@ export function writeScratchSession(canonicalRoot, payload) {
   return thinSession;
 }
 
-/**
- * Evaluates deterministic auto-elevation rules (`SCRATCH` -> `ATOMIC`) and enriches session data.
- * @param {object} sessionData
- * @param {Array<object>} clusters
- * @returns {object}
- */
 export function evaluateAutoElevation(sessionData, clusters) {
   if (!sessionData || typeof sessionData !== 'object') {
     throw new TypeError('CRITICAL: sessionData must be a non-null object.');
@@ -333,9 +272,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
   }
 
   const lockedTiers = new Set(['ATOMIC', 'ARCHIVED', 'SCRATCH_LOCKED']);
-  const branch = sessionData.git && typeof sessionData.git.branch === 'string'
-    ? sessionData.git.branch.trim()
-    : '';
+  const branch = sessionData.git && typeof sessionData.git.branch === 'string' ? sessionData.git.branch.trim() : '';
   const uncommitted = sessionData.git ? Number(sessionData.git.uncommittedFiles) || 0 : 0;
   const artifacts = sessionData.artifacts || {};
 
@@ -343,8 +280,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
   if (branch) {
     for (const cluster of clusters) {
       if (cluster.status === 'ACTIVE' && Array.isArray(cluster.branchPatterns)) {
-        const hit = cluster.branchPatterns.some((pat) => matchBranchPattern(branch, pat));
-        if (hit) {
+        if (cluster.branchPatterns.some((pat) => matchBranchPattern(branch, pat))) {
           matchedCluster = cluster;
           break;
         }
@@ -362,10 +298,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
     } else if (branch && !DEFAULT_BRANCHES.has(branch)) {
       shouldElevate = true;
       elevationReason = 'feature_or_issue_branch';
-    } else if (
-      Boolean(artifacts['implementation_plan.md']) ||
-      (Boolean(artifacts['task.md']) && uncommitted > 0)
-    ) {
+    } else if (Boolean(artifacts['implementation_plan.md']) || (Boolean(artifacts['task.md']) && uncommitted > 0)) {
       shouldElevate = true;
       elevationReason = 'artifact_and_code_activity';
     }
@@ -393,13 +326,6 @@ export function evaluateAutoElevation(sessionData, clusters) {
   };
 }
 
-/**
- * Manually or programmatically promotes a session to ATOMIC and persists enriched metadata.
- * @param {string} canonicalRoot
- * @param {string} conversationId
- * @param {object} enrichment
- * @returns {object}
- */
 export function elevateSession(canonicalRoot, conversationId, enrichment) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -419,14 +345,9 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
   const sessionFile = join(sessionsDir, `${convId}.json`);
   const existing = existsSync(sessionFile)
     ? JSON.parse(readFileSync(sessionFile, 'utf8'))
-    : {
-        schemaVersion: '0.2.0',
-        conversationId: convId,
-        workspaceRoot: root,
-        git: { branch: 'main', uncommittedFiles: 0 }
-      };
+    : { schemaVersion: '0.2.0', conversationId: convId, workspaceRoot: root, git: { branch: 'main', uncommittedFiles: 0 } };
 
-  const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null);
+  const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null, null);
   const resolvedSummary = brainInfo.annotationTitle || existing.summary || brainInfo.summary;
 
   const updated = {
@@ -440,9 +361,73 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     title: enrichment.title || existing.title || resolvedSummary || `Atomic Project ${convId.slice(0, 8)}`,
     status: enrichment.status || existing.status || 'IN_PROGRESS',
     progress: enrichment.progress || existing.progress || { percent: 0, source: 'DERIVED' },
-    decisions: Array.isArray(enrichment.decisions)
-      ? enrichment.decisions
-      : (Array.isArray(existing.decisions) ? existing.decisions : []),
+    decisions: Array.isArray(enrichment.decisions) ? enrichment.decisions : (Array.isArray(existing.decisions) ? existing.decisions : []),
+    updatedAt: new Date().toISOString()
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+  return updated;
+}
+
+/**
+ * Demotes an ATOMIC session back to SCRATCH_LOCKED (via drag-and-drop to Scratch Tray).
+ */
+export function demoteSessionToScratch(canonicalRoot, conversationId) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const demoted = {
+    ...existing,
+    tier: 'SCRATCH_LOCKED',
+    clusterId: null,
+    status: 'IDLE',
+    updatedAt: new Date().toISOString()
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(demoted, null, 2) + '\n', 'utf8');
+  return demoted;
+}
+
+/**
+ * Updates inline editable fields (`title`, `issue`, `roadmapItemId`, `progress`) on a session independently of promotion.
+ */
+export function updateSessionInline(canonicalRoot, conversationId, patch) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!patch || typeof patch !== 'object') {
+    throw new TypeError('CRITICAL: patch must be a non-null object.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
+    ...(patch.issue !== undefined ? { issue: patch.issue ? String(patch.issue).trim() : null } : {}),
+    ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
+    ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
     updatedAt: new Date().toISOString()
   };
 

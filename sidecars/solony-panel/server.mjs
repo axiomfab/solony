@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
   bundleSessionsToCluster,
+  demoteSessionToScratch,
   detectWorkspaceMode,
   elevateSession,
   getProgramPortfolioState,
@@ -11,6 +12,7 @@ import {
   initProgram,
   initWorkspace,
   unbundleSession,
+  updateSessionInline,
   upsertClusterDeliverable,
   upsertRoadmapItem
 } from '../../src/core/solony-core.mjs';
@@ -22,14 +24,11 @@ const app = new SidecarApp();
 const readLocal = (rel) => readFileSync(join(HERE, rel), 'utf8');
 
 app.page('/', () => readLocal('ui/index.html'));
+app.page('/ui/sortable.min.js', () => readLocal('ui/sortable.min.js'));
+app.page('/ui/cards.js', () => readLocal('ui/cards.js'));
 app.page('/ui/app.js', () => readLocal('ui/app.js'));
 app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css' }), 'GET');
 
-/**
- * Resolves the target workspace path from request query/body `workspaceUri` or `workspacePath`.
- * @param {object} data
- * @returns {string}
- */
 function resolveTargetWorkspace(data) {
   if (data && typeof data.workspacePath === 'string' && data.workspacePath.trim()) {
     return data.workspacePath.trim();
@@ -44,7 +43,6 @@ function resolveTargetWorkspace(data) {
   return DEFAULT_WORKSPACE;
 }
 
-// GET /api/state -> Detects mode (UNINITIALIZED | WORKSPACE | PROGRAM) and returns corresponding state
 app.api('/api/state', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const modeInfo = detectWorkspaceMode(wsPath);
@@ -68,7 +66,6 @@ app.api('/api/state', (data) => {
   };
 }, 'GET');
 
-// POST /api/init-workspace -> Mode 0 action: Activate Solony Workspace
 app.api('/api/init-workspace', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
@@ -81,7 +78,6 @@ app.api('/api/init-workspace', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/init-program -> Mode 0 action: Initialize as Program HQ
 app.api('/api/init-program', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
@@ -94,7 +90,7 @@ app.api('/api/init-program', (data) => {
   return getProgramPortfolioState(canonicalRoot);
 }, 'POST');
 
-// POST /api/elevate -> Elevate a SCRATCH session to ATOMIC
+// POST /api/elevate -> Instant promotion from SCRATCH to ATOMIC (zero popup required)
 app.api('/api/elevate', (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to elevate a session.');
@@ -110,7 +106,36 @@ app.api('/api/elevate', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/bundle -> Bundle 1..N sessions into a Cluster Project
+// POST /api/demote -> Instant demotion from ATOMIC/CLUSTER back to SCRATCH_LOCKED
+app.api('/api/demote', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to demote a session.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  if (data.clusterId && typeof data.clusterId === 'string' && data.clusterId.trim()) {
+    unbundleSession(canonicalRoot, data.conversationId, data.clusterId);
+  }
+  demoteSessionToScratch(canonicalRoot, data.conversationId);
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+// POST /api/session-update -> Inline independent metadata updates (title, issue, roadmapItemId)
+app.api('/api/session-update', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to update a session.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  updateSessionInline(canonicalRoot, data.conversationId, {
+    title: data.title,
+    issue: data.issue,
+    roadmapItemId: data.roadmapItemId,
+    progress: data.progress
+  });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
 app.api('/api/bundle', (data) => {
   if (!data || typeof data.clusterId !== 'string' || typeof data.title !== 'string') {
     throw new TypeError('CRITICAL: clusterId and title are required to bundle sessions.');
@@ -120,15 +145,14 @@ app.api('/api/bundle', (data) => {
   bundleSessionsToCluster(canonicalRoot, {
     clusterId: data.clusterId,
     title: data.title,
-    roadmapItemId: data.roadmapItemId || null,
+    roadmapItemId: data.roadmapItemId !== undefined ? data.roadmapItemId : undefined,
     sessionIds: Array.isArray(data.sessionIds) ? data.sessionIds : [],
-    branchPatterns: Array.isArray(data.branchPatterns) ? data.branchPatterns : [],
-    deliverables: Array.isArray(data.deliverables) ? data.deliverables : []
+    branchPatterns: Array.isArray(data.branchPatterns) ? data.branchPatterns : undefined,
+    deliverables: Array.isArray(data.deliverables) ? data.deliverables : undefined
   });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/unbundle -> Unbundle a session from a Cluster Project
 app.api('/api/unbundle', (data) => {
   if (!data || typeof data.conversationId !== 'string' || typeof data.clusterId !== 'string') {
     throw new TypeError('CRITICAL: conversationId and clusterId are required to unbundle.');
@@ -139,7 +163,6 @@ app.api('/api/unbundle', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/roadmap -> Add or update a Roadmap Milestone item
 app.api('/api/roadmap', (data) => {
   if (!data || typeof data.id !== 'string' || typeof data.title !== 'string') {
     throw new TypeError('CRITICAL: Roadmap item id and title are required.');
@@ -157,7 +180,6 @@ app.api('/api/roadmap', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/cluster-deliverable -> Add or toggle a Cluster deliverable
 app.api('/api/cluster-deliverable', (data) => {
   if (!data || typeof data.clusterId !== 'string' || typeof data.id !== 'string') {
     throw new TypeError('CRITICAL: clusterId and deliverable id are required.');

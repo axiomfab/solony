@@ -5,5 +5,8 @@
   "description": "Solony v0.2 - Decentralized Program, Workspace & Fluid Project Management for Antigravity",
   "scripts": {
     "test": "node --test tests/*.mjs"
+  },
+  "dependencies": {
+    "sortablejs": "^1.15.7"
   }
 }

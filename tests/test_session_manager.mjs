@@ -10,7 +10,9 @@ import {
   harvestArtifactMetadata,
   writeScratchSession,
   evaluateAutoElevation,
-  elevateSession
+  elevateSession,
+  demoteSessionToScratch,
+  updateSessionInline
 } from '../src/core/session-manager.mjs';
 
 test('readAnnotationMetadata - Happy Path: parses title and pinned flag from pbtxt', () => {
@@ -80,11 +82,11 @@ test('extractSessionSummaryFromBrain - Happy Path: prefers annotation title and 
 });
 
 test('extractSessionSummaryFromBrain - Failure Path 1 & 2: invalid conversationId or explicitBrainDir throws TypeError', () => {
-  assert.throws(() => extractSessionSummaryFromBrain('', null, null), {
+  assert.throws(() => extractSessionSummaryFromBrain('', null, null, null), {
     name: 'TypeError',
     message: /CRITICAL: conversationId must be a non-empty string\./
   });
-  assert.throws(() => extractSessionSummaryFromBrain('conv-1', 12345, null), {
+  assert.throws(() => extractSessionSummaryFromBrain('conv-1', 12345, null, null), {
     name: 'TypeError',
     message: /CRITICAL: explicitBrainDir must be a string or null\./
   });
@@ -197,7 +199,7 @@ test('evaluateAutoElevation - Failure Path 1 & 2: invalid arguments throw TypeEr
   });
 });
 
-test('elevateSession - Happy Path & Failure Paths: promotes session and validates inputs', () => {
+test('elevateSession, demoteSessionToScratch & updateSessionInline - Happy Path & Failure Paths', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-elevate-'));
   try {
     writeScratchSession(tmpDir, {
@@ -213,16 +215,35 @@ test('elevateSession - Happy Path & Failure Paths: promotes session and validate
     });
     assert.equal(atomic.tier, 'ATOMIC');
     assert.equal(atomic.title, 'Implement Exporter');
-    assert.equal(atomic.roadmapItemId, 'R3');
-    assert.equal(atomic.issue, '#99');
 
-    assert.throws(() => elevateSession('', 'conv-9999', {}), {
+    const inlineUpdated = updateSessionInline(tmpDir, 'conv-9999', {
+      title: 'GLTF Exporter v2',
+      issue: '#105',
+      roadmapItemId: 'R1'
+    });
+    assert.equal(inlineUpdated.title, 'GLTF Exporter v2');
+    assert.equal(inlineUpdated.issue, '#105');
+    assert.equal(inlineUpdated.roadmapItemId, 'R1');
+
+    const demoted = demoteSessionToScratch(tmpDir, 'conv-9999');
+    assert.equal(demoted.tier, 'SCRATCH_LOCKED');
+    assert.equal(demoted.clusterId, null);
+
+    assert.throws(() => demoteSessionToScratch('', 'conv-9999'), {
       name: 'TypeError',
       message: /CRITICAL: canonicalRoot must be a non-empty string\./
     });
-    assert.throws(() => elevateSession(tmpDir, 'conv-9999', null), {
+    assert.throws(() => demoteSessionToScratch(tmpDir, 'missing-id'), {
+      name: 'Error',
+      message: /CRITICAL: Session file not found/
+    });
+    assert.throws(() => updateSessionInline(tmpDir, 'conv-9999', null), {
       name: 'TypeError',
-      message: /CRITICAL: enrichment must be a non-null object\./
+      message: /CRITICAL: patch must be a non-null object\./
+    });
+    assert.throws(() => updateSessionInline(tmpDir, '', {}), {
+      name: 'TypeError',
+      message: /CRITICAL: conversationId must be a non-empty string\./
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

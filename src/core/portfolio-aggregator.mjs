@@ -155,7 +155,9 @@ export function getWorkspaceBoardState(canonicalRoot) {
     (s) => s.tier === 'ATOMIC' && (!s.clusterId || !rawClusters.some((c) => c.clusterId === s.clusterId))
   );
 
-  const scratchSessions = rawSessions.filter((s) => s.tier === 'SCRATCH');
+  const scratchSessions = rawSessions.filter(
+    (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
+  );
 
   const roadmap = (Array.isArray(workspace.roadmap) ? workspace.roadmap : []).map((item) => {
     const linkedClusters = clusters.filter((c) => c.roadmapItemId === item.id);

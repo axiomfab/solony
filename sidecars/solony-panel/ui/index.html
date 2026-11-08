@@ -6,6 +6,7 @@
   <title>Solony Board</title>
   <link rel="stylesheet" href="/ui/styles.css" />
   <script src="/preload.js"></script>
+  <script src="/ui/sortable.min.js"></script>
 </head>
 <body>
   <div id="solony-app">
@@ -24,7 +25,7 @@
       <div class="empty-state">Loading workspace state...</div>
     </main>
 
-    <!-- Modal for Adding Roadmap Item or Bundling Cluster -->
+    <!-- Lightweight modal only used for initial Workspace activation or adding a new Roadmap Milestone -->
     <div id="modal-overlay" class="modal-overlay hidden">
       <div class="modal-card">
         <h3 id="modal-title">Action</h3>
@@ -36,6 +37,7 @@
       </div>
     </div>
   </div>
+  <script src="/ui/cards.js"></script>
   <script src="/ui/app.js"></script>
 </body>
 </html>

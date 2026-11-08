@@ -12,11 +12,15 @@ export {
 } from './initializers.mjs';
 
 export {
+  readAnnotationMetadata,
+  extractSessionSummaryFromBrain,
   matchBranchPattern,
   harvestArtifactMetadata,
   writeScratchSession,
   evaluateAutoElevation,
-  elevateSession
+  elevateSession,
+  demoteSessionToScratch,
+  updateSessionInline
 } from './session-manager.mjs';
 
 export {
