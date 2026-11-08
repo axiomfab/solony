@@ -134,7 +134,8 @@
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
 
-        ${!isScratch ? `<div class="progress-track"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
+        ${!isScratch && s.progress?.reason ? `<div class="meta-row" style="font-size:11.5px;opacity:0.9">${escapeHtml(s.progress.reason)}</div>` : ''}
+        ${!isScratch ? `<div class="progress-track" title="${escapeHtml(s.progress?.reason || '')}"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
 
         <div class="meta-row">
           <span>

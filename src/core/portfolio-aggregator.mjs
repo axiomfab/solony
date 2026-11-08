@@ -71,8 +71,8 @@ function enrichSessionForRead(sess) {
     sess.updatedAt &&
     (Date.now() - new Date(sess.updatedAt).getTime() < 180_000)
   );
-  const isManualProgress = sess.progress && sess.progress.source === 'MANUAL';
-  const resolvedProgress = isManualProgress
+  const isUserManual = sess.progress && (sess.progress.source === 'USER_MANUAL' || sess.progress.source === 'AGENT_CHECKPOINT');
+  const resolvedProgress = isUserManual
     ? sess.progress
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
 
@@ -84,6 +84,7 @@ function enrichSessionForRead(sess) {
     isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
     pinned: Boolean(brainInfo.pinned || sess.pinned),
+    archived: Boolean(brainInfo.archived || sess.archived || sess.tier === 'ARCHIVED'),
     artifactCount: brainInfo.artifactCount || sess.artifactCount || 0,
     progress: resolvedProgress,
     isWorking: Boolean(brainInfo.isWorking || hookWorkingRecent)
@@ -112,7 +113,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const sessionsDir = join(root, '.solony', 'sessions');
   const enrichedAll = readJsonDirectory(sessionsDir).map(enrichSessionForRead);
 
-  // Filter out child subagents and clean up any stale subagent JSON files on disk
+  // Filter out child subagents and archived conversations
   const rawSessions = [];
   for (const sess of enrichedAll) {
     if (sess.isSubagent) {
@@ -124,6 +125,9 @@ export function getWorkspaceBoardState(canonicalRoot) {
           // ignore deletion race
         }
       }
+      continue;
+    }
+    if (sess.archived) {
       continue;
     }
     rawSessions.push(sess);

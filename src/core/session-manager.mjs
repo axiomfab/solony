@@ -5,6 +5,7 @@ import {
   deriveSessionProgress,
   extractSessionSummaryFromBrain,
   isTranscriptStepWorking,
+  parseAgentProgressFromText,
   readAnnotationMetadata
 } from './brain-inspector.mjs';
 
@@ -12,6 +13,7 @@ export {
   deriveSessionProgress,
   extractSessionSummaryFromBrain,
   isTranscriptStepWorking,
+  parseAgentProgressFromText,
   readAnnotationMetadata
 };
 

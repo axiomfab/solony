@@ -32,10 +32,6 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
   }
 
   const convId = conversationId.trim();
-  const annotationsDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
-    ? normalizePath(explicitAnnotationsDir)
-    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', '..', 'annotations'));
-
   const resolvedAnnotDir = (explicitAnnotationsDir && explicitAnnotationsDir.trim())
     ? normalizePath(explicitAnnotationsDir)
     : normalizePath(join(homedir(), '.gemini', 'antigravity', 'annotations'));
@@ -83,6 +79,43 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
 }
 
 /**
+ * Parses an agent progress estimate from a `PLANNER_RESPONSE` text block, e.g.:
+ * - `**85%** — All creative writing, audio synthesis, ...`
+ * - `[Solony Progress: 85% — All creative writing...]`
+ * - `approximately **85% complete**`
+ */
+export function parseAgentProgressFromText(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const clean = text.trim();
+
+  // Pattern 1: Leading percentage with em-dash/hyphen justification ("**85%** — All creative...")
+  const leadMatch = clean.match(/^\s*(?:\[Solony Progress:\s*)?\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
+  if (leadMatch) {
+    const pct = Math.max(0, Math.min(100, Number(leadMatch[1])));
+    const reason = leadMatch[2].replace(/\*{1,2}/g, '').trim();
+    return { percent: pct, reason, source: 'AGENT_ESTIMATE' };
+  }
+
+  // Pattern 2: Inline tag `[Solony Progress: 85% — ...]` anywhere in response
+  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\]]+)\]/i);
+  if (tagMatch) {
+    const pct = Math.max(0, Math.min(100, Number(tagMatch[1])));
+    const reason = tagMatch[2].trim();
+    return { percent: pct, reason, source: 'AGENT_ESTIMATE' };
+  }
+
+  // Pattern 3: Explicit "approximately 85% complete"
+  const approxMatch = clean.match(/\b(\d{1,3})%\s+complete\b/i);
+  if (approxMatch) {
+    const pct = Math.max(0, Math.min(100, Number(approxMatch[1])));
+    const firstSentence = clean.split(/\r?\n/)[0].replace(/\*{1,2}/g, '').trim();
+    return { percent: pct, reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE' };
+  }
+
+  return null;
+}
+
+/**
  * Derives actual completion progress (`0..100`) from a session's brain directory:
  * 1. `task.md` checkboxes (`[x]` vs `[ ]`/`[/]`)
  * 2. Numbered stage artifacts (`01_...` through `09_...`), accounting for pipeline resets via mtime ordering
@@ -97,7 +130,6 @@ export function deriveSessionProgress(brainDir) {
     return null;
   }
 
-  // 1. Check task.md checkboxes
   const taskFile = join(dir, 'task.md');
   if (existsSync(taskFile)) {
     const taskContent = readFileSync(taskFile, 'utf8');
@@ -105,11 +137,14 @@ export function deriveSessionProgress(brainDir) {
     const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
     const total = doneCount + openCount;
     if (total > 0) {
-      return { percent: Math.round((doneCount / total) * 100), source: 'DERIVED_TASKS' };
+      return {
+        percent: Math.round((doneCount / total) * 100),
+        reason: `${doneCount}/${total} tasks completed in task.md`,
+        source: 'DERIVED_TASKS'
+      };
     }
   }
 
-  // 2. Check numbered stage artifacts (e.g. 02_concept.md .. 09_publication_manifest.md)
   const stageMap = new Map();
   const entries = readdirSync(dir);
   for (const entry of entries) {
@@ -126,7 +161,6 @@ export function deriveSessionProgress(brainDir) {
   if (stageMap.size > 0) {
     const sortedStages = [...stageMap.keys()].sort((a, b) => a - b);
     const maxStage = Math.max(9, sortedStages[sortedStages.length - 1]);
-    // Find the highest stage that is part of the current chronological run
     let activeStage = sortedStages[0];
     let baseTime = stageMap.get(activeStage);
     for (const st of sortedStages) {
@@ -138,16 +172,16 @@ export function deriveSessionProgress(brainDir) {
     }
     return {
       percent: Math.min(100, Math.round((activeStage / maxStage) * 100)),
+      reason: `Completed through Stage ${activeStage} of ${maxStage}`,
       source: 'DERIVED_STAGES'
     };
   }
 
-  // 3. Fallback to standard Antigravity lifecycle artifacts
   if (existsSync(join(dir, 'walkthrough.md'))) {
-    return { percent: 100, source: 'DERIVED_WALKTHROUGH' };
+    return { percent: 100, reason: 'Walkthrough completed', source: 'DERIVED_WALKTHROUGH' };
   }
   if (existsSync(join(dir, 'implementation_plan.md'))) {
-    return { percent: 25, source: 'DERIVED_PLAN' };
+    return { percent: 25, reason: 'Implementation plan drafted', source: 'DERIVED_PLAN' };
   }
 
   return null;
@@ -155,7 +189,7 @@ export function deriveSessionProgress(brainDir) {
 
 /**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
- * artifact count, derived progress, and real-time `isWorking` execution state.
+ * artifact count, derived/estimated progress, and real-time `isWorking` execution state.
  */
 export function extractSessionSummaryFromBrain(
   conversationId,
@@ -185,6 +219,7 @@ export function extractSessionSummaryFromBrain(
   let firstArtifactSummary = '';
   let isWorking = false;
   let derivedProgress = null;
+  let agentEstimate = null;
 
   if (existsSync(brainDir)) {
     derivedProgress = deriveSessionProgress(brainDir);
@@ -229,6 +264,11 @@ export function extractSessionSummaryFromBrain(
               isSubagent = true;
               parentConversationId = senderMatch ? senderMatch[1] : null;
             }
+          } else if (step.type === 'PLANNER_RESPONSE' && typeof step.content === 'string') {
+            const parsedEst = parseAgentProgressFromText(step.content);
+            if (parsedEst) {
+              agentEstimate = parsedEst;
+            }
           }
         } catch {
           // ignore partial jsonl line
@@ -251,7 +291,7 @@ export function extractSessionSummaryFromBrain(
     pinned,
     archived,
     artifactCount,
-    derivedProgress,
+    derivedProgress: agentEstimate || derivedProgress,
     isWorking
   };
 }

@@ -119,7 +119,7 @@ export function processHookEvent(eventName, payload) {
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
       `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/workspace.json`,
-      `  * To elevate this session to ATOMIC, set "tier": "ATOMIC" and enrich "title", "issue", "roadmapItemId" in the session file.`
+      `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
     ].join('\n');
 
     return {

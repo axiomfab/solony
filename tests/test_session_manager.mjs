@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   deriveSessionProgress,
+  parseAgentProgressFromText,
   readAnnotationMetadata,
   extractSessionSummaryFromBrain,
   isTranscriptStepWorking,
@@ -296,4 +297,14 @@ test('deriveSessionProgress - Happy Path & Failure Paths: computes stage and tas
   } finally {
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
+});
+
+test('parseAgentProgressFromText - Happy Path & Failure Paths: extracts percentage and justification', () => {
+  const est = parseAgentProgressFromText('**85%** — All creative writing, audio synthesis, artwork, and 1080p video rendering are complete through Stage 7.');
+  assert.equal(est.percent, 85);
+  assert.equal(est.source, 'AGENT_ESTIMATE');
+  assert.match(est.reason, /All creative writing/);
+
+  assert.equal(parseAgentProgressFromText(''), null);
+  assert.equal(parseAgentProgressFromText('No percentage here'), null);
 });
