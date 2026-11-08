@@ -84,39 +84,36 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
  * - `[Solony Progress: 85% — All creative writing...]`
  * - `approximately **85% complete**`
  */
-export function parseAgentProgressFromText(text) {
+export function parseAgentProgressFromText(text, updatedAtMs = 0) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const clean = text.trim();
 
-  // Pattern 1: Leading percentage with em-dash/hyphen justification ("**85%** — All creative...")
   const leadMatch = clean.match(/^\s*(?:\[Solony Progress:\s*)?\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
   if (leadMatch) {
     const pct = Math.max(0, Math.min(100, Number(leadMatch[1])));
     const reason = leadMatch[2].replace(/\*{1,2}/g, '').trim();
-    return { percent: pct, reason, source: 'AGENT_ESTIMATE' };
+    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
   }
 
-  // Pattern 2: Inline tag `[Solony Progress: 85% — ...]` anywhere in response
   const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\]]+)\]/i);
   if (tagMatch) {
     const pct = Math.max(0, Math.min(100, Number(tagMatch[1])));
     const reason = tagMatch[2].trim();
-    return { percent: pct, reason, source: 'AGENT_ESTIMATE' };
+    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
   }
 
-  // Pattern 3: Explicit "approximately 85% complete"
   const approxMatch = clean.match(/\b(\d{1,3})%\s+complete\b/i);
   if (approxMatch) {
     const pct = Math.max(0, Math.min(100, Number(approxMatch[1])));
     const firstSentence = clean.split(/\r?\n/)[0].replace(/\*{1,2}/g, '').trim();
-    return { percent: pct, reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE' };
+    return { percent: pct, reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE', updatedAtMs };
   }
 
   return null;
 }
 
 /**
- * Derives actual completion progress (`0..100`) from a session's brain directory:
+ * Derives actual completion progress (`0..100`) and timestamp (`updatedAtMs`) from a session's brain directory:
  * 1. `task.md` checkboxes (`[x]` vs `[ ]`/`[/]`)
  * 2. Numbered stage artifacts (`01_...` through `09_...`), accounting for pipeline resets via mtime ordering
  * 3. `walkthrough.md` (100%) or `implementation_plan.md` (25%)
@@ -132,6 +129,7 @@ export function deriveSessionProgress(brainDir) {
 
   const taskFile = join(dir, 'task.md');
   if (existsSync(taskFile)) {
+    const stat = statSync(taskFile);
     const taskContent = readFileSync(taskFile, 'utf8');
     const doneCount = (taskContent.match(/^\s*[-*]\s*\[[xX]\]/gm) || []).length;
     const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
@@ -140,7 +138,8 @@ export function deriveSessionProgress(brainDir) {
       return {
         percent: Math.round((doneCount / total) * 100),
         reason: `${doneCount}/${total} tasks completed in task.md`,
-        source: 'DERIVED_TASKS'
+        source: 'DERIVED_TASKS',
+        updatedAtMs: stat.mtimeMs
       };
     }
   }
@@ -152,9 +151,22 @@ export function deriveSessionProgress(brainDir) {
     const m = entry.match(/^0?([1-9])_[a-zA-Z0-9_-]+\.(md|json)$/i);
     if (m) {
       const stageNum = Number(m[1]);
-      const mtimeMs = statSync(join(dir, entry)).mtimeMs;
-      const prev = stageMap.get(stageNum) || 0;
-      if (mtimeMs > prev) stageMap.set(stageNum, mtimeMs);
+      const fullPath = join(dir, entry);
+      const mtimeMs = statSync(fullPath).mtimeMs;
+      const prev = stageMap.get(stageNum);
+      if (!prev || mtimeMs > prev.mtimeMs) {
+        let metaSummary = '';
+        const metaPath = `${fullPath}.metadata.json`;
+        if (existsSync(metaPath)) {
+          try {
+            const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+            if (meta && typeof meta.summary === 'string') {
+              metaSummary = cleanPromptText(meta.summary, 130);
+            }
+          } catch { /* ignore */ }
+        }
+        stageMap.set(stageNum, { mtimeMs, entry, metaSummary });
+      }
     }
   }
 
@@ -162,26 +174,40 @@ export function deriveSessionProgress(brainDir) {
     const sortedStages = [...stageMap.keys()].sort((a, b) => a - b);
     const maxStage = Math.max(9, sortedStages[sortedStages.length - 1]);
     let activeStage = sortedStages[0];
-    let baseTime = stageMap.get(activeStage);
+    let baseTime = stageMap.get(activeStage).mtimeMs;
     for (const st of sortedStages) {
-      const t = stageMap.get(st);
+      const t = stageMap.get(st).mtimeMs;
       if (t >= baseTime - 60_000) {
         activeStage = st;
         baseTime = t;
       }
     }
+    const activeInfo = stageMap.get(activeStage);
     return {
       percent: Math.min(100, Math.round((activeStage / maxStage) * 100)),
-      reason: `Completed through Stage ${activeStage} of ${maxStage}`,
-      source: 'DERIVED_STAGES'
+      reason: activeInfo.metaSummary || `Completed through Stage ${activeStage} of ${maxStage} (${activeInfo.entry})`,
+      source: 'DERIVED_STAGES',
+      updatedAtMs: activeInfo.mtimeMs
     };
   }
 
-  if (existsSync(join(dir, 'walkthrough.md'))) {
-    return { percent: 100, reason: 'Walkthrough completed', source: 'DERIVED_WALKTHROUGH' };
+  const walkthroughFile = join(dir, 'walkthrough.md');
+  if (existsSync(walkthroughFile)) {
+    return {
+      percent: 100,
+      reason: 'Walkthrough completed',
+      source: 'DERIVED_WALKTHROUGH',
+      updatedAtMs: statSync(walkthroughFile).mtimeMs
+    };
   }
-  if (existsSync(join(dir, 'implementation_plan.md'))) {
-    return { percent: 25, reason: 'Implementation plan drafted', source: 'DERIVED_PLAN' };
+  const planFile = join(dir, 'implementation_plan.md');
+  if (existsSync(planFile)) {
+    return {
+      percent: 25,
+      reason: 'Implementation plan drafted',
+      source: 'DERIVED_PLAN',
+      updatedAtMs: statSync(planFile).mtimeMs
+    };
   }
 
   return null;
@@ -189,7 +215,7 @@ export function deriveSessionProgress(brainDir) {
 
 /**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
- * artifact count, derived/estimated progress, and real-time `isWorking` execution state.
+ * artifact count, derived/estimated progress (selecting whichever is newest), and real-time `isWorking` state.
  */
 export function extractSessionSummaryFromBrain(
   conversationId,
@@ -265,7 +291,8 @@ export function extractSessionSummaryFromBrain(
               parentConversationId = senderMatch ? senderMatch[1] : null;
             }
           } else if (step.type === 'PLANNER_RESPONSE' && typeof step.content === 'string') {
-            const parsedEst = parseAgentProgressFromText(step.content);
+            const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
+            const parsedEst = parseAgentProgressFromText(step.content, Number.isNaN(stepTimeMs) ? 0 : stepTimeMs);
             if (parsedEst) {
               agentEstimate = parsedEst;
             }
@@ -281,6 +308,15 @@ export function extractSessionSummaryFromBrain(
     }
   }
 
+  let bestProgress = derivedProgress;
+  if (agentEstimate && derivedProgress) {
+    bestProgress = (derivedProgress.updatedAtMs || 0) > (agentEstimate.updatedAtMs || 0)
+      ? derivedProgress
+      : agentEstimate;
+  } else if (agentEstimate) {
+    bestProgress = agentEstimate;
+  }
+
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
     summary,
@@ -291,7 +327,7 @@ export function extractSessionSummaryFromBrain(
     pinned,
     archived,
     artifactCount,
-    derivedProgress: agentEstimate || derivedProgress,
+    derivedProgress: bestProgress,
     isWorking
   };
 }

@@ -308,3 +308,39 @@ test('parseAgentProgressFromText - Happy Path & Failure Paths: extracts percenta
   assert.equal(parseAgentProgressFromText(''), null);
   assert.equal(parseAgentProgressFromText('No percentage here'), null);
 });
+
+test('extractSessionSummaryFromBrain - Chronological Progress: newer stage artifact supersedes older agent estimate', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-chrono-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-chrono-'));
+  try {
+    const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    // Agent estimated 85% ten minutes ago
+    const oldIso = new Date(Date.now() - 600_000).toISOString();
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: oldIso,
+        content: '**85%** — Completed through Stage 7.'
+      }) + '\n',
+      'utf8'
+    );
+    // Stage 8 artifact created just now
+    fs.writeFileSync(path.join(tmpBrain, '08_youtube_manifest.md'), '# Stage 8\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpBrain, '08_youtube_manifest.md.metadata.json'),
+      JSON.stringify({ summary: 'Stage 8 YouTube upload complete.' }),
+      'utf8'
+    );
+
+    const info = extractSessionSummaryFromBrain('conv-chrono', tmpBrain, null, tmpAnnot);
+    assert.equal(info.derivedProgress.percent, 89);
+    assert.equal(info.derivedProgress.source, 'DERIVED_STAGES');
+    assert.match(info.derivedProgress.reason, /Stage 8 YouTube upload complete/);
+  } finally {
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});

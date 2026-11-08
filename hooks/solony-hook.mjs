@@ -144,7 +144,15 @@ export function processHookEvent(eventName, payload) {
       existing.updatedAt = new Date().toISOString();
       writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
     }
-    return {};
+    return {
+      injectSteps: [
+        {
+          systemMessage: {
+            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].`
+          }
+        }
+      ]
+    };
   }
 
   if (cleanEvent === 'Stop') {

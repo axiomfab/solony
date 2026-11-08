@@ -72,7 +72,9 @@ function enrichSessionForRead(sess) {
     sess.updatedAt &&
     (Date.now() - new Date(sess.updatedAt).getTime() < 180_000)
   );
-  const isUserManual = sess.progress && (sess.progress.source === 'USER_MANUAL' || sess.progress.source === 'AGENT_CHECKPOINT');
+  const storedPctTime = sess.progress?.updatedAtMs || 0;
+  const brainPctTime = brainInfo.derivedProgress?.updatedAtMs || 0;
+  const isUserManual = sess.progress && sess.progress.source === 'USER_MANUAL' && storedPctTime >= brainPctTime;
   const resolvedProgress = isUserManual
     ? sess.progress
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });

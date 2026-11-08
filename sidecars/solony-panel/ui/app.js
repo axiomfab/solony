@@ -308,7 +308,7 @@
             const issue = document.getElementById('inp-ed-issue').value.trim() || null;
             const rawPct = Number(document.getElementById('inp-ed-prog').value);
             const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
-              ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL' }
+              ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
               : undefined;
             currentState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, ...(progress ? { progress } : {}) });
             closeModal();
