@@ -101,7 +101,7 @@ export function parseAgentProgressFromText(text, updatedAtMs = 0) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const clean = text.trim();
 
-  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\]]+)\]/i);
+  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\r\n]+)\]/i);
   if (tagMatch) {
     const pct = Math.max(0, Math.min(100, Number(tagMatch[1])));
     const reason = tagMatch[2].trim();

@@ -390,6 +390,7 @@
         const rmTitle = btn.getAttribute('data-roadmap-title');
         if (window.sidecar && window.sidecar.agent) {
           await window.sidecar.agent.startConversation(`Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`, `${rmId}: ${rmTitle}`);
+          setTimeout(() => refresh(true), 1200);
         }
       };
     });

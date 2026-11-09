@@ -174,9 +174,22 @@ export function evaluateAutoElevation(sessionData, clusters) {
 
   let shouldElevate = false;
   let elevationReason = sessionData.elevationReason || null;
+  let extractedRoadmapId = sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null);
+  let extractedTitle = sessionData.title || null;
+
+  // Detect sessions launched via the "+ New Session" button on a Roadmap row
+  const promptText = String(sessionData.lastPrompt || sessionData.summary || '');
+  const rmPromptMatch = promptText.match(/Start an Atomic Project addressing Roadmap Milestone \[([A-Za-z0-9._-]+)\]\s*([^\r\n.]+)/i);
+  if (rmPromptMatch) {
+    if (!extractedRoadmapId) extractedRoadmapId = rmPromptMatch[1].trim();
+    if (!extractedTitle) extractedTitle = rmPromptMatch[2].trim();
+  }
 
   if (!lockedTiers.has(sessionData.tier)) {
-    if (matchedCluster) {
+    if (rmPromptMatch) {
+      shouldElevate = true;
+      elevationReason = 'roadmap_milestone_launch';
+    } else if (matchedCluster) {
       shouldElevate = true;
       elevationReason = 'cluster_pattern_match';
     } else if (branch && !DEFAULT_BRANCHES.has(branch)) {
@@ -201,9 +214,9 @@ export function evaluateAutoElevation(sessionData, clusters) {
     tier: 'ATOMIC',
     elevationReason: elevationReason || 'manual_promotion',
     clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
-    roadmapItemId: sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null),
+    roadmapItemId: extractedRoadmapId,
     issue: extractedIssue,
-    title: sessionData.title || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
+    title: sessionData.annotationTitle || extractedTitle || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
     status: sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'),
     progress: sessionData.progress || { percent: 0, source: 'DERIVED' },
     decisions: Array.isArray(sessionData.decisions) ? sessionData.decisions : []

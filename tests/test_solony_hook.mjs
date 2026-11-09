@@ -43,6 +43,19 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.equal(sessionData.tier, 'ATOMIC');
     assert.equal(sessionData.issue, '#77');
     assert.equal(sessionData.progress.percent, 50);
+
+    // PreInvocation immediately registers a new session and auto-elevates Roadmap launches
+    processHookEvent('PreInvocation', {
+      conversationId: 'conv-rm-launch',
+      workspacePaths: [tmpDir],
+      lastUserInput: 'Start an Atomic Project addressing Roadmap Milestone [R7.1] Jimi Hendrix.'
+    });
+    const preData = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'conv-rm-launch.json'), 'utf8')
+    );
+    assert.equal(preData.tier, 'ATOMIC');
+    assert.equal(preData.roadmapItemId, 'R7.1');
+    assert.equal(preData.isWorking, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(brainDir, { recursive: true, force: true });

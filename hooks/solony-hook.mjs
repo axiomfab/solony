@@ -136,13 +136,32 @@ export function processHookEvent(eventName, payload) {
   }
 
   if (cleanEvent === 'PreInvocation') {
-    const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
+    const git = getGitMetadata(worktreePath);
+    const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const existingFile = join(sessionsDir, `${conversationId}.json`);
+
     if (existsSync(existingFile)) {
       const existing = JSON.parse(readFileSync(existingFile, 'utf8'));
       existing.lastEvent = 'PreInvocation';
       existing.isWorking = true;
+      existing.summary = initialBrainCheck.annotationTitle || existing.summary || initialBrainCheck.summary;
       existing.updatedAt = new Date().toISOString();
       writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+    } else {
+      const created = writeScratchSession(canonicalRoot, {
+        conversationId,
+        lastEvent: 'PreInvocation',
+        isWorking: true,
+        git,
+        artifactDirectoryPath: payload.artifactDirectoryPath,
+        lastUserInput: payload.lastUserInput
+      });
+      const clusters = loadClusters(canonicalRoot);
+      const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle }, clusters);
+      if (evaluated.tier === 'ATOMIC') {
+        writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+      }
     }
     return {
       injectSteps: [
