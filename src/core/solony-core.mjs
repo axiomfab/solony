@@ -53,6 +53,8 @@ export {
 } from './github-issues.mjs';
 
 export {
+  DEFAULT_AGY_MODELS,
+  discoverAvailableModels,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch

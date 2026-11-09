@@ -1,20 +1,132 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
 
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 const VALID_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
-const VALID_MODELS = new Set(['default', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-flash-lite']);
+const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
+export const DEFAULT_AGY_MODELS = [
+  { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)', badge: 'New' },
+  { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', badge: 'New' },
+  { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)', badge: 'New' },
+  { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)', badge: 'Fast' },
+  { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)', badge: 'Fast' },
+  { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)', badge: 'Fast' },
+  { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', badge: 'New' },
+  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', badge: 'New' },
+  { id: 'claude-opus-5-5-max', label: 'Claude Opus 5.5 (Max)', badge: 'New' },
+  { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', badge: 'New' },
+  { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', badge: 'New' },
+  { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', badge: 'New' },
+  { id: 'claude-sonnet-5-5-max', label: 'Claude Sonnet 5.5 (Max)', badge: 'New' },
+  { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', badge: 'New' },
+  { id: 'openai/gpt-oss-120b-maas', label: 'GPT-OSS 120B (Medium)', badge: 'Notice' }
+];
+
+let cachedBinaryModels = { key: '', models: [] };
+
+function labelToModelId(label) {
+  const clean = label.trim();
+  if (/^GPT-OSS\s+120B/i.test(clean)) return 'openai/gpt-oss-120b-maas';
+  const m = clean.match(/^(Gemini|Claude)\s+([0-9A-Za-z. ]+?)\s*\((Low|Medium|High|Max)\)$/i);
+  if (!m) return null;
+  const family = m[1].toLowerCase();
+  const variant = m[2].trim().toLowerCase().replace(/\s+/g, '-');
+  const tier = m[3].toLowerCase();
+  const normVariant = family === 'claude' ? variant.replace(/\./g, '-') : variant;
+  return `${family}-${normVariant}-${tier}`;
+}
+
+function detectActiveModelFromBrain(brainDir) {
+  if (!brainDir || !existsSync(brainDir)) return null;
+  try {
+    const entries = readdirSync(brainDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => {
+        const logPath = join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+        return existsSync(logPath) ? { logPath, mtimeMs: statSync(logPath).mtimeMs } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, 5);
+
+    for (const entry of entries) {
+      const content = readFileSync(entry.logPath, 'utf8');
+      const matches = [...content.matchAll(/changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS)[^)\n]+\))/g)];
+      if (matches.length > 0) {
+        const latestLabel = matches[matches.length - 1][1].trim();
+        const mappedId = labelToModelId(latestLabel);
+        if (mappedId) return mappedId;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
- * Strips redundant prefixes and prompt wrappers from titles.
- * @param {string} rawTitle
- * @param {string|null} [roadmapItemId=null]
- * @returns {string}
+ * Dynamically discovers available Antigravity models from the installed binary and active brain logs.
+ * @param {{ binaryPath?: string|null, brainDir?: string|null }} [options={}]
+ * @returns {{ models: Array<{ id: string, label: string, badge?: string }>, activeModelId: string }}
  */
+export function discoverAvailableModels(options = {}) {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  if (options.binaryPath !== undefined && options.binaryPath !== null && typeof options.binaryPath !== 'string') {
+    throw new TypeError('CRITICAL: options.binaryPath must be a string or null.');
+  }
+  if (options.brainDir !== undefined && options.brainDir !== null && typeof options.brainDir !== 'string') {
+    throw new TypeError('CRITICAL: options.brainDir must be a string or null.');
+  }
+
+  const defaultBin = process.env.ANTIGRAVITY_AGENTAPI_EXE || (
+    process.env.LOCALAPPDATA
+      ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'resources', 'bin', 'language_server.exe')
+      : ''
+  );
+  const binPath = options.binaryPath !== undefined ? options.binaryPath : defaultBin;
+  const modelMap = new Map(DEFAULT_AGY_MODELS.map((m) => [m.id, { ...m }]));
+
+  if (binPath && existsSync(binPath)) {
+    try {
+      const st = statSync(binPath);
+      const cacheKey = `${binPath}:${st.mtimeMs}:${st.size}`;
+      if (cachedBinaryModels.key !== cacheKey) {
+        const raw = readFileSync(binPath, 'latin1');
+        const labelRegex = /(?:Gemini\s+(?:4\s+Argon|3\.8\s+Flash|[4-9]\.[0-9]+\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|Max)\)/g;
+        const found = [];
+        for (const match of raw.matchAll(labelRegex)) {
+          const label = match[0].trim();
+          const id = labelToModelId(label);
+          if (id) found.push({ id, label });
+        }
+        cachedBinaryModels = { key: cacheKey, models: found };
+      }
+      for (const item of cachedBinaryModels.models) {
+        if (!modelMap.has(item.id)) modelMap.set(item.id, item);
+      }
+    } catch {
+      // Fallback to curated catalog if binary cannot be read
+    }
+  }
+
+  const resolvedBrainDir = options.brainDir !== undefined
+    ? options.brainDir
+    : join(homedir(), '.gemini', 'antigravity', 'brain');
+  const activeModelId = detectActiveModelFromBrain(resolvedBrainDir) || 'gemini-4-argon-medium';
+
+  return {
+    models: [...modelMap.values()],
+    activeModelId
+  };
+}
+
 function cleanRawTitle(rawTitle, roadmapItemId = null) {
   let clean = rawTitle
     .replace(/^Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
@@ -26,24 +138,9 @@ function cleanRawTitle(rawTitle, roadmapItemId = null) {
     const escapedRm = roadmapItemId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
     clean = clean.replace(new RegExp(`^\\[?${escapedRm}\\]?:?\\s*`, 'i'), '').trim();
   }
-
-  // Remove leading bracketed issue tags if we already have it
-  clean = clean.replace(/^\s*\[?\s*\]?\s*/g, '').trim();
-  return clean || rawTitle.trim();
+  return clean.replace(/^\s*\[?\s*\]?\s*/g, '').trim() || rawTitle.trim();
 }
 
-/**
- * Formats a clean, meaningful, standardized sidebar session title for Antigravity.
- * Pattern: `[<MilestoneId>][<Issue>] <CleanTitle>`
- * @param {{
- *   title: string,
- *   roadmapItemId?: string|null,
- *   issue?: string|null,
- *   clusterTitle?: string|null,
- *   maxLen?: number
- * }} params
- * @returns {string}
- */
 export function formatWorkerSessionTitle(params) {
   if (!params || typeof params !== 'object') {
     throw new TypeError('CRITICAL: params must be a non-null object.');
@@ -68,37 +165,19 @@ export function formatWorkerSessionTitle(params) {
 
   const baseTitle = cleanRawTitle(params.title, rmId);
   const tagParts = [];
-
-  if (rmId) {
-    tagParts.push(`[${rmId}]`);
-  }
-  if (issue) {
-    tagParts.push(`[${issue}]`);
-  } else if (!rmId && cluster) {
-    tagParts.push(`[${cluster}]`);
-  }
+  if (rmId) tagParts.push(`[${rmId}]`);
+  if (issue) tagParts.push(`[${issue}]`);
+  else if (!rmId && cluster) tagParts.push(`[${cluster}]`);
 
   const prefix = tagParts.length > 0 ? `${tagParts.join('')} ` : '';
   const availableLen = maxLen - prefix.length;
-
-  let truncatedTitle = baseTitle;
-  if (availableLen > 3 && baseTitle.length > availableLen) {
-    truncatedTitle = `${baseTitle.slice(0, availableLen - 1).trim()}…`;
-  }
+  const truncatedTitle = (availableLen > 3 && baseTitle.length > availableLen)
+    ? `${baseTitle.slice(0, availableLen - 1).trim()}…`
+    : baseTitle;
 
   return `${prefix}${truncatedTitle}`.trim();
 }
 
-/**
- * Safely writes or updates the title inside Antigravity's session annotation protobuf text file:
- * `~/.gemini/antigravity/annotations/<conversationId>.pbtxt`.
- * Preserves existing fields (pinned, archived, timestamps).
- *
- * @param {string} conversationId
- * @param {string} formattedTitle
- * @param {string|null} [explicitAnnotationsDir=null]
- * @returns {{ annotationTitle: string, pbtxtPath: string }}
- */
 export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnnotationsDir = null) {
   if (typeof conversationId !== 'string' || !conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
@@ -126,40 +205,14 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
   }
 
   const existingContent = readFileSync(pbtxtPath, 'utf8');
-  let updatedContent = '';
-  if (/title:\s*"((?:[^"\\]|\\.)*)"/.test(existingContent)) {
-    updatedContent = existingContent.replace(/title:\s*"((?:[^"\\]|\\.)*)"/, `title:"${cleanTitle}"`);
-  } else {
-    updatedContent = `title:"${cleanTitle}" ${existingContent.trim()}\n`;
-  }
+  const updatedContent = /title:\s*"((?:[^"\\]|\\.)*)"/.test(existingContent)
+    ? existingContent.replace(/title:\s*"((?:[^"\\]|\\.)*)"/, `title:"${cleanTitle}"`)
+    : `title:"${cleanTitle}" ${existingContent.trim()}\n`;
 
   writeFileSync(pbtxtPath, updatedContent, 'utf8');
   return { annotationTitle: formattedTitle.trim(), pbtxtPath };
 }
 
-/**
- * Validates configurable launch options and prepares a worker session launch:
- * - Computes meaningful formatted sidebar title
- * - Constructs initial prompt formatted with execution mode (/plan, /goal, /boost) and model preference
- * - Prepares isolated Git worktree or branch according to the chosen strategy
- *
- * @param {string} canonicalRoot
- * @param {{
- *   title: string,
- *   milestoneId?: string|null,
- *   executionMode?: 'standard'|'plan'|'goal'|'boost',
- *   model?: 'default'|'gemini-2.5-pro'|'gemini-2.5-flash'|'gemini-flash-lite',
- *   branchStrategy?: 'isolated_worktree'|'current_branch'|'custom_branch',
- *   customBranch?: string|null,
- *   customInstructions?: string|null
- * }} options
- * @returns {{
- *   formattedTitle: string,
- *   prompt: string,
- *   worktree: { worktreePath: string, branchName: string, isLinkedWorktree: boolean },
- *   launchConfig: { milestoneId: string|null, executionMode: string, model: string, branchStrategy: string, customBranch: string|null }
- * }}
- */
 export function prepareWorkerLaunch(canonicalRoot, options) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -181,8 +234,8 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
   }
 
   const model = options.model || 'default';
-  if (!VALID_MODELS.has(model)) {
-    throw new TypeError(`CRITICAL: model must be one of: ${[...VALID_MODELS].join(', ')}.`);
+  if (typeof model !== 'string' || !MODEL_ID_REGEX.test(model) || (!model.includes('-') && model !== 'default' && model !== 'pro' && model !== 'flash' && model !== 'flash_lite')) {
+    throw new TypeError(`CRITICAL: model must be a valid Antigravity model ID or tier (received "${model}").`);
   }
 
   const branchStrategy = options.branchStrategy || 'isolated_worktree';
@@ -202,24 +255,12 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     customBranch = options.customBranch.trim();
   }
 
-  const formattedTitle = formatWorkerSessionTitle({
-    title: options.title,
-    roadmapItemId: milestoneId
-  });
-
-  let worktreeInfo = {
-    worktreePath: root,
-    branchName: 'main',
-    isLinkedWorktree: false
-  };
+  const formattedTitle = formatWorkerSessionTitle({ title: options.title, roadmapItemId: milestoneId });
+  let worktreeInfo = { worktreePath: root, branchName: 'main', isLinkedWorktree: false };
 
   if (branchStrategy === 'isolated_worktree') {
     const wt = ensureRoadmapWorktree(root, milestoneId || 'worker', options.title);
-    worktreeInfo = {
-      worktreePath: wt.worktreePath,
-      branchName: wt.branchName,
-      isLinkedWorktree: wt.isLinkedWorktree
-    };
+    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree };
   } else if (branchStrategy === 'custom_branch' && customBranch) {
     ensureGitExclude(root);
     const slug = customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
@@ -240,41 +281,26 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     worktreeInfo = { worktreePath: root, branchName: meta.branch, isLinkedWorktree: false };
   }
 
-  // Build launch prompt with slash commands & contextual annotations
   const modePrefix = executionMode === 'plan'
     ? '/plan '
     : (executionMode === 'goal' ? '/goal ' : (executionMode === 'boost' ? '/boost ' : ''));
-
   const corePrompt = milestoneId
     ? `Start an Atomic Project addressing Roadmap Milestone [${milestoneId}] ${options.title.trim()}.`
     : `Start an Atomic Project addressing ${options.title.trim()}.`;
 
   const promptSections = [`${modePrefix}${corePrompt}`];
-
-  if (model !== 'default') {
-    promptSections.push(`[Execution Model Preference: ${model}]`);
-  }
-
+  if (model !== 'default') promptSections.push(`[Execution Model Preference: ${model}]`);
   if (worktreeInfo.isLinkedWorktree) {
     promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName}]`);
   }
-
   if (options.customInstructions && typeof options.customInstructions === 'string' && options.customInstructions.trim()) {
     promptSections.push(`\nAdditional Instructions:\n${options.customInstructions.trim()}`);
   }
 
-  const prompt = promptSections.join('\n');
-
   return {
     formattedTitle,
-    prompt,
+    prompt: promptSections.join('\n'),
     worktree: worktreeInfo,
-    launchConfig: {
-      milestoneId,
-      executionMode,
-      model,
-      branchStrategy,
-      customBranch
-    }
+    launchConfig: { milestoneId, executionMode, model, branchStrategy, customBranch }
   };
 }

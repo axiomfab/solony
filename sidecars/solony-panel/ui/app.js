@@ -174,6 +174,8 @@
 
   function bindWorkspaceEvents() {
     const roadmap = currentState.workspace?.roadmap || [];
+    const availableModels = currentState.availableModels || [];
+    const activeModelId = currentState.activeModelId || '';
 
     document.querySelectorAll('[data-tab]').forEach((tabBtn) => {
       tabBtn.onclick = () => {
@@ -198,6 +200,8 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
+          availableModels,
+          activeModelId,
           preselectedMilestoneId: '',
           preselectedTitle: '',
           escapeHtml,
@@ -295,6 +299,8 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
+          availableModels,
+          activeModelId,
           preselectedMilestoneId: rmId,
           preselectedTitle: rmTitle,
           escapeHtml,

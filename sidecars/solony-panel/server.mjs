@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,7 @@ import {
   bundleSessionsToCluster,
   demoteSessionToScratch,
   detectWorkspaceMode,
+  discoverAvailableModels,
   elevateSession,
   getProgramPortfolioState,
   getWorkspaceBoardState,
@@ -24,6 +26,7 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
+let lastPreparedLaunch = null;
 
 const app = new SidecarApp();
 const readLocal = (rel) => readFileSync(join(HERE, rel), 'utf8');
@@ -52,6 +55,8 @@ function resolveTargetWorkspace(data) {
   return DEFAULT_WORKSPACE;
 }
 
+app.api('/api/models', () => discoverAvailableModels(), 'GET');
+
 app.api('/api/state', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const modeInfo = detectWorkspaceMode(wsPath);
@@ -60,8 +65,11 @@ app.api('/api/state', (data) => {
     return getProgramPortfolioState(modeInfo.canonicalRoot);
   }
   if (modeInfo.mode === 'WORKSPACE') {
+    const modelCatalog = discoverAvailableModels();
     return {
       ...getWorkspaceBoardState(modeInfo.canonicalRoot),
+      availableModels: modelCatalog.models,
+      activeModelId: modelCatalog.activeModelId,
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree
     };
@@ -99,7 +107,6 @@ app.api('/api/init-program', (data) => {
   return getProgramPortfolioState(canonicalRoot);
 }, 'POST');
 
-// POST /api/elevate -> Instant promotion from SCRATCH to ATOMIC (zero popup required)
 app.api('/api/elevate', (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to elevate a session.');
@@ -123,7 +130,6 @@ app.api('/api/elevate', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/demote -> Instant demotion from ATOMIC/CLUSTER back to SCRATCH_LOCKED
 app.api('/api/demote', (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to demote a session.');
@@ -137,7 +143,6 @@ app.api('/api/demote', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/session-update -> Inline independent metadata updates (title, issue, roadmapItemId)
 app.api('/api/session-update', (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to update a session.');
@@ -161,7 +166,6 @@ app.api('/api/session-update', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-// POST /api/prepare-launch -> Prepares configurable launch parameters, formatted title, and worktree
 app.api('/api/prepare-launch', (data) => {
   if (!data || typeof data !== 'object') {
     throw new TypeError('CRITICAL: data must be a non-null object.');
@@ -171,7 +175,12 @@ app.api('/api/prepare-launch', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  return prepareWorkerLaunch(canonicalRoot, data);
+  const prep = prepareWorkerLaunch(canonicalRoot, data);
+  lastPreparedLaunch = {
+    model: prep.launchConfig.model,
+    title: prep.formattedTitle
+  };
+  return prep;
 }, 'POST');
 
 app.api('/api/bundle', (data) => {
@@ -291,3 +300,32 @@ app.api('/api/reorder-cards', (data) => {
 }, 'POST');
 
 app.run();
+
+// Override /_sidecar/new-conversation to pass both --model and --title to agentapi
+app.api('/_sidecar/new-conversation', (data) => {
+  const resolvedModel = (data && data.model) || lastPreparedLaunch?.model || 'default';
+  const resolvedTitle = (data && data.title) || lastPreparedLaunch?.title || '';
+  lastPreparedLaunch = null;
+
+  const args = ['new-conversation'];
+  if (resolvedModel && resolvedModel !== 'default') {
+    args.push('--model', resolvedModel);
+  }
+  if (resolvedTitle) {
+    args.push('--title', resolvedTitle);
+  }
+  args.push(data.message);
+
+  const env = { ...process.env };
+  if (data && data.projectId) env.ANTIGRAVITY_PROJECT_ID = data.projectId;
+  const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
+  const file = exe || 'agentapi';
+  const execArgs = exe ? ['agentapi', ...args] : args;
+  const out = execFileSync(file, execArgs, { encoding: 'utf-8', env });
+  const parsed = out.trim() ? JSON.parse(out) : {};
+  const newConvId = parsed?.conversationId || parsed?.response?.conversationId || parsed?.response?.conversation_id;
+  if (newConvId && resolvedTitle) {
+    try { syncAnnotationTitle(newConvId, resolvedTitle); } catch { /* ignore */ }
+  }
+  return parsed;
+}, 'POST');

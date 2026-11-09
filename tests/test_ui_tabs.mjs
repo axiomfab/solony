@@ -11,6 +11,7 @@ const {
   buildAddMilestoneForm,
   buildClusterForm,
   buildEditSessionForm,
+  buildModelOptionsHtml,
   buildLaunchWorkerForm,
   promptLaunchWorkerSession
 } = globalThis.SolonyModals;
@@ -138,7 +139,7 @@ test('renderWorkspaceTabPanel - Failure Path 1 & 2: missing state or invalid vie
   });
 });
 
-test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms', () => {
+test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms with dynamic models', () => {
   const classes = new Set(['hidden']);
   let focused = false;
   const elements = {
@@ -171,13 +172,23 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms'
   assert.match(buildClusterForm({ includeIdField: true, clusterId: 'c-1', title: 'Cluster 1', roadmapOptionsHtml: '<option>R1</option>' }), /inp-cl-id/);
   assert.match(buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '', progressPercent: 50 }), /value="50"/);
 
+  const customModels = [
+    { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' }
+  ];
+  const modelOpts = buildModelOptionsHtml(customModels, 'claude-opus-5-5-medium');
+  assert.match(modelOpts, /<option value="claude-opus-5-5-medium" selected>Claude Opus 5\.5 \(Medium\)<\/option>/);
+
   const launchFormHtml = buildLaunchWorkerForm({
     title: 'Worker Title',
-    roadmapOptionsHtml: '<option value="R5">R5</option>'
+    roadmapOptionsHtml: '<option value="R5">R5</option>',
+    availableModels: customModels,
+    activeModelId: 'gemini-4-argon-medium'
   });
   assert.match(launchFormHtml, /id="inp-lw-title"/);
   assert.match(launchFormHtml, /id="inp-lw-mode"/);
   assert.match(launchFormHtml, /id="inp-lw-model"/);
+  assert.match(launchFormHtml, /Gemini 4 Argon \(Medium\)/);
   assert.match(launchFormHtml, /id="inp-lw-branch-strategy"/);
   assert.match(launchFormHtml, /id="inp-lw-instructions"/);
 });
@@ -209,7 +220,7 @@ test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing
   });
 });
 
-test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with API dispatch', async () => {
+test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with dynamic model and API dispatch', async () => {
   const classes = new Set(['hidden']);
   let requestedPayload = null;
   const elements = {
@@ -224,7 +235,7 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
     'inp-lw-rm': { value: 'R5.2' },
     'inp-lw-title': { value: 'Configurable session launch' },
     'inp-lw-mode': { value: 'plan' },
-    'inp-lw-model': { value: 'gemini-2.5-pro' },
+    'inp-lw-model': { value: 'gemini-4-argon-medium' },
     'inp-lw-branch-strategy': { value: 'isolated_worktree' },
     'inp-lw-custom-branch': { value: '' },
     'inp-lw-instructions': { value: 'Add tests for all edge cases' }
@@ -238,6 +249,8 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   const confirmAction = promptLaunchWorkerSession({
     doc: fakeDoc,
     roadmap: [{ id: 'R5.2', title: 'Configurable session launch' }],
+    availableModels: [{ id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' }],
+    activeModelId: 'gemini-4-argon-medium',
     preselectedMilestoneId: 'R5.2',
     preselectedTitle: 'Configurable session launch',
     escapeHtml: (s) => s,
@@ -263,7 +276,7 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   assert.equal(classes.has('hidden'), true);
   assert.equal(requestedPayload.milestoneId, 'R5.2');
   assert.equal(requestedPayload.executionMode, 'plan');
-  assert.equal(requestedPayload.model, 'gemini-2.5-pro');
+  assert.equal(requestedPayload.model, 'gemini-4-argon-medium');
   assert.equal(completedResult.formattedTitle, '[R5.2] Configurable session launch');
 });
 

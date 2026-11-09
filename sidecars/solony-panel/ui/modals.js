@@ -1,6 +1,24 @@
 (function () {
   const root = typeof window !== 'undefined' ? window : globalThis;
 
+  const FALLBACK_AGY_MODELS = [
+    { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+    { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
+    { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
+    { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
+    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+    { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
+    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    { id: 'claude-opus-5-5-max', label: 'Claude Opus 5.5 (Max)' },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+    { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+    { id: 'claude-sonnet-5-5-max', label: 'Claude Sonnet 5.5 (Max)' },
+    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+    { id: 'openai/gpt-oss-120b-maas', label: 'GPT-OSS 120B (Medium)' }
+  ];
+
   function assertDocument(doc) {
     if (!doc || typeof doc.getElementById !== 'function') {
       throw new TypeError('CRITICAL: A valid document object with getElementById is required.');
@@ -89,6 +107,21 @@
             <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" /></div>`;
   }
 
+  function buildModelOptionsHtml(availableModels, activeModelId) {
+    const models = (Array.isArray(availableModels) && availableModels.length > 0)
+      ? availableModels
+      : FALLBACK_AGY_MODELS;
+    const selectedId = (typeof activeModelId === 'string' && activeModelId.trim())
+      ? activeModelId.trim()
+      : models[0].id;
+    const itemsHtml = models.map((m) => {
+      const sel = m.id === selectedId ? ' selected' : '';
+      return `<option value="${m.id}"${sel}>${m.label}</option>`;
+    }).join('');
+    const defaultSel = selectedId === 'default' ? ' selected' : '';
+    return `${itemsHtml}<option value="default"${defaultSel}>Workspace Default</option>`;
+  }
+
   function buildLaunchWorkerForm(params) {
     if (!params || typeof params !== 'object') {
       throw new TypeError('CRITICAL: params must be a non-null object.');
@@ -96,6 +129,10 @@
     if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
       throw new TypeError('CRITICAL: title and roadmapOptionsHtml must be strings.');
     }
+
+    const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
+      ? params.modelOptionsHtml
+      : buildModelOptionsHtml(params.availableModels, params.activeModelId);
 
     return `
       <div class="form-group">
@@ -117,13 +154,8 @@
           </select>
         </div>
         <div class="form-group">
-          <label>Model Preference</label>
-          <select id="inp-lw-model">
-            <option value="default" selected>Workspace Default</option>
-            <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-            <option value="gemini-flash-lite">Gemini Flash Lite</option>
-          </select>
+          <label>Model</label>
+          <select id="inp-lw-model">${modelOptionsHtml}</select>
         </div>
       </div>
       <div class="form-group">
@@ -223,13 +255,15 @@
   }
 
   function promptLaunchWorkerSession(ctx) {
-    const { doc, roadmap, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
     const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
     const initialRmId = preselectedMilestoneId || '';
 
     const html = buildLaunchWorkerForm({
       title: initialTitle,
-      roadmapOptionsHtml: buildRoadmapOptions(roadmap, initialRmId)
+      roadmapOptionsHtml: buildRoadmapOptions(roadmap, initialRmId),
+      availableModels,
+      activeModelId
     });
 
     const confirmAction = openModal(doc, 'Launch Worker Session', html, async () => {
@@ -269,7 +303,6 @@
       }
     });
 
-    // Wire dynamic strategy visibility
     const stratSelect = doc.getElementById('inp-lw-branch-strategy');
     const customGroup = doc.getElementById('grp-lw-custom-branch');
     if (stratSelect && customGroup) {
@@ -287,6 +320,7 @@
     buildAddMilestoneForm,
     buildClusterForm,
     buildEditSessionForm,
+    buildModelOptionsHtml,
     buildLaunchWorkerForm,
     promptAddMilestone,
     promptCreateCluster,

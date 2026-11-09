@@ -1,31 +1,75 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  DEFAULT_AGY_MODELS,
+  discoverAvailableModels,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   syncAnnotationTitle
 } from '../src/core/worker-launcher.mjs';
 
+test('discoverAvailableModels - Happy Path: discovers models from binary and detects active model from brain logs', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-models-test-'));
+  try {
+    const fakeBin = join(tmpDir, 'fake_ls.exe');
+    writeFileSync(fakeBin, 'prefix Gemini 5.2 Ultra (High) suffix Claude Opus 5.5 (Medium)', 'latin1');
+
+    const convLogDir = join(tmpDir, 'brain', 'conv-1', '.system_generated', 'logs');
+    mkdirSync(convLogDir, { recursive: true });
+    writeFileSync(
+      join(convLogDir, 'transcript.jsonl'),
+      JSON.stringify({ content: 'The user changed setting `Model Selection` from Gemini 3.8 Flash (Medium) to Claude Opus 5.5 (Medium).\n' }) + '\n',
+      'utf8'
+    );
+
+    const res = discoverAvailableModels({ binaryPath: fakeBin, brainDir: join(tmpDir, 'brain') });
+    assert.ok(Array.isArray(res.models));
+    assert.ok(res.models.length >= DEFAULT_AGY_MODELS.length);
+    assert.ok(res.models.some((m) => m.id === 'gemini-4-argon-medium' && m.label === 'Gemini 4 Argon (Medium)'));
+    assert.ok(res.models.some((m) => m.id === 'openai/gpt-oss-120b-maas' && m.label === 'GPT-OSS 120B (Medium)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-5.2-ultra-high' && m.label === 'Gemini 5.2 Ultra (High)'));
+    assert.equal(res.activeModelId, 'claude-opus-5-5-medium');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverAvailableModels - Failure Path 1 & 2: invalid options or non-string paths throw TypeError', () => {
+  assert.throws(() => discoverAvailableModels(null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a plain object/
+  });
+  assert.throws(() => discoverAvailableModels([]), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a plain object/
+  });
+  assert.throws(() => discoverAvailableModels({ binaryPath: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.binaryPath must be a string or null\./
+  });
+  assert.throws(() => discoverAvailableModels({ brainDir: 456 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.brainDir must be a string or null\./
+  });
+});
+
 test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, issue and cluster titles', () => {
-  // Milestone title formatting
   const title1 = formatWorkerSessionTitle({
     title: 'Worker session launch & naming improvements',
     roadmapItemId: 'R5'
   });
   assert.equal(title1, '[R5] Worker session launch & naming improvements');
 
-  // Sub-milestone title formatting
   const titleSub = formatWorkerSessionTitle({
     title: 'Meaningful worker session naming in the AGY sidebar',
     roadmapItemId: 'R5.1'
   });
   assert.equal(titleSub, '[R5.1] Meaningful worker session naming in the AGY sidebar');
 
-  // Issue + Milestone combined
   const titleIssue = formatWorkerSessionTitle({
     title: 'Crash on corrupted pbtxt',
     roadmapItemId: 'R3',
@@ -33,21 +77,18 @@ test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, i
   });
   assert.equal(titleIssue, '[R3][#42] Crash on corrupted pbtxt');
 
-  // Strips prompt prefixes and duplicate bracket tags
   const titlePromptCleaned = formatWorkerSessionTitle({
     title: 'Start an Atomic Project addressing Roadmap Milestone [R5] Worker session launch & naming improvements.',
     roadmapItemId: 'R5'
   });
   assert.equal(titlePromptCleaned, '[R5] Worker session launch & naming improvements.');
 
-  // Standalone cluster title
   const titleCluster = formatWorkerSessionTitle({
     title: 'TSL water shader port',
     clusterTitle: 'webgpu'
   });
   assert.equal(titleCluster, '[webgpu] TSL water shader port');
 
-  // Length capping with ellipsis
   const titleTruncated = formatWorkerSessionTitle({
     title: 'A very long title describing intricate engineering work that exceeds eighty characters easily',
     roadmapItemId: 'R1.1',
@@ -88,8 +129,6 @@ test('syncAnnotationTitle - Happy Path: creates new pbtxt and updates existing w
   const tmpDir = mkdtempSync(join(tmpdir(), 'solony-annot-test-'));
   try {
     const convId = 'test-conv-1234';
-
-    // 1. Initial creation
     const res1 = syncAnnotationTitle(convId, '[R5] Meaningful title', tmpDir);
     assert.equal(res1.annotationTitle, '[R5] Meaningful title');
     assert.ok(existsSync(res1.pbtxtPath));
@@ -98,7 +137,6 @@ test('syncAnnotationTitle - Happy Path: creates new pbtxt and updates existing w
     assert.match(content1, /title:"\[R5\] Meaningful title"/);
     assert.match(content1, /last_user_view_time:/);
 
-    // 2. Existing file with pinned and archived flags
     const existingWithFlags = `title:"Old Title" pinned:true archived:false last_user_view_time:{seconds:12345 nanos:0}\n`;
     writeFileSync(res1.pbtxtPath, existingWithFlags, 'utf8');
 
@@ -145,28 +183,27 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpRepo, stdio: 'ignore' });
 
-    // 1. Plan mode with isolated worktree
     const launchPlan = prepareWorkerLaunch(tmpRepo, {
       milestoneId: 'R5.1',
       title: 'Meaningful worker session naming in the AGY sidebar',
       executionMode: 'plan',
-      model: 'gemini-2.5-pro',
+      model: 'gemini-4-argon-medium',
       branchStrategy: 'isolated_worktree',
       customInstructions: 'Ensure zero regressions.'
     });
 
     assert.equal(launchPlan.formattedTitle, '[R5.1] Meaningful worker session naming in the AGY sidebar');
     assert.ok(launchPlan.prompt.startsWith('/plan Start an Atomic Project addressing Roadmap Milestone [R5.1]'));
-    assert.match(launchPlan.prompt, /\[Execution Model Preference: gemini-2\.5-pro\]/);
+    assert.match(launchPlan.prompt, /\[Execution Model Preference: gemini-4-argon-medium\]/);
     assert.match(launchPlan.prompt, /\[Worktree Isolation:/);
     assert.match(launchPlan.prompt, /Ensure zero regressions\./);
     assert.equal(launchPlan.worktree.isLinkedWorktree, true);
     assert.ok(existsSync(launchPlan.worktree.worktreePath));
 
-    // 2. Goal mode on current branch
     const launchGoal = prepareWorkerLaunch(tmpRepo, {
       title: 'Quick maintenance fix',
       executionMode: 'goal',
+      model: 'openai/gpt-oss-120b-maas',
       branchStrategy: 'current_branch'
     });
     assert.equal(launchGoal.formattedTitle, 'Quick maintenance fix');
@@ -198,7 +235,7 @@ test('prepareWorkerLaunch - Failure Path 2: invalid executionMode, model, or mis
     });
     assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test', model: 'invalid_model' }), {
       name: 'TypeError',
-      message: /CRITICAL: model must be one of/
+      message: /CRITICAL: model must be a valid Antigravity model ID or tier/
     });
     assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test', branchStrategy: 'custom_branch' }), {
       name: 'TypeError',
