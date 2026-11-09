@@ -20,8 +20,8 @@
 - [x] **[R5]** Worker session launch & naming improvements
   - [x] **[R5.1]** Meaningful worker session naming in the AGY sidebar
   - [x] **[R5.2]** Configurable session launch options (model selection, execution mode, branch/worktree strategy)
-- [/] **[R6]** Stable UI card positioning: prevent board and tray cards from jumping around on live updates
-  - [ ] **[R6.1]** Stable Card Ordering Engine: pinned-first, deterministic creation/order sorting preventing live updatedAt jumps
-  - [ ] **[R6.2]** Card Order Persistence API: store and update explicit card positions across Board & Tray
-  - [ ] **[R6.3]** UI DOM Reconciliation & In-Place Card Patching: prevent DOM destruction and layout jumps on live 3s poll
-  - [ ] **[R6.4]** Drag-and-Drop Reorder Stabilization: smooth reordering with Sortable onUpdate and state sync
+- [x] **[R6]** Stable UI card positioning: prevent board and tray cards from jumping around on live updates
+  - [x] **[R6.1]** Stable Card Ordering Engine: pinned-first, deterministic creation/order sorting preventing live updatedAt jumps
+  - [x] **[R6.2]** Card Order Persistence API: store and update explicit card positions across Board & Tray
+  - [x] **[R6.3]** UI DOM Reconciliation & In-Place Card Patching: prevent DOM destruction and layout jumps on live 3s poll
+  - [x] **[R6.4]** Drag-and-Drop Reorder Stabilization: smooth reordering with Sortable onUpdate and state sync
