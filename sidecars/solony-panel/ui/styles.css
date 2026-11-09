@@ -547,3 +547,43 @@ body {
 .form-group input:focus, .form-group select:focus { border-color: var(--accent-blue); }
 .form-group select option { background: #0f172a; color: #f8fafc; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* GitHub Issue Pills */
+.issue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 10px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+.issue-pill:hover {
+  transform: translateY(-1px);
+  opacity: 0.9;
+}
+.issue-pill.bug {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+.issue-pill.feature {
+  background: rgba(168, 85, 247, 0.15);
+  color: #c084fc;
+  border: 1px solid rgba(168, 85, 247, 0.35);
+}
+.issue-pill.task {
+  background: rgba(59, 130, 246, 0.15);
+  color: #60a5fa;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+.issue-pill.is-closed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.issue-icon {
+  font-size: 10px;
+}

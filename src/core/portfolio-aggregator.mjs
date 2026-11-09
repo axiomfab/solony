@@ -4,6 +4,7 @@ import { normalizePath, resolveCanonicalRoot, resolveSessionGitState } from './g
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
+import { enrichMilestonesWithIssues, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -211,6 +212,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
       }
       return {
         ...st,
+        issues: subLinked.map((p) => p.issue).filter(Boolean),
         progressPercent: subPct,
         linkedCount: subLinked.length
       };
@@ -255,13 +257,19 @@ export function getWorkspaceBoardState(canonicalRoot) {
     };
   });
 
+  let remoteInfo = null;
+  try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  const issues = fetchGitHubIssues(root, { remoteInfo });
+  const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, issues, remoteInfo);
+
   return {
     mode: 'WORKSPACE',
     canonicalRoot: root,
     workspace: {
       ...workspace,
       roadmapFile: roadmapFileDisplay,
-      roadmap
+      roadmap: enrichedRoadmap,
+      issues
     },
     clusters,
     atomicProjects,
