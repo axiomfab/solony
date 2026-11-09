@@ -5,6 +5,7 @@ import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
+import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -149,16 +150,25 @@ export function getWorkspaceBoardState(canonicalRoot) {
     rawSessions.push(sess);
   }
 
-  rawSessions.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const orderFile = join(root, '.solony', 'board-order.json');
+  let customOrders = null;
+  if (existsSync(orderFile)) {
+    try { customOrders = JSON.parse(readFileSync(orderFile, 'utf8')); } catch { /* ignore */ }
+  }
+  const activeOrderMap = Array.isArray(customOrders?.active) ? buildCustomOrderMap(customOrders.active) : null;
+  const scratchOrderMap = Array.isArray(customOrders?.scratch) ? buildCustomOrderMap(customOrders.scratch) : null;
+  const clusterOrderMap = Array.isArray(customOrders?.clusters) ? buildCustomOrderMap(customOrders.clusters) : null;
+
+  const sortedRawSessions = sortSessionsStably(rawSessions);
 
   const sessionMap = new Map();
-  for (const sess of rawSessions) {
+  for (const sess of sortedRawSessions) {
     if (sess && sess.conversationId) {
       sessionMap.set(sess.conversationId, sess);
     }
   }
 
-  const clusters = rawClusters.map((cluster) => {
+  const clusters = sortClustersStably(rawClusters.map((cluster) => {
     const memberIds = Array.isArray(cluster.bundledSessions) ? cluster.bundledSessions : [];
     const memberSessions = memberIds
       .map((id) => sessionMap.get(id))
@@ -183,15 +193,15 @@ export function getWorkspaceBoardState(canonicalRoot) {
       progress,
       sessions: memberSessions
     };
-  });
+  }), { customOrderMap: clusterOrderMap });
 
-  const atomicProjects = rawSessions.filter(
+  const atomicProjects = sortSessionsStably(sortedRawSessions.filter(
     (s) => s.tier === 'ATOMIC' && (!s.clusterId || !rawClusters.some((c) => c.clusterId === s.clusterId))
-  );
+  ), { customOrderMap: activeOrderMap });
 
-  const scratchSessions = rawSessions.filter(
+  const scratchSessions = sortSessionsStably(sortedRawSessions.filter(
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
-  );
+  ), { customOrderMap: scratchOrderMap });
 
   const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);

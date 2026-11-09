@@ -123,6 +123,7 @@ export function writeScratchSession(canonicalRoot, payload) {
       uncommittedFiles: Number(payload.git.uncommittedFiles) || 0,
       ...(payload.git.lastCommit ? { lastCommit: payload.git.lastCommit } : {})
     };
+    if (!existing.createdAt) existing.createdAt = existing.updatedAt || now;
     existing.updatedAt = now;
     writeFileSync(sessionFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
     return existing;
@@ -142,6 +143,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     status: 'IDLE',
     lastEvent: payload.lastEvent || 'PreInvocation',
     git: { branch: payload.git.branch, uncommittedFiles: Number(payload.git.uncommittedFiles) || 0 },
+    createdAt: now,
     updatedAt: now
   };
 
@@ -252,6 +254,7 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
   const updated = {
     ...existing,
     tier: 'ATOMIC',
+    createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     summary: resolvedSummary,
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
     clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
@@ -260,6 +263,7 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     title: enrichment.title || existing.title || resolvedSummary || `Atomic Project ${convId.slice(0, 8)}`,
     status: enrichment.status || existing.status || 'IN_PROGRESS',
     progress: enrichment.progress || existing.progress || { percent: 0, source: 'DERIVED' },
+    ...(typeof enrichment.position === 'number' ? { position: enrichment.position } : {}),
     decisions: Array.isArray(enrichment.decisions) ? enrichment.decisions : (Array.isArray(existing.decisions) ? existing.decisions : []),
     updatedAt: new Date().toISOString()
   };
@@ -286,6 +290,7 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
   const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
   const demoted = {
     ...existing,
+    createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     tier: 'SCRATCH_LOCKED',
     clusterId: null,
     status: 'IDLE',
@@ -317,10 +322,13 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
   const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
   const updated = {
     ...existing,
+    createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...(patch.issue !== undefined ? { issue: patch.issue ? String(patch.issue).trim() : null } : {}),
     ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
     ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
+    ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
+    ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
     updatedAt: new Date().toISOString()
   };
 

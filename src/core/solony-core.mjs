@@ -57,3 +57,9 @@ export {
   syncAnnotationTitle,
   prepareWorkerLaunch
 } from './worker-launcher.mjs';
+
+export {
+  buildCustomOrderMap,
+  sortSessionsStably,
+  sortClustersStably
+} from './card-ordering.mjs';

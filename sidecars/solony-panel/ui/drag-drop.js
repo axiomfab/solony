@@ -68,6 +68,15 @@
             ? await apiCall('/api/unbundle', 'POST', { conversationId: sessionId, clusterId: fromCluster })
             : await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
           onStateChange(nextState);
+        },
+        onUpdate: async () => {
+          const orderedIds = Array.from(activeGrid.children)
+            .map((el) => el.getAttribute('data-session-id') || el.getAttribute('data-cluster-card'))
+            .filter(Boolean);
+          if (orderedIds.length > 0) {
+            const nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
+            onStateChange(nextState);
+          }
         }
       }));
     }
@@ -82,6 +91,15 @@
           if (!sessionId) return;
           const nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId, clusterId: fromCluster || null });
           onStateChange(nextState);
+        },
+        onUpdate: async () => {
+          const orderedIds = Array.from(scratchGrid.children)
+            .map((el) => el.getAttribute('data-session-id'))
+            .filter(Boolean);
+          if (orderedIds.length > 0) {
+            const nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
+            onStateChange(nextState);
+          }
         }
       }));
     }
