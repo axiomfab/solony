@@ -16,3 +16,7 @@
   - [ ] **[R4.1]** Front-load milestone ID and title in initial prompt (e.g. `[R1] UI Tabs: ...`) so AGY sidebar truncation captures the topic immediately
   - [ ] **[R4.2]** Write session annotation title (`annotation.pbtxt` / session metadata) on worker launch
   - [ ] **[R4.3]** Align auto-elevation regex and board title display with concise worker names
+- [ ] **[R5]** Stable UI card positioning: prevent board and tray cards from jumping around on live updates
+  - [ ] **[R5.1]** Decouple card layout from live `updatedAt` timestamps (use stable creation order or explicit manual sort keys)
+  - [ ] **[R5.2]** Preserve user drag-and-drop card positions across polling sync ticks
+  - [ ] **[R5.3]** In-place DOM updates for card progress and status without replacing card containers
