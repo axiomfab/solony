@@ -51,3 +51,9 @@ export {
   linkIssueToMilestone,
   enrichMilestonesWithIssues
 } from './github-issues.mjs';
+
+export {
+  formatWorkerSessionTitle,
+  syncAnnotationTitle,
+  prepareWorkerLaunch
+} from './worker-launcher.mjs';

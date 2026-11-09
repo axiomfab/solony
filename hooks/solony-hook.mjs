@@ -14,6 +14,7 @@ import {
   writeScratchSession
 } from '../src/core/session-manager.mjs';
 import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
+import { formatWorkerSessionTitle, syncAnnotationTitle } from '../src/core/worker-launcher.mjs';
 
 /**
  * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`.
@@ -107,6 +108,15 @@ export function processHookEvent(eventName, payload) {
       ? JSON.parse(readFileSync(existingFile, 'utf8'))
       : { tier: 'SCRATCH', clusterId: null };
 
+    if (existingSession.roadmapItemId || existingSession.title) {
+      const sidebarTitle = formatWorkerSessionTitle({
+        title: existingSession.title || initialBrainCheck.annotationTitle || `Session ${conversationId.slice(0, 8)}`,
+        roadmapItemId: existingSession.roadmapItemId,
+        issue: existingSession.issue
+      });
+      syncAnnotationTitle(conversationId, sidebarTitle);
+    }
+
     const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
     const roadmapLines = roadmapItems
       .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''})`)
@@ -156,6 +166,14 @@ export function processHookEvent(eventName, payload) {
         activeBranch = existing.git.branch;
         isLinkedWt = Boolean(existing.isLinkedWorktree);
       }
+      if (existing.roadmapItemId || existing.title) {
+        const sidebarTitle = formatWorkerSessionTitle({
+          title: existing.title || existing.summary,
+          roadmapItemId: existing.roadmapItemId,
+          issue: existing.issue
+        });
+        syncAnnotationTitle(conversationId, sidebarTitle);
+      }
       existing.updatedAt = new Date().toISOString();
       writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
     } else {
@@ -179,6 +197,12 @@ export function processHookEvent(eventName, payload) {
           activeBranch = wt.git.branch;
           isLinkedWt = wt.isLinkedWorktree;
         }
+        const sidebarTitle = formatWorkerSessionTitle({
+          title: evaluated.title || evaluated.summary || `Session ${conversationId.slice(0, 8)}`,
+          roadmapItemId: evaluated.roadmapItemId,
+          issue: evaluated.issue
+        });
+        syncAnnotationTitle(conversationId, sidebarTitle);
         writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
       }
     }
@@ -265,6 +289,15 @@ export function processHookEvent(eventName, payload) {
           isWorking: false,
           updatedAt: new Date().toISOString()
         };
+
+    if (finalSession.tier === 'ATOMIC' && (finalSession.title || finalSession.roadmapItemId)) {
+      const sidebarTitle = formatWorkerSessionTitle({
+        title: finalSession.title || candidate.summary,
+        roadmapItemId: finalSession.roadmapItemId,
+        issue: finalSession.issue
+      });
+      syncAnnotationTitle(conversationId, sidebarTitle);
+    }
 
     writeFileSync(sessionFile, JSON.stringify(finalSession, null, 2) + '\n', 'utf8');
 

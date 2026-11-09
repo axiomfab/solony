@@ -16,7 +16,10 @@ import {
   upsertClusterDeliverable,
   upsertRoadmapItem,
   fetchGitHubIssues,
-  linkIssueToMilestone
+  linkIssueToMilestone,
+  formatWorkerSessionTitle,
+  syncAnnotationTitle,
+  prepareWorkerLaunch
 } from '../../src/core/solony-core.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -108,6 +111,14 @@ app.api('/api/elevate', (data) => {
     roadmapItemId: data.roadmapItemId,
     clusterId: data.clusterId
   });
+  if (data.title || data.roadmapItemId) {
+    const formatted = formatWorkerSessionTitle({
+      title: data.title || `Session ${data.conversationId.slice(0, 8)}`,
+      roadmapItemId: data.roadmapItemId,
+      issue: data.issue
+    });
+    syncAnnotationTitle(data.conversationId, formatted);
+  }
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
@@ -138,7 +149,28 @@ app.api('/api/session-update', (data) => {
     roadmapItemId: data.roadmapItemId,
     progress: data.progress
   });
+  if (data.title || data.roadmapItemId || data.issue) {
+    const formatted = formatWorkerSessionTitle({
+      title: data.title || `Session ${data.conversationId.slice(0, 8)}`,
+      roadmapItemId: data.roadmapItemId,
+      issue: data.issue
+    });
+    syncAnnotationTitle(data.conversationId, formatted);
+  }
   return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+// POST /api/prepare-launch -> Prepares configurable launch parameters, formatted title, and worktree
+app.api('/api/prepare-launch', (data) => {
+  if (!data || typeof data !== 'object') {
+    throw new TypeError('CRITICAL: data must be a non-null object.');
+  }
+  if (typeof data.title !== 'string' || !data.title.trim()) {
+    throw new TypeError('CRITICAL: title is required to prepare a worker launch.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return prepareWorkerLaunch(canonicalRoot, data);
 }, 'POST');
 
 app.api('/api/bundle', (data) => {
