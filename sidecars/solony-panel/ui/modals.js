@@ -89,6 +89,62 @@
             <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" /></div>`;
   }
 
+  function buildLaunchWorkerForm(params) {
+    if (!params || typeof params !== 'object') {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
+      throw new TypeError('CRITICAL: title and roadmapOptionsHtml must be strings.');
+    }
+
+    return `
+      <div class="form-group">
+        <label>Roadmap Milestone / Sub-task</label>
+        <select id="inp-lw-rm">${params.roadmapOptionsHtml}</select>
+      </div>
+      <div class="form-group">
+        <label>Worker Session Title / Focus</label>
+        <input id="inp-lw-title" value="${params.title}" placeholder="Worker session title" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="form-group">
+          <label>Execution Mode</label>
+          <select id="inp-lw-mode">
+            <option value="standard" selected>Standard Execution</option>
+            <option value="plan">Plan First (/plan)</option>
+            <option value="goal">Autonomous Goal (/goal)</option>
+            <option value="boost">Deep Boost (/boost)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Model Preference</label>
+          <select id="inp-lw-model">
+            <option value="default" selected>Workspace Default</option>
+            <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+            <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+            <option value="gemini-flash-lite">Gemini Flash Lite</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Branch & Worktree Strategy</label>
+        <select id="inp-lw-branch-strategy">
+          <option value="isolated_worktree" selected>Dedicated Worktree (.solony/worktrees/)</option>
+          <option value="current_branch">Current Branch (In-place)</option>
+          <option value="custom_branch">Custom Feature Branch</option>
+        </select>
+      </div>
+      <div class="form-group" id="grp-lw-custom-branch" style="display:none">
+        <label>Custom Branch Name</label>
+        <input id="inp-lw-custom-branch" placeholder="feat/my-custom-feature" />
+      </div>
+      <div class="form-group">
+        <label>Additional Instructions (Optional)</label>
+        <textarea id="inp-lw-instructions" rows="3" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:6px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
+      </div>
+    `;
+  }
+
   function promptAddMilestone(ctx) {
     const { doc, roadmap, apiCall, onCompleted } = ctx;
     return openModal(doc, 'Add Roadmap Milestone', buildAddMilestoneForm((roadmap || []).length + 1), async () => {
@@ -166,15 +222,76 @@
     );
   }
 
+  function promptLaunchWorkerSession(ctx) {
+    const { doc, roadmap, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
+    const initialRmId = preselectedMilestoneId || '';
+
+    const html = buildLaunchWorkerForm({
+      title: initialTitle,
+      roadmapOptionsHtml: buildRoadmapOptions(roadmap, initialRmId)
+    });
+
+    const confirmAction = openModal(doc, 'Launch Worker Session', html, async () => {
+      const milestoneId = doc.getElementById('inp-lw-rm').value || null;
+      const rawTitle = doc.getElementById('inp-lw-title').value.trim();
+      const executionMode = doc.getElementById('inp-lw-mode').value;
+      const model = doc.getElementById('inp-lw-model').value;
+      const branchStrategy = doc.getElementById('inp-lw-branch-strategy').value;
+      const customBranchEl = doc.getElementById('inp-lw-custom-branch');
+      const customBranch = (branchStrategy === 'custom_branch' && customBranchEl)
+        ? customBranchEl.value.trim()
+        : null;
+      const customInstructionsEl = doc.getElementById('inp-lw-instructions');
+      const customInstructions = customInstructionsEl ? customInstructionsEl.value.trim() : '';
+
+      const fallbackTitle = milestoneId ? `Milestone ${milestoneId} Execution` : 'New Worker Initiative';
+      const title = rawTitle || fallbackTitle;
+
+      closeModal(doc);
+
+      const prep = await apiCall('/api/prepare-launch', 'POST', {
+        milestoneId,
+        title,
+        executionMode,
+        model,
+        branchStrategy,
+        customBranch,
+        customInstructions
+      });
+
+      if (typeof window !== 'undefined' && window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.startConversation === 'function') {
+        await window.sidecar.agent.startConversation(prep.prompt, prep.formattedTitle);
+      }
+
+      if (typeof onCompleted === 'function') {
+        onCompleted(prep);
+      }
+    });
+
+    // Wire dynamic strategy visibility
+    const stratSelect = doc.getElementById('inp-lw-branch-strategy');
+    const customGroup = doc.getElementById('grp-lw-custom-branch');
+    if (stratSelect && customGroup) {
+      stratSelect.onchange = () => {
+        customGroup.style.display = stratSelect.value === 'custom_branch' ? 'block' : 'none';
+      };
+    }
+
+    return confirmAction;
+  }
+
   root.SolonyModals = {
     openModal,
     closeModal,
     buildAddMilestoneForm,
     buildClusterForm,
     buildEditSessionForm,
+    buildLaunchWorkerForm,
     promptAddMilestone,
     promptCreateCluster,
     promptEditCluster,
-    promptEditSession
+    promptEditSession,
+    promptLaunchWorkerSession
   };
 })();

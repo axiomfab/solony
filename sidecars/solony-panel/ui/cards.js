@@ -40,8 +40,7 @@
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return `${diffMin}m ago`;
     const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
-    return `${Math.floor(diffHr / 24)}d ago`;
+    return diffHr < 24 ? `${diffHr}h ago` : `${Math.floor(diffHr / 24)}d ago`;
   }
 
   function buildRoadmapOptions(roadmap, selectedId) {
@@ -57,35 +56,17 @@
     return opts.join('');
   }
 
-  /**
-   * Renders Git status pills indicating merged status, ahead commit count, and uncommitted changes.
-   * @param {object} git
-   * @param {boolean} isScratch
-   * @returns {string}
-   */
   function renderGitStatusPills(git, isScratch) {
-    if (!git || typeof git !== 'object') {
-      throw new TypeError('CRITICAL: git must be a non-null object.');
-    }
-    if (typeof isScratch !== 'boolean') {
-      throw new TypeError('CRITICAL: isScratch must be a boolean.');
-    }
+    if (!git || typeof git !== 'object') throw new TypeError('CRITICAL: git must be a non-null object.');
+    if (typeof isScratch !== 'boolean') throw new TypeError('CRITICAL: isScratch must be a boolean.');
     const uncommitted = Number(git.uncommittedFiles) || 0;
     const aheadCount = Number(git.aheadCount) || 0;
     const isMerged = Boolean(git.isMerged);
-
     const pills = [];
-    if (isMerged) {
-      pills.push(`<span class="inline-pill pill-merged" title="Worktree branch has been merged into main">✓ Merged</span>`);
-    } else if (aheadCount > 0) {
-      pills.push(`<span class="inline-pill pill-ahead" title="${aheadCount} commit(s) ahead of main">↑${aheadCount} ahead</span>`);
-    }
-
-    if (uncommitted > 0) {
-      pills.push(`<span class="inline-pill pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
-    } else if (!isScratch) {
-      pills.push(`<span class="inline-pill pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
-    }
+    if (isMerged) pills.push(`<span class="inline-pill pill-merged" title="Worktree branch has been merged into main">✓ Merged</span>`);
+    else if (aheadCount > 0) pills.push(`<span class="inline-pill pill-ahead" title="${aheadCount} commit(s) ahead of main">↑${aheadCount} ahead</span>`);
+    if (uncommitted > 0) pills.push(`<span class="inline-pill pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
+    else if (!isScratch) pills.push(`<span class="inline-pill pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
     return pills.join('');
   }
 
@@ -163,9 +144,7 @@
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
-      const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
-        ? 'Waiting for your input in chat — click to open'
-        : 'Open conversation';
+      const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
       const miniGit = s.git ? renderGitStatusPills(s.git, true) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
@@ -208,9 +187,7 @@
     const label = s.title || s.annotationTitle || s.summary || `Session ${s.conversationId.slice(0, 8)}`;
     const relTime = formatRelativeTime(s.updatedAt);
     const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
-    const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
-      ? 'Waiting for your input in chat — click to open'
-      : 'Open conversation';
+    const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const gitObj = s.git && typeof s.git === 'object' ? s.git : { branch: 'main', uncommittedFiles: 0 };
     const statusPillsHtml = renderGitStatusPills(gitObj, Boolean(isScratch));
 
@@ -225,7 +202,6 @@
             <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
           </div>
         </div>
-
         <div class="inline-controls-row">
           ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
@@ -233,10 +209,8 @@
           ${statusPillsHtml}
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
-
         ${!isScratch && s.progress?.reason ? `<div class="meta-row" style="font-size:11.5px;opacity:0.9">${escapeHtml(s.progress.reason)}</div>` : ''}
         ${!isScratch ? `<div class="progress-track" title="${escapeHtml(s.progress?.reason || '')}"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
-
         <div class="meta-row">
           <span>${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
           ${!isScratch ? `<span>${s.progress?.percent || 0}%</span>` : ''}
@@ -246,13 +220,10 @@
   }
 
   function renderWorkspaceTabs(activeTab, counts) {
-    if (activeTab !== 'roadmap' && activeTab !== 'workers') {
-      throw new TypeError('CRITICAL: activeTab must be "roadmap" or "workers".');
-    }
+    if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: activeTab must be "roadmap" or "workers".');
     if (!counts || typeof counts !== 'object' || typeof counts.roadmapCount !== 'number' || typeof counts.workersCount !== 'number' || counts.roadmapCount < 0 || counts.workersCount < 0) {
       throw new TypeError('CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount.');
     }
-
     const roadmapActive = activeTab === 'roadmap' ? ' active' : '';
     const workersActive = activeTab === 'workers' ? ' active' : '';
     const workingIndicator = counts.hasActiveWorking ? LOADER_HTML : '';
@@ -260,13 +231,10 @@
     return `
       <nav class="workspace-tabs" role="tablist" aria-label="Workspace Views">
         <button class="tab-btn${roadmapActive}" role="tab" aria-selected="${activeTab === 'roadmap'}" data-tab="roadmap">
-          <span>Roadmap</span>
-          <span class="tab-count">${counts.roadmapCount}</span>
+          <span>Roadmap</span><span class="tab-count">${counts.roadmapCount}</span>
         </button>
         <button class="tab-btn${workersActive}" role="tab" aria-selected="${activeTab === 'workers'}" data-tab="workers">
-          ${workingIndicator}
-          <span>Workers</span>
-          <span class="tab-count">${counts.workersCount}</span>
+          ${workingIndicator}<span>Workers</span><span class="tab-count">${counts.workersCount}</span>
         </button>
       </nav>
     `;
@@ -276,16 +244,10 @@
     if (!state || typeof state !== 'object' || !state.workspace || typeof state.workspace !== 'object') {
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
-    if (!viewOpts || typeof viewOpts !== 'object') {
-      throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    }
+    if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
     const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds } = viewOpts;
-    if (activeTab !== 'roadmap' && activeTab !== 'workers') {
-      throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
-    }
-    if (typeof scratchExpanded !== 'boolean') {
-      throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
-    }
+    if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
+    if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
     const ws = state.workspace;
     const roadmap = ws.roadmap || [];
@@ -322,7 +284,10 @@
               <h4 class="section-title">Active Work Board</h4>
               <span class="section-hint">Drag Scratch cards here to promote, or drop cards into a Cluster</span>
             </div>
-            <button class="btn btn-primary" id="btn-new-cluster">+ New Cluster</button>
+            <div style="display:flex;gap:8px">
+              <button class="btn btn-primary" id="btn-launch-worker">+ Launch Worker</button>
+              <button class="btn" id="btn-new-cluster">+ New Cluster</button>
+            </div>
           </div>
           <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${clustersHtml}${atomicsHtml}</div>
         </div>

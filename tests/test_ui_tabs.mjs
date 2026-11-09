@@ -10,7 +10,9 @@ const {
   closeModal,
   buildAddMilestoneForm,
   buildClusterForm,
-  buildEditSessionForm
+  buildEditSessionForm,
+  buildLaunchWorkerForm,
+  promptLaunchWorkerSession
 } = globalThis.SolonyModals;
 const { destroySortables, initWorkspaceDragAndDrop } = globalThis.SolonyDragDrop;
 
@@ -113,6 +115,7 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
   assert.match(workersPanel, /id="tab-panel-workers"/);
   assert.match(workersPanel, /id="active-board-grid"/);
   assert.match(workersPanel, /id="scratch-tray-grid"/);
+  assert.match(workersPanel, /id="btn-launch-worker"/);
   assert.match(workersPanel, /UI Cluster/);
   assert.match(workersPanel, /Tab Bar Implementation/);
   assert.match(workersPanel, /● 2 uncommitted/);
@@ -167,6 +170,16 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms'
 
   assert.match(buildClusterForm({ includeIdField: true, clusterId: 'c-1', title: 'Cluster 1', roadmapOptionsHtml: '<option>R1</option>' }), /inp-cl-id/);
   assert.match(buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '', progressPercent: 50 }), /value="50"/);
+
+  const launchFormHtml = buildLaunchWorkerForm({
+    title: 'Worker Title',
+    roadmapOptionsHtml: '<option value="R5">R5</option>'
+  });
+  assert.match(launchFormHtml, /id="inp-lw-title"/);
+  assert.match(launchFormHtml, /id="inp-lw-mode"/);
+  assert.match(launchFormHtml, /id="inp-lw-model"/);
+  assert.match(launchFormHtml, /id="inp-lw-branch-strategy"/);
+  assert.match(launchFormHtml, /id="inp-lw-instructions"/);
 });
 
 test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing DOM elements throw errors', () => {
@@ -186,6 +199,72 @@ test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing
     name: 'TypeError',
     message: /CRITICAL: progressPercent must be a valid number\./
   });
+  assert.throws(() => buildLaunchWorkerForm(null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => buildLaunchWorkerForm({ title: 123, roadmapOptionsHtml: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: title and roadmapOptionsHtml must be strings\./
+  });
+});
+
+test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with API dispatch', async () => {
+  const classes = new Set(['hidden']);
+  let requestedPayload = null;
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': {
+      classList: {
+        remove: (c) => classes.delete(c),
+        add: (c) => classes.add(c)
+      }
+    },
+    'inp-lw-rm': { value: 'R5.2' },
+    'inp-lw-title': { value: 'Configurable session launch' },
+    'inp-lw-mode': { value: 'plan' },
+    'inp-lw-model': { value: 'gemini-2.5-pro' },
+    'inp-lw-branch-strategy': { value: 'isolated_worktree' },
+    'inp-lw-custom-branch': { value: '' },
+    'inp-lw-instructions': { value: 'Add tests for all edge cases' }
+  };
+  const fakeDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => ({ focus: () => {} })
+  };
+
+  let completedResult = null;
+  const confirmAction = promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [{ id: 'R5.2', title: 'Configurable session launch' }],
+    preselectedMilestoneId: 'R5.2',
+    preselectedTitle: 'Configurable session launch',
+    escapeHtml: (s) => s,
+    buildRoadmapOptions: () => '<option value="R5.2">R5.2</option>',
+    apiCall: async (path, method, body) => {
+      requestedPayload = body;
+      return {
+        formattedTitle: '[R5.2] Configurable session launch',
+        prompt: '/plan Start an Atomic Project...',
+        worktree: { isLinkedWorktree: true }
+      };
+    },
+    onCompleted: (res) => {
+      completedResult = res;
+    }
+  });
+
+  assert.equal(typeof confirmAction, 'function');
+  assert.equal(classes.has('hidden'), false);
+
+  await confirmAction();
+
+  assert.equal(classes.has('hidden'), true);
+  assert.equal(requestedPayload.milestoneId, 'R5.2');
+  assert.equal(requestedPayload.executionMode, 'plan');
+  assert.equal(requestedPayload.model, 'gemini-2.5-pro');
+  assert.equal(completedResult.formattedTitle, '[R5.2] Configurable session launch');
 });
 
 test('SolonyDragDrop - Happy Path: initializes Sortable instances on Workers grids and destroys cleanly', () => {

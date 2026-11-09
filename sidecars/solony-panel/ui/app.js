@@ -10,7 +10,7 @@
   const pendingRoadmapIds = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession } = window.SolonyModals;
+  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
 
   async function getWorkspaceQuery() {
@@ -168,6 +168,25 @@
       };
     }
 
+    const launchWorkerBtn = document.getElementById('btn-launch-worker');
+    if (launchWorkerBtn) {
+      launchWorkerBtn.onclick = () => {
+        activeModalAction = promptLaunchWorkerSession({
+          doc: document,
+          roadmap,
+          preselectedMilestoneId: '',
+          preselectedTitle: '',
+          escapeHtml,
+          buildRoadmapOptions,
+          apiCall,
+          onCompleted: () => {
+            activeModalAction = null;
+            setTimeout(() => refresh(false), 800);
+          }
+        });
+      };
+    }
+
     const newClusterBtn = document.getElementById('btn-new-cluster');
     if (newClusterBtn) {
       newClusterBtn.onclick = () => {
@@ -245,30 +264,30 @@
     });
 
     document.querySelectorAll('[data-new-sess-roadmap]').forEach((btn) => {
-      btn.onclick = async (e) => {
+      btn.onclick = (e) => {
         e.stopPropagation();
         const rmId = btn.getAttribute('data-new-sess-roadmap');
         const rmTitle = btn.getAttribute('data-roadmap-title');
-        if (!rmId || pendingRoadmapIds.has(rmId)) return;
-
-        pendingRoadmapIds.set(rmId, countProjectsForMilestone(currentState, rmId));
-        render();
-
-        try {
-          if (window.sidecar && window.sidecar.agent) {
-            await window.sidecar.agent.startConversation(
-              `Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`,
-              `${rmId}: ${rmTitle}`
-            );
+        activeModalAction = promptLaunchWorkerSession({
+          doc: document,
+          roadmap,
+          preselectedMilestoneId: rmId,
+          preselectedTitle: rmTitle,
+          escapeHtml,
+          buildRoadmapOptions,
+          apiCall,
+          onCompleted: () => {
+            activeModalAction = null;
+            if (rmId) {
+              pendingRoadmapIds.set(rmId, countProjectsForMilestone(currentState, rmId));
+              render();
+            }
+            for (const delay of [600, 1400, 2500, 4000]) setTimeout(() => refresh(true), delay);
+            setTimeout(() => {
+              if (pendingRoadmapIds.has(rmId)) { pendingRoadmapIds.delete(rmId); render(); }
+            }, 15000);
           }
-          for (const delay of [600, 1400, 2500, 4000]) setTimeout(() => refresh(true), delay);
-          setTimeout(() => {
-            if (pendingRoadmapIds.has(rmId)) { pendingRoadmapIds.delete(rmId); render(); }
-          }, 15000);
-        } catch {
-          pendingRoadmapIds.delete(rmId);
-          render();
-        }
+        });
       };
     });
   }
