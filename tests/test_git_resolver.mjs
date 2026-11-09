@@ -8,6 +8,7 @@ import {
   normalizePath,
   resolveCanonicalRoot,
   getGitMetadata,
+  resolveSessionGitState,
   ensureGitExclude,
   ensureRoadmapWorktree
 } from '../src/core/git-resolver.mjs';
@@ -111,6 +112,7 @@ test('ensureRoadmapWorktree - Happy Path: creates isolated git worktree on feat/
     assert.equal(wt.isLinkedWorktree, true);
     assert.equal(wt.branchName, 'feat/r7-1-jimi-hendrix-show');
     assert.equal(wt.git.branch, 'feat/r7-1-jimi-hendrix-show');
+    assert.equal(wt.git.isMerged, false);
     assert.ok(fs.existsSync(path.join(wt.worktreePath, 'README.md')));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -121,4 +123,60 @@ test('ensureRoadmapWorktree - Failure Path 1 & 2: invalid arguments or missing r
   assert.throws(() => ensureRoadmapWorktree('', 'R1', 'Title'), /CRITICAL: canonicalRoot must be a non-empty string/);
   assert.throws(() => ensureRoadmapWorktree('C:/tmp', '', 'Title'), /CRITICAL: roadmapItemId must be a non-empty string/);
   assert.throws(() => ensureRoadmapWorktree('C:/non_existent_solony_dir_999999', 'R1', 'Title'), /CRITICAL: canonicalRoot does not exist/);
+});
+
+test('resolveSessionGitState & getGitMetadata - Happy Path: detects aheadCount, uncommittedFiles, and merged worktree status', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-merge-test-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R1', 'Tab Feature');
+    assert.equal(wt.git.isMerged, false);
+    assert.equal(wt.git.aheadCount, 0);
+    assert.equal(wt.git.uncommittedFiles, 0);
+
+    // Create dirty file in worktree
+    fs.writeFileSync(path.join(wt.worktreePath, 'feature.txt'), 'tab feature\n', 'utf8');
+    const dirtyMeta = getGitMetadata(wt.worktreePath);
+    assert.equal(dirtyMeta.uncommittedFiles, 1);
+    assert.equal(dirtyMeta.isMerged, false);
+
+    // Commit in worktree -> aheadCount = 1, uncommittedFiles = 0, isMerged = false
+    execFileSync('git', ['add', 'feature.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: add tab feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    const aheadMeta = getGitMetadata(wt.worktreePath);
+    assert.equal(aheadMeta.uncommittedFiles, 0);
+    assert.equal(aheadMeta.aheadCount, 1);
+    assert.equal(aheadMeta.isMerged, false);
+
+    // Merge worktree branch into main -> aheadCount = 0, isMerged = true
+    execFileSync('git', ['merge', wt.branchName], { cwd: tmpDir, stdio: 'ignore' });
+    const mergedMeta = resolveSessionGitState({
+      workspaceRoot: tmpDir,
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: aheadMeta
+    });
+    assert.equal(mergedMeta.isMerged, true);
+    assert.equal(mergedMeta.aheadCount, 0);
+    assert.equal(mergedMeta.uncommittedFiles, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveSessionGitState - Failure Path 1 & 2: invalid session argument throws TypeError', () => {
+  assert.throws(() => resolveSessionGitState(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null object\./
+  });
+  assert.throws(() => resolveSessionGitState('invalid'), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null object\./
+  });
 });

@@ -1,0 +1,180 @@
+(function () {
+  const root = typeof window !== 'undefined' ? window : globalThis;
+
+  function assertDocument(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') {
+      throw new TypeError('CRITICAL: A valid document object with getElementById is required.');
+    }
+  }
+
+  function openModal(doc, title, html, onConfirm) {
+    assertDocument(doc);
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new TypeError('CRITICAL: Modal title must be a non-empty string.');
+    }
+    if (typeof html !== 'string') {
+      throw new TypeError('CRITICAL: Modal html must be a string.');
+    }
+    if (typeof onConfirm !== 'function') {
+      throw new TypeError('CRITICAL: Modal onConfirm must be a function.');
+    }
+
+    const titleEl = doc.getElementById('modal-title');
+    const bodyEl = doc.getElementById('modal-body');
+    const overlayEl = doc.getElementById('modal-overlay');
+    if (!titleEl || !bodyEl || !overlayEl) {
+      throw new Error('CRITICAL: Modal DOM elements (#modal-title, #modal-body, #modal-overlay) are missing.');
+    }
+
+    titleEl.textContent = title;
+    bodyEl.innerHTML = html;
+    overlayEl.classList.remove('hidden');
+
+    if (typeof doc.querySelector === 'function') {
+      const firstInput = doc.querySelector('#modal-body input, #modal-body select');
+      if (firstInput && typeof firstInput.focus === 'function') {
+        firstInput.focus();
+      }
+    }
+    return onConfirm;
+  }
+
+  function closeModal(doc) {
+    assertDocument(doc);
+    const overlayEl = doc.getElementById('modal-overlay');
+    if (!overlayEl) {
+      throw new Error('CRITICAL: Modal overlay element (#modal-overlay) is missing.');
+    }
+    overlayEl.classList.add('hidden');
+    return null;
+  }
+
+  function buildAddMilestoneForm(nextNum) {
+    if (typeof nextNum !== 'number' || !Number.isInteger(nextNum) || nextNum < 1) {
+      throw new TypeError('CRITICAL: nextNum must be a positive integer.');
+    }
+    return `<div class="form-group"><label>ID</label><input id="inp-rm-id" value="R${nextNum}" /></div>
+            <div class="form-group"><label>Title</label><input id="inp-rm-title" placeholder="Milestone title" /></div>
+            <div class="form-group"><label>Target Date / Window</label><input id="inp-rm-date" placeholder="2026-12-31 or Q4 2026" /></div>`;
+  }
+
+  function buildClusterForm(params) {
+    if (!params || typeof params !== 'object') {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
+      throw new TypeError('CRITICAL: params.title and params.roadmapOptionsHtml must be strings.');
+    }
+    const idField = params.includeIdField
+      ? `<div class="form-group"><label>Cluster ID</label><input id="inp-cl-id" value="${params.clusterId || ''}" /></div>`
+      : '';
+    return `${idField}
+            <div class="form-group"><label>Cluster Title</label><input id="inp-cl-title" value="${params.title}" /></div>
+            <div class="form-group"><label>Roadmap Milestone</label><select id="inp-cl-rm">${params.roadmapOptionsHtml}</select></div>`;
+  }
+
+  function buildEditSessionForm(params) {
+    if (!params || typeof params !== 'object') {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    if (typeof params.title !== 'string' || typeof params.issue !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
+      throw new TypeError('CRITICAL: title, issue, and roadmapOptionsHtml must be strings.');
+    }
+    if (typeof params.progressPercent !== 'number' || Number.isNaN(params.progressPercent)) {
+      throw new TypeError('CRITICAL: progressPercent must be a valid number.');
+    }
+    return `<div class="form-group"><label>Project Title</label><input id="inp-ed-title" value="${params.title}" /></div>
+            <div class="form-group"><label>Roadmap Milestone</label><select id="inp-ed-rm">${params.roadmapOptionsHtml}</select></div>
+            <div class="form-group"><label>Issue / Ticket ID</label><input id="inp-ed-issue" value="${params.issue}" placeholder="#42" /></div>
+            <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" /></div>`;
+  }
+
+  function promptAddMilestone(ctx) {
+    const { doc, roadmap, apiCall, onCompleted } = ctx;
+    return openModal(doc, 'Add Roadmap Milestone', buildAddMilestoneForm((roadmap || []).length + 1), async () => {
+      const id = doc.getElementById('inp-rm-id').value;
+      const title = doc.getElementById('inp-rm-title').value;
+      const targetDate = doc.getElementById('inp-rm-date').value;
+      const nextState = await apiCall('/api/roadmap', 'POST', { id, title, status: 'IN_PROGRESS', targetDate });
+      closeModal(doc);
+      onCompleted(nextState);
+    });
+  }
+
+  function promptCreateCluster(ctx) {
+    const { doc, clustersCount, roadmap, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    const idx = clustersCount + 1;
+    return openModal(
+      doc,
+      'Create Cluster Project',
+      buildClusterForm({ includeIdField: true, clusterId: `cluster-${idx}`, title: `Cluster Initiative ${idx}`, roadmapOptionsHtml: buildRoadmapOptions(roadmap, '') }),
+      async () => {
+        const clusterId = doc.getElementById('inp-cl-id').value.trim();
+        const title = doc.getElementById('inp-cl-title').value.trim();
+        const roadmapItemId = doc.getElementById('inp-cl-rm').value || null;
+        if (!clusterId || !title) return;
+        const nextState = await apiCall('/api/bundle', 'POST', { clusterId, title, roadmapItemId, sessionIds: [] });
+        closeModal(doc);
+        onCompleted(nextState);
+      }
+    );
+  }
+
+  function promptEditCluster(ctx) {
+    const { doc, clusterObj, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    return openModal(
+      doc,
+      'Edit Cluster Project',
+      buildClusterForm({ includeIdField: false, title: escapeHtml(clusterObj.title), roadmapOptionsHtml: buildRoadmapOptions(roadmap, clusterObj.roadmapItemId) }),
+      async () => {
+        const title = doc.getElementById('inp-cl-title').value.trim();
+        const roadmapItemId = doc.getElementById('inp-cl-rm').value || null;
+        if (!title) return;
+        const nextState = await apiCall('/api/bundle', 'POST', { clusterId: clusterObj.clusterId, title, roadmapItemId, sessionIds: [] });
+        closeModal(doc);
+        onCompleted(nextState);
+      }
+    );
+  }
+
+  function promptEditSession(ctx) {
+    const { doc, sess, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    const convId = sess.conversationId;
+    const currentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+    const currentPct = sess.progress?.percent ?? 0;
+    return openModal(
+      doc,
+      'Edit Project Details',
+      buildEditSessionForm({
+        title: escapeHtml(currentTitle),
+        roadmapOptionsHtml: buildRoadmapOptions(roadmap, sess.roadmapItemId),
+        issue: escapeHtml(sess.issue || ''),
+        progressPercent: currentPct
+      }),
+      async () => {
+        const title = doc.getElementById('inp-ed-title').value.trim();
+        const roadmapItemId = doc.getElementById('inp-ed-rm').value || null;
+        const issue = doc.getElementById('inp-ed-issue').value.trim() || null;
+        const rawPct = Number(doc.getElementById('inp-ed-prog').value);
+        const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
+          ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
+          : undefined;
+        const nextState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, ...(progress ? { progress } : {}) });
+        closeModal(doc);
+        onCompleted(nextState);
+      }
+    );
+  }
+
+  root.SolonyModals = {
+    openModal,
+    closeModal,
+    buildAddMilestoneForm,
+    buildClusterForm,
+    buildEditSessionForm,
+    promptAddMilestone,
+    promptCreateCluster,
+    promptEditCluster,
+    promptEditSession
+  };
+})();
