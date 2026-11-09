@@ -11,11 +11,7 @@
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
 
   function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   function formatRelativeTime(isoStr) {
@@ -28,8 +24,7 @@
     if (diffMin < 60) return `${diffMin}m ago`;
     const diffHr = Math.floor(diffMin / 60);
     if (diffHr < 24) return `${diffHr}h ago`;
-    const diffDays = Math.floor(diffHr / 24);
-    return `${diffDays}d ago`;
+    return `${Math.floor(diffHr / 24)}d ago`;
   }
 
   function buildRoadmapOptions(roadmap, selectedId) {
@@ -43,6 +38,38 @@
       }
     }
     return opts.join('');
+  }
+
+  /**
+   * Renders Git status pills indicating merged status, ahead commit count, and uncommitted changes.
+   * @param {object} git
+   * @param {boolean} isScratch
+   * @returns {string}
+   */
+  function renderGitStatusPills(git, isScratch) {
+    if (!git || typeof git !== 'object') {
+      throw new TypeError('CRITICAL: git must be a non-null object.');
+    }
+    if (typeof isScratch !== 'boolean') {
+      throw new TypeError('CRITICAL: isScratch must be a boolean.');
+    }
+    const uncommitted = Number(git.uncommittedFiles) || 0;
+    const aheadCount = Number(git.aheadCount) || 0;
+    const isMerged = Boolean(git.isMerged);
+
+    const pills = [];
+    if (isMerged) {
+      pills.push(`<span class="inline-pill pill-merged" title="Worktree branch has been merged into main">✓ Merged</span>`);
+    } else if (aheadCount > 0) {
+      pills.push(`<span class="inline-pill pill-ahead" title="${aheadCount} commit(s) ahead of main">↑${aheadCount} ahead</span>`);
+    }
+
+    if (uncommitted > 0) {
+      pills.push(`<span class="inline-pill pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
+    } else if (!isScratch) {
+      pills.push(`<span class="inline-pill pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
+    }
+    return pills.join('');
   }
 
   function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
@@ -99,9 +126,7 @@
             ${linkedCount > 0 ? `<span class="roadmap-meta" title="Linked Active Projects">Linked: ${linkedCount}</span>` : ''}
             ${r.subProgress ? `<span class="roadmap-meta" title="Completed sub-items">${r.subProgress.done}/${r.subProgress.total}</span>` : ''}
             <div class="roadmap-progress-wrap" title="${pct}% complete">
-              <div class="roadmap-progress-track">
-                <div class="progress-fill" style="width:${pct}%"></div>
-              </div>
+              <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
               <span class="roadmap-pct">${pct}%</span>
             </div>
             ${isParentPending
@@ -122,12 +147,14 @@
       const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
         ? 'Waiting for your input in chat — click to open'
         : 'Open conversation';
+      const miniGit = s.git ? renderGitStatusPills(s.git, true) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
             ${s.isWorking ? LOADER_HTML : ''}${escapeHtml(label)}
           </span>
           <div class="card-top-actions">
+            ${miniGit}
             <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
             <button class="icon-btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}" title="Unbundle from Cluster">✕</button>
           </div>
@@ -147,18 +174,13 @@
             <button class="icon-btn" data-edit-cluster="${escapeHtml(c.clusterId)}" title="Edit Cluster details">${EDIT_SVG}</button>
           </div>
         </div>
-
         <div class="inline-controls-row">
           ${c.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
           <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
           <span class="inline-pill">${c.progress?.percent || 0}%</span>
         </div>
-
         <div class="progress-track"><div class="progress-fill" style="width:${c.progress?.percent || 0}%"></div></div>
-
-        <div class="cluster-dropzone" data-cluster-dropzone="${escapeHtml(c.clusterId)}">
-          ${memberHtml}
-        </div>
+        <div class="cluster-dropzone" data-cluster-dropzone="${escapeHtml(c.clusterId)}">${memberHtml}</div>
       </div>
     `;
   }
@@ -170,6 +192,8 @@
     const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
       ? 'Waiting for your input in chat — click to open'
       : 'Open conversation';
+    const gitObj = s.git && typeof s.git === 'object' ? s.git : { branch: 'main', uncommittedFiles: 0 };
+    const statusPillsHtml = renderGitStatusPills(gitObj, Boolean(isScratch));
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
@@ -186,7 +210,8 @@
         <div class="inline-controls-row">
           ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
-          <span class="inline-pill" title="${s.isLinkedWorktree && s.worktreePath ? `Isolated Git Worktree: ${escapeHtml(s.worktreePath)}` : `Git branch: ${escapeHtml(s.git?.branch || 'main')}`}">${GIT_BRANCH_SVG} ${escapeHtml(s.git?.branch || 'main')}</span>
+          <span class="inline-pill" title="${s.isLinkedWorktree && s.worktreePath ? `Isolated Git Worktree: ${escapeHtml(s.worktreePath)}` : `Git branch: ${escapeHtml(gitObj.branch || 'main')}`}">${GIT_BRANCH_SVG} ${escapeHtml(gitObj.branch || 'main')}</span>
+          ${statusPillsHtml}
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
 
@@ -194,33 +219,18 @@
         ${!isScratch ? `<div class="progress-track" title="${escapeHtml(s.progress?.reason || '')}"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
 
         <div class="meta-row">
-          <span>
-            ${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code>
-          </span>
+          <span>${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
           ${!isScratch ? `<span>${s.progress?.percent || 0}%</span>` : ''}
         </div>
       </div>
     `;
   }
 
-  /**
-   * Renders the Workspace tab bar switching between Roadmap and Workers.
-   * @param {string} activeTab
-   * @param {{ roadmapCount: number, workersCount: number, hasActiveWorking?: boolean }} counts
-   * @returns {string}
-   */
   function renderWorkspaceTabs(activeTab, counts) {
     if (activeTab !== 'roadmap' && activeTab !== 'workers') {
       throw new TypeError('CRITICAL: activeTab must be "roadmap" or "workers".');
     }
-    if (
-      !counts ||
-      typeof counts !== 'object' ||
-      typeof counts.roadmapCount !== 'number' ||
-      typeof counts.workersCount !== 'number' ||
-      counts.roadmapCount < 0 ||
-      counts.workersCount < 0
-    ) {
+    if (!counts || typeof counts !== 'object' || typeof counts.roadmapCount !== 'number' || typeof counts.workersCount !== 'number' || counts.roadmapCount < 0 || counts.workersCount < 0) {
       throw new TypeError('CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount.');
     }
 
@@ -243,12 +253,6 @@
     `;
   }
 
-  /**
-   * Renders the active tab panel content (either Roadmap or Workers).
-   * @param {object} state
-   * @param {{ activeTab: string, scratchExpanded: boolean, expandedMilestones: Set<string>, pendingRoadmapIds: Map<string, number> | Set<string> }} viewOpts
-   * @returns {string}
-   */
   function renderWorkspaceTabPanel(state, viewOpts) {
     if (!state || typeof state !== 'object' || !state.workspace || typeof state.workspace !== 'object') {
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
@@ -321,6 +325,7 @@
   root.SolonyCards = {
     escapeHtml,
     buildRoadmapOptions,
+    renderGitStatusPills,
     renderRoadmapRow,
     renderClusterCard,
     renderSessionCard,

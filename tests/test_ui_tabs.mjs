@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -51,6 +51,28 @@ test('renderWorkspaceTabs - Failure Path 1 & 2: invalid activeTab or counts thro
   });
 });
 
+test('renderGitStatusPills - Happy Path: renders Merged, Ahead, Uncommitted, and Clean status pills', () => {
+  const mergedClean = renderGitStatusPills({ branch: 'feat/r1', uncommittedFiles: 0, aheadCount: 0, isMerged: true }, false);
+  assert.match(mergedClean, /pill-merged[^>]*>✓ Merged<\/span>/);
+  assert.match(mergedClean, /pill-clean[^>]*>✓ Clean<\/span>/);
+
+  const aheadDirty = renderGitStatusPills({ branch: 'feat/r1', uncommittedFiles: 3, aheadCount: 2, isMerged: false }, false);
+  assert.match(aheadDirty, /pill-ahead[^>]*>↑2 ahead<\/span>/);
+  assert.match(aheadDirty, /pill-dirty[^>]*>● 3 uncommitted<\/span>/);
+  assert.doesNotMatch(aheadDirty, /pill-clean/);
+});
+
+test('renderGitStatusPills - Failure Path 1 & 2: invalid git object or non-boolean isScratch throws TypeError', () => {
+  assert.throws(() => renderGitStatusPills(null, false), {
+    name: 'TypeError',
+    message: /CRITICAL: git must be a non-null object\./
+  });
+  assert.throws(() => renderGitStatusPills({ branch: 'main' }, 'no'), {
+    name: 'TypeError',
+    message: /CRITICAL: isScratch must be a boolean\./
+  });
+});
+
 test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Workers tab content', () => {
   const mockState = {
     workspace: {
@@ -64,10 +86,10 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
       { clusterId: 'c1', title: 'UI Cluster', roadmapItemId: 'R1', progress: { percent: 40 }, sessions: [] }
     ],
     atomicProjects: [
-      { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', roadmapItemId: 'R1', git: { branch: 'feat/tabs' }, progress: { percent: 60 } }
+      { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', roadmapItemId: 'R1', git: { branch: 'feat/tabs', uncommittedFiles: 2, aheadCount: 1, isMerged: false }, progress: { percent: 60 } }
     ],
     scratchSessions: [
-      { conversationId: '999999991111', summary: 'Quick check', git: { branch: 'main' } }
+      { conversationId: '999999991111', summary: 'Quick check', git: { branch: 'main', uncommittedFiles: 0 } }
     ]
   };
 
@@ -93,6 +115,8 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
   assert.match(workersPanel, /id="scratch-tray-grid"/);
   assert.match(workersPanel, /UI Cluster/);
   assert.match(workersPanel, /Tab Bar Implementation/);
+  assert.match(workersPanel, /● 2 uncommitted/);
+  assert.match(workersPanel, /↑1 ahead/);
   assert.doesNotMatch(workersPanel, /id="tab-panel-roadmap"/);
 });
 

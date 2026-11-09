@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { getGitMetadata, normalizePath, resolveCanonicalRoot } from './git-resolver.mjs';
+import { normalizePath, resolveCanonicalRoot, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
@@ -53,7 +53,7 @@ function readJsonDirectory(dirPath) {
 
 /**
  * Enriches a session record on read with the latest Antigravity annotation title (`pbtxt`),
- * prompt summary, and subagent status.
+ * prompt summary, subagent status, and live Git worktree status.
  * @param {object} sess
  * @returns {object}
  */
@@ -80,9 +80,7 @@ function enrichSessionForRead(sess) {
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
 
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
-  const liveGit = (sess.isLinkedWorktree && sess.worktreePath && existsSync(sess.worktreePath))
-    ? getGitMetadata(sess.worktreePath)
-    : sess.git;
+  const liveGit = resolveSessionGitState(sess);
   return {
     ...sess,
     git: liveGit,
