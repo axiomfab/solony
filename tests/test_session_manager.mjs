@@ -346,7 +346,7 @@ test('extractSessionSummaryFromBrain - Chronological Progress: newer stage artif
   }
 });
 
-test('isSessionWaitingForUser - Happy Path: detects artifact requestFeedback, ask_question, approval prompt, and mid-project pause', () => {
+test('isSessionWaitingForUser - Happy Path: detects artifact requestFeedback, ask_question, and explicit approval prompt', () => {
   assert.equal(
     isSessionWaitingForUser({
       isWorking: false,
@@ -354,43 +354,47 @@ test('isSessionWaitingForUser - Happy Path: detects artifact requestFeedback, as
       pendingAskQuestion: false,
       latestFeedbackReqMs: 2000,
       lastUserInputMs: 1000,
-      progressPercent: 15
+      lastSubagentSpawnMs: 0,
+      pendingSubagentCount: 0
     }),
     true
   );
   assert.equal(
     isSessionWaitingForUser({
       isWorking: false,
-      lastStep: { type: 'PLANNER_RESPONSE', content: 'Stage 5 complete.' },
-      pendingAskQuestion: false,
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'Which audio format should I use?' },
+      pendingAskQuestion: true,
       latestFeedbackReqMs: 0,
       lastUserInputMs: 1000,
-      progressPercent: 55
+      lastSubagentSpawnMs: 0,
+      pendingSubagentCount: 0
     }),
     true
   );
 });
 
-test('isSessionWaitingForUser - Failure Path 1: returns false when actively working or completed at 100% with no question', () => {
+test('isSessionWaitingForUser - Failure Path 1: returns false when subagents are pending or orchestrator pauses mid-pipeline without asking user', () => {
   assert.equal(
     isSessionWaitingForUser({
-      isWorking: true,
-      lastStep: { type: 'PLANNER_RESPONSE', content: 'Please review the concept structure above?' },
-      pendingAskQuestion: true,
-      latestFeedbackReqMs: 2000,
-      lastUserInputMs: 1000,
-      progressPercent: 15
+      isWorking: false,
+      lastStep: { type: 'PLANNER_RESPONSE', content: '[Solony Progress: 27% — Segment 01 drafting and fact-checking complete; awaiting remaining 10 parallel segment clusters.]' },
+      pendingAskQuestion: false,
+      latestFeedbackReqMs: 1000,
+      lastUserInputMs: 2000,
+      lastSubagentSpawnMs: 3000,
+      pendingSubagentCount: 0
     }),
     false
   );
   assert.equal(
     isSessionWaitingForUser({
       isWorking: false,
-      lastStep: { type: 'PLANNER_RESPONSE', content: 'All stages finished and deployed.' },
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'Please review once subagents finish.' },
       pendingAskQuestion: false,
-      latestFeedbackReqMs: 500,
+      latestFeedbackReqMs: 2000,
       lastUserInputMs: 1000,
-      progressPercent: 100
+      lastSubagentSpawnMs: 2500,
+      pendingSubagentCount: 3
     }),
     false
   );

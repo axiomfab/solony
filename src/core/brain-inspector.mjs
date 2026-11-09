@@ -73,62 +73,44 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
 }
 
 /**
- * Determines whether an idle (`!isWorking`) session is waiting for user input/approval:
+ * Determines whether an idle (`!isWorking`) session is explicitly waiting for user input/approval:
  * 1. Pending `ask_question` tool call since the last `USER_INPUT`
- * 2. Artifact with `requestFeedback: true` updated since the last `USER_INPUT`
- * 3. Final `PLANNER_RESPONSE` asking a question or requesting review/approval, or pausing mid-project (`0 < percent < 100`)
+ * 2. Artifact with `requestFeedback: true` updated since the last `USER_INPUT` (and not superseded by subagent dispatch)
+ * 3. Final `PLANNER_RESPONSE` explicitly asking a question or requesting user review/approval
  */
 export function isSessionWaitingForUser(state) {
   if (!state || typeof state !== 'object' || typeof state.isWorking !== 'boolean') {
     throw new TypeError('CRITICAL: state with boolean isWorking is required.');
   }
-  if (state.isWorking) return false;
-  const { lastStep, pendingAskQuestion, latestFeedbackReqMs = 0, lastUserInputMs = 0, progressPercent = 0 } = state;
-  if (!lastStep || typeof lastStep !== 'object') return false;
+  const { isWorking, lastStep, pendingAskQuestion = false, latestFeedbackReqMs = 0, lastUserInputMs = 0, lastSubagentSpawnMs = 0, pendingSubagentCount = 0 } = state;
+  if (isWorking || pendingSubagentCount > 0 || !lastStep || typeof lastStep !== 'object') return false;
   if (pendingAskQuestion) return true;
-  if (latestFeedbackReqMs > 0 && latestFeedbackReqMs >= lastUserInputMs) return true;
-  if (lastStep.type === 'PLANNER_RESPONSE') {
-    if (typeof lastStep.content === 'string' && WAITING_PROMPT_REGEX.test(lastStep.content)) {
-      return true;
-    }
-    if (typeof progressPercent === 'number' && progressPercent > 0 && progressPercent < 100) {
-      return true;
-    }
+  if (latestFeedbackReqMs > 0 && latestFeedbackReqMs >= lastUserInputMs && latestFeedbackReqMs >= lastSubagentSpawnMs) return true;
+  if (lastStep.type === 'PLANNER_RESPONSE' && typeof lastStep.content === 'string') {
+    return WAITING_PROMPT_REGEX.test(lastStep.content);
   }
   return false;
 }
 
 /**
- * Parses an agent progress estimate from a `PLANNER_RESPONSE` text block, e.g.:
- * - `**85%** — All creative writing, audio synthesis, ...`
- * - `[Solony Progress: 95% — Stage 8 YouTube upload complete...]`
- * - `approximately **85% complete**`
+ * Parses an agent progress estimate from a `PLANNER_RESPONSE` text block.
  */
 export function parseAgentProgressFromText(text, updatedAtMs = 0) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const clean = text.trim();
-
-  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*(?:—|--|-|:)\s*([^\r\n]+)\]/i);
+  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*[^a-zA-Z0-9[\r\n]+\s*([^\r\n]+)\]/i);
   if (tagMatch) {
-    const pct = Math.max(0, Math.min(100, Number(tagMatch[1])));
-    const reason = tagMatch[2].trim();
-    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
+    return { percent: Math.max(0, Math.min(100, Number(tagMatch[1]))), reason: tagMatch[2].trim(), source: 'AGENT_ESTIMATE', updatedAtMs };
   }
-
   const leadMatch = clean.match(/^\s*\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
   if (leadMatch) {
-    const pct = Math.max(0, Math.min(100, Number(leadMatch[1])));
-    const reason = leadMatch[2].replace(/\*{1,2}/g, '').trim();
-    return { percent: pct, reason, source: 'AGENT_ESTIMATE', updatedAtMs };
+    return { percent: Math.max(0, Math.min(100, Number(leadMatch[1]))), reason: leadMatch[2].replace(/\*{1,2}/g, '').trim(), source: 'AGENT_ESTIMATE', updatedAtMs };
   }
-
   const approxMatch = clean.match(/\b(\d{1,3})%\s+complete\b/i);
   if (approxMatch) {
-    const pct = Math.max(0, Math.min(100, Number(approxMatch[1])));
     const firstSentence = clean.split(/\r?\n/)[0].replace(/\*{1,2}/g, '').trim();
-    return { percent: pct, reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE', updatedAtMs };
+    return { percent: Math.max(0, Math.min(100, Number(approxMatch[1]))), reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE', updatedAtMs };
   }
-
   return null;
 }
 
@@ -261,8 +243,10 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   let customStageWeights = null;
   let latestFeedbackReqMs = 0;
   let lastUserInputMs = 0;
+  let lastSubagentSpawnMs = 0;
   let pendingAskQuestion = false;
   let lastStep = null;
+  const pendingSubagents = new Set();
 
   if (existsSync(brainDir)) {
     for (const entry of readdirSync(brainDir)) {
@@ -297,16 +281,27 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
             seenUserInput = true;
             if (validStepMs > 0) lastUserInputMs = validStepMs;
             pendingAskQuestion = false;
+            pendingSubagents.clear();
             const cleaned = cleanPromptText(step.content, 110);
             if (cleaned) {
               if (!firstPrompt) firstPrompt = cleaned;
               latestPrompt = cleaned;
             }
-          } else if (!seenUserInput && step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+          } else if (step.type === 'GENERIC' && typeof step.content === 'string') {
+            const subMatch = step.content.match(/Created the following subagent:\s*\{\s*"conversationId":\s*"([0-9a-f-]{36})"/i);
+            if (subMatch) {
+              pendingSubagents.add(subMatch[1]);
+              if (validStepMs > lastSubagentSpawnMs) lastSubagentSpawnMs = validStepMs;
+            }
+          } else if (step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
             const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
-            if (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:')) {
+            if (!seenUserInput && (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
               isSubagent = true;
               parentConversationId = senderMatch ? senderMatch[1] : null;
+            }
+            if (senderMatch) pendingSubagents.delete(senderMatch[1]);
+            if (step.content.includes('All your subagents and background tasks have been stopped')) {
+              pendingSubagents.clear();
             }
           } else if (step.type === 'PLANNER_RESPONSE') {
             if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
@@ -321,7 +316,11 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
           }
         } catch { /* ignore partial jsonl line */ }
       }
-      if (lastStep) isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, Date.now());
+      const nowMs = Date.now();
+      if (lastStep) {
+        isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, nowMs) ||
+          (pendingSubagents.size > 0 && (nowMs - fileStat.mtimeMs) <= 600_000);
+      }
     }
     derivedProgress = deriveSessionProgress(brainDir, customStageWeights);
   }
@@ -334,7 +333,8 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   }
 
   const isWaitingForUser = isSessionWaitingForUser({
-    isWorking, lastStep, pendingAskQuestion, latestFeedbackReqMs, lastUserInputMs, progressPercent: bestProgress?.percent || 0
+    isWorking, lastStep, pendingAskQuestion, latestFeedbackReqMs, lastUserInputMs, lastSubagentSpawnMs,
+    pendingSubagentCount: pendingSubagents.size
   });
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
