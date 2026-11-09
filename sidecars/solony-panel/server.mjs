@@ -14,7 +14,9 @@ import {
   unbundleSession,
   updateSessionInline,
   upsertClusterDeliverable,
-  upsertRoadmapItem
+  upsertRoadmapItem,
+  fetchGitHubIssues,
+  linkIssueToMilestone
 } from '../../src/core/solony-core.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -190,6 +192,26 @@ app.api('/api/cluster-deliverable', (data) => {
     id: data.id,
     title: data.title,
     done: Boolean(data.done)
+  });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/github-issues', (data) => {
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return fetchGitHubIssues(canonicalRoot);
+}, 'GET');
+
+app.api('/api/link-issue', (data) => {
+  if (!data || typeof data.milestoneId !== 'string' || (!data.issueNumber && data.issueNumber !== 0)) {
+    throw new TypeError('CRITICAL: milestoneId and issueNumber are required to link an issue.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  linkIssueToMilestone(canonicalRoot, {
+    milestoneId: data.milestoneId,
+    issueNumber: data.issueNumber,
+    action: data.action || 'add'
   });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');

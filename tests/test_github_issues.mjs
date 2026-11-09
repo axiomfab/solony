@@ -1,0 +1,262 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  categorizeIssue,
+  enrichMilestonesWithIssues,
+  extractIssueReferences,
+  fetchGitHubIssues,
+  getRepoRemoteInfo,
+  linkIssueToMilestone,
+  parseGitHubRemote
+} from '../src/core/github-issues.mjs';
+
+function createTempDir(prefix = 'solony-test-issues-') {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+test('parseGitHubRemote - Happy Path: parses SSH and HTTPS remote URLs', () => {
+  const ssh = parseGitHubRemote('git@github.com:axiomfab/solony.git');
+  assert.equal(ssh.owner, 'axiomfab');
+  assert.equal(ssh.repo, 'solony');
+  assert.equal(ssh.webUrl, 'https://github.com/axiomfab/solony');
+
+  const https = parseGitHubRemote('https://github.com/owner-org/sample-app');
+  assert.equal(https.owner, 'owner-org');
+  assert.equal(https.repo, 'sample-app');
+  assert.equal(https.webUrl, 'https://github.com/owner-org/sample-app');
+});
+
+test('parseGitHubRemote - Failure Path 1: non-string or empty input throws TypeError', () => {
+  assert.throws(() => parseGitHubRemote(null), TypeError);
+  assert.throws(() => parseGitHubRemote(''), TypeError);
+  assert.throws(() => parseGitHubRemote('   '), TypeError);
+});
+
+test('parseGitHubRemote - Failure Path 2: invalid or non-github remote URL throws Error', () => {
+  assert.throws(() => parseGitHubRemote('https://gitlab.com/user/project.git'), /Invalid or unsupported/);
+  assert.throws(() => parseGitHubRemote('not-a-url'), /Invalid or unsupported/);
+});
+
+test('getRepoRemoteInfo - Happy Path: resolves git remote info from real git worktree', () => {
+  const currentRoot = process.cwd();
+  const info = getRepoRemoteInfo(currentRoot);
+  assert.ok(info.owner);
+  assert.ok(info.repo);
+  assert.equal(info.host, 'github.com');
+});
+
+test('getRepoRemoteInfo - Failure Path 1: non-string or empty canonicalRoot throws TypeError', () => {
+  assert.throws(() => getRepoRemoteInfo(null), TypeError);
+  assert.throws(() => getRepoRemoteInfo(123), TypeError);
+  assert.throws(() => getRepoRemoteInfo(''), TypeError);
+});
+
+test('getRepoRemoteInfo - Failure Path 2: non-existent directory throws Error', () => {
+  assert.throws(() => getRepoRemoteInfo('C:/non-existent-directory-solony-12345'), /does not exist/);
+});
+
+test('extractIssueReferences - Happy Path: extracts #123, GH-123, issue-123 and URLs', () => {
+  const text = 'Fix crash (#42) and link GH-99 along with issue-101 and https://github.com/org/repo/issues/105.';
+  const issues = extractIssueReferences(text);
+  assert.deepEqual(issues, [42, 99, 101, 105]);
+});
+
+test('extractIssueReferences - Failure Path 1: non-string throws TypeError', () => {
+  assert.throws(() => extractIssueReferences(null), TypeError);
+  assert.throws(() => extractIssueReferences(42), TypeError);
+});
+
+test('extractIssueReferences - Failure Path 2: text with no issue tags returns empty array', () => {
+  assert.deepEqual(extractIssueReferences(''), []);
+  assert.deepEqual(extractIssueReferences('Routine refactoring without any ticket references.'), []);
+});
+
+test('categorizeIssue - Happy Path: categorizes bugs, features, and tasks accurately', () => {
+  const bugIssue = categorizeIssue({
+    number: 12,
+    title: 'Null pointer exception on session start',
+    labels: ['bug', 'high-priority'],
+    state: 'OPEN',
+    url: 'https://github.com/owner/repo/issues/12'
+  });
+  assert.equal(bugIssue.type, 'bug');
+  assert.equal(bugIssue.state, 'OPEN');
+
+  const featIssue = categorizeIssue({
+    number: 15,
+    title: '[Feature] Dark mode palette selector',
+    labels: ['enhancement'],
+    state: 'CLOSED',
+    url: 'https://github.com/owner/repo/issues/15'
+  });
+  assert.equal(featIssue.type, 'feature');
+  assert.equal(featIssue.state, 'CLOSED');
+
+  const taskIssue = categorizeIssue({
+    number: 18,
+    title: 'Clean up unused dependencies',
+    labels: ['chore'],
+    state: 'open'
+  });
+  assert.equal(taskIssue.type, 'task');
+  assert.equal(taskIssue.state, 'OPEN');
+});
+
+test('categorizeIssue - Failure Path 1: null or non-object throws TypeError', () => {
+  assert.throws(() => categorizeIssue(null), TypeError);
+  assert.throws(() => categorizeIssue('not-an-issue'), TypeError);
+});
+
+test('categorizeIssue - Failure Path 2: missing or invalid number throws TypeError', () => {
+  assert.throws(() => categorizeIssue({ title: 'No number' }), TypeError);
+  assert.throws(() => categorizeIssue({ number: -5 }), TypeError);
+  assert.throws(() => categorizeIssue({ number: 'abc' }), TypeError);
+});
+
+test('fetchGitHubIssues - Happy Path: reads mock gh CLI and merges local issues.json', () => {
+  const tmp = createTempDir();
+  try {
+    const solonyDir = join(tmp, '.solony');
+    mkdirSync(solonyDir, { recursive: true });
+
+    const localIssues = [
+      { number: 42, title: 'Crash on startup', labels: ['bug'], state: 'OPEN' },
+      { number: 55, title: 'Roadmap filters', labels: ['feature'], state: 'CLOSED' }
+    ];
+    writeFileSync(join(solonyDir, 'issues.json'), JSON.stringify(localIssues), 'utf8');
+
+    const mockExec = () => JSON.stringify([
+      { number: 10, title: 'Live issue from gh CLI', labels: ['enhancement'], state: 'OPEN', url: 'https://github.com/owner/repo/issues/10' }
+    ]);
+
+    const issues = fetchGitHubIssues(tmp, { execFn: mockExec });
+    assert.equal(issues.length, 3);
+    assert.equal(issues[0].number, 10);
+    assert.equal(issues[0].type, 'feature');
+    assert.equal(issues[1].number, 42);
+    assert.equal(issues[1].type, 'bug');
+    assert.equal(issues[2].number, 55);
+    assert.equal(issues[2].state, 'CLOSED');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('fetchGitHubIssues - Failure Path 1: invalid canonicalRoot throws TypeError', () => {
+  assert.throws(() => fetchGitHubIssues(null), TypeError);
+  assert.throws(() => fetchGitHubIssues(''), TypeError);
+});
+
+test('fetchGitHubIssues - Failure Path 2: non-existent directory throws Error', () => {
+  assert.throws(() => fetchGitHubIssues('C:/non-existent-directory-solony-xyz'), /does not exist/);
+});
+
+test('linkIssueToMilestone - Happy Path: links and unlinks issue tags in .solony/ROADMAP.md', () => {
+  const tmp = createTempDir();
+  try {
+    const solonyDir = join(tmp, '.solony');
+    mkdirSync(solonyDir, { recursive: true });
+
+    const initialMd = [
+      '# Workspace Roadmap',
+      '',
+      '- [ ] **[R1]** Core UI improvement',
+      '  - [ ] **[R1.1]** Tab navigation',
+      '- [ ] **[R2]** Storage hardening',
+      ''
+    ].join('\n');
+    writeFileSync(join(solonyDir, 'ROADMAP.md'), initialMd, 'utf8');
+
+    // Add issue #42 to R1.1
+    linkIssueToMilestone(tmp, { milestoneId: 'R1.1', issueNumber: 42, action: 'add' });
+    let parsed = linkIssueToMilestone(tmp, { milestoneId: 'R2', issueNumber: 99, action: 'add' });
+
+    const r1 = parsed.find((p) => p.id === 'R1');
+    const r11 = r1.subTasks.find((s) => s.id === 'R1.1');
+    assert.ok(r11.title.includes('#42') || r11.description.includes('#42'));
+
+    const r2 = parsed.find((p) => p.id === 'R2');
+    assert.ok(r2.title.includes('#99'));
+
+    // Remove issue #42 from R1.1
+    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1.1', issueNumber: 42, action: 'remove' });
+    const r1After = parsed.find((p) => p.id === 'R1');
+    const r11After = r1After.subTasks.find((s) => s.id === 'R1.1');
+    assert.ok(!r11After.title.includes('#42'));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('linkIssueToMilestone - Failure Path 1: invalid arguments throw TypeError', () => {
+  assert.throws(() => linkIssueToMilestone(null, { milestoneId: 'R1', issueNumber: 42 }), TypeError);
+  assert.throws(() => linkIssueToMilestone('C:/test', { milestoneId: '', issueNumber: 42 }), TypeError);
+  assert.throws(() => linkIssueToMilestone('C:/test', { milestoneId: 'R1', issueNumber: -1 }), TypeError);
+});
+
+test('linkIssueToMilestone - Failure Path 2: milestone not found throws Error', () => {
+  const tmp = createTempDir();
+  try {
+    const solonyDir = join(tmp, '.solony');
+    mkdirSync(solonyDir, { recursive: true });
+    writeFileSync(join(solonyDir, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **[R1]** Main\n', 'utf8');
+
+    assert.throws(
+      () => linkIssueToMilestone(tmp, { milestoneId: 'R999', issueNumber: 42 }),
+      /Milestone with id 'R999' not found/
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('enrichMilestonesWithIssues - Happy Path: correlates issues with roadmap items & computes stats', () => {
+  const items = [
+    {
+      id: 'R1',
+      title: 'Crash fix and memory bounds (#12)',
+      status: 'IN_PROGRESS',
+      subTasks: [
+        { id: 'R1.1', title: 'Resolve memory leak GH-15', description: '' }
+      ]
+    },
+    {
+      id: 'R2',
+      title: 'Documentation refresh',
+      status: 'PLANNED',
+      subTasks: []
+    }
+  ];
+
+  const issues = [
+    categorizeIssue({ number: 12, title: 'App crashes on exit', labels: ['bug'], state: 'OPEN' }),
+    categorizeIssue({ number: 15, title: 'Memory limit configuration', labels: ['feature'], state: 'CLOSED' })
+  ];
+
+  const enriched = enrichMilestonesWithIssues(items, issues, { webUrl: 'https://github.com/owner/repo' });
+  const r1 = enriched[0];
+  assert.equal(r1.linkedIssues.length, 2);
+  assert.equal(r1.issueStats.total, 2);
+  assert.equal(r1.issueStats.open, 1);
+  assert.equal(r1.issueStats.closed, 1);
+  assert.equal(r1.issueStats.bugs, 1);
+  assert.equal(r1.issueStats.features, 1);
+
+  const r11 = r1.subTasks[0];
+  assert.equal(r11.linkedIssues.length, 1);
+  assert.equal(r11.linkedIssues[0].number, 15);
+  assert.equal(r11.issueStats.features, 1);
+});
+
+test('enrichMilestonesWithIssues - Failure Path 1: non-array roadmapItems throws TypeError', () => {
+  assert.throws(() => enrichMilestonesWithIssues(null, []), TypeError);
+  assert.throws(() => enrichMilestonesWithIssues('not-array', []), TypeError);
+});
+
+test('enrichMilestonesWithIssues - Failure Path 2: non-array issues throws TypeError', () => {
+  assert.throws(() => enrichMilestonesWithIssues([], null), TypeError);
+  assert.throws(() => enrichMilestonesWithIssues([], {}), TypeError);
+});

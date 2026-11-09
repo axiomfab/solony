@@ -41,3 +41,13 @@ export {
   serializeRoadmapMarkdown,
   loadWorkspaceRoadmap
 } from './roadmap-markdown.mjs';
+
+export {
+  parseGitHubRemote,
+  getRepoRemoteInfo,
+  extractIssueReferences,
+  categorizeIssue,
+  fetchGitHubIssues,
+  linkIssueToMilestone,
+  enrichMilestonesWithIssues
+} from './github-issues.mjs';

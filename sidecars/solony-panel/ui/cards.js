@@ -18,6 +18,22 @@
       .replace(/"/g, '&quot;');
   }
 
+  function renderIssuePills(issues) {
+    if (!Array.isArray(issues) || issues.length === 0) return '';
+    return issues.map((iss) => {
+      const isBug = iss.type === 'bug';
+      const isFeat = iss.type === 'feature';
+      const isClosed = iss.state === 'CLOSED';
+      const typeClass = isBug ? 'bug' : (isFeat ? 'feature' : 'task');
+      const closedClass = isClosed ? ' is-closed' : '';
+      const icon = isBug ? '🐞' : (isFeat ? '✨' : '📌');
+      const stateLabel = isClosed ? ' [CLOSED]' : '';
+      const tooltip = `${icon} #${iss.number}${stateLabel}: ${escapeHtml(iss.title || '')}`;
+      const url = iss.url || `https://github.com/issues/${iss.number}`;
+      return `<a class="issue-pill ${typeClass}${closedClass}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${tooltip}" onclick="event.stopPropagation()"><span class="issue-icon">${icon}</span>#${iss.number}</a>`;
+    }).join('');
+  }
+
   function formatRelativeTime(isoStr) {
     if (!isoStr) return '';
     const date = new Date(isoStr);
@@ -70,6 +86,7 @@
                   <button class="roadmap-check ${stCls}" data-toggle-roadmap="${escapeHtml(st.id)}" data-current-status="${stDone ? 'SHIPPED' : 'PLANNED'}" title="Toggle ${escapeHtml(st.id)}">${stSym}</button>
                   <span class="badge" style="opacity:0.85">${escapeHtml(st.id)}</span>
                   <span class="roadmap-title" title="${escapeHtml(st.description || st.title)}">${escapeHtml(st.title)}</span>
+                  ${renderIssuePills(st.linkedIssues)}
                 </div>
                 <div class="roadmap-right">
                   ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
@@ -92,6 +109,7 @@
             <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status">${checkSymbol}</button>
             <span class="badge">${escapeHtml(r.id)}</span>
             <span class="roadmap-title">${escapeHtml(r.title)}</span>
+            ${renderIssuePills(r.linkedIssues)}
           </div>
           <div class="roadmap-right">
             ${r.targetDate ? `<span class="roadmap-meta">${CALENDAR_SVG} ${escapeHtml(r.targetDate)}</span>` : ''}
@@ -205,6 +223,7 @@
 
   window.SolonyCards = {
     escapeHtml,
+    renderIssuePills,
     buildRoadmapOptions,
     renderRoadmapRow,
     renderClusterCard,

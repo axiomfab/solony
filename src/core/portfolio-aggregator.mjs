@@ -4,6 +4,7 @@ import { getGitMetadata, normalizePath, resolveCanonicalRoot } from './git-resol
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
+import { enrichMilestonesWithIssues, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -257,13 +258,24 @@ export function getWorkspaceBoardState(canonicalRoot) {
     };
   });
 
+  let issues = [];
+  let remoteInfo = null;
+  try {
+    remoteInfo = getRepoRemoteInfo(root);
+    issues = fetchGitHubIssues(root);
+  } catch {
+    // optional remote / offline
+  }
+  const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, issues, remoteInfo);
+
   return {
     mode: 'WORKSPACE',
     canonicalRoot: root,
     workspace: {
       ...workspace,
       roadmapFile: roadmapFileDisplay,
-      roadmap
+      roadmap: enrichedRoadmap,
+      issues
     },
     clusters,
     atomicProjects,

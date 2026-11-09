@@ -12,7 +12,11 @@
   - [x] **[R2.3]** Automatic parent-child status synchronization
   - [x] **[R2.4]** Crash-resilient file reading guarding against null bytes
 - [ ] **[R3]** Crash resilience: harden data structures and processes against corruption from unexpected system crashes
-- [ ] **[R4]** GitHub Issues integration: link GitHub bugs and feature issues to roadmap milestones
+- [x] **[R4]** GitHub Issues integration: link GitHub bugs and feature issues to roadmap milestones
+  - [x] **[R4.1]** GitHub Remote & Issue Resolution: extract remote repo info, fetch & categorize GitHub issues (bugs vs features) via gh CLI with resilient fallback
+  - [x] **[R4.2]** Issue-Milestone Linking Core Engine: parse issue references (#123, GH-123) and associate issues with roadmap milestones
+  - [x] **[R4.3]** Sidecar API Endpoints: add /api/github-issues and /api/link-issue to query and update issue links
+  - [x] **[R4.4]** Sidecar UI Presentation: render bug and feature issue pills on roadmap milestones with GitHub links and quick-link controls
 - [ ] **[R5]** Worker session launch & naming improvements
   - [ ] **[R5.1]** Meaningful worker session naming in the AGY sidebar
   - [ ] **[R5.2]** Configurable session launch options (model selection, execution mode, branch/worktree strategy)
