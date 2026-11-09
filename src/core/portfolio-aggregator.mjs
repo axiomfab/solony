@@ -45,7 +45,15 @@ function readJsonDirectory(dirPath) {
   for (const entry of readdirSync(dirPath)) {
     if (entry.endsWith('.json')) {
       const fullPath = join(dirPath, entry);
-      results.push(JSON.parse(readFileSync(fullPath, 'utf8')));
+      try {
+        const raw = readFileSync(fullPath, 'utf8');
+        if (!raw.trim() || raw.includes('\u0000')) {
+          continue;
+        }
+        results.push(JSON.parse(raw));
+      } catch {
+        // Silently skip corrupted or un-flushed crash files to prevent board failure
+      }
     }
   }
   return results;

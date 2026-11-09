@@ -8,3 +8,11 @@
   - [x] **[R2.2]** Non-destructive in-place updater protecting custom prose and comments
   - [x] **[R2.3]** Automatic parent-child status synchronization
   - [x] **[R2.4]** Crash-resilient file reading guarding against null bytes
+- [ ] **[R3]** Crash resilience: harden data structures and processes against corruption from unexpected system crashes
+  - [ ] **[R3.1]** Atomic file write protocol (write to temp file + atomic rename) to eliminate NUL-byte allocation lag on NTFS
+  - [ ] **[R3.2]** Self-healing session and project registry on start / hook invocation
+  - [ ] **[R3.3]** Git worktree health check and auto-recovery for interrupted checkouts
+- [ ] **[R4]** Meaningful worker session naming: ensure workers created from milestones display clear, identifiable titles in the AGY sidebar
+  - [ ] **[R4.1]** Front-load milestone ID and title in initial prompt (e.g. `[R1] UI Tabs: ...`) so AGY sidebar truncation captures the topic immediately
+  - [ ] **[R4.2]** Write session annotation title (`annotation.pbtxt` / session metadata) on worker launch
+  - [ ] **[R4.3]** Align auto-elevation regex and board title display with concise worker names
