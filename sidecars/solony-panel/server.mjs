@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
@@ -31,6 +31,7 @@ const readLocal = (rel) => readFileSync(join(HERE, rel), 'utf8');
 app.page('/', () => readLocal('ui/index.html'));
 app.page('/ui/sortable.min.js', () => readLocal('ui/sortable.min.js'));
 app.page('/ui/cards.js', () => readLocal('ui/cards.js'));
+app.page('/ui/reconciler.js', () => readLocal('ui/reconciler.js'));
 app.page('/ui/modals.js', () => readLocal('ui/modals.js'));
 app.page('/ui/drag-drop.js', () => readLocal('ui/drag-drop.js'));
 app.page('/ui/app.js', () => readLocal('ui/app.js'));
@@ -248,6 +249,44 @@ app.api('/api/link-issue', (data) => {
     issueNumber: data.issueNumber,
     action: data.action || 'add'
   });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/reorder-cards', (data) => {
+  if (!data || typeof data !== 'object') {
+    throw new TypeError('CRITICAL: payload must be a non-null object.');
+  }
+  if (data.targetTier !== 'ATOMIC' && data.targetTier !== 'SCRATCH' && data.targetTier !== 'CLUSTER') {
+    throw new TypeError('CRITICAL: targetTier must be ATOMIC, SCRATCH, or CLUSTER.');
+  }
+  if (!Array.isArray(data.orderedIds)) {
+    throw new TypeError('CRITICAL: orderedIds must be an Array.');
+  }
+  for (let i = 0; i < data.orderedIds.length; i += 1) {
+    if (typeof data.orderedIds[i] !== 'string' || !data.orderedIds[i].trim()) {
+      throw new TypeError(`CRITICAL: ID at index ${i} must be a non-empty string.`);
+    }
+  }
+
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const orderFilePath = join(canonicalRoot, '.solony', 'board-order.json');
+  let currentOrder = { active: [], scratch: [], clusters: [] };
+  if (existsSync(orderFilePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(orderFilePath, 'utf8'));
+      if (parsed && typeof parsed === 'object') currentOrder = parsed;
+    } catch {
+      // ignore corrupted order file
+    }
+  }
+
+  const cleanIds = data.orderedIds.map((id) => id.trim());
+  if (data.targetTier === 'ATOMIC') currentOrder.active = cleanIds;
+  else if (data.targetTier === 'SCRATCH') currentOrder.scratch = cleanIds;
+  else if (data.targetTier === 'CLUSTER') currentOrder.clusters = cleanIds;
+
+  writeFileSync(orderFilePath, JSON.stringify(currentOrder, null, 2) + '\n', 'utf8');
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

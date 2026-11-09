@@ -254,6 +254,7 @@ body {
   border: 1px dashed var(--border-subtle);
   background: rgba(15, 23, 42, 0.25);
   transition: border-color 0.2s ease, background 0.2s ease;
+  contain: layout;
 }
 
 .card-grid:empty::after {
@@ -586,4 +587,19 @@ body {
 }
 .issue-icon {
   font-size: 10px;
+}
+
+/* Stable UI Drag & Drop Positioning */
+.sortable-ghost {
+  opacity: 0.38 !important;
+  border: 1px dashed var(--accent-blue) !important;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.25) !important;
+}
+
+.sortable-chosen {
+  cursor: grabbing !important;
+}
+
+.project-card, .bundled-mini-card {
+  will-change: transform, opacity;
 }
