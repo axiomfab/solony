@@ -398,6 +398,13 @@ body {
   border-color: rgba(56, 189, 248, 0.3);
 }
 
+.icon-btn.is-loading, .icon-btn:disabled {
+  cursor: default;
+  pointer-events: none;
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.25);
+}
+
 .icon-btn svg {
   width: 14px;
   height: 14px;

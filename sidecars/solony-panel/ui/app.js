@@ -6,6 +6,7 @@
   let isDragging = false;
   let lastStateSignature = '';
   const expandedMilestones = new Set();
+  const pendingRoadmapIds = new Map(); // rmId -> baseline linked count before click
 
   const { escapeHtml, buildRoadmapOptions, renderRoadmapRow, renderClusterCard, renderSessionCard } = window.SolonyCards;
 
@@ -27,11 +28,25 @@
     return res.json();
   }
 
+  function countProjectsForMilestone(state, rmId) {
+    if (!state) return 0;
+    const all = [
+      ...(state.atomicProjects || []),
+      ...((state.clusters || []).flatMap((c) => c.sessions || []))
+    ];
+    return all.filter((s) => s.roadmapItemId === rmId).length;
+  }
+
   async function refresh(silent) {
     const main = document.getElementById('main-content');
     try {
       const nextState = await apiCall('/api/state', 'GET');
-      const nextSig = JSON.stringify(nextState);
+      for (const [rmId, prevCount] of pendingRoadmapIds.entries()) {
+        if (countProjectsForMilestone(nextState, rmId) > prevCount) {
+          pendingRoadmapIds.delete(rmId);
+        }
+      }
+      const nextSig = JSON.stringify(nextState) + '|' + [...pendingRoadmapIds.keys()].join(',');
       if (silent && nextSig === lastStateSignature) return;
       lastStateSignature = nextSig;
       currentState = nextState;
@@ -118,7 +133,7 @@
     const roadmap = ws.roadmap || [];
     headerTitle.textContent = ws.name;
 
-    const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r, expandedMilestones.has(r.id))).join('');
+    const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r, expandedMilestones.has(r.id), pendingRoadmapIds)).join('');
     const clustersHtml = (currentState.clusters || []).map((c) => renderClusterCard(c)).join('');
     const atomicsHtml = (currentState.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
     const scratchList = currentState.scratchSessions || [];
@@ -385,12 +400,36 @@
     });
 
     document.querySelectorAll('[data-new-sess-roadmap]').forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
         const rmId = btn.getAttribute('data-new-sess-roadmap');
         const rmTitle = btn.getAttribute('data-roadmap-title');
-        if (window.sidecar && window.sidecar.agent) {
-          await window.sidecar.agent.startConversation(`Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`, `${rmId}: ${rmTitle}`);
-          setTimeout(() => refresh(true), 1200);
+        if (!rmId || pendingRoadmapIds.has(rmId)) return;
+
+        pendingRoadmapIds.set(rmId, countProjectsForMilestone(currentState, rmId));
+        render();
+
+        try {
+          if (window.sidecar && window.sidecar.agent) {
+            await window.sidecar.agent.startConversation(
+              `Start an Atomic Project addressing Roadmap Milestone [${rmId}] ${rmTitle}.`,
+              `${rmId}: ${rmTitle}`
+            );
+          }
+          // Poll rapidly so the card appears as soon as PreInvocation registers it
+          for (const delay of [600, 1400, 2500, 4000]) {
+            setTimeout(() => refresh(true), delay);
+          }
+          // Safety timeout in case conversation creation was cancelled
+          setTimeout(() => {
+            if (pendingRoadmapIds.has(rmId)) {
+              pendingRoadmapIds.delete(rmId);
+              render();
+            }
+          }, 15000);
+        } catch {
+          pendingRoadmapIds.delete(rmId);
+          render();
         }
       };
     });

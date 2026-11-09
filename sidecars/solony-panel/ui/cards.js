@@ -45,7 +45,8 @@
     return opts.join('');
   }
 
-  function renderRoadmapRow(r, isExpanded) {
+  function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
+    const pendingSet = pendingRoadmapIds || new Set();
     const linkedCount = (r.activeClusters?.length || 0) + (r.activeAtomicProjects?.length || 0);
     const pct = r.progress?.percent || 0;
     const isShipped = r.status === 'SHIPPED';
@@ -53,6 +54,7 @@
     const checkSymbol = isShipped ? '✓' : (isInProgress ? '•' : '');
     const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
     const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
+    const isParentPending = pendingSet.has(r.id);
 
     const subHtml = (hasSub && isExpanded)
       ? `<div class="roadmap-sublist">
@@ -61,6 +63,7 @@
             const stProg = st.progressPercent || 0;
             const stSym = stDone ? '✓' : (stProg > 0 ? '•' : '');
             const stCls = stDone ? 'checked' : (stProg > 0 ? 'in-progress' : '');
+            const isSubPending = pendingSet.has(st.id);
             return `
               <div class="roadmap-subrow ${stDone ? 'is-shipped' : ''}">
                 <div class="roadmap-left">
@@ -70,7 +73,10 @@
                 </div>
                 <div class="roadmap-right">
                   ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
-                  <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(st.title)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>
+                  ${isSubPending
+                    ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
+                    : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(st.title)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`
+                  }
                 </div>
               </div>
             `;
@@ -98,7 +104,10 @@
               </div>
               <span class="roadmap-pct">${pct}%</span>
             </div>
-            <button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>
+            ${isParentPending
+              ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
+              : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`
+            }
           </div>
         </div>
         ${subHtml}
