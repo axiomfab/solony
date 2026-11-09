@@ -1,0 +1,205 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../sidecars/solony-panel/ui/cards.js';
+import '../sidecars/solony-panel/ui/modals.js';
+import '../sidecars/solony-panel/ui/drag-drop.js';
+
+const { renderWorkspaceTabs, renderWorkspaceTabPanel } = globalThis.SolonyCards;
+const {
+  openModal,
+  closeModal,
+  buildAddMilestoneForm,
+  buildClusterForm,
+  buildEditSessionForm
+} = globalThis.SolonyModals;
+const { destroySortables, initWorkspaceDragAndDrop } = globalThis.SolonyDragDrop;
+
+test('renderWorkspaceTabs - Happy Path: renders Roadmap and Workers tabs with active state and counts', () => {
+  const htmlRoadmap = renderWorkspaceTabs('roadmap', {
+    roadmapCount: 2,
+    workersCount: 4,
+    hasActiveWorking: true
+  });
+  assert.match(htmlRoadmap, /data-tab="roadmap"/);
+  assert.match(htmlRoadmap, /data-tab="workers"/);
+  assert.match(htmlRoadmap, /class="tab-btn active"[^>]*data-tab="roadmap"/);
+  assert.match(htmlRoadmap, /<span class="tab-count">2<\/span>/);
+  assert.match(htmlRoadmap, /<span class="tab-count">4<\/span>/);
+  assert.match(htmlRoadmap, /working-dots/);
+
+  const htmlWorkers = renderWorkspaceTabs('workers', {
+    roadmapCount: 1,
+    workersCount: 0,
+    hasActiveWorking: false
+  });
+  assert.match(htmlWorkers, /class="tab-btn active"[^>]*data-tab="workers"/);
+  assert.doesNotMatch(htmlWorkers, /working-dots/);
+});
+
+test('renderWorkspaceTabs - Failure Path 1 & 2: invalid activeTab or counts throws TypeError', () => {
+  assert.throws(() => renderWorkspaceTabs('invalid_tab', { roadmapCount: 1, workersCount: 1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: activeTab must be "roadmap" or "workers"\./
+  });
+  assert.throws(() => renderWorkspaceTabs('roadmap', null), {
+    name: 'TypeError',
+    message: /CRITICAL: counts must be an object/
+  });
+  assert.throws(() => renderWorkspaceTabs('roadmap', { roadmapCount: -1, workersCount: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: counts must be an object/
+  });
+});
+
+test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Workers tab content', () => {
+  const mockState = {
+    workspace: {
+      name: 'Solony',
+      roadmapFile: '.solony/ROADMAP.md',
+      roadmap: [
+        { id: 'R1', title: 'Separate roadmap and workers tabs', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
+      ]
+    },
+    clusters: [
+      { clusterId: 'c1', title: 'UI Cluster', roadmapItemId: 'R1', progress: { percent: 40 }, sessions: [] }
+    ],
+    atomicProjects: [
+      { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', roadmapItemId: 'R1', git: { branch: 'feat/tabs' }, progress: { percent: 60 } }
+    ],
+    scratchSessions: [
+      { conversationId: '999999991111', summary: 'Quick check', git: { branch: 'main' } }
+    ]
+  };
+
+  const roadmapPanel = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'roadmap',
+    scratchExpanded: true,
+    expandedMilestones: new Set(),
+    pendingRoadmapIds: new Map()
+  });
+  assert.match(roadmapPanel, /id="tab-panel-roadmap"/);
+  assert.match(roadmapPanel, /Separate roadmap and workers tabs/);
+  assert.doesNotMatch(roadmapPanel, /id="active-board-grid"/);
+  assert.doesNotMatch(roadmapPanel, /id="scratch-tray-grid"/);
+
+  const workersPanel = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    expandedMilestones: new Set(),
+    pendingRoadmapIds: new Map()
+  });
+  assert.match(workersPanel, /id="tab-panel-workers"/);
+  assert.match(workersPanel, /id="active-board-grid"/);
+  assert.match(workersPanel, /id="scratch-tray-grid"/);
+  assert.match(workersPanel, /UI Cluster/);
+  assert.match(workersPanel, /Tab Bar Implementation/);
+  assert.doesNotMatch(workersPanel, /id="tab-panel-roadmap"/);
+});
+
+test('renderWorkspaceTabPanel - Failure Path 1 & 2: missing state or invalid viewOpts throws TypeError', () => {
+  assert.throws(() => renderWorkspaceTabPanel(null, { activeTab: 'roadmap', scratchExpanded: true }), {
+    name: 'TypeError',
+    message: /CRITICAL: state with a valid workspace object is required\./
+  });
+  assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'unknown', scratchExpanded: true }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts\.activeTab must be "roadmap" or "workers"\./
+  });
+  assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'workers', scratchExpanded: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts\.scratchExpanded must be a boolean\./
+  });
+});
+
+test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms', () => {
+  const classes = new Set(['hidden']);
+  let focused = false;
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': {
+      classList: {
+        remove: (c) => classes.delete(c),
+        add: (c) => classes.add(c)
+      }
+    }
+  };
+  const fakeDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => ({ focus: () => { focused = true; } })
+  };
+
+  const confirmFn = () => 'confirmed';
+  const returned = openModal(fakeDoc, 'New Milestone', buildAddMilestoneForm(3), confirmFn);
+  assert.equal(returned, confirmFn);
+  assert.equal(elements['modal-title'].textContent, 'New Milestone');
+  assert.match(elements['modal-body'].innerHTML, /value="R3"/);
+  assert.equal(classes.has('hidden'), false);
+  assert.equal(focused, true);
+
+  const afterClose = closeModal(fakeDoc);
+  assert.equal(afterClose, null);
+  assert.equal(classes.has('hidden'), true);
+
+  assert.match(buildClusterForm({ includeIdField: true, clusterId: 'c-1', title: 'Cluster 1', roadmapOptionsHtml: '<option>R1</option>' }), /inp-cl-id/);
+  assert.match(buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '', progressPercent: 50 }), /value="50"/);
+});
+
+test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing DOM elements throw errors', () => {
+  assert.throws(() => openModal(null, 'Title', '<div/>', () => {}), {
+    name: 'TypeError',
+    message: /CRITICAL: A valid document object/
+  });
+  assert.throws(() => openModal({ getElementById: () => ({}) }, '', '<div/>', () => {}), {
+    name: 'TypeError',
+    message: /CRITICAL: Modal title must be a non-empty string\./
+  });
+  assert.throws(() => buildAddMilestoneForm(0), {
+    name: 'TypeError',
+    message: /CRITICAL: nextNum must be a positive integer\./
+  });
+  assert.throws(() => buildEditSessionForm({ title: 'T', issue: '', roadmapOptionsHtml: '', progressPercent: Number.NaN }), {
+    name: 'TypeError',
+    message: /CRITICAL: progressPercent must be a valid number\./
+  });
+});
+
+test('SolonyDragDrop - Happy Path: initializes Sortable instances on Workers grids and destroys cleanly', () => {
+  let destroyedCount = 0;
+  const fakeSortable = {
+    create: (el, opts) => ({ el, opts, destroy: () => { destroyedCount += 1; } })
+  };
+  const fakeDoc = {
+    getElementById: (id) => (id === 'active-board-grid' || id === 'scratch-tray-grid' ? { id } : null),
+    querySelectorAll: () => [{ getAttribute: () => 'c1' }]
+  };
+
+  const instances = initWorkspaceDragAndDrop({
+    doc: fakeDoc,
+    Sortable: fakeSortable,
+    state: { clusters: [{ clusterId: 'c1', title: 'Cluster 1', roadmapItemId: 'R1' }] },
+    apiCall: async () => ({}),
+    onStateChange: () => {},
+    onDragStateChange: () => {}
+  });
+  assert.equal(instances.length, 3);
+
+  const cleared = destroySortables(instances);
+  assert.deepEqual(cleared, []);
+  assert.equal(destroyedCount, 3);
+});
+
+test('SolonyDragDrop - Failure Path 1 & 2: invalid instances or options throw TypeError', () => {
+  assert.throws(() => destroySortables(null), {
+    name: 'TypeError',
+    message: /CRITICAL: instances must be an Array\./
+  });
+  assert.throws(() => initWorkspaceDragAndDrop(null), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null object\./
+  });
+  assert.throws(() => initWorkspaceDragAndDrop({ doc: { getElementById: () => {}, querySelectorAll: () => [] }, state: null }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.state must be a non-null workspace state object\./
+  });
+});

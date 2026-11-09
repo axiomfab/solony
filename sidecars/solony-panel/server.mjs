@@ -26,8 +26,11 @@ const readLocal = (rel) => readFileSync(join(HERE, rel), 'utf8');
 app.page('/', () => readLocal('ui/index.html'));
 app.page('/ui/sortable.min.js', () => readLocal('ui/sortable.min.js'));
 app.page('/ui/cards.js', () => readLocal('ui/cards.js'));
+app.page('/ui/modals.js', () => readLocal('ui/modals.js'));
+app.page('/ui/drag-drop.js', () => readLocal('ui/drag-drop.js'));
 app.page('/ui/app.js', () => readLocal('ui/app.js'));
 app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css' }), 'GET');
+app.api('/ui/tabs.css', () => new Response(readLocal('ui/tabs.css'), { contentType: 'text/css' }), 'GET');
 
 function resolveTargetWorkspace(data) {
   if (data && typeof data.workspacePath === 'string' && data.workspacePath.trim()) {

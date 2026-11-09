@@ -203,11 +203,128 @@
     `;
   }
 
-  window.SolonyCards = {
+  /**
+   * Renders the Workspace tab bar switching between Roadmap and Workers.
+   * @param {string} activeTab
+   * @param {{ roadmapCount: number, workersCount: number, hasActiveWorking?: boolean }} counts
+   * @returns {string}
+   */
+  function renderWorkspaceTabs(activeTab, counts) {
+    if (activeTab !== 'roadmap' && activeTab !== 'workers') {
+      throw new TypeError('CRITICAL: activeTab must be "roadmap" or "workers".');
+    }
+    if (
+      !counts ||
+      typeof counts !== 'object' ||
+      typeof counts.roadmapCount !== 'number' ||
+      typeof counts.workersCount !== 'number' ||
+      counts.roadmapCount < 0 ||
+      counts.workersCount < 0
+    ) {
+      throw new TypeError('CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount.');
+    }
+
+    const roadmapActive = activeTab === 'roadmap' ? ' active' : '';
+    const workersActive = activeTab === 'workers' ? ' active' : '';
+    const workingIndicator = counts.hasActiveWorking ? LOADER_HTML : '';
+
+    return `
+      <nav class="workspace-tabs" role="tablist" aria-label="Workspace Views">
+        <button class="tab-btn${roadmapActive}" role="tab" aria-selected="${activeTab === 'roadmap'}" data-tab="roadmap">
+          <span>Roadmap</span>
+          <span class="tab-count">${counts.roadmapCount}</span>
+        </button>
+        <button class="tab-btn${workersActive}" role="tab" aria-selected="${activeTab === 'workers'}" data-tab="workers">
+          ${workingIndicator}
+          <span>Workers</span>
+          <span class="tab-count">${counts.workersCount}</span>
+        </button>
+      </nav>
+    `;
+  }
+
+  /**
+   * Renders the active tab panel content (either Roadmap or Workers).
+   * @param {object} state
+   * @param {{ activeTab: string, scratchExpanded: boolean, expandedMilestones: Set<string>, pendingRoadmapIds: Map<string, number> | Set<string> }} viewOpts
+   * @returns {string}
+   */
+  function renderWorkspaceTabPanel(state, viewOpts) {
+    if (!state || typeof state !== 'object' || !state.workspace || typeof state.workspace !== 'object') {
+      throw new TypeError('CRITICAL: state with a valid workspace object is required.');
+    }
+    if (!viewOpts || typeof viewOpts !== 'object') {
+      throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
+    }
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds } = viewOpts;
+    if (activeTab !== 'roadmap' && activeTab !== 'workers') {
+      throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
+    }
+    if (typeof scratchExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
+    }
+
+    const ws = state.workspace;
+    const roadmap = ws.roadmap || [];
+    const expandedSet = expandedMilestones instanceof Set ? expandedMilestones : new Set();
+
+    if (activeTab === 'roadmap') {
+      const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
+      return `
+        <div id="tab-panel-roadmap" class="tab-panel" role="tabpanel">
+          <div>
+            <div class="section-header">
+              <div>
+                <h4 class="section-title">Workspace Roadmap (${roadmap.length})</h4>
+                <span class="section-hint">${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')} • Click a milestone to expand sub-items</span>
+              </div>
+              <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
+            </div>
+            <div class="roadmap-list" data-empty-hint="No roadmap milestones yet. Click + Milestone to add one.">${roadmapHtml}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c)).join('');
+    const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
+    const scratchList = state.scratchSessions || [];
+    const scratchHtml = scratchList.map((s) => renderSessionCard(s, true)).join('');
+
+    return `
+      <div id="tab-panel-workers" class="tab-panel" role="tabpanel">
+        <div>
+          <div class="section-header">
+            <div>
+              <h4 class="section-title">Active Work Board</h4>
+              <span class="section-hint">Drag Scratch cards here to promote, or drop cards into a Cluster</span>
+            </div>
+            <button class="btn btn-primary" id="btn-new-cluster">+ New Cluster</button>
+          </div>
+          <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${clustersHtml}${atomicsHtml}</div>
+        </div>
+        <div>
+          <div class="section-header">
+            <div>
+              <h4 class="section-title">Scratch Tray (${scratchList.length})</h4>
+              <span class="section-hint">Drag up to promote • Drag Active cards down here to demote</span>
+            </div>
+            <button class="btn btn-ghost" id="btn-toggle-scratch">${scratchExpanded ? 'Hide' : 'Show'}</button>
+          </div>
+          ${scratchExpanded ? `<div id="scratch-tray-grid" class="card-grid" data-empty-hint="No scratch sessions.">${scratchHtml}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  const root = typeof window !== 'undefined' ? window : globalThis;
+  root.SolonyCards = {
     escapeHtml,
     buildRoadmapOptions,
     renderRoadmapRow,
     renderClusterCard,
-    renderSessionCard
+    renderSessionCard,
+    renderWorkspaceTabs,
+    renderWorkspaceTabPanel
   };
 })();
