@@ -8,7 +8,8 @@ import {
   normalizePath,
   resolveCanonicalRoot,
   getGitMetadata,
-  ensureGitExclude
+  ensureGitExclude,
+  ensureRoadmapWorktree
 } from '../src/core/git-resolver.mjs';
 
 test('normalizePath - Happy Path: normalizes Windows and POSIX paths', () => {
@@ -94,4 +95,30 @@ test('ensureGitExclude - Failure Path 2: non-existent root throws Error', () => 
     name: 'Error',
     message: /CRITICAL: canonicalRoot does not exist/
   });
+});
+
+test('ensureRoadmapWorktree - Happy Path: creates isolated git worktree on feat/<slug> branch', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-wt-test-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R7.1', 'Jimi Hendrix Show');
+    assert.equal(wt.isLinkedWorktree, true);
+    assert.equal(wt.branchName, 'feat/r7-1-jimi-hendrix-show');
+    assert.equal(wt.git.branch, 'feat/r7-1-jimi-hendrix-show');
+    assert.ok(fs.existsSync(path.join(wt.worktreePath, 'README.md')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureRoadmapWorktree - Failure Path 1 & 2: invalid arguments or missing root throw errors', () => {
+  assert.throws(() => ensureRoadmapWorktree('', 'R1', 'Title'), /CRITICAL: canonicalRoot must be a non-empty string/);
+  assert.throws(() => ensureRoadmapWorktree('C:/tmp', '', 'Title'), /CRITICAL: roadmapItemId must be a non-empty string/);
+  assert.throws(() => ensureRoadmapWorktree('C:/non_existent_solony_dir_999999', 'R1', 'Title'), /CRITICAL: canonicalRoot does not exist/);
 });

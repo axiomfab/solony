@@ -144,18 +144,89 @@ export function ensureGitExclude(canonicalRoot) {
   const infoDir = join(gitDir, 'info');
   mkdirSync(infoDir, { recursive: true });
   const excludeFile = join(infoDir, 'exclude');
-  const rule = '.solony/sessions/';
+  const requiredRules = ['.solony/sessions/', '.solony/worktrees/'];
 
-  let existing = '';
-  if (existsSync(excludeFile)) {
-    existing = readFileSync(excludeFile, 'utf8');
-    const lines = existing.split(/\r?\n/).map((line) => line.trim());
-    if (lines.includes(rule)) {
-      return true;
-    }
+  let existing = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
+  const lines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+  const missing = requiredRules.filter((r) => !lines.has(r));
+  if (missing.length === 0) {
+    return true;
   }
 
   const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-  writeFileSync(excludeFile, `${existing}${prefix}${rule}\n`, 'utf8');
+  writeFileSync(excludeFile, `${existing}${prefix}${missing.join('\n')}\n`, 'utf8');
   return true;
+}
+
+/**
+ * Creates or reuses an isolated Git worktree and feature branch (`feat/<slug>`) under
+ * `<canonicalRoot>/.solony/worktrees/<slug>` for a Roadmap Atomic Project.
+ * @param {string} canonicalRoot
+ * @param {string} roadmapItemId
+ * @param {string} title
+ * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, lastCommit: string } }}
+ */
+export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof roadmapItemId !== 'string' || !roadmapItemId.trim()) {
+    throw new TypeError('CRITICAL: roadmapItemId must be a non-empty string.');
+  }
+  if (typeof title !== 'string') {
+    throw new TypeError('CRITICAL: title must be a string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const cleanId = roadmapItemId.trim();
+  const rawSlug = `${cleanId}-${title}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36)
+    .replace(/-+$/g, '') || cleanId.toLowerCase();
+
+  const branchName = `feat/${rawSlug}`;
+  const worktreePath = normalizePath(join(root, '.solony', 'worktrees', rawSlug));
+
+  ensureGitExclude(root);
+
+  if (existsSync(join(worktreePath, '.git'))) {
+    return {
+      branchName,
+      worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(worktreePath)
+    };
+  }
+
+  try {
+    execFileSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    mkdirSync(dirname(worktreePath), { recursive: true });
+    execFileSync('git', ['-C', root, 'worktree', 'add', '-B', branchName, worktreePath], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    return {
+      branchName,
+      worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(worktreePath)
+    };
+  } catch {
+    const fallbackGit = getGitMetadata(root);
+    return {
+      branchName: fallbackGit.branch,
+      worktreePath: root,
+      isLinkedWorktree: false,
+      git: fallbackGit
+    };
+  }
 }

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "0.2.0",
+  "workspaceId": "solony",
+  "name": "Solony",
+  "enabled": true,
+  "description": "Local-first decentralized program and project management plugin for Antigravity",
+  "roadmap": []
+}

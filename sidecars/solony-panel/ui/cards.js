@@ -186,7 +186,7 @@
         <div class="inline-controls-row">
           ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
-          <span class="inline-pill">${GIT_BRANCH_SVG} ${escapeHtml(s.git?.branch || 'main')}</span>
+          <span class="inline-pill" title="${s.isLinkedWorktree && s.worktreePath ? `Isolated Git Worktree: ${escapeHtml(s.worktreePath)}` : `Git branch: ${escapeHtml(s.git?.branch || 'main')}`}">${GIT_BRANCH_SVG} ${escapeHtml(s.git?.branch || 'main')}</span>
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
 

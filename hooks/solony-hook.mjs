@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ensureRoadmapWorktree,
   getGitMetadata,
   normalizePath,
   resolveCanonicalRoot
@@ -140,12 +141,21 @@ export function processHookEvent(eventName, payload) {
     const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
     mkdirSync(sessionsDir, { recursive: true });
     const existingFile = join(sessionsDir, `${conversationId}.json`);
+    let activeWtPath = worktreePath;
+    let activeBranch = git.branch;
+    let isLinkedWt = isLinkedWorktree;
 
     if (existsSync(existingFile)) {
       const existing = JSON.parse(readFileSync(existingFile, 'utf8'));
       existing.lastEvent = 'PreInvocation';
       existing.isWorking = true;
       existing.summary = initialBrainCheck.annotationTitle || existing.summary || initialBrainCheck.summary;
+      if (existing.worktreePath && existsSync(existing.worktreePath)) {
+        existing.git = getGitMetadata(existing.worktreePath);
+        activeWtPath = existing.worktreePath;
+        activeBranch = existing.git.branch;
+        isLinkedWt = Boolean(existing.isLinkedWorktree);
+      }
       existing.updatedAt = new Date().toISOString();
       writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
     } else {
@@ -160,14 +170,26 @@ export function processHookEvent(eventName, payload) {
       const clusters = loadClusters(canonicalRoot);
       const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle }, clusters);
       if (evaluated.tier === 'ATOMIC') {
+        if (evaluated.roadmapItemId && !evaluated.isLinkedWorktree) {
+          const wt = ensureRoadmapWorktree(canonicalRoot, evaluated.roadmapItemId, evaluated.title || evaluated.summary || '');
+          evaluated.worktreePath = wt.worktreePath;
+          evaluated.isLinkedWorktree = wt.isLinkedWorktree;
+          evaluated.git = wt.git;
+          activeWtPath = wt.worktreePath;
+          activeBranch = wt.git.branch;
+          isLinkedWt = wt.isLinkedWorktree;
+        }
         writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
       }
     }
+    const wtNote = isLinkedWt
+      ? `\n[Solony Worktree Isolation] Dedicated Git worktree active at "${activeWtPath}" on branch "${activeBranch}". Execute all file changes and shell commands for this project inside "${activeWtPath}".`
+      : '';
     return {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].`
+            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].${wtNote}`
           }
         }
       ]
@@ -175,21 +197,24 @@ export function processHookEvent(eventName, payload) {
   }
 
   if (cleanEvent === 'Stop') {
-    const git = getGitMetadata(worktreePath);
     const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
     mkdirSync(sessionsDir, { recursive: true });
     const sessionFile = join(sessionsDir, `${conversationId}.json`);
+    const prevRecord = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, 'utf8')) : null;
+    const effectiveWtPath = (prevRecord?.isLinkedWorktree && prevRecord?.worktreePath && existsSync(prevRecord.worktreePath))
+      ? prevRecord.worktreePath
+      : worktreePath;
+    const effectiveIsLinked = Boolean(prevRecord?.isLinkedWorktree && effectiveWtPath !== canonicalRoot) || isLinkedWorktree;
+    const git = getGitMetadata(effectiveWtPath);
 
-    const existing = existsSync(sessionFile)
-      ? JSON.parse(readFileSync(sessionFile, 'utf8'))
-      : writeScratchSession(canonicalRoot, {
-          conversationId,
-          lastEvent: 'Stop',
-          isWorking: false,
-          git,
-          artifactDirectoryPath: payload.artifactDirectoryPath,
-          lastUserInput: payload.lastUserInput
-        });
+    const existing = prevRecord || writeScratchSession(canonicalRoot, {
+      conversationId,
+      lastEvent: 'Stop',
+      isWorking: false,
+      git,
+      artifactDirectoryPath: payload.artifactDirectoryPath,
+      lastUserInput: payload.lastUserInput
+    });
 
     let harvested = { artifacts: {}, taskProgress: null };
     if (typeof payload.artifactDirectoryPath === 'string' && payload.artifactDirectoryPath.trim()) {
@@ -200,8 +225,8 @@ export function processHookEvent(eventName, payload) {
     const candidate = {
       ...existing,
       workspaceRoot: canonicalRoot,
-      worktreePath,
-      isLinkedWorktree,
+      worktreePath: effectiveWtPath,
+      isLinkedWorktree: effectiveIsLinked,
       summary: initialBrainCheck.summary || existing.summary,
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,
       pinned: initialBrainCheck.pinned,
