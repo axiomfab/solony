@@ -118,13 +118,17 @@
   function renderClusterCard(c) {
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
+      const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
+      const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
+        ? 'Waiting for your input in chat — click to open'
+        : 'Open conversation';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
             ${s.isWorking ? LOADER_HTML : ''}${escapeHtml(label)}
           </span>
           <div class="card-top-actions">
-            <button class="icon-btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open conversation">${CHAT_SVG}</button>
+            <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
             <button class="icon-btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}" title="Unbundle from Cluster">✕</button>
           </div>
         </div>
@@ -162,6 +166,10 @@
   function renderSessionCard(s, isScratch) {
     const label = s.title || s.annotationTitle || s.summary || `Session ${s.conversationId.slice(0, 8)}`;
     const relTime = formatRelativeTime(s.updatedAt);
+    const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
+    const waitChatTitle = (s.isWaitingForUser && !s.isWorking)
+      ? 'Waiting for your input in chat — click to open'
+      : 'Open conversation';
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
@@ -171,7 +179,7 @@
           </div>
           <div class="card-top-actions">
             <button class="icon-btn" data-edit-session="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
-            <button class="icon-btn" data-open-chat="${escapeHtml(s.conversationId)}" title="Open conversation">${CHAT_SVG}</button>
+            <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
           </div>
         </div>
 

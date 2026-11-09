@@ -405,6 +405,27 @@ body {
   border-color: rgba(56, 189, 248, 0.25);
 }
 
+@keyframes solony-chat-blink {
+  0%, 100% {
+    color: var(--accent-amber);
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.78);
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+    transform: scale(1.06);
+  }
+  50% {
+    color: var(--text-muted);
+    background: rgba(245, 158, 11, 0.04);
+    border-color: rgba(245, 158, 11, 0.2);
+    box-shadow: none;
+    transform: scale(1);
+  }
+}
+
+.icon-btn.is-waiting-user {
+  animation: solony-chat-blink 1.35s infinite ease-in-out;
+}
+
 .icon-btn svg {
   width: 14px;
   height: 14px;

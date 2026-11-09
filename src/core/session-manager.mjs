@@ -4,6 +4,7 @@ import { normalizePath } from './git-resolver.mjs';
 import {
   deriveSessionProgress,
   extractSessionSummaryFromBrain,
+  isSessionWaitingForUser,
   isTranscriptStepWorking,
   parseAgentProgressFromText,
   readAnnotationMetadata
@@ -12,6 +13,7 @@ import {
 export {
   deriveSessionProgress,
   extractSessionSummaryFromBrain,
+  isSessionWaitingForUser,
   isTranscriptStepWorking,
   parseAgentProgressFromText,
   readAnnotationMetadata

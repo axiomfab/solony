@@ -8,6 +8,7 @@ import {
   parseAgentProgressFromText,
   readAnnotationMetadata,
   extractSessionSummaryFromBrain,
+  isSessionWaitingForUser,
   isTranscriptStepWorking,
   matchBranchPattern,
   harvestArtifactMetadata,
@@ -343,4 +344,59 @@ test('extractSessionSummaryFromBrain - Chronological Progress: newer stage artif
     fs.rmSync(tmpBrain, { recursive: true, force: true });
     fs.rmSync(tmpAnnot, { recursive: true, force: true });
   }
+});
+
+test('isSessionWaitingForUser - Happy Path: detects artifact requestFeedback, ask_question, approval prompt, and mid-project pause', () => {
+  assert.equal(
+    isSessionWaitingForUser({
+      isWorking: false,
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'Please review the concept structure above. Once approved, we will proceed.' },
+      pendingAskQuestion: false,
+      latestFeedbackReqMs: 2000,
+      lastUserInputMs: 1000,
+      progressPercent: 15
+    }),
+    true
+  );
+  assert.equal(
+    isSessionWaitingForUser({
+      isWorking: false,
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'Stage 5 complete.' },
+      pendingAskQuestion: false,
+      latestFeedbackReqMs: 0,
+      lastUserInputMs: 1000,
+      progressPercent: 55
+    }),
+    true
+  );
+});
+
+test('isSessionWaitingForUser - Failure Path 1: returns false when actively working or completed at 100% with no question', () => {
+  assert.equal(
+    isSessionWaitingForUser({
+      isWorking: true,
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'Please review the concept structure above?' },
+      pendingAskQuestion: true,
+      latestFeedbackReqMs: 2000,
+      lastUserInputMs: 1000,
+      progressPercent: 15
+    }),
+    false
+  );
+  assert.equal(
+    isSessionWaitingForUser({
+      isWorking: false,
+      lastStep: { type: 'PLANNER_RESPONSE', content: 'All stages finished and deployed.' },
+      pendingAskQuestion: false,
+      latestFeedbackReqMs: 500,
+      lastUserInputMs: 1000,
+      progressPercent: 100
+    }),
+    false
+  );
+});
+
+test('isSessionWaitingForUser - Failure Path 2: throws TypeError on invalid state input', () => {
+  assert.throws(() => isSessionWaitingForUser(null), /CRITICAL: state with boolean isWorking is required/);
+  assert.throws(() => isSessionWaitingForUser({}), /CRITICAL: state with boolean isWorking is required/);
 });

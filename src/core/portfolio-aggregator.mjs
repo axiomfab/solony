@@ -79,6 +79,7 @@ function enrichSessionForRead(sess) {
     ? sess.progress
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
 
+  const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
   return {
     ...sess,
     summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
@@ -90,7 +91,8 @@ function enrichSessionForRead(sess) {
     archived: Boolean(brainInfo.archived || sess.archived || sess.tier === 'ARCHIVED'),
     artifactCount: brainInfo.artifactCount || sess.artifactCount || 0,
     progress: resolvedProgress,
-    isWorking: Boolean(brainInfo.isWorking || hookWorkingRecent)
+    isWorking,
+    isWaitingForUser: Boolean(!isWorking && brainInfo.isWaitingForUser)
   };
 }
 

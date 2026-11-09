@@ -4,19 +4,8 @@ import { join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
 
 const WORKING_STALE_MS = 180_000;
-
-// Realistic cumulative effort curve for a 9-stage pipeline (where Stage 9 is a lightweight 5% final publish step)
-const DEFAULT_9STAGE_CUMULATIVE = {
-  1: 5,
-  2: 15,
-  3: 35,
-  4: 40,
-  5: 55,
-  6: 65,
-  7: 85,
-  8: 95,
-  9: 100
-};
+const DEFAULT_9STAGE_CUMULATIVE = { 1: 5, 2: 15, 3: 35, 4: 40, 5: 55, 6: 65, 7: 85, 8: 95, 9: 100 };
+const WAITING_PROMPT_REGEX = /\?(\s*$|\s*\n|\s*\[Solony)|\b(for user approval|waiting for user|awaiting your|please review|once approved|let me know|would you like|shall we|should I|please confirm)\b/i;
 
 export function cleanPromptText(rawText, maxLen) {
   if (typeof rawText !== 'string') return '';
@@ -76,17 +65,35 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
   if (typeof mtimeMs !== 'number' || typeof nowMs !== 'number') {
     throw new TypeError('CRITICAL: mtimeMs and nowMs must be numbers.');
   }
-  if (nowMs - mtimeMs > WORKING_STALE_MS) {
-    return false;
+  if (nowMs - mtimeMs > WORKING_STALE_MS) return false;
+  if (lastStep.status === 'RUNNING' || lastStep.status === 'PENDING' || lastStep.status === 'IN_PROGRESS') return true;
+  if (lastStep.type === 'USER_INPUT' || lastStep.type === 'GENERIC' || lastStep.type === 'SYSTEM_MESSAGE') return true;
+  if (lastStep.type === 'PLANNER_RESPONSE') return Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0;
+  return false;
+}
+
+/**
+ * Determines whether an idle (`!isWorking`) session is waiting for user input/approval:
+ * 1. Pending `ask_question` tool call since the last `USER_INPUT`
+ * 2. Artifact with `requestFeedback: true` updated since the last `USER_INPUT`
+ * 3. Final `PLANNER_RESPONSE` asking a question or requesting review/approval, or pausing mid-project (`0 < percent < 100`)
+ */
+export function isSessionWaitingForUser(state) {
+  if (!state || typeof state !== 'object' || typeof state.isWorking !== 'boolean') {
+    throw new TypeError('CRITICAL: state with boolean isWorking is required.');
   }
-  if (lastStep.status === 'RUNNING' || lastStep.status === 'PENDING' || lastStep.status === 'IN_PROGRESS') {
-    return true;
-  }
-  if (lastStep.type === 'USER_INPUT' || lastStep.type === 'GENERIC' || lastStep.type === 'SYSTEM_MESSAGE') {
-    return true;
-  }
+  if (state.isWorking) return false;
+  const { lastStep, pendingAskQuestion, latestFeedbackReqMs = 0, lastUserInputMs = 0, progressPercent = 0 } = state;
+  if (!lastStep || typeof lastStep !== 'object') return false;
+  if (pendingAskQuestion) return true;
+  if (latestFeedbackReqMs > 0 && latestFeedbackReqMs >= lastUserInputMs) return true;
   if (lastStep.type === 'PLANNER_RESPONSE') {
-    return Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0;
+    if (typeof lastStep.content === 'string' && WAITING_PROMPT_REGEX.test(lastStep.content)) {
+      return true;
+    }
+    if (typeof progressPercent === 'number' && progressPercent > 0 && progressPercent < 100) {
+      return true;
+    }
   }
   return false;
 }
@@ -152,9 +159,7 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
     throw new TypeError('CRITICAL: brainDir must be a non-empty string.');
   }
   const dir = normalizePath(brainDir);
-  if (!existsSync(dir)) {
-    return null;
-  }
+  if (!existsSync(dir)) return null;
 
   const taskFile = join(dir, 'task.md');
   if (existsSync(taskFile)) {
@@ -164,38 +169,29 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
     const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
     const total = doneCount + openCount;
     if (total > 0) {
-      return {
-        percent: Math.round((doneCount / total) * 100),
-        reason: `${doneCount}/${total} tasks completed in task.md`,
-        source: 'DERIVED_TASKS',
-        updatedAtMs: stat.mtimeMs
-      };
+      return { percent: Math.round((doneCount / total) * 100), reason: `${doneCount}/${total} tasks completed in task.md`, source: 'DERIVED_TASKS', updatedAtMs: stat.mtimeMs };
     }
   }
 
   const stageMap = new Map();
-  const entries = readdirSync(dir);
-  for (const entry of entries) {
+  for (const entry of readdirSync(dir)) {
     if (entry.endsWith('.metadata.json')) continue;
     const m = entry.match(/^0?([1-9])_[a-zA-Z0-9_-]+\.(md|json)$/i);
-    if (m) {
-      const stageNum = Number(m[1]);
-      const fullPath = join(dir, entry);
-      const mtimeMs = statSync(fullPath).mtimeMs;
-      const prev = stageMap.get(stageNum);
-      if (!prev || mtimeMs > prev.mtimeMs) {
-        let metaSummary = '';
-        const metaPath = `${fullPath}.metadata.json`;
-        if (existsSync(metaPath)) {
-          try {
-            const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-            if (meta && typeof meta.summary === 'string') {
-              metaSummary = cleanPromptText(meta.summary, 130);
-            }
-          } catch { /* ignore */ }
-        }
-        stageMap.set(stageNum, { mtimeMs, entry, metaSummary });
+    if (!m) continue;
+    const stageNum = Number(m[1]);
+    const fullPath = join(dir, entry);
+    const mtimeMs = statSync(fullPath).mtimeMs;
+    const prev = stageMap.get(stageNum);
+    if (!prev || mtimeMs > prev.mtimeMs) {
+      let metaSummary = '';
+      const metaPath = `${fullPath}.metadata.json`;
+      if (existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+          if (meta && typeof meta.summary === 'string') metaSummary = cleanPromptText(meta.summary, 130);
+        } catch { /* ignore */ }
       }
+      stageMap.set(stageNum, { mtimeMs, entry, metaSummary });
     }
   }
 
@@ -210,16 +206,12 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
         baseTime = t;
       }
     }
-
     let percent = DEFAULT_9STAGE_CUMULATIVE[activeStage] || Math.min(100, Math.round((activeStage / 9) * 100));
     if (customStageWeights) {
       let sum = 0;
-      for (let s = 1; s <= activeStage; s += 1) {
-        sum += Number(customStageWeights[s] || 0);
-      }
+      for (let s = 1; s <= activeStage; s += 1) sum += Number(customStageWeights[s] || 0);
       if (sum > 0) percent = Math.min(100, sum);
     }
-
     const activeInfo = stageMap.get(activeStage);
     return {
       percent,
@@ -231,46 +223,28 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
 
   const walkthroughFile = join(dir, 'walkthrough.md');
   if (existsSync(walkthroughFile)) {
-    return {
-      percent: 100,
-      reason: 'Walkthrough completed',
-      source: 'DERIVED_WALKTHROUGH',
-      updatedAtMs: statSync(walkthroughFile).mtimeMs
-    };
+    return { percent: 100, reason: 'Walkthrough completed', source: 'DERIVED_WALKTHROUGH', updatedAtMs: statSync(walkthroughFile).mtimeMs };
   }
   const planFile = join(dir, 'implementation_plan.md');
   if (existsSync(planFile)) {
-    return {
-      percent: 25,
-      reason: 'Implementation plan drafted',
-      source: 'DERIVED_PLAN',
-      updatedAtMs: statSync(planFile).mtimeMs
-    };
+    return { percent: 25, reason: 'Implementation plan drafted', source: 'DERIVED_PLAN', updatedAtMs: statSync(planFile).mtimeMs };
   }
-
   return null;
 }
 
 /**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
- * artifact count, effort-weighted progress, and real-time `isWorking` state.
+ * artifact count, effort-weighted progress, real-time `isWorking`, and `isWaitingForUser` state.
  */
-export function extractSessionSummaryFromBrain(
-  conversationId,
-  explicitBrainDir,
-  lastUserInput,
-  explicitAnnotationsDir
-) {
+export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir, lastUserInput, explicitAnnotationsDir) {
   if (typeof conversationId !== 'string' || !conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
   }
   if (explicitBrainDir !== null && typeof explicitBrainDir !== 'string') {
     throw new TypeError('CRITICAL: explicitBrainDir must be a string or null.');
   }
-
   const convId = conversationId.trim();
   const { annotationTitle, pinned, archived } = readAnnotationMetadata(convId, explicitAnnotationsDir);
-
   const brainDir = (explicitBrainDir && explicitBrainDir.trim())
     ? normalizePath(explicitBrainDir)
     : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
@@ -285,22 +259,26 @@ export function extractSessionSummaryFromBrain(
   let derivedProgress = null;
   let agentEstimate = null;
   let customStageWeights = null;
+  let latestFeedbackReqMs = 0;
+  let lastUserInputMs = 0;
+  let pendingAskQuestion = false;
+  let lastStep = null;
 
   if (existsSync(brainDir)) {
     for (const entry of readdirSync(brainDir)) {
-      if (entry.endsWith('.metadata.json')) {
-        artifactCount += 1;
-        if (!firstArtifactSummary) {
-          try {
-            const meta = JSON.parse(readFileSync(join(brainDir, entry), 'utf8'));
-            if (meta && typeof meta.summary === 'string' && meta.summary.trim()) {
-              firstArtifactSummary = cleanPromptText(meta.summary, 100);
-            }
-          } catch {
-            // ignore malformed metadata sidecar
-          }
+      if (!entry.endsWith('.metadata.json')) continue;
+      artifactCount += 1;
+      try {
+        const metaPath = join(brainDir, entry);
+        const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+        if (!firstArtifactSummary && meta && typeof meta.summary === 'string' && meta.summary.trim()) {
+          firstArtifactSummary = cleanPromptText(meta.summary, 100);
         }
-      }
+        if (meta && meta.requestFeedback === true) {
+          const metaTime = meta.updatedAt ? new Date(meta.updatedAt).getTime() : statSync(metaPath).mtimeMs;
+          if (!Number.isNaN(metaTime) && metaTime > latestFeedbackReqMs) latestFeedbackReqMs = metaTime;
+        }
+      } catch { /* ignore malformed metadata sidecar */ }
     }
 
     const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
@@ -308,14 +286,17 @@ export function extractSessionSummaryFromBrain(
       const fileStat = statSync(transcriptFile);
       const lines = readFileSync(transcriptFile, 'utf8').split(/\r?\n/).filter(Boolean);
       let seenUserInput = false;
-      let lastStep = null;
 
       for (const line of lines) {
         try {
           const step = JSON.parse(line);
           lastStep = step;
+          const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
+          const validStepMs = Number.isNaN(stepTimeMs) ? 0 : stepTimeMs;
           if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
             seenUserInput = true;
+            if (validStepMs > 0) lastUserInputMs = validStepMs;
+            pendingAskQuestion = false;
             const cleaned = cleanPromptText(step.content, 110);
             if (cleaned) {
               if (!firstPrompt) firstPrompt = cleaned;
@@ -327,48 +308,38 @@ export function extractSessionSummaryFromBrain(
               isSubagent = true;
               parentConversationId = senderMatch ? senderMatch[1] : null;
             }
-          } else if (step.type === 'PLANNER_RESPONSE' && typeof step.content === 'string') {
-            const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
-            const parsedWeights = parseStageWeightsFromText(step.content);
-            if (parsedWeights) customStageWeights = parsedWeights;
-            const parsedEst = parseAgentProgressFromText(step.content, Number.isNaN(stepTimeMs) ? 0 : stepTimeMs);
-            if (parsedEst) {
-              agentEstimate = parsedEst;
+          } else if (step.type === 'PLANNER_RESPONSE') {
+            if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
+              pendingAskQuestion = true;
+            }
+            if (typeof step.content === 'string') {
+              const parsedWeights = parseStageWeightsFromText(step.content);
+              if (parsedWeights) customStageWeights = parsedWeights;
+              const parsedEst = parseAgentProgressFromText(step.content, validStepMs);
+              if (parsedEst) agentEstimate = parsedEst;
             }
           }
-        } catch {
-          // ignore partial jsonl line
-        }
+        } catch { /* ignore partial jsonl line */ }
       }
-
-      if (lastStep) {
-        isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, Date.now());
-      }
+      if (lastStep) isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, Date.now());
     }
-
     derivedProgress = deriveSessionProgress(brainDir, customStageWeights);
   }
 
   let bestProgress = derivedProgress;
   if (agentEstimate && derivedProgress) {
-    bestProgress = (derivedProgress.updatedAtMs || 0) > (agentEstimate.updatedAtMs || 0)
-      ? derivedProgress
-      : agentEstimate;
+    bestProgress = (derivedProgress.updatedAtMs || 0) > (agentEstimate.updatedAtMs || 0) ? derivedProgress : agentEstimate;
   } else if (agentEstimate) {
     bestProgress = agentEstimate;
   }
 
+  const isWaitingForUser = isSessionWaitingForUser({
+    isWorking, lastStep, pendingAskQuestion, latestFeedbackReqMs, lastUserInputMs, progressPercent: bestProgress?.percent || 0
+  });
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
-    summary,
-    annotationTitle,
-    lastPrompt: latestPrompt || firstPrompt || summary,
-    isSubagent,
-    parentConversationId,
-    pinned,
-    archived,
-    artifactCount,
-    derivedProgress: bestProgress,
-    isWorking
+    summary, annotationTitle, lastPrompt: latestPrompt || firstPrompt || summary,
+    isSubagent, parentConversationId, pinned, archived, artifactCount,
+    derivedProgress: bestProgress, isWorking, isWaitingForUser
   };
 }
