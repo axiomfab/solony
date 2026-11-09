@@ -12,17 +12,8 @@
   - [x] **[R2.3]** Automatic parent-child status synchronization
   - [x] **[R2.4]** Crash-resilient file reading guarding against null bytes
 - [ ] **[R3]** Crash resilience: harden data structures and processes against corruption from unexpected system crashes
-  - [ ] **[R3.1]** Atomic file write protocol (write to temp file + atomic rename) to eliminate NUL-byte allocation lag on NTFS
-  - [ ] **[R3.2]** Self-healing session and project registry on start / hook invocation
-  - [ ] **[R3.3]** Git worktree health check and auto-recovery for interrupted checkouts
-- [ ] **[R4]** Worker Session Launch & Naming Experience: configurable `+` launch flow and identifiable AGY session titles
-  - [ ] **[R4.1]** Meaningful session naming: front-load milestone ID & title (`--title="[R1] ..."` / `[R1] UI Tabs: ...`) so AGY sidebar truncation captures the topic immediately
-  - [ ] **[R4.2]** Write session annotation title (`annotation.pbtxt` / session metadata) on worker launch and align auto-elevation regex
-  - [ ] **[R4.3]** Model selector (`pro`, `flash`, `flash_lite`, or specific model IDs via `agentapi new-conversation --model=...`)
-  - [ ] **[R4.4]** Execution mode selector: Start working immediately (`AUTONOMOUS`), draft plan first (`PLAN_FIRST`), or await instructions in chat (`AWAIT_CHAT`)
-  - [ ] **[R4.5]** Git isolation selector: New isolated worktree (`feat/<slug>`), feature branch in-place, or direct on `main`
-  - [ ] **[R4.6]** Optional custom context note & remembered workspace defaults (with `Shift + Click` for instant launch)
-- [ ] **[R5]** Stable UI card positioning: prevent board and tray cards from jumping around on live updates
-  - [ ] **[R5.1]** Decouple card layout from live `updatedAt` timestamps (use stable creation order or explicit manual sort keys)
-  - [ ] **[R5.2]** Preserve user drag-and-drop card positions across polling sync ticks
-  - [ ] **[R5.3]** In-place DOM updates for card progress and status without replacing card containers
+- [ ] **[R4]** GitHub Issues integration: link GitHub bugs and feature issues to roadmap milestones
+- [ ] **[R5]** Worker session launch & naming improvements
+  - [ ] **[R5.1]** Meaningful worker session naming in the AGY sidebar
+  - [ ] **[R5.2]** Configurable session launch options (model selection, execution mode, branch/worktree strategy)
+- [ ] **[R6]** Stable UI card positioning: prevent board and tray cards from jumping around on live updates
