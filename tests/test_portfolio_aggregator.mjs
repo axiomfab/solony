@@ -130,3 +130,35 @@ test('getProgramPortfolioState - Happy Path & Failure Paths: rolls up enrolled w
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState - Resilience: ignores NUL-byte and malformed JSON crash artifacts', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-corrupt-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'resilience-test',
+      name: 'Resilience Test',
+      description: 'Testing crash recovery'
+    });
+
+    // Valid session
+    writeScratchSession(tmpDir, {
+      conversationId: 'valid-sess',
+      lastEvent: 'Stop',
+      git: { branch: 'main', uncommittedFiles: 0 }
+    });
+
+    // Corrupted NUL-byte session (mimicking abrupt power loss on Windows NTFS)
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.writeFileSync(path.join(sessionsDir, 'corrupt-nul.json'), Buffer.from([0, 0, 0, 0, 0]));
+
+    // Corrupted truncated JSON
+    fs.writeFileSync(path.join(sessionsDir, 'corrupt-half.json'), '{"schemaVersion": "0.2.0", "convers');
+
+    const board = getWorkspaceBoardState(tmpDir);
+    assert.equal(board.mode, 'WORKSPACE');
+    assert.equal(board.scratchSessions.length, 1);
+    assert.equal(board.scratchSessions[0].conversationId, 'valid-sess');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
