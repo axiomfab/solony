@@ -28,9 +28,10 @@
       const closedClass = isClosed ? ' is-closed' : '';
       const icon = isBug ? '🐞' : (isFeat ? '✨' : '📌');
       const stateLabel = isClosed ? ' [CLOSED]' : '';
-      const tooltip = `${icon} #${iss.number}${stateLabel}: ${escapeHtml(iss.title || '')}`;
-      const url = iss.url || `https://github.com/issues/${iss.number}`;
-      return `<a class="issue-pill ${typeClass}${closedClass}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${tooltip}" onclick="event.stopPropagation()"><span class="issue-icon">${icon}</span>#${iss.number}</a>`;
+      const rawTitle = (iss.title && iss.title !== `#${iss.number}`) ? `: ${escapeHtml(iss.title)}` : '';
+      const tooltip = `${icon} #${iss.number}${stateLabel}${rawTitle}`;
+      const url = /^https?:\/\//i.test(iss.url || '') ? iss.url : `https://github.com/issues/${encodeURIComponent(iss.number)}`;
+      return `<a class="issue-pill ${typeClass}${closedClass}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${tooltip}" onclick="event.stopPropagation()"><span class="issue-icon">${icon}</span>#${escapeHtml(iss.number)}</a>`;
     }).join('');
   }
 

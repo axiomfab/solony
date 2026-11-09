@@ -214,6 +214,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
       }
       return {
         ...st,
+        issues: subLinked.map((p) => p.issue).filter(Boolean),
         progressPercent: subPct,
         linkedCount: subLinked.length
       };
@@ -258,14 +259,9 @@ export function getWorkspaceBoardState(canonicalRoot) {
     };
   });
 
-  let issues = [];
   let remoteInfo = null;
-  try {
-    remoteInfo = getRepoRemoteInfo(root);
-    issues = fetchGitHubIssues(root);
-  } catch {
-    // optional remote / offline
-  }
+  try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  const issues = fetchGitHubIssues(root, { remoteInfo });
   const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, issues, remoteInfo);
 
   return {

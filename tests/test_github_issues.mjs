@@ -103,16 +103,27 @@ test('categorizeIssue - Happy Path: categorizes bugs, features, and tasks accura
   });
   assert.equal(taskIssue.type, 'task');
   assert.equal(taskIssue.state, 'OPEN');
+
+  const labelPrecedence = categorizeIssue({
+    number: 19,
+    title: 'Add error boundary feature',
+    labels: ['enhancement'],
+    state: 'OPEN'
+  });
+  assert.equal(labelPrecedence.type, 'feature');
 });
 
 test('categorizeIssue - Failure Path 1: null or non-object throws TypeError', () => {
   assert.throws(() => categorizeIssue(null), TypeError);
   assert.throws(() => categorizeIssue('not-an-issue'), TypeError);
+  assert.throws(() => categorizeIssue([]), TypeError);
 });
 
 test('categorizeIssue - Failure Path 2: missing or invalid number throws TypeError', () => {
   assert.throws(() => categorizeIssue({ title: 'No number' }), TypeError);
   assert.throws(() => categorizeIssue({ number: -5 }), TypeError);
+  assert.throws(() => categorizeIssue({ number: 3.14 }), TypeError);
+  assert.throws(() => categorizeIssue({ number: '42abc' }), TypeError);
   assert.throws(() => categorizeIssue({ number: 'abc' }), TypeError);
 });
 
@@ -186,6 +197,22 @@ test('linkIssueToMilestone - Happy Path: links and unlinks issue tags in .solony
     const r1After = parsed.find((p) => p.id === 'R1');
     const r11After = r1After.subTasks.find((s) => s.id === 'R1.1');
     assert.ok(!r11After.title.includes('#42'));
+
+    // Regression: #4 vs #42 prefix/substring collision & trailing date preservation
+    writeFileSync(
+      join(solonyDir, 'ROADMAP.md'),
+      '# Roadmap\n\n- [ ] **[R1]** Engine [#42] *(2026-12-31 | Q4 2026)*\n',
+      'utf8'
+    );
+    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1', issueNumber: 4, action: 'add' });
+    assert.ok(parsed[0].title.includes('#42') && parsed[0].title.includes('#4'));
+    assert.equal(parsed[0].targetDate, '2026-12-31');
+    assert.equal(parsed[0].timeframe, 'Q4 2026');
+
+    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1', issueNumber: 4, action: 'remove' });
+    assert.ok(parsed[0].title.includes('#42'));
+    assert.ok(!extractIssueReferences(parsed[0].title).includes(4));
+    assert.equal(parsed[0].targetDate, '2026-12-31');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

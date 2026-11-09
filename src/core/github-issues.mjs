@@ -5,38 +5,37 @@ import { normalizePath } from './git-resolver.mjs';
 import { parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 
-/**
- * Parses GitHub remote repository details from an SSH or HTTPS remote URL.
- * @param {string} remoteUrl
- * @returns {{ owner: string, repo: string, host: string, webUrl: string }}
- */
+const CACHE_TTL_MS = 60_000;
+const remoteCache = new Map();
+const issuesCache = new Map();
+
+export function clearGitHubIssuesCache() {
+  remoteCache.clear();
+  issuesCache.clear();
+}
+
 export function parseGitHubRemote(remoteUrl) {
   if (typeof remoteUrl !== 'string' || !remoteUrl.trim()) {
     throw new TypeError('CRITICAL: remoteUrl must be a non-empty string.');
   }
-  const trimmed = remoteUrl.trim();
-  const sshMatch = trimmed.match(/^git@(github\.com):([^/]+)\/(.+?)(?:\.git)?$/i);
+  const trimmed = remoteUrl.trim().replace(/\/+$/, '');
+  const sshMatch = trimmed.match(/^(?:ssh:\/\/)?git@(github\.com)[:/]([^/]+)\/([^/]+?)(?:\.git)?$/i);
   if (sshMatch) {
     const host = sshMatch[1].toLowerCase();
     const owner = sshMatch[2];
-    const repo = sshMatch[3];
+    const repo = sshMatch[3].replace(/\.git$/i, '');
     return { host, owner, repo, webUrl: `https://${host}/${owner}/${repo}` };
   }
-  const httpsMatch = trimmed.match(/^https?:\/\/(github\.com)\/([^/]+)\/(.+?)(?:\.git)?$/i);
+  const httpsMatch = trimmed.match(/^https?:\/\/(?:[^@/]+@)?(github\.com)\/([^/]+)\/([^/]+?)(?:\.git)?$/i);
   if (httpsMatch) {
     const host = httpsMatch[1].toLowerCase();
     const owner = httpsMatch[2];
-    const repo = httpsMatch[3];
+    const repo = httpsMatch[3].replace(/\.git$/i, '');
     return { host, owner, repo, webUrl: `https://${host}/${owner}/${repo}` };
   }
   throw new Error(`CRITICAL: Invalid or unsupported GitHub remote URL: '${remoteUrl}'.`);
 }
 
-/**
- * Resolves GitHub repository info for a canonical workspace root from git config.
- * @param {string} canonicalRoot
- * @returns {{ owner: string, repo: string, host: string, webUrl: string }}
- */
 export function getRepoRemoteInfo(canonicalRoot) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -45,10 +44,15 @@ export function getRepoRemoteInfo(canonicalRoot) {
   if (!existsSync(root)) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
+  const now = Date.now();
+  const cached = remoteCache.get(root);
+  if (cached && (now - cached.at < CACHE_TTL_MS)) return cached.value;
+
   let remoteUrl;
   try {
     remoteUrl = execFileSync('git', ['-C', root, 'config', '--get', 'remote.origin.url'], {
       encoding: 'utf8',
+      timeout: 2000,
       stdio: ['ignore', 'pipe', 'ignore']
     }).trim();
   } catch {
@@ -57,14 +61,11 @@ export function getRepoRemoteInfo(canonicalRoot) {
   if (!remoteUrl) {
     throw new Error(`CRITICAL: No remote.origin.url configured at '${root}'.`);
   }
-  return parseGitHubRemote(remoteUrl);
+  const info = parseGitHubRemote(remoteUrl);
+  remoteCache.set(root, { at: now, value: info });
+  return info;
 }
 
-/**
- * Extracts normalized integer issue numbers referenced in a given text string.
- * @param {string} text
- * @returns {Array<number>}
- */
 export function extractIssueReferences(text) {
   if (typeof text !== 'string') {
     throw new TypeError('CRITICAL: text must be a string.');
@@ -87,23 +88,21 @@ export function extractIssueReferences(text) {
   return Array.from(issues).sort((a, b) => a - b);
 }
 
-/**
- * Classifies an issue into 'bug', 'feature', or 'task' based on labels and title tokens.
- * @param {object} issue
- * @returns {{ number: number, title: string, state: 'OPEN' | 'CLOSED', type: 'bug' | 'feature' | 'task', url: string, labels: Array<string> }}
- */
 export function categorizeIssue(issue) {
-  if (!issue || typeof issue !== 'object') {
-    throw new TypeError('CRITICAL: issue must be an object.');
+  if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+    throw new TypeError('CRITICAL: issue must be a non-array object.');
   }
-  const rawNum = typeof issue.number === 'string' ? parseInt(issue.number, 10) : issue.number;
-  if (typeof rawNum !== 'number' || Number.isNaN(rawNum) || rawNum <= 0) {
-    throw new TypeError('CRITICAL: issue must have a positive number.');
+  let rawNum = issue.number;
+  if (typeof rawNum === 'string') {
+    const cleanStr = rawNum.trim().replace(/^#/, '');
+    rawNum = /^\d+$/.test(cleanStr) ? parseInt(cleanStr, 10) : NaN;
+  }
+  if (typeof rawNum !== 'number' || !Number.isInteger(rawNum) || rawNum <= 0) {
+    throw new TypeError('CRITICAL: issue must have a positive integer number.');
   }
 
   const title = typeof issue.title === 'string' ? issue.title : '';
-  const rawState = String(issue.state || 'OPEN').toUpperCase();
-  const state = rawState === 'CLOSED' ? 'CLOSED' : 'OPEN';
+  const state = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
   const url = typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : '';
 
   const labelNames = (Array.isArray(issue.labels) ? issue.labels : []).map((l) => {
@@ -113,21 +112,20 @@ export function categorizeIssue(issue) {
   }).filter(Boolean);
 
   const titleLower = title.toLowerCase();
-  const hasBug = labelNames.some((l) => /bug|defect|regression|error|crash|fix/.test(l)) ||
-    /\[bug\]|\bfix\b|\bbug\b|\berror\b|\bcrash\b/.test(titleLower);
-  const hasFeat = labelNames.some((l) => /enhancement|feature|feat|request/.test(l)) ||
-    /\[feature\]|\[feat\]|\bfeat\b|\bfeature\b|\benhancement\b/.test(titleLower);
+  const hasBugLabel = labelNames.some((l) => /bug|defect|regression|error|crash|fix/.test(l));
+  const hasFeatLabel = labelNames.some((l) => /enhancement|feature|feat|request/.test(l));
+  const hasBugTitle = /\[bug\]|\bfix\b|\bbug\b|\berror\b|\bcrash\b/.test(titleLower);
+  const hasFeatTitle = /\[feature\]|\[feat\]|\bfeat\b|\bfeature\b|\benhancement\b/.test(titleLower);
 
-  const type = hasBug ? 'bug' : (hasFeat ? 'feature' : 'task');
+  let type = 'task';
+  if (hasBugLabel) type = 'bug';
+  else if (hasFeatLabel) type = 'feature';
+  else if (hasBugTitle) type = 'bug';
+  else if (hasFeatTitle) type = 'feature';
+
   return { number: rawNum, title, state, type, url, labels: labelNames };
 }
 
-/**
- * Fetches GitHub issues for a workspace canonical root via gh CLI or local fallback.
- * @param {string} canonicalRoot
- * @param {object} [options]
- * @returns {Array<object>} Categorized issue objects
- */
 export function fetchGitHubIssues(canonicalRoot, options = {}) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -137,15 +135,25 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
 
+  const useCache = !options.execFn && !options.forceRefresh;
+  const now = Date.now();
+  if (useCache) {
+    const cached = issuesCache.get(root);
+    if (cached && (now - cached.at < CACHE_TTL_MS)) return cached.value;
+  }
+
   const exec = options.execFn || execFileSync;
-  let remoteInfo = null;
-  try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  let remoteInfo = options.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
 
   const results = [];
   try {
-    const rawOut = exec('gh', ['issue', 'list', '--json', 'number,title,state,labels,url', '--limit', '100'], {
+    const rawOut = exec('gh', ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'], {
       cwd: root,
       encoding: 'utf8',
+      timeout: 3500,
       stdio: ['ignore', 'pipe', 'ignore']
     });
     if (rawOut && rawOut.trim()) {
@@ -173,15 +181,12 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
       }
     } catch { /* ignore corrupted */ }
   }
-  return results.sort((a, b) => a.number - b.number);
+
+  const sorted = results.sort((a, b) => a.number - b.number);
+  if (useCache) issuesCache.set(root, { at: now, value: sorted });
+  return sorted;
 }
 
-/**
- * Links or unlinks an issue to/from a roadmap milestone or subtask in .solony/ROADMAP.md.
- * @param {string} canonicalRoot
- * @param {{ milestoneId: string, issueNumber: number | string, action?: 'add' | 'remove' }} params
- * @returns {Array<object>} Parsed roadmap items after update
- */
 export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, action = 'add' }) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -191,12 +196,17 @@ export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, 
   }
   const cleanId = milestoneId.trim();
   const num = typeof issueNumber === 'string' ? parseInt(issueNumber.replace(/\D/g, ''), 10) : issueNumber;
-  if (typeof num !== 'number' || Number.isNaN(num) || num <= 0) {
+  if (typeof num !== 'number' || !Number.isInteger(num) || num <= 0) {
     throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
   }
 
   const root = normalizePath(canonicalRoot);
-  const { path: roadmapMdPath } = resolveRoadmapFilePath(root);
+  let wsConfig = null;
+  const wsFile = join(root, '.solony', 'workspace.json');
+  if (existsSync(wsFile)) {
+    try { wsConfig = JSON.parse(readFileSync(wsFile, 'utf8')); } catch { /* ignore */ }
+  }
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, wsConfig);
   if (!existsSync(roadmapMdPath)) {
     throw new Error(`CRITICAL: Roadmap file does not exist at '${roadmapMdPath}'.`);
   }
@@ -230,12 +240,18 @@ export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, 
     const indent = indentMatch ? indentMatch[1] : '';
     const content = currentLine.slice(indent.length);
     const cleaned = content
-      .replace(new RegExp(`\\s*(?:\\[${tag}\\]|\\(${tag}\\)|${tag})`, 'g'), '')
+      .replace(new RegExp(`\\s*(?:\\[(?:#|GH-|issue-)?${num}\\]|\\((?:#|GH-|issue-)?${num}\\)|(?:#|GH-|issue-)${num}(?!\\d))`, 'gi'), '')
       .replace(/\s{2,}/g, ' ')
       .trimEnd();
     lines[targetLineIndex] = `${indent}${cleaned}`;
-  } else if (!currentLine.includes(tag)) {
-    lines[targetLineIndex] = `${currentLine} [${tag}]`;
+  } else if (!extractIssueReferences(currentLine).includes(num)) {
+    const metaMatch = currentLine.match(/(\s*\*?\([^)]+\)\*?\s*)$/);
+    if (metaMatch) {
+      const beforeMeta = currentLine.slice(0, metaMatch.index);
+      lines[targetLineIndex] = `${beforeMeta} [${tag}]${metaMatch[1]}`;
+    } else {
+      lines[targetLineIndex] = `${currentLine} [${tag}]`;
+    }
   }
 
   const updatedRaw = lines.join('\n');
@@ -243,13 +259,6 @@ export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, 
   return parseRoadmapMarkdown(updatedRaw);
 }
 
-/**
- * Enriches roadmap milestone items with linked issues and summary metrics.
- * @param {Array<object>} roadmapItems
- * @param {Array<object>} issues
- * @param {object} [remoteInfo]
- * @returns {Array<object>}
- */
 export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = null) {
   if (!Array.isArray(roadmapItems)) {
     throw new TypeError('CRITICAL: roadmapItems must be an Array.');
@@ -262,21 +271,20 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
   for (const iss of issues) {
     if (iss && typeof iss.number === 'number') issueMap.set(iss.number, iss);
   }
-
   const baseUrl = remoteInfo?.webUrl ? `${remoteInfo.webUrl}/issues/` : 'https://github.com/issues/';
 
   const resolveItemIssues = (text, explicitList) => {
     const numbers = new Set(extractIssueReferences(text || ''));
     if (Array.isArray(explicitList)) {
-      for (const n of explicitList) {
-        const parsed = typeof n === 'number' ? n : parseInt(String(n).replace(/\D/g, ''), 10);
-        if (!Number.isNaN(parsed) && parsed > 0) numbers.add(parsed);
+      for (const entry of explicitList) {
+        for (const n of extractIssueReferences(String(entry))) numbers.add(n);
+        const direct = typeof entry === 'number' ? entry : parseInt(String(entry).trim(), 10);
+        if (Number.isInteger(direct) && direct > 0) numbers.add(direct);
       }
     }
     const linked = [];
     for (const num of numbers) {
-      const known = issueMap.get(num);
-      linked.push(known || {
+      linked.push(issueMap.get(num) || {
         number: num,
         title: `#${num}`,
         state: 'OPEN',
@@ -297,18 +305,18 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
   });
 
   return roadmapItems.map((item) => {
-    const itemLinked = resolveItemIssues(item.title, item.issues);
+    const sessionIssues = (item.activeAtomicProjects || []).map((a) => a.issue).filter(Boolean);
+    const itemLinked = resolveItemIssues(item.title, [...(item.issues || []), ...sessionIssues]);
     const enrichedSubTasks = (item.subTasks || []).map((sub) => {
       const subLinked = resolveItemIssues(`${sub.title} ${sub.description || ''}`, sub.issues);
       return { ...sub, linkedIssues: subLinked, issueStats: computeStats(subLinked) };
     });
 
-    const allSubLinked = enrichedSubTasks.flatMap((st) => st.linkedIssues);
-    const combinedLinkedMap = new Map();
-    for (const iss of [...itemLinked, ...allSubLinked]) {
-      combinedLinkedMap.set(iss.number, iss);
+    const combinedMap = new Map();
+    for (const iss of [...itemLinked, ...enrichedSubTasks.flatMap((st) => st.linkedIssues)]) {
+      combinedMap.set(iss.number, iss);
     }
-    const combinedLinked = Array.from(combinedLinkedMap.values()).sort((a, b) => a.number - b.number);
+    const combinedLinked = Array.from(combinedMap.values()).sort((a, b) => a.number - b.number);
 
     return {
       ...item,
