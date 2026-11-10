@@ -866,6 +866,10 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   bottom: calc(100% + 6px);
   right: 0;
   min-width: 265px;
+  max-width: min(420px, calc(100vw - 32px));
+  max-height: min(480px, calc(100vh - 32px));
+  overflow-y: auto;
+  box-sizing: border-box;
   background: #0f172a;
   border: 1px solid rgba(56, 189, 248, 0.42);
   border-radius: 8px;
@@ -883,6 +887,20 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   left: 0;
   right: 0;
   bottom: -8px;
+  height: 8px;
+}
+
+/* Dynamic downward flipping when vertical clearance above button is constrained */
+.git-chip-dropdown.opens-down,
+.git-chip-wrap.opens-down .git-chip-dropdown {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.git-chip-dropdown.opens-down::after,
+.git-chip-wrap.opens-down .git-chip-dropdown::after {
+  bottom: auto;
+  top: -8px;
   height: 8px;
 }
 

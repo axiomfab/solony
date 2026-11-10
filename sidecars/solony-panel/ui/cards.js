@@ -541,6 +541,10 @@
     if (typeof isScratch !== 'boolean') {
       throw new TypeError('CRITICAL: options.isScratch must be a boolean.');
     }
+    const opensDown = options.opensDown !== undefined ? options.opensDown : false;
+    if (typeof opensDown !== 'boolean') {
+      throw new TypeError('CRITICAL: options.opensDown must be a boolean.');
+    }
 
     const isSession = Boolean(target.conversationId || target.git);
     const git = isSession ? (target.git && typeof target.git === 'object' ? target.git : { branch: 'main', uncommittedFiles: 0 }) : target;
@@ -657,14 +661,15 @@
     const errorHtml = errorMessage
       ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
+    const opensDownCls = opensDown ? ' opens-down' : '';
 
     return `
-      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
+      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
         <button type="button" class="git-status-chip ${chipTone}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
           ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
-        <div class="git-chip-dropdown${effectiveOpen ? '' : ' hidden'}" data-git-dropdown="${escapeHtml(convId)}">
+        <div class="git-chip-dropdown${effectiveOpen ? '' : ' hidden'}${opensDownCls}" data-git-dropdown="${escapeHtml(convId)}">
           <div class="git-dropdown-meta">${dropdownMetaHtml}</div>
           ${errorHtml}
           ${actionHtml}
@@ -1197,6 +1202,121 @@
     return dismissedCount;
   }
 
+  /**
+   * Automatically adjusts the placement of a Git dropdown popover based on available viewport space.
+   * When the popover does not have enough vertical clearance above the button (e.g. rect.top < popoverHeight or < minClearance),
+   * flips it to open downward by applying the 'opens-down' CSS class and clamping max-height to the viewport.
+   *
+   * @param {HTMLElement|Document} target - The dropdown element, chip wrap, or document to scan for open dropdowns
+   * @param {object} [options={}]
+   * @param {number} [options.minClearance=360] - Minimum vertical clearance required above the trigger button
+   * @param {number} [options.viewportHeight] - Optional viewport height override (useful for headless tests)
+   * @param {number} [options.viewportWidth] - Optional viewport width override
+   * @returns {Array<{ element: HTMLElement, opensDown: boolean, maxHeight: number }>}
+   */
+  function adjustGitDropdownPlacement(target, options = {}) {
+    if (!target || typeof target !== 'object') {
+      throw new TypeError('CRITICAL: target must be a non-null HTMLElement or Document.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const minClearance = options.minClearance !== undefined ? options.minClearance : 360;
+    if (typeof minClearance !== 'number' || Number.isNaN(minClearance) || minClearance < 0) {
+      throw new TypeError('CRITICAL: options.minClearance must be a non-negative number.');
+    }
+    if (options.viewportHeight !== undefined && (typeof options.viewportHeight !== 'number' || Number.isNaN(options.viewportHeight) || options.viewportHeight <= 0)) {
+      throw new TypeError('CRITICAL: options.viewportHeight must be a positive number.');
+    }
+    if (options.viewportWidth !== undefined && (typeof options.viewportWidth !== 'number' || Number.isNaN(options.viewportWidth) || options.viewportWidth <= 0)) {
+      throw new TypeError('CRITICAL: options.viewportWidth must be a positive number.');
+    }
+
+    let dropdowns = [];
+    if (target.classList && typeof target.classList.contains === 'function' && target.classList.contains('git-chip-dropdown')) {
+      dropdowns = [target];
+    } else if (typeof target.querySelectorAll === 'function') {
+      const queried = target.querySelectorAll('.git-chip-dropdown:not(.hidden)');
+      if (queried && queried.length > 0) {
+        dropdowns = Array.from(queried);
+      } else if (typeof target.querySelector === 'function') {
+        const anyDd = target.querySelector('.git-chip-dropdown');
+        if (anyDd) dropdowns = [anyDd];
+      }
+    } else if (typeof target.querySelector === 'function') {
+      const single = target.querySelector('.git-chip-dropdown');
+      if (single) dropdowns = [single];
+    }
+
+    if (dropdowns.length === 0) return [];
+
+    const win = (target.ownerDocument && target.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+    const vpHeight = (typeof options.viewportHeight === 'number')
+      ? options.viewportHeight
+      : (win && win.innerHeight ? win.innerHeight : 768);
+    const vpWidth = (typeof options.viewportWidth === 'number')
+      ? options.viewportWidth
+      : (win && win.innerWidth ? win.innerWidth : 1024);
+
+    const results = [];
+
+    for (const dropdown of dropdowns) {
+      if (!dropdown || typeof dropdown !== 'object') continue;
+      const wrap = (typeof dropdown.closest === 'function' ? dropdown.closest('.git-chip-wrap') : null) || dropdown.parentElement;
+      const trigger = (wrap && typeof wrap.querySelector === 'function' && wrap.querySelector('[data-git-chip-toggle]')) || wrap || dropdown;
+
+      const triggerRect = typeof trigger.getBoundingClientRect === 'function'
+        ? trigger.getBoundingClientRect()
+        : { top: 0, bottom: 0, left: 0, right: 0 };
+      const ddRect = typeof dropdown.getBoundingClientRect === 'function'
+        ? dropdown.getBoundingClientRect()
+        : { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 };
+
+      const popoverHeight = ddRect.height || (typeof dropdown.offsetHeight === 'number' ? dropdown.offsetHeight : 0);
+
+      const spaceAbove = triggerRect.top;
+      const spaceBelow = vpHeight - triggerRect.bottom;
+
+      // When popover does not have enough vertical clearance above the button
+      // (spaceAbove < popoverHeight or spaceAbove < minClearance), automatically flip downward if spaceBelow is larger or equal
+      const shouldFlipDown = (spaceAbove < popoverHeight || spaceAbove < minClearance) && spaceBelow >= spaceAbove;
+
+      if (dropdown.classList && typeof dropdown.classList.add === 'function') {
+        if (shouldFlipDown) {
+          dropdown.classList.add('opens-down');
+          if (wrap && wrap.classList && typeof wrap.classList.add === 'function') {
+            wrap.classList.add('opens-down');
+          }
+        } else {
+          dropdown.classList.remove('opens-down');
+          if (wrap && wrap.classList && typeof wrap.classList.remove === 'function') {
+            wrap.classList.remove('opens-down');
+          }
+        }
+      }
+
+      // Viewport boundary clamping: Constrain maximum height to visible window
+      const maxAvailableHeight = shouldFlipDown ? Math.max(120, spaceBelow - 16) : Math.max(120, spaceAbove - 16);
+      const clampedMaxHeight = Math.min(480, Math.floor(maxAvailableHeight));
+
+      if (dropdown.style && typeof dropdown.style === 'object') {
+        dropdown.style.maxHeight = `${clampedMaxHeight}px`;
+        dropdown.style.overflowY = 'auto';
+        // Viewport left boundary clamping if hanging off the left edge
+        if (typeof ddRect.left === 'number' && ddRect.left < 16 && ddRect.width > 0) {
+          const shiftX = Math.round(16 - ddRect.left);
+          dropdown.style.right = `-${shiftX}px`;
+        } else if (dropdown.style.right && String(dropdown.style.right).startsWith('-')) {
+          dropdown.style.right = '';
+        }
+      }
+
+      results.push({ element: dropdown, opensDown: shouldFlipDown, maxHeight: clampedMaxHeight });
+    }
+
+    return results;
+  }
+
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     escapeHtml,
@@ -1229,6 +1349,7 @@
     persistScratchExpanded,
     resolveInitialHideIdleWorkspaces,
     persistHideIdleWorkspaces,
-    dismissOverflowMenus
+    dismissOverflowMenus,
+    adjustGitDropdownPlacement
   };
 })();
