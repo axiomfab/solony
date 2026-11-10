@@ -524,16 +524,28 @@
         ? commentEl.value.trim()
         : 'Closed upon session completion.';
 
-      const nextState = await apiCall('/api/archive-session', 'POST', {
-        conversationId: convId,
-        milestoneId: defaults.milestoneId,
-        shipMilestone,
-        closeIssue,
-        issueNumbers: defaults.issueNumbers,
-        issueComment
-      });
       closeModal(doc);
-      onCompleted(nextState);
+      if (typeof ctx.onArchiveStart === 'function') {
+        ctx.onArchiveStart(convId);
+      }
+
+      try {
+        const nextState = await apiCall('/api/archive-session', 'POST', {
+          conversationId: convId,
+          milestoneId: defaults.milestoneId,
+          shipMilestone,
+          closeIssue,
+          issueNumbers: defaults.issueNumbers,
+          issueComment
+        });
+        onCompleted(nextState);
+      } catch (err) {
+        if (typeof ctx.onArchiveError === 'function') {
+          ctx.onArchiveError(err, convId);
+        } else {
+          throw err;
+        }
+      }
     });
 
     const closeIssueCheckbox = doc.getElementById('inp-arch-close-issue');

@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -725,8 +725,15 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
     'inp-arch-issue-comment': { value: 'Shipped R12 and closed #11.' },
     'grp-arch-issue-comment': { style: { display: '' } }
   };
+  let modalClosed = false;
+  let archiveStartedId = null;
   const mockDoc = {
-    getElementById: (id) => elements[id] || null,
+    getElementById: (id) => {
+      if (id === 'modal-overlay') {
+        return { classList: { add() { modalClosed = true; }, remove() {} } };
+      }
+      return elements[id] || null;
+    },
     querySelector: () => null
   };
 
@@ -744,6 +751,10 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
       git: { branch: 'feat/r12', isMerged: true }
     },
     roadmap,
+    onArchiveStart: (convId) => {
+      archiveStartedId = convId;
+      assert.equal(modalClosed, true, 'modal must close immediately before apiCall');
+    },
     apiCall: async (url, method, body) => {
       capturedApi = { url, method, body };
       return { mode: 'WORKSPACE', atomicProjects: [] };
@@ -754,6 +765,8 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
   });
 
   await confirmFn();
+  assert.equal(modalClosed, true);
+  assert.equal(archiveStartedId, 'sess-r12-1');
   assert.equal(capturedApi.url, '/api/archive-session');
   assert.equal(capturedApi.method, 'POST');
   assert.equal(capturedApi.body.conversationId, 'sess-r12-1');
@@ -762,6 +775,43 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
   assert.deepEqual(capturedApi.body.issueNumbers, [11]);
   assert.equal(capturedApi.body.issueComment, 'Shipped R12 and closed #11.');
   assert.deepEqual(completedState, { mode: 'WORKSPACE', atomicProjects: [] });
+
+  // Verification of grayed-out state and struck-through closed issues & shipped milestones
+  const shippedCardHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r12-1',
+      title: 'Archived session',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 100 },
+      git: { branch: 'main', uncommittedFiles: 0 }
+    },
+    false,
+    {
+      roadmap: [{ id: 'R12', title: 'Shipped R12', status: 'SHIPPED', subTasks: [] }],
+      issues: [{ number: 11, state: 'CLOSED', title: 'Archive session' }],
+      pendingArchiveIds: new Set(['sess-r12-1'])
+    }
+  );
+  assert.match(shippedCardHtml, /class="[^"]*session-card[^"]*is-archiving[^"]*"/);
+  assert.match(shippedCardHtml, /<span class="inline-pill is-shipped"/);
+  assert.match(shippedCardHtml, /<a class="inline-pill inline-pill-link is-closed"/);
+
+  // isMilestoneShipped helper tests
+  assert.equal(isMilestoneShipped('R12', [{ id: 'R12', status: 'SHIPPED' }]), true);
+  assert.equal(isMilestoneShipped('R12.1', [{ id: 'R12', subTasks: [{ id: 'R12.1', done: true }] }]), true);
+  assert.equal(isMilestoneShipped('R12', [{ id: 'R12', status: 'PLANNED' }]), false);
+});
+
+test('isMilestoneShipped - Failure Path 1 & 2: invalid roadmapItemId or non-array roadmap throws TypeError', () => {
+  assert.throws(() => isMilestoneShipped(''), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmapItemId must be a non-empty string\./
+  });
+  assert.throws(() => isMilestoneShipped('R12', 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmap must be an Array when provided\./
+  });
 });
 
 test('resolveArchiveWrapUpDefaults, buildArchiveSessionForm & promptArchiveSession (R12 / #11) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {

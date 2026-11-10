@@ -289,6 +289,14 @@ body {
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.16);
 }
 
+.project-card.is-archiving {
+  opacity: 0.35 !important;
+  filter: grayscale(0.9);
+  pointer-events: none;
+  cursor: wait;
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+
 @keyframes solony-dot-pulse {
   0%, 80%, 100% {
     opacity: 0.28;
@@ -525,6 +533,14 @@ button.git-status-chip:disabled {
 .git-chip-seg.pill-clean { background: transparent; border: none; color: #86efac; }
 a.inline-pill-link { text-decoration: none; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease; }
 a.inline-pill-link:hover { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); color: var(--accent-blue); }
+a.inline-pill-link.is-closed, .inline-pill.is-closed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.inline-pill.is-shipped {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
 .roadmap-chevron.is-spacer { visibility: hidden; pointer-events: none; }
 
 .git-chip-caret {

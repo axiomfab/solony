@@ -11,6 +11,7 @@
   const expandedMilestones = new Set();
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
+  const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
@@ -128,7 +129,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, gitActionErrors, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -166,7 +167,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, gitActionErrors });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -361,14 +362,30 @@
     document.querySelectorAll('[data-archive-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        const sess = findSessionById(btn.getAttribute('data-archive-session'));
+        const convId = btn.getAttribute('data-archive-session');
+        const sess = findSessionById(convId);
         if (!sess) return;
         activeModalAction = promptArchiveSession({
           doc: document,
           sess,
           roadmap,
           apiCall,
-          onCompleted: onModalStateCompleted
+          onArchiveStart: (archivingConvId) => {
+            activeModalAction = null;
+            pendingArchiveIds.add(archivingConvId);
+            const cardEl = document.querySelector(`[data-session-id="${archivingConvId}"]`);
+            if (cardEl) cardEl.classList.add('is-archiving');
+          },
+          onArchiveError: (err, archivingConvId) => {
+            pendingArchiveIds.delete(archivingConvId);
+            const cardEl = document.querySelector(`[data-session-id="${archivingConvId}"]`);
+            if (cardEl) cardEl.classList.remove('is-archiving');
+            console.error('Archive session failed:', err);
+          },
+          onCompleted: (nextState) => {
+            pendingArchiveIds.delete(convId);
+            onModalStateCompleted(nextState);
+          }
         });
       };
     });

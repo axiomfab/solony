@@ -85,9 +85,40 @@
     const titleSuffix = matchedIssue && matchedIssue.title && matchedIssue.title !== `#${issueNum}`
       ? `: ${matchedIssue.title}`
       : '';
-    const tooltip = `Open GitHub issue #${issueNum}${titleSuffix}`;
+    const isClosed = Boolean(matchedIssue && matchedIssue.state === 'CLOSED');
+    const closedCls = isClosed ? ' is-closed' : '';
+    const tooltip = isClosed
+      ? `Open GitHub issue #${issueNum} [CLOSED]${titleSuffix}`
+      : `Open GitHub issue #${issueNum}${titleSuffix}`;
 
-    return `<a class="inline-pill inline-pill-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${ISSUE_SVG} ${escapeHtml(displayLabel)}</a>`;
+    return `<a class="inline-pill inline-pill-link${closedCls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${ISSUE_SVG} ${escapeHtml(displayLabel)}</a>`;
+  }
+
+  /**
+   * Determines whether a roadmap milestone or sub-task is completed/shipped.
+   * @param {string} roadmapItemId
+   * @param {Array<object>} [roadmap=[]]
+   * @returns {boolean}
+   */
+  function isMilestoneShipped(roadmapItemId, roadmap = []) {
+    if (typeof roadmapItemId !== 'string' || !roadmapItemId.trim()) {
+      throw new TypeError('CRITICAL: roadmapItemId must be a non-empty string.');
+    }
+    if (roadmap !== undefined && roadmap !== null && !Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array when provided.');
+    }
+    const cleanId = roadmapItemId.trim();
+    for (const item of roadmap || []) {
+      if (item && item.id === cleanId) {
+        return item.status === 'SHIPPED' || item.subProgress?.percent === 100 || item.progress?.percent === 100;
+      }
+      for (const st of item?.subTasks || []) {
+        if (st && st.id === cleanId) {
+          return Boolean(st.done || st.status === 'SHIPPED' || st.progressPercent === 100);
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -435,7 +466,7 @@
           </div>
         </div>
         <div class="inline-controls-row">
-          ${c.roadmapItemId ? `<span class="inline-pill" title="${escapeHtml(resolveMilestoneTooltip(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []))}">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
+          ${c.roadmapItemId ? `<span class="inline-pill${isMilestoneShipped(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []) ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []))}">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
           <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
           <span class="inline-pill">${c.progress?.percent || 0}%</span>
         </div>
@@ -452,12 +483,15 @@
     const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+    const pendingArchiveIds = cardOpts && cardOpts.pendingArchiveIds instanceof Set ? cardOpts.pendingArchiveIds : new Set();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isGitLoading = pendingGitIds.has(s.conversationId);
+    const isArchiving = pendingArchiveIds.has(s.conversationId);
     const gitErr = gitActionErrors.get(s.conversationId) || '';
     const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr });
     const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
+    const isMilestoneDone = s.roadmapItemId ? isMilestoneShipped(s.roadmapItemId, roadmapList) : false;
     const artifactList = Array.isArray(s.artifacts)
       ? s.artifacts
       : (s.artifacts && typeof s.artifacts === 'object' ? Object.keys(s.artifacts).sort() : []);
@@ -466,7 +500,7 @@
       : artifactList.length;
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
         <div class="card-header">
           <div class="card-title-text" style="display:flex;align-items:center;gap:7px">
             ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
@@ -478,7 +512,7 @@
           </div>
         </div>
         <div class="inline-controls-row">
-          ${s.roadmapItemId ? `<span class="inline-pill" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
+          ${s.roadmapItemId ? `<span class="inline-pill${isMilestoneDone ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
           ${gitChipHtml}
           ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
@@ -519,7 +553,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, gitActionErrors } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -548,6 +582,7 @@
     const cardOpts = {
       openGitDropdownId: openGitDropdownId || null,
       pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
+      pendingArchiveIds: pendingArchiveIds instanceof Set ? pendingArchiveIds : new Set(),
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
       repoWebUrl: ws.repoWebUrl || null,
       issues: ws.issues || [],
@@ -601,6 +636,7 @@
     renderClusterCard,
     renderSessionCard,
     renderWorkspaceTabs,
-    renderWorkspaceTabPanel
+    renderWorkspaceTabPanel,
+    isMilestoneShipped
   };
 })();
