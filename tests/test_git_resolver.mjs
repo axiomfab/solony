@@ -12,6 +12,7 @@ import {
   resolveSessionGitState,
   ensureGitExclude,
   ensureRoadmapWorktree,
+  mergeSessionBranch,
   cleanupSessionWorktree
 } from '../src/core/git-resolver.mjs';
 import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
@@ -367,4 +368,113 @@ test('resolveCanonicalRootFast - Failure Path 2: non-existent directory throws E
     name: 'Error',
     message: /CRITICAL: targetPath does not exist on disk/
   });
+});
+
+test('mergeSessionBranch (R10.1 / #9) - Happy Path: merges clean ahead feature branch into main and updates session git metadata', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-merge-branch-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R10', 'UI Merge Workflow');
+    fs.writeFileSync(path.join(wt.worktreePath, 'merge-feature.txt'), 'merged via UI\n', 'utf8');
+    execFileSync('git', ['add', 'merge-feature.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat(r10): add merge feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-merge-001';
+    const sessFile = path.join(sessionsDir, `${convId}.json`);
+    fs.writeFileSync(sessFile, JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt.worktreePath)
+    }, null, 2), 'utf8');
+
+    const res = mergeSessionBranch(tmpDir, convId);
+    assert.equal(res.conversationId, convId);
+    assert.equal(res.branch, wt.branchName);
+    assert.equal(res.baseBranch, 'main');
+    assert.equal(res.merged, true);
+    assert.equal(res.session.git.isMerged, true);
+    assert.equal(res.session.git.aheadCount, 0);
+    assert.equal(res.session.git.uncommittedFiles, 0);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'merge-feature.txt')), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mergeSessionBranch (R10.1 / #9) - Failure Path 1 & 2: validates inputs, rejects dirty or 0-ahead branches, and aborts cleanly on merge conflict', () => {
+  assert.throws(() => mergeSessionBranch('', 'sess-1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => mergeSessionBranch('C:/tmp', ''), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-merge-conflict-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'shared.txt'), 'line 1\n', 'utf8');
+    execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R10', 'Conflict Test');
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-conflict-001';
+    const sessFile = path.join(sessionsDir, `${convId}.json`);
+    fs.writeFileSync(sessFile, JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: wt.git
+    }, null, 2), 'utf8');
+
+    // 0 ahead commits -> fails fast
+    assert.throws(() => mergeSessionBranch(tmpDir, convId), {
+      name: 'Error',
+      message: /no new commits ahead/
+    });
+
+    // Dirty worktree -> fails fast
+    fs.writeFileSync(path.join(wt.worktreePath, 'shared.txt'), 'worktree change\n', 'utf8');
+    assert.throws(() => mergeSessionBranch(tmpDir, convId), {
+      name: 'Error',
+      message: /uncommitted file\(s\)/
+    });
+
+    // Commit conflicting changes on worktree and main -> fails fast and runs git merge --abort
+    execFileSync('git', ['add', 'shared.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: worktree change'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'shared.txt'), 'conflicting main change\n', 'utf8');
+    execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'main conflicting change'], { cwd: tmpDir, stdio: 'ignore' });
+
+    assert.throws(() => mergeSessionBranch(tmpDir, convId), {
+      name: 'Error',
+      message: /failed and was aborted/
+    });
+
+    // Verify canonical root was rolled back cleanly (0 uncommitted/unmerged files)
+    const rootMetaAfterAbort = getGitMetadata(tmpDir);
+    assert.equal(rootMetaAfterAbort.uncommittedFiles, 0);
+    assert.equal(rootMetaAfterAbort.branch, 'main');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

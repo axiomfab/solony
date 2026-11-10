@@ -347,6 +347,116 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
  * @param {{ deleteBranch?: boolean }} [options={}]
  * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
  */
+/**
+ * Merges a session's feature branch into the canonical repository's base branch (`main` / `master`).
+ * Performs a fail-fast conflict rollback (`git merge --abort`) if `git merge` fails so the base branch
+ * is never left in a conflicted state.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @returns {{ conversationId: string, branch: string, baseBranch: string, merged: boolean, mergeCommit: string, session: object }}
+ */
+export function mergeSessionBranch(canonicalRoot, conversationId) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const sessionData = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const liveGit = resolveSessionGitState(sessionData);
+  const branchName = (liveGit.branch || sessionData.git?.branch || '').trim();
+
+  if (!branchName || DEFAULT_BASE_BRANCHES.has(branchName)) {
+    throw new Error(`CRITICAL: Cannot merge session '${convId}' because '${branchName || 'HEAD'}' is not a feature branch.`);
+  }
+  if ((Number(liveGit.uncommittedFiles) || 0) > 0) {
+    throw new Error(`CRITICAL: Cannot merge branch '${branchName}' for session '${convId}' because it has ${liveGit.uncommittedFiles} uncommitted file(s). Commit working tree changes first.`);
+  }
+  if (liveGit.isMerged) {
+    throw new Error(`CRITICAL: Branch '${branchName}' for session '${convId}' is already merged.`);
+  }
+  if ((Number(liveGit.aheadCount) || 0) <= 0) {
+    throw new Error(`CRITICAL: Cannot merge branch '${branchName}' for session '${convId}' because it has no new commits ahead of base branch.`);
+  }
+
+  const baseBranch = findBaseBranch(root);
+  if (!baseBranch) {
+    throw new Error(`CRITICAL: Could not locate a base branch ('main' or 'master') in '${root}'.`);
+  }
+
+  const rootGit = getGitMetadata(root);
+  if (rootGit.branch !== baseBranch) {
+    throw new Error(`CRITICAL: Cannot merge into '${baseBranch}' because canonical root '${root}' is currently checked out on '${rootGit.branch}'.`);
+  }
+  if ((Number(rootGit.uncommittedFiles) || 0) > 0) {
+    throw new Error(`CRITICAL: Cannot merge into '${baseBranch}' because canonical root '${root}' has ${rootGit.uncommittedFiles} uncommitted file(s).`);
+  }
+
+  try {
+    execFileSync(
+      'git',
+      ['-C', root, 'merge', '--no-ff', '-m', `Merge branch '${branchName}' into ${baseBranch}`, branchName],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+  } catch (err) {
+    try {
+      execFileSync('git', ['-C', root, 'merge', '--abort'], GIT_EXEC_OPTS);
+    } catch {
+      // ignore if no merge state to abort
+    }
+    const detail = (err?.stderr || err?.stdout || err?.message || 'merge conflict').toString().trim().split(/\r?\n/)[0];
+    throw new Error(`CRITICAL: Merge of '${branchName}' into '${baseBranch}' failed and was aborted: ${detail}`);
+  }
+
+  let mergeCommit = '';
+  try {
+    mergeCommit = execFileSync('git', ['-C', root, 'log', '-1', '--oneline'], GIT_EXEC_OPTS).trim();
+  } catch {
+    mergeCommit = liveGit.lastCommit || '';
+  }
+
+  const wtPath = typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim()
+    ? normalizePath(sessionData.worktreePath)
+    : '';
+  const refreshedGit = (sessionData.isLinkedWorktree && wtPath && existsSync(wtPath))
+    ? getGitMetadata(wtPath)
+    : { ...liveGit, aheadCount: 0, isMerged: true, uncommittedFiles: 0 };
+
+  const updatedSession = {
+    ...sessionData,
+    git: {
+      ...refreshedGit,
+      branch: branchName,
+      uncommittedFiles: 0,
+      aheadCount: 0,
+      isMerged: true
+    },
+    updatedAt: new Date().toISOString()
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(updatedSession, null, 2) + '\n', 'utf8');
+  return {
+    conversationId: convId,
+    branch: branchName,
+    baseBranch,
+    merged: true,
+    mergeCommit,
+    session: updatedSession
+  };
+}
+
 export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');

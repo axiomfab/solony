@@ -475,10 +475,16 @@ body {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-button.git-status-chip:hover,
+button.git-status-chip:hover:not(:disabled),
 .git-chip-wrap.is-open .git-status-chip {
   border-color: rgba(56, 189, 248, 0.55);
   background: rgba(30, 41, 59, 0.85);
+}
+
+button.git-status-chip.is-loading,
+button.git-status-chip:disabled {
+  cursor: default;
+  opacity: 0.9;
 }
 
 .git-status-chip.tone-merged {

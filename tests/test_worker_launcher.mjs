@@ -197,7 +197,7 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
     assert.equal(launchPlan.formattedTitle, '[R5.1] Meaningful worker session naming in the AGY sidebar');
     assert.ok(launchPlan.prompt.startsWith('/plan Start an Atomic Project addressing Roadmap Milestone [R5.1]'));
     assert.match(launchPlan.prompt, /\[Execution Model Preference: gemini-4-argon-medium\]/);
-    assert.match(launchPlan.prompt, /\[Worktree Isolation:/);
+    assert.match(launchPlan.prompt, /\[Worktree Isolation:.*leave merging into main to the user via the Solony UI\]/);
     assert.match(launchPlan.prompt, /Ensure zero regressions\./);
     assert.equal(launchPlan.worktree.isLinkedWorktree, true);
     assert.ok(existsSync(launchPlan.worktree.worktreePath));

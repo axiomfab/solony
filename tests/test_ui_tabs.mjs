@@ -123,7 +123,35 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   const dirtyChipHtml = renderGitStatusChip(dirtySession, { isScratch: false, isOpen: false });
   assert.match(dirtyChipHtml, /↑1 ahead/);
   assert.match(dirtyChipHtml, /● 2 uncommitted/);
-  assert.match(dirtyChipHtml, /disabled[^>]*>Prune worktree \(2 uncommitted file\(s\)\)/);
+  assert.match(dirtyChipHtml, /disabled[^>]*>Merge into main \(2 uncommitted file\(s\)\)/);
+  assert.doesNotMatch(dirtyChipHtml, /Prune worktree/);
+
+  const aheadCleanSession = {
+    conversationId: 'sess-r10-ahead',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r10',
+    git: { branch: 'feat/r10-merge', uncommittedFiles: 0, aheadCount: 3, isMerged: false }
+  };
+  const aheadCleanChipHtml = renderGitStatusChip(aheadCleanSession, { isScratch: false, isOpen: true });
+  assert.match(aheadCleanChipHtml, /data-merge-branch="sess-r10-ahead"/);
+  assert.match(aheadCleanChipHtml, /Merge into main \(↑3 commit\(s\)\)/);
+  assert.doesNotMatch(aheadCleanChipHtml, /Prune worktree/);
+
+  const noAheadSession = {
+    conversationId: 'sess-r10-no-ahead',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r10',
+    git: { branch: 'feat/r10-empty', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+  };
+  const noAheadChipHtml = renderGitStatusChip(noAheadSession, { isScratch: false, isOpen: true });
+  assert.match(noAheadChipHtml, /disabled[^>]*>Merge into main \(no new commits\)/);
+  assert.doesNotMatch(noAheadChipHtml, /Prune worktree/);
+
+  const loadingChipHtml = renderGitStatusChip(aheadCleanSession, { isScratch: false, isOpen: true, isLoading: true });
+  assert.match(loadingChipHtml, /git-status-chip tone-ahead is-loading"[^>]*disabled/);
+  assert.match(loadingChipHtml, /working-dots/);
+  assert.doesNotMatch(loadingChipHtml, /git-chip-caret/);
+  assert.match(loadingChipHtml, /git-chip-dropdown hidden"/);
 });
 
 test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {
