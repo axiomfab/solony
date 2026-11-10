@@ -44,3 +44,5 @@
   - [x] **[R10.3]** Immediate popover dismissal and right-side Git chip loading spinner during merge/prune actions [#9]
 - [x] **[R11]** Worker card hover tooltips: full milestone titles and artifact document previews [#10]
 - [x] **[R12]** Archive worker session from card close (✕) button with wrap-up options (close issues, ship milestones) [#11]
+- [ ] **[R13]** Inherit milestone linked issues on worker session launch [#12]
+- [ ] **[R14]** Collapse Scratch Tray by default on Solony board load [#13]
