@@ -8,7 +8,9 @@ import {
   DEFAULT_AGY_MODELS,
   clearModelCatalogCache,
   discoverAvailableModels,
+  buildConflictResolutionPrompt,
   executeAgentApiNewConversation,
+  executeAgentApiSendMessage,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   resolveMilestoneLinkedIssue,
@@ -479,4 +481,103 @@ test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Failure Pa
   } finally {
     rmSync(tmpRepo, { recursive: true, force: true });
   }
+});
+
+
+test('buildConflictResolutionPrompt - Happy Path: builds actionable merge resolution instructions and unwraps JSON errors', () => {
+  const prompt = buildConflictResolutionPrompt(
+    {
+      conversationId: 'conv-r1-15',
+      worktreePath: 'C:/Users/lukas/Desktop/solony/.solony/worktrees/r1-portfolio',
+      git: { branch: 'feat/r1-implement-portfolio-prototy' }
+    },
+    '{"error":"CRITICAL: Merge of \'feat/r1-implement-portfolio-prototy\' into \'main\' failed and was aborted: CONFLICT (content): Merge conflict in sidecars/solony-panel/ui/app.js"}'
+  );
+  assert.match(prompt, /Merging branch 'feat\/r1-implement-portfolio-prototy' into 'main' failed/);
+  assert.match(prompt, /CONFLICT \(content\): Merge conflict in sidecars\/solony-panel\/ui\/app\.js/);
+  assert.doesNotMatch(prompt, /^\{"error":/m);
+  assert.match(prompt, /git merge main/);
+  assert.match(prompt, /npm test/);
+  assert.match(prompt, /Do NOT merge into 'main' directly/);
+});
+
+test('buildConflictResolutionPrompt - Failure Path 1 & 2: invalid sessionData, errorMessage, or options throw TypeError', () => {
+  assert.throws(() => buildConflictResolutionPrompt(null, 'Conflict'), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a non-null plain object\./
+  });
+  assert.throws(() => buildConflictResolutionPrompt({ conversationId: 'c1' }, '   '), {
+    name: 'TypeError',
+    message: /CRITICAL: errorMessage must be a non-empty string\./
+  });
+  assert.throws(() => buildConflictResolutionPrompt({ conversationId: 'c1' }, 'Conflict', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('executeAgentApiSendMessage - Happy Path: sends message via agentapi with project_id recovery and marks session working', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-send-msg-'));
+  try {
+    const sessionsDir = join(tmpDir, '.solony', 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const sessFile = join(sessionsDir, 'conv-123.json');
+    writeFileSync(
+      sessFile,
+      JSON.stringify({
+        conversationId: 'conv-123',
+        tier: 'ATOMIC',
+        isWorking: false,
+        lastEvent: 'Stop'
+      }, null, 2),
+      'utf8'
+    );
+
+    const calls = [];
+    const mockExec = (file, args, opts) => {
+      calls.push({ file, args, projectId: opts.env.ANTIGRAVITY_PROJECT_ID || '' });
+      if (calls.length === 1) {
+        const err = new Error('PermissionDenied');
+        err.stdout = JSON.stringify({
+          error: 'rpc error: code = PermissionDenied desc = source project_id "proj-msg-777" does not match target project_id ""'
+        });
+        throw err;
+      }
+      return JSON.stringify({ response: { delivered: true } });
+    };
+
+    const res = executeAgentApiSendMessage({
+      conversationId: 'conv-123',
+      message: 'Please resolve merge conflict',
+      projectId: '',
+      canonicalRoot: tmpDir,
+      execFn: mockExec
+    });
+
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].args.slice(-3), ['send-message', 'conv-123', 'Please resolve merge conflict']);
+    assert.equal(calls[1].projectId, 'proj-msg-777');
+    assert.equal(res.response.delivered, true);
+
+    const updatedSess = JSON.parse(readFileSync(sessFile, 'utf8'));
+    assert.equal(updatedSess.isWorking, true);
+    assert.equal(updatedSess.lastEvent, 'Resolving merge conflict');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('executeAgentApiSendMessage - Failure Path 1 & 2: invalid options, conversationId, or message throws TypeError', () => {
+  assert.throws(() => executeAgentApiSendMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => executeAgentApiSendMessage({ conversationId: '', message: 'hi' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.conversationId must be a non-empty string\./
+  });
+  assert.throws(() => executeAgentApiSendMessage({ conversationId: 'conv-1', message: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.message must be a non-empty string\./
+  });
 });

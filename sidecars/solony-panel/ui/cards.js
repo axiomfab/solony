@@ -374,7 +374,7 @@
     const effectiveOpen = isOpen && !isLoading;
     const rightIndicatorHtml = isLoading ? LOADER_HTML : `<span class="git-chip-caret">▾</span>`;
     const errorHtml = errorMessage
-      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>`
+      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
 
     return `

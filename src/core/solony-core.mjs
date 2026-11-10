@@ -80,6 +80,8 @@ export {
   syncAnnotationTitle,
   prepareWorkerLaunch,
   executeAgentApiNewConversation,
+  buildConflictResolutionPrompt,
+  executeAgentApiSendMessage,
   clearModelCatalogCache
 } from './worker-launcher.mjs';
 
