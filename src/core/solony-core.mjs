@@ -1,4 +1,10 @@
 export {
+  readJsonSafe,
+  writeFileAtomic,
+  writeJsonAtomic
+} from './fs-atomic.mjs';
+
+export {
   normalizePath,
   resolveCanonicalRoot,
   resolveCanonicalRootFast,

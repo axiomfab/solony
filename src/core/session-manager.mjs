@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import {
   deriveSessionProgress,
@@ -44,7 +45,10 @@ export function harvestArtifactMetadata(artifactDirectoryPath) {
     if (entry.endsWith('.metadata.json')) {
       const fullPath = join(dir, entry);
       const artifactName = entry.slice(0, -'.metadata.json'.length);
-      const raw = JSON.parse(readFileSync(fullPath, 'utf8'));
+      const raw = readJsonSafe(fullPath, null);
+      if (!raw || typeof raw !== 'object') {
+        continue;
+      }
       const fileStat = statSync(fullPath);
       artifacts[artifactName] = {
         artifactType: raw.artifactType || 'ARTIFACT_TYPE_OTHER',
@@ -109,8 +113,8 @@ export function writeScratchSession(canonicalRoot, payload) {
   const brainInfo = extractSessionSummaryFromBrain(convId, payload.artifactDirectoryPath || null, payload.lastUserInput || null, null);
   const isWorking = payload.isWorking !== undefined ? Boolean(payload.isWorking) : brainInfo.isWorking;
 
-  if (existsSync(sessionFile)) {
-    const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const existing = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+  if (existing && typeof existing === 'object') {
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
     existing.isWorking = isWorking;
     existing.summary = brainInfo.summary || existing.summary;
@@ -125,7 +129,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     };
     if (!existing.createdAt) existing.createdAt = existing.updatedAt || now;
     existing.updatedAt = now;
-    writeFileSync(sessionFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+    writeJsonAtomic(sessionFile, existing);
     return existing;
   }
 
@@ -147,7 +151,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     updatedAt: now
   };
 
-  writeFileSync(sessionFile, JSON.stringify(thinSession, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, thinSession);
   return thinSession;
 }
 
@@ -244,9 +248,8 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
 
   const convId = conversationId.trim();
   const sessionFile = join(sessionsDir, `${convId}.json`);
-  const existing = existsSync(sessionFile)
-    ? JSON.parse(readFileSync(sessionFile, 'utf8'))
-    : { schemaVersion: '0.2.0', conversationId: convId, workspaceRoot: root, git: { branch: 'main', uncommittedFiles: 0 } };
+  const fallbackExisting = { schemaVersion: '0.2.0', conversationId: convId, workspaceRoot: root, git: { branch: 'main', uncommittedFiles: 0 } };
+  const existing = (existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null) || fallbackExisting;
 
   const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null, null);
   const resolvedSummary = brainInfo.annotationTitle || existing.summary || brainInfo.summary;
@@ -268,7 +271,7 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     updatedAt: new Date().toISOString()
   };
 
-  writeFileSync(sessionFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, updated);
   return updated;
 }
 
@@ -287,7 +290,12 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
     throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
   }
 
-  const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const existing = readJsonSafe(sessionFile, {
+    schemaVersion: '0.2.0',
+    conversationId: convId,
+    workspaceRoot: root,
+    git: { branch: 'main', uncommittedFiles: 0 }
+  });
   const demoted = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
@@ -297,7 +305,7 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
     updatedAt: new Date().toISOString()
   };
 
-  writeFileSync(sessionFile, JSON.stringify(demoted, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, demoted);
   return demoted;
 }
 
@@ -319,7 +327,13 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
   }
 
-  const existing = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const existing = readJsonSafe(sessionFile, {
+    schemaVersion: '0.2.0',
+    conversationId: convId,
+    workspaceRoot: root,
+    tier: 'SCRATCH',
+    git: { branch: 'main', uncommittedFiles: 0 }
+  });
   const updated = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
@@ -332,6 +346,6 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     updatedAt: new Date().toISOString()
   };
 
-  writeFileSync(sessionFile, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, updated);
   return updated;
 }

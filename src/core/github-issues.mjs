@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
@@ -38,20 +39,20 @@ function collectIssues(root, remoteInfo, rawOut) {
 
   const localFile = join(root, '.solony', 'issues.json');
   if (existsSync(localFile)) {
-    try {
-      const localData = JSON.parse(readFileSync(localFile, 'utf8'));
-      if (Array.isArray(localData)) {
-        const seen = new Set(results.map((r) => r.number));
-        for (const item of localData) {
+    const localData = readJsonSafe(localFile, null);
+    if (Array.isArray(localData)) {
+      const seen = new Set(results.map((r) => r.number));
+      for (const item of localData) {
+        try {
           const cat = categorizeIssue(item);
           if (!seen.has(cat.number)) {
             if (!cat.url && remoteInfo) cat.url = `${remoteInfo.webUrl}/issues/${cat.number}`;
             results.push(cat);
             seen.add(cat.number);
           }
-        }
+        } catch { /* skip malformed issue entry */ }
       }
-    } catch { /* ignore corrupted */ }
+    }
   }
   return results.sort((a, b) => a.number - b.number);
 }
@@ -295,17 +296,14 @@ export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, 
   }
 
   const root = normalizePath(canonicalRoot);
-  let wsConfig = null;
   const wsFile = join(root, '.solony', 'workspace.json');
-  if (existsSync(wsFile)) {
-    try { wsConfig = JSON.parse(readFileSync(wsFile, 'utf8')); } catch { /* ignore */ }
-  }
+  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, null) : null;
   const { path: roadmapMdPath } = resolveRoadmapFilePath(root, wsConfig);
   if (!existsSync(roadmapMdPath)) {
     throw new Error(`CRITICAL: Roadmap file does not exist at '${roadmapMdPath}'.`);
   }
 
-  const raw = readFileSync(roadmapMdPath, 'utf8');
+  const raw = readFileSync(roadmapMdPath, 'utf8').replace(/\0/g, '');
   const lines = raw.split(/\r?\n/);
   const parsed = parseRoadmapMarkdown(raw);
 
@@ -349,7 +347,7 @@ export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, 
   }
 
   const updatedRaw = lines.join('\n');
-  writeFileSync(roadmapMdPath, updatedRaw, 'utf8');
+  writeFileAtomic(roadmapMdPath, updatedRaw);
   return parseRoadmapMarkdown(updatedRaw);
 }
 

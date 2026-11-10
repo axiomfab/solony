@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
 
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -230,11 +231,11 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
 
   if (!existsSync(pbtxtPath)) {
     const initialContent = `title:"${cleanTitle}" last_user_view_time:{seconds:${Math.floor(Date.now() / 1000)} nanos:0}\n`;
-    writeFileSync(pbtxtPath, initialContent, 'utf8');
+    writeFileAtomic(pbtxtPath, initialContent);
     return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: true };
   }
 
-  const existingContent = readFileSync(pbtxtPath, 'utf8');
+  const existingContent = readFileSync(pbtxtPath, 'utf8').replace(/\0/g, '');
   const updatedContent = /title:\s*"((?:[^"\\]|\\.)*)"/.test(existingContent)
     ? existingContent.replace(/title:\s*"((?:[^"\\]|\\.)*)"/, `title:"${cleanTitle}"`)
     : `title:"${cleanTitle}" ${existingContent.trim()}\n`;
@@ -243,7 +244,7 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
   if (updatedContent === existingContent) {
     return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: false };
   }
-  writeFileSync(pbtxtPath, updatedContent, 'utf8');
+  writeFileAtomic(pbtxtPath, updatedContent);
   return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: true };
 }
 
@@ -473,7 +474,7 @@ export function executeAgentApiNewConversation(options) {
           createdAt: nowIso,
           updatedAt: nowIso
         };
-        writeFileSync(sessFile, JSON.stringify(record, null, 2) + '\n', 'utf8');
+        writeJsonAtomic(sessFile, record);
       }
     } catch {
       // Non-fatal session pre-seed error

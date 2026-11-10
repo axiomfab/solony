@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
@@ -15,6 +15,7 @@ import {
   initProgram,
   initWorkspace,
   mergeSessionBranch,
+  readJsonSafe,
   unbundleSession,
   updateSessionInline,
   upsertClusterDeliverable,
@@ -24,7 +25,8 @@ import {
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch,
-  executeAgentApiNewConversation
+  executeAgentApiNewConversation,
+  writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -311,22 +313,16 @@ app.api('/api/reorder-cards', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const orderFilePath = join(canonicalRoot, '.solony', 'board-order.json');
-  let currentOrder = { active: [], scratch: [], clusters: [] };
-  if (existsSync(orderFilePath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(orderFilePath, 'utf8'));
-      if (parsed && typeof parsed === 'object') currentOrder = parsed;
-    } catch {
-      // ignore corrupted order file
-    }
-  }
+  const defaultOrder = { active: [], scratch: [], clusters: [] };
+  const parsed = existsSync(orderFilePath) ? readJsonSafe(orderFilePath, null) : null;
+  const currentOrder = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : defaultOrder;
 
   const cleanIds = data.orderedIds.map((id) => id.trim());
   if (data.targetTier === 'ATOMIC') currentOrder.active = cleanIds;
   else if (data.targetTier === 'SCRATCH') currentOrder.scratch = cleanIds;
   else if (data.targetTier === 'CLUSTER') currentOrder.clusters = cleanIds;
 
-  writeFileSync(orderFilePath, JSON.stringify(currentOrder, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(orderFilePath, currentOrder);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
