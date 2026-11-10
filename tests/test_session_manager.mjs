@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   deriveSessionProgress,
+  detectSubagentFromBrain,
   parseAgentProgressFromText,
   readAnnotationMetadata,
   extractSessionSummaryFromBrain,
@@ -543,5 +544,52 @@ test('archiveSession (R12 / #11) - Failure Path 1 & 2: invalid canonicalRoot, co
   assert.throws(() => archiveSession('C:/tmp', 'conv-1', { annotationsDir: 123 }), {
     name: 'TypeError',
     message: /CRITICAL: options\.annotationsDir must be a string or null when provided\./
+  });
+});
+
+
+test('detectSubagentFromBrain - Happy Path & Edge Cases: detects parent message sidecar before SessionStart', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-subagent-'));
+  try {
+    // Edge case: empty brain dir is not a subagent
+    const emptyResult = detectSubagentFromBrain('conv-top', tmpBrain);
+    assert.deepEqual(emptyResult, { isSubagent: false, parentConversationId: null });
+
+    // Happy Path: message sidecar with "Message from Parent Agent"
+    const messagesDir = path.join(tmpBrain, '.system_generated', 'messages');
+    fs.mkdirSync(messagesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(messagesDir, 'parent-msg.json'),
+      JSON.stringify({
+        id: 'msg-1',
+        sender: 'parent-conv-99',
+        recipient: 'subagent-conv-1',
+        renderDetails: { messageTitle: 'Message from Parent Agent' },
+        sourceMetadata: {
+          tool: {
+            conversationId: 'parent-conv-99',
+            toolCall: { name: 'invoke_subagent' }
+          }
+        }
+      }),
+      'utf8'
+    );
+
+    const subResult = detectSubagentFromBrain('subagent-conv-1', tmpBrain);
+    assert.equal(subResult.isSubagent, true);
+    assert.equal(subResult.parentConversationId, 'parent-conv-99');
+  } finally {
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
+});
+
+test('detectSubagentFromBrain - Failure Path 1 & 2: invalid conversationId or explicitBrainDir throws TypeError', () => {
+  assert.throws(() => detectSubagentFromBrain('', null), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => detectSubagentFromBrain('conv-1', 42), {
+    name: 'TypeError',
+    message: /CRITICAL: explicitBrainDir must be a string or null\./
   });
 });

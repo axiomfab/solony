@@ -218,6 +218,31 @@ export function processHookEvent(eventName, payload) {
 
   const cleanEvent = eventName.trim();
 
+  // Fast check: direct payload exemption for subagents
+  if (payload.isSubagent === true || (typeof payload.parentConversationId === 'string' && payload.parentConversationId.trim())) {
+    return {};
+  }
+
+  const initialBrainCheck = extractSessionSummaryFromBrain(
+    rawConvId,
+    payload.artifactDirectoryPath || null,
+    payload.lastUserInput || null
+  );
+
+  // Subagents are completely exempt: never inject workspace/project context or checkpoint rules
+  if (initialBrainCheck.isSubagent) {
+    if (initialBrainCheck.parentConversationId) {
+      const git = getGitMetadata(worktreePath);
+      writeScratchSession(canonicalRoot, {
+        conversationId: initialBrainCheck.parentConversationId,
+        lastEvent: cleanEvent,
+        isWorking: cleanEvent !== 'Stop',
+        git
+      });
+    }
+    return {};
+  }
+
   // PreInvocation fires before EVERY model call of a turn. Existing session files belong to
   // top-level conversations (subagent files are never kept), so we can skip the transcript
   // parse and all git calls: read one JSON file, maybe write it, and return.
@@ -251,26 +276,6 @@ export function processHookEvent(eventName, payload) {
       }
       return injectSteps.length > 0 ? { injectSteps } : {};
     }
-  }
-
-  const initialBrainCheck = extractSessionSummaryFromBrain(
-    rawConvId,
-    payload.artifactDirectoryPath || null,
-    payload.lastUserInput || null
-  );
-
-  // Never create standalone session entries for child subagents
-  if (initialBrainCheck.isSubagent) {
-    if (initialBrainCheck.parentConversationId) {
-      const git = getGitMetadata(worktreePath);
-      writeScratchSession(canonicalRoot, {
-        conversationId: initialBrainCheck.parentConversationId,
-        lastEvent: cleanEvent,
-        isWorking: cleanEvent !== 'Stop',
-        git
-      });
-    }
-    return {};
   }
 
   const conversationId = rawConvId;

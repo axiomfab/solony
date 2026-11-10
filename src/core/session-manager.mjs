@@ -6,6 +6,7 @@ import { normalizePath } from './git-resolver.mjs';
 import {
   clearBrainInspectorCache,
   deriveSessionProgress,
+  detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
@@ -15,6 +16,7 @@ import {
 
 export {
   deriveSessionProgress,
+  detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
