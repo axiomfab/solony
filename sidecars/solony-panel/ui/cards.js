@@ -172,15 +172,16 @@
   }
 
   /**
-   * Resolves the visual state tone for a worker session's inline progress bar and card accents:
-   * - `'stalled'`: crimson/red when blocked, stalled, or encountering a git/recovery error
-   * - `'working'`: warm amber when actively executing turns or awaiting user input
-   * - `'healthy'`: green for healthy progress
+   * Resolves the canonical high-level checkpoint status enum for a worker session:
+   * - `'BLOCKED'`: halted by an error, stalled subagent, or git/merge conflict
+   * - `'WAITING_FOR_USER'`: paused awaiting user decision, clarification, or approval
+   * - `'COMPLETED'`: all deliverables finished (`100%` or explicit `COMPLETED` status)
+   * - `'IN_PROGRESS'`: actively executing or mid-milestone progress (`< 100%`)
    * @param {object} sess
    * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
-   * @returns {'stalled' | 'working' | 'healthy'}
+   * @returns {'IN_PROGRESS' | 'WAITING_FOR_USER' | 'BLOCKED' | 'COMPLETED'}
    */
-  function resolveSessionProgressTone(sess, options = {}) {
+  function resolveSessionCheckpointStatus(sess, options = {}) {
     if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
       throw new TypeError('CRITICAL: sess must be a non-null plain object.');
     }
@@ -188,23 +189,55 @@
       throw new TypeError('CRITICAL: options must be a non-null plain object.');
     }
     const statusStr = typeof sess.status === 'string' ? sess.status.trim().toUpperCase() : '';
+    const progStatusStr = typeof sess.progress?.status === 'string' ? sess.progress.status.trim().toUpperCase() : '';
     const reasonStr = typeof sess.progress?.reason === 'string' ? sess.progress.reason : '';
     const summaryStr = typeof sess.summary === 'string' ? sess.summary : '';
     const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
     const stalledRegex = /\b(stalled|blocked|failed|aborted|conflict)\b/i;
+    const progressPct = Math.max(0, Math.min(100, Number(sess.progress?.percent) || 0));
 
     if (
       statusStr === 'STALLED' ||
       statusStr === 'BLOCKED' ||
       statusStr === 'ERROR' ||
+      progStatusStr === 'STALLED' ||
+      progStatusStr === 'BLOCKED' ||
+      progStatusStr === 'ERROR' ||
       hasGitError ||
       stalledRegex.test(reasonStr) ||
       stalledRegex.test(summaryStr)
     ) {
+      return 'BLOCKED';
+    }
+    if (!sess.isWorking && (sess.isWaitingForUser || statusStr === 'WAITING_FOR_USER' || progStatusStr === 'WAITING_FOR_USER')) {
+      return 'WAITING_FOR_USER';
+    }
+    if (statusStr === 'COMPLETED' || progStatusStr === 'COMPLETED' || (progressPct === 100 && !sess.isWorking)) {
+      return 'COMPLETED';
+    }
+    return 'IN_PROGRESS';
+  }
+
+  /**
+   * Resolves the visual state tone for a worker session's inline progress bar and card accents:
+   * - `'stalled'`: crimson/red when `BLOCKED`, stalled, or encountering a git/recovery error
+   * - `'working'`: warm amber/yellow when `WAITING_FOR_USER` (paused awaiting user input)
+   * - `'completed'`: static solid green when `COMPLETED` (`100%` finished)
+   * - `'healthy'`: emerald green for `IN_PROGRESS` (pulses gently while `isWorking: true`)
+   * @param {object} sess
+   * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
+   * @returns {'stalled' | 'working' | 'completed' | 'healthy'}
+   */
+  function resolveSessionProgressTone(sess, options = {}) {
+    const checkpointStatus = resolveSessionCheckpointStatus(sess, options);
+    if (checkpointStatus === 'BLOCKED') {
       return 'stalled';
     }
-    if (Boolean(sess.isWorking || sess.isWaitingForUser)) {
+    if (checkpointStatus === 'WAITING_FOR_USER') {
       return 'working';
+    }
+    if (checkpointStatus === 'COMPLETED') {
+      return 'completed';
     }
     return 'healthy';
   }
@@ -643,10 +676,12 @@
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
-      const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
-      const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
       const isGitLoading = pendingGitIds.has(s.conversationId);
       const gitErr = gitActionErrors.get(s.conversationId) || '';
+      const memberStatus = resolveSessionCheckpointStatus(s, { errorMessage: gitErr });
+      const isMemberWaiting = !s.isWorking && (s.isWaitingForUser || memberStatus === 'WAITING_FOR_USER');
+      const waitChatCls = isMemberWaiting ? ' is-waiting-user' : '';
+      const waitChatTitle = isMemberWaiting ? 'Waiting for your input in chat — click to open' : 'Open conversation';
       const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr }) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
@@ -688,8 +723,6 @@
   function renderSessionCard(s, isScratch, cardOpts = {}) {
     const label = s.title || s.annotationTitle || s.summary || `Session ${s.conversationId.slice(0, 8)}`;
     const relTime = formatRelativeTime(s.updatedAt);
-    const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
-    const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
@@ -711,8 +744,14 @@
       ? s.artifactCount
       : artifactList.length;
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
+    const checkpointStatus = resolveSessionCheckpointStatus(s, { errorMessage: gitErr });
     const progressTone = resolveSessionProgressTone(s, { errorMessage: gitErr });
+    const isWaitingUser = !s.isWorking && (s.isWaitingForUser || checkpointStatus === 'WAITING_FOR_USER');
+    const waitChatCls = isWaitingUser ? ' is-waiting-user' : '';
+    const waitChatTitle = isWaitingUser ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const isStalled = progressTone === 'stalled';
+    const isPulsingProgress = Boolean(s.isWorking && progressTone === 'healthy');
+    const progressLabel = progressTone === 'completed' ? '✓ 100%' : `${progressPct}%`;
     const narrativeText = !isScratch ? resolveSessionNarrative(s) : '';
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
 
@@ -721,8 +760,8 @@
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
-              <div class="card-inline-progress tone-${progressTone}" title="${escapeHtml(narrativeText || `${progressPct}% complete`)}">
-                <span class="card-progress-pct">${progressPct}%</span>
+              <div class="card-inline-progress tone-${progressTone}${isPulsingProgress ? ' is-pulsing' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeText || `${progressPct}% complete`)}">
+                <span class="card-progress-pct">${progressLabel}</span>
                 <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div></div>
               </div>
             ` : ''}
@@ -1051,6 +1090,7 @@
     formatDisplayPath,
     formatWorkspaceWorkerBadge,
     isSessionStale,
+    resolveSessionCheckpointStatus,
     resolveSessionProgressTone,
     resolveSessionNarrative,
     formatNarrativeHtml,
