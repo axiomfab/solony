@@ -10,6 +10,7 @@
   let lastStateSignature = '';
   const expandedMilestones = new Set();
   const pendingRoadmapIds = new Map();
+  const pendingGitIds = new Set();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession } = window.SolonyModals;
@@ -126,7 +127,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -164,7 +165,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -266,8 +267,29 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         const convId = btn.getAttribute('data-git-chip-toggle');
+        if (!convId || pendingGitIds.has(convId)) return;
         openGitDropdownId = openGitDropdownId === convId ? null : convId;
         render(true);
+      };
+    });
+
+    document.querySelectorAll('[data-merge-branch]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-merge-branch');
+        if (!convId || pendingGitIds.has(convId)) return;
+        openGitDropdownId = null;
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await apiCall('/api/git-merge', 'POST', { conversationId: convId });
+          applyNextState(nextState);
+        } catch (err) {
+          console.error('Branch merge failed:', err);
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
       };
     });
 
@@ -275,18 +297,18 @@
       btn.onclick = async (e) => {
         e.stopPropagation();
         const convId = btn.getAttribute('data-cleanup-worktree');
-        if (!convId) return;
-        btn.disabled = true;
-        btn.textContent = 'Pruning worktree...';
+        if (!convId || pendingGitIds.has(convId)) return;
+        openGitDropdownId = null;
+        pendingGitIds.add(convId);
+        render(true);
         try {
           const nextState = await apiCall('/api/git-cleanup', 'POST', { conversationId: convId });
-          openGitDropdownId = null;
           applyNextState(nextState);
-          render(true);
         } catch (err) {
           console.error('Worktree cleanup failed:', err);
-          btn.disabled = false;
-          btn.textContent = 'Prune worktree & delete branch';
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
         }
       };
     });

@@ -14,6 +14,7 @@ import {
   getWorkspaceBoardState,
   initProgram,
   initWorkspace,
+  mergeSessionBranch,
   unbundleSession,
   updateSessionInline,
   upsertClusterDeliverable,
@@ -165,6 +166,17 @@ app.api('/api/session-update', (data) => {
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/git-merge', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to merge a session branch.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  mergeSessionBranch(canonicalRoot, data.conversationId.trim());
+  clearSessionGitStateCache();
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

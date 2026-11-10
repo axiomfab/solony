@@ -325,7 +325,7 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
   const promptSections = [`${modePrefix}${corePrompt}`];
   if (model !== 'default') promptSections.push(`[Execution Model Preference: ${model}]`);
   if (worktreeInfo.isLinkedWorktree) {
-    promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName}]`);
+    promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into main to the user via the Solony UI]`);
   }
   if (options.customInstructions && typeof options.customInstructions === 'string' && options.customInstructions.trim()) {
     promptSections.push(`\nAdditional Instructions:\n${options.customInstructions.trim()}`);

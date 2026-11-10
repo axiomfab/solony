@@ -110,7 +110,7 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
   ];
   if (session.isLinkedWorktree && typeof session.worktreePath === 'string' && session.worktreePath) {
     const branch = session.git && typeof session.git.branch === 'string' ? session.git.branch : 'unknown';
-    lines.push(`[Solony Worktree Isolation] Dedicated Git worktree active at "${session.worktreePath}" on branch "${branch}". Execute all file changes and shell commands for this project inside "${session.worktreePath}".`);
+    lines.push(`[Solony Worktree Isolation] Dedicated Git worktree active at "${session.worktreePath}" on branch "${branch}". Execute all file changes and shell commands for this project inside "${session.worktreePath}". Commit your completed changes to "${branch}" and leave merging into main to the user via the Solony UI.`);
   }
   return lines.filter(Boolean).join('\n');
 }
