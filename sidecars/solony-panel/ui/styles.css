@@ -453,6 +453,140 @@ body {
   color: var(--text-muted);
 }
 
+/* Consolidated Git Status Chip & Dropdown */
+.git-chip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.git-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+button.git-status-chip:hover,
+.git-chip-wrap.is-open .git-status-chip {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(30, 41, 59, 0.85);
+}
+
+.git-status-chip.tone-merged {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.git-status-chip.tone-dirty {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.git-status-chip.tone-ahead {
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.git-chip-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  color: #e2e8f0;
+}
+
+.git-chip-sep {
+  opacity: 0.45;
+  font-size: 10px;
+}
+
+.git-chip-seg.pill-merged { color: var(--accent-green); font-weight: 600; }
+.git-chip-seg.pill-ahead { color: var(--accent-blue); font-weight: 600; }
+.git-chip-seg.pill-dirty { color: var(--accent-amber); font-weight: 600; }
+.git-chip-seg.pill-clean { color: #86efac; }
+
+.git-chip-caret {
+  font-size: 9px;
+  opacity: 0.7;
+  margin-left: 1px;
+}
+
+.git-chip-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 225px;
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 8px;
+  padding: 8px 10px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.git-dropdown-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.git-dropdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.git-dropdown-row code {
+  color: #e2e8f0;
+  font-size: 10.5px;
+}
+
+.git-dropdown-action {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--accent-blue);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+
+.git-dropdown-action:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: var(--accent-blue);
+}
+
+.git-dropdown-action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  border-color: var(--border-subtle);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text-muted);
+}
+
+.git-dropdown-action.is-cleaned {
+  opacity: 0.85;
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.12);
+  color: var(--accent-green);
+}
+
 .meta-row {
   display: flex;
   flex-wrap: wrap;

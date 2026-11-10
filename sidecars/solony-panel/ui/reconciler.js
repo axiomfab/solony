@@ -100,9 +100,10 @@
    * @param {Document} doc
    * @param {object} state
    * @param {object} renderers
+   * @param {object} [cardOpts={}]
    * @returns {boolean}
    */
-  function reconcileWorkersBoard(doc, state, renderers) {
+  function reconcileWorkersBoard(doc, state, renderers, cardOpts = {}) {
     if (!doc || typeof doc.getElementById !== 'function') {
       throw new TypeError('CRITICAL: doc must be a valid DOM Document.');
     }
@@ -126,7 +127,7 @@
     reconcileCardGrid(
       activeGrid,
       activeItems,
-      (item) => item.__kind === 'cluster' ? renderers.renderClusterCard(item) : renderers.renderSessionCard(item, false),
+      (item) => item.__kind === 'cluster' ? renderers.renderClusterCard(item, cardOpts) : renderers.renderSessionCard(item, false, cardOpts),
       (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
     );
 
@@ -144,7 +145,7 @@
       reconcileCardGrid(
         scratchGrid,
         scratchList,
-        (s) => renderers.renderSessionCard(s, true),
+        (s) => renderers.renderSessionCard(s, true, cardOpts),
         (s) => s.conversationId
       );
     }

@@ -20,6 +20,25 @@ import { formatWorkerSessionTitle, syncAnnotationTitle } from '../src/core/worke
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
 /**
+ * Builds the one-time `[Solony Git Notice]` shown after a session's worktree was merged and pruned.
+ * @param {object} session
+ * @param {string} canonicalRoot
+ * @returns {string}
+ */
+export function buildPrunedWorktreeNotice(session, canonicalRoot) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null object.');
+  }
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const cleanedBranchName = session.cleanedBranch || session.git?.cleanedBranch || 'feature branch';
+  const cleanedWtPath = session.cleanedWorktreePath || `${canonicalRoot}/.solony/worktrees`;
+  const mainBranch = session.git?.branch || 'main';
+  return `[Solony Git Notice] Your isolated worktree ("${cleanedWtPath}") and branch ("${cleanedBranchName}") have been merged and pruned. You are now on "${mainBranch}" in the canonical root ("${canonicalRoot}"). Execute all file changes and shell commands inside "${canonicalRoot}".`;
+}
+
+/**
  * Short per-invocation reminder delivered as an `ephemeralMessage` (never persisted in the transcript).
  */
 export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].';
@@ -209,7 +228,14 @@ export function processHookEvent(eventName, payload) {
     const existing = readSessionFile(sessionFile);
     if (existing) {
       const nowMs = Date.now();
-      const { injectSteps, contextChanged } = computePreInvocationInjection(existing, canonicalRoot);
+      const { injectSteps, contextChanged: assignmentChanged } = computePreInvocationInjection(existing, canonicalRoot);
+      // R7: one-time notice after the worktree was merged and pruned from the board.
+      const prunedNoticeDue = existing.worktreePrunedNoticePending === true;
+      if (prunedNoticeDue) {
+        injectSteps.unshift({ systemMessage: { systemMessage: buildPrunedWorktreeNotice(existing, canonicalRoot) } });
+        existing.worktreePrunedNoticePending = false;
+      }
+      const contextChanged = assignmentChanged || prunedNoticeDue;
       const lastUpdateMs = Date.parse(existing.updatedAt || '');
       const heartbeatDue = existing.isWorking !== true ||
         existing.lastEvent !== 'PreInvocation' ||
@@ -336,11 +362,23 @@ export function processHookEvent(eventName, payload) {
     mkdirSync(sessionsDir, { recursive: true });
     const sessionFile = join(sessionsDir, `${conversationId}.json`);
     const prevRecord = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, 'utf8')) : null;
+    const isPrunedRecord = Boolean(prevRecord?.git?.worktreeCleaned);
     const effectiveWtPath = (prevRecord?.isLinkedWorktree && prevRecord?.worktreePath && existsSync(prevRecord.worktreePath))
       ? prevRecord.worktreePath
-      : worktreePath;
-    const effectiveIsLinked = Boolean(prevRecord?.isLinkedWorktree && effectiveWtPath !== canonicalRoot) || isLinkedWorktree;
-    const git = getGitMetadata(effectiveWtPath);
+      : (isPrunedRecord ? canonicalRoot : worktreePath);
+    const effectiveIsLinked = isPrunedRecord
+      ? false
+      : (Boolean(prevRecord?.isLinkedWorktree && effectiveWtPath !== canonicalRoot) || isLinkedWorktree);
+    const rawGit = getGitMetadata(effectiveWtPath);
+    const git = isPrunedRecord
+      ? {
+          ...rawGit,
+          branch: 'main',
+          ...(prevRecord.cleanedBranch || prevRecord.git?.cleanedBranch ? { cleanedBranch: prevRecord.cleanedBranch || prevRecord.git.cleanedBranch } : {}),
+          isMerged: true,
+          worktreeCleaned: true
+        }
+      : rawGit;
 
     const existing = prevRecord || writeScratchSession(canonicalRoot, {
       conversationId,
@@ -360,7 +398,7 @@ export function processHookEvent(eventName, payload) {
     const candidate = {
       ...existing,
       workspaceRoot: canonicalRoot,
-      worktreePath: effectiveWtPath,
+      worktreePath: isPrunedRecord ? null : effectiveWtPath,
       isLinkedWorktree: effectiveIsLinked,
       summary: initialBrainCheck.summary || existing.summary,
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,

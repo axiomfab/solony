@@ -3,6 +3,7 @@
   let activeTab = 'roadmap';
   let scratchExpanded = true;
   let activeModalAction = null;
+  let openGitDropdownId = null;
   let sortableInstances = [];
   let isDragging = false;
   let isRefreshing = false;
@@ -125,7 +126,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -163,7 +164,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -193,6 +194,7 @@
         const targetTab = tabBtn.getAttribute('data-tab');
         if ((targetTab === 'roadmap' || targetTab === 'workers') && targetTab !== activeTab) {
           activeTab = targetTab;
+          openGitDropdownId = null;
           render();
         }
       };
@@ -260,6 +262,35 @@
       toggleScratch.onclick = () => { scratchExpanded = !scratchExpanded; render(); };
     }
 
+    document.querySelectorAll('[data-git-chip-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-git-chip-toggle');
+        openGitDropdownId = openGitDropdownId === convId ? null : convId;
+        render(true);
+      };
+    });
+
+    document.querySelectorAll('[data-cleanup-worktree]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-cleanup-worktree');
+        if (!convId) return;
+        btn.disabled = true;
+        btn.textContent = 'Pruning worktree...';
+        try {
+          const nextState = await apiCall('/api/git-cleanup', 'POST', { conversationId: convId });
+          openGitDropdownId = null;
+          applyNextState(nextState);
+          render(true);
+        } catch (err) {
+          console.error('Worktree cleanup failed:', err);
+          btn.disabled = false;
+          btn.textContent = 'Prune worktree & delete branch';
+        }
+      };
+    });
+
     document.querySelectorAll('[data-edit-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -282,7 +313,8 @@
     document.querySelectorAll('[data-unbundle]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        currentState = await apiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
+        const nextState = await apiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
+        applyNextState(nextState);
         render();
       };
     });
@@ -312,7 +344,8 @@
         e.stopPropagation();
         const rmId = btn.getAttribute('data-toggle-roadmap');
         const nextStatus = btn.getAttribute('data-current-status') === 'SHIPPED' ? 'PLANNED' : 'SHIPPED';
-        currentState = await apiCall('/api/roadmap', 'POST', { id: rmId, title: rmId, status: nextStatus });
+        const nextState = await apiCall('/api/roadmap', 'POST', { id: rmId, title: rmId, status: nextStatus });
+        applyNextState(nextState);
         render();
       };
     });
@@ -360,6 +393,13 @@
       };
     });
   }
+
+  document.addEventListener('click', (e) => {
+    if (openGitDropdownId && (!e.target || !e.target.closest('[data-git-chip-wrap]'))) {
+      openGitDropdownId = null;
+      render(true);
+    }
+  });
 
   document.getElementById('btn-refresh').onclick = () => refresh(false);
   document.getElementById('modal-cancel').onclick = () => { activeModalAction = closeModal(document); };

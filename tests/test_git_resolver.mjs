@@ -11,8 +11,10 @@ import {
   getGitMetadata,
   resolveSessionGitState,
   ensureGitExclude,
-  ensureRoadmapWorktree
+  ensureRoadmapWorktree,
+  cleanupSessionWorktree
 } from '../src/core/git-resolver.mjs';
+import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
 
 test('normalizePath - Happy Path: normalizes Windows and POSIX paths', () => {
   const result = normalizePath('C:\\Users\\lukas\\Desktop\\solony');
@@ -180,6 +182,137 @@ test('resolveSessionGitState - Failure Path 1 & 2: invalid session argument thro
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null object\./
   });
+});
+
+test('cleanupSessionWorktree - Happy Path: prunes linked worktree, sets branch to main, stores cleanedBranch, and sets worktreePrunedNoticePending', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-cleanup-test-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R7', 'Git Cleanup');
+    fs.writeFileSync(path.join(wt.worktreePath, 'cleanup.txt'), 'clean me\n', 'utf8');
+    execFileSync('git', ['add', 'cleanup.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat(r7): add cleanup'], { cwd: wt.worktreePath, stdio: 'ignore' });
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-cleanup-001';
+    const sessFile = path.join(sessionsDir, `${convId}.json`);
+    const metaBeforeMerge = getGitMetadata(wt.worktreePath);
+    fs.writeFileSync(sessFile, JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: metaBeforeMerge
+    }, null, 2), 'utf8');
+
+    // Merge into main
+    execFileSync('git', ['merge', wt.branchName], { cwd: tmpDir, stdio: 'ignore' });
+
+    clearSessionGitStateCache();
+    const res = cleanupSessionWorktree(tmpDir, convId);
+    assert.equal(res.conversationId, convId);
+    assert.equal(res.branch, 'main');
+    assert.equal(res.cleanedBranch, wt.branchName);
+    assert.equal(res.worktreeRemoved, true);
+    assert.equal(res.branchDeleted, true);
+    assert.equal(fs.existsSync(wt.worktreePath), false);
+    assert.equal(res.session.isLinkedWorktree, false);
+    assert.equal(res.session.worktreePath, null);
+    assert.equal(res.session.cleanedWorktreePath, wt.worktreePath);
+    assert.equal(res.session.cleanedBranch, wt.branchName);
+    assert.equal(res.session.worktreePrunedNoticePending, true);
+    assert.equal(res.session.git.branch, 'main');
+    assert.equal(res.session.git.cleanedBranch, wt.branchName);
+    assert.equal(res.session.git.isMerged, true);
+    assert.equal(res.session.git.worktreeCleaned, true);
+
+    const postCleanupState = resolveSessionGitState(res.session);
+    assert.equal(postCleanupState.branch, 'main');
+    assert.equal(postCleanupState.cleanedBranch, wt.branchName);
+    assert.equal(postCleanupState.isMerged, true);
+    assert.equal(postCleanupState.worktreeCleaned, true);
+
+    // Also verify legacy pruned session records where git.branch was still the deleted feature branch
+    const legacyState = resolveSessionGitState({
+      workspaceRoot: normalizePath(tmpDir),
+      isLinkedWorktree: false,
+      worktreePath: null,
+      git: {
+        branch: 'feat/r7-legacy-branch',
+        uncommittedFiles: 0,
+        aheadCount: 0,
+        isMerged: true,
+        worktreeCleaned: true
+      }
+    });
+    assert.equal(legacyState.branch, 'main');
+    assert.equal(legacyState.cleanedBranch, 'feat/r7-legacy-branch');
+    assert.equal(legacyState.worktreeCleaned, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('cleanupSessionWorktree - Failure Path 1 & 2: invalid arguments, unmerged branch, or dirty worktree throw errors', () => {
+  assert.throws(() => cleanupSessionWorktree('', 'sess-1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => cleanupSessionWorktree('C:/tmp', ''), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => cleanupSessionWorktree('C:/tmp', 'sess-1', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-array object\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-cleanup-fail-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R7', 'Dirty Branch');
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-dirty-001';
+    const sessFile = path.join(sessionsDir, `${convId}.json`);
+    fs.writeFileSync(sessFile, JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: wt.git
+    }, null, 2), 'utf8');
+
+    // Unmerged branch should fail
+    assert.throws(() => cleanupSessionWorktree(tmpDir, convId), {
+      name: 'Error',
+      message: /not merged/
+    });
+
+    // Dirty worktree should fail
+    fs.writeFileSync(path.join(wt.worktreePath, 'uncommitted.txt'), 'dirty\n', 'utf8');
+    assert.throws(() => cleanupSessionWorktree(tmpDir, convId), {
+      name: 'Error',
+      message: /uncommitted file\(s\)/
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linked worktree without spawning git', () => {

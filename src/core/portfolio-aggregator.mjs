@@ -61,15 +61,23 @@ function readJsonDirectory(dirPath) {
   return results;
 }
 
+const SESSION_GIT_CACHE_TTL_MS = 4000;
+const sessionGitStateCache = new Map();
+
+/**
+ * Clears the in-memory session Git state cache.
+ * @returns {void}
+ */
+export function clearSessionGitStateCache() {
+  sessionGitStateCache.clear();
+}
+
 /**
  * Enriches a session record on read with the latest Antigravity annotation title (`pbtxt`),
  * prompt summary, subagent status, and live Git worktree status.
  * @param {object} sess
  * @returns {object}
  */
-const SESSION_GIT_CACHE_TTL_MS = 4000;
-const sessionGitStateCache = new Map();
-
 function enrichSessionForRead(sess, gitStateCache = null) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
@@ -94,7 +102,7 @@ function enrichSessionForRead(sess, gitStateCache = null) {
 
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
   const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
-  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}`;
+  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}|${sess.cleanedBranch || sess.git?.cleanedBranch || ''}`;
   const nowMs = Date.now();
   let liveGit;
   if (gitStateCache instanceof Map && gitStateCache.has(gitKey)) {
@@ -111,6 +119,7 @@ function enrichSessionForRead(sess, gitStateCache = null) {
   }
   return {
     ...sess,
+    ...(liveGit.cleanedBranch && !sess.cleanedBranch ? { cleanedBranch: liveGit.cleanedBranch } : {}),
     git: liveGit,
     summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
     annotationTitle: brainInfo.annotationTitle || sess.annotationTitle || '',
