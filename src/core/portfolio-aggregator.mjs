@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { normalizePath, resolveCanonicalRoot, resolveSessionGitState } from './git-resolver.mjs';
+import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
@@ -19,7 +19,8 @@ export function detectWorkspaceMode(targetPath) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
   }
-  const rootInfo = resolveCanonicalRoot(targetPath);
+  // Filesystem-only resolution: this runs on every 3s /api/state poll.
+  const rootInfo = resolveCanonicalRootFast(targetPath);
   const { canonicalRoot, worktreePath, isLinkedWorktree } = rootInfo;
 
   const programFile = join(canonicalRoot, '.solony', 'program.json');
@@ -61,7 +62,10 @@ function readJsonDirectory(dirPath) {
   return results;
 }
 
-const SESSION_GIT_CACHE_TTL_MS = 4000;
+// Tiered Git state TTLs: working sessions refresh near poll rate, idle sessions rarely
+// (each uncached resolution spawns 3-6 git processes, ~200ms on Windows).
+const SESSION_GIT_CACHE_TTL_ACTIVE_MS = 3500;
+const SESSION_GIT_CACHE_TTL_IDLE_MS = 30_000;
 const sessionGitStateCache = new Map();
 
 /**
@@ -109,7 +113,8 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     liveGit = gitStateCache.get(gitKey);
   } else {
     const ttlEntry = sessionGitStateCache.get(gitKey);
-    if (ttlEntry && (nowMs - ttlEntry.ts < SESSION_GIT_CACHE_TTL_MS)) {
+    const gitTtlMs = isWorking ? SESSION_GIT_CACHE_TTL_ACTIVE_MS : SESSION_GIT_CACHE_TTL_IDLE_MS;
+    if (ttlEntry && (nowMs - ttlEntry.ts < gitTtlMs)) {
       liveGit = ttlEntry.value;
     } else {
       liveGit = resolveSessionGitState(sess);

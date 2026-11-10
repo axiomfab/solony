@@ -27,6 +27,9 @@ export {
   updateSessionInline
 } from './session-manager.mjs';
 
+export { clearBrainInspectorCache } from './brain-inspector.mjs';
+export { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
+
 export {
   bundleSessionsToCluster,
   unbundleSession,
@@ -54,7 +57,9 @@ export {
   categorizeIssue,
   fetchGitHubIssues,
   linkIssueToMilestone,
-  enrichMilestonesWithIssues
+  enrichMilestonesWithIssues,
+  refreshGitHubIssuesInBackground,
+  clearGitHubIssuesCache
 } from './github-issues.mjs';
 
 export {
@@ -63,7 +68,8 @@ export {
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch,
-  executeAgentApiNewConversation
+  executeAgentApiNewConversation,
+  clearModelCatalogCache
 } from './worker-launcher.mjs';
 
 export {

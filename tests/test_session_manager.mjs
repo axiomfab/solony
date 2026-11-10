@@ -18,6 +18,7 @@ import {
   demoteSessionToScratch,
   updateSessionInline
 } from '../src/core/session-manager.mjs';
+import { clearBrainInspectorCache } from '../src/core/brain-inspector.mjs';
 
 test('readAnnotationMetadata - Happy Path: parses title and pinned flag from pbtxt', () => {
   const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-'));
@@ -403,4 +404,60 @@ test('isSessionWaitingForUser - Failure Path 1: returns false when subagents are
 test('isSessionWaitingForUser - Failure Path 2: throws TypeError on invalid state input', () => {
   assert.throws(() => isSessionWaitingForUser(null), /CRITICAL: state with boolean isWorking is required/);
   assert.throws(() => isSessionWaitingForUser({}), /CRITICAL: state with boolean isWorking is required/);
+});
+
+test('extractSessionSummaryFromBrain (R8.2) - Happy Path: incremental transcript tailing and cached metadata stay correct across polls', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-incr-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-incr-'));
+  clearBrainInspectorCache();
+  try {
+    const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const transcript = path.join(logsDir, 'transcript.jsonl');
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(transcript, JSON.stringify({ type: 'USER_INPUT', created_at: nowIso, content: '<USER_REQUEST>First task</USER_REQUEST>' }) + '\n', 'utf8');
+    fs.writeFileSync(path.join(tmpAnnot, 'conv-incr.pbtxt'), 'title:"Old Title"\n', 'utf8');
+
+    const first = extractSessionSummaryFromBrain('conv-incr', tmpBrain, null, tmpAnnot);
+    assert.equal(first.summary, 'Old Title');
+    assert.equal(first.lastPrompt, 'First task');
+    assert.equal(first.isWorking, true);
+
+    // Append steps: a new user prompt and an ephemeral reminder (R8.1) before the model call
+    fs.appendFileSync(transcript, JSON.stringify({ type: 'USER_INPUT', created_at: nowIso, content: '<USER_REQUEST>Second task</USER_REQUEST>' }) + '\n', 'utf8');
+    fs.appendFileSync(transcript, JSON.stringify({ type: 'EPHEMERAL_MESSAGE', created_at: nowIso, content: '[Solony Checkpoint Rule] ...' }) + '\n', 'utf8');
+    fs.writeFileSync(path.join(tmpAnnot, 'conv-incr.pbtxt'), 'title:"New Title" pinned:true\n', 'utf8');
+    fs.writeFileSync(path.join(tmpBrain, 'plan.md.metadata.json'), JSON.stringify({ summary: 'Plan', requestFeedback: true, updatedAt: nowIso }), 'utf8');
+
+    const second = extractSessionSummaryFromBrain('conv-incr', tmpBrain, null, tmpAnnot);
+    assert.equal(second.summary, 'New Title');
+    assert.equal(second.pinned, true);
+    assert.equal(second.lastPrompt, 'Second task');
+    assert.equal(second.artifactCount, 1);
+    assert.equal(second.isWorking, true, 'EPHEMERAL_MESSAGE as last step means a model call is in flight');
+
+    // Final answer asking a question -> idle and waiting for user
+    fs.appendFileSync(transcript, JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: nowIso, content: 'Shall we proceed?', tool_calls: [] }) + '\n', 'utf8');
+    const third = extractSessionSummaryFromBrain('conv-incr', tmpBrain, null, tmpAnnot);
+    assert.equal(third.isWorking, false);
+    assert.equal(third.isWaitingForUser, true);
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});
+
+test('deriveSessionProgress (R8.2) - Failure Paths: cache invalidates when task.md changes and missing dirs return null', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-progcache-'));
+  clearBrainInspectorCache();
+  try {
+    fs.writeFileSync(path.join(tmpBrain, 'task.md'), '- [x] A\n- [ ] B\n', 'utf8');
+    assert.equal(deriveSessionProgress(tmpBrain).percent, 50);
+    fs.writeFileSync(path.join(tmpBrain, 'task.md'), '- [x] A\n- [x] B\n- [ ] C\n- [ ] D\n- [ ] E\n', 'utf8');
+    assert.equal(deriveSessionProgress(tmpBrain).percent, 40);
+    assert.equal(deriveSessionProgress(path.join(tmpBrain, 'does-not-exist')), null);
+  } finally {
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
 });

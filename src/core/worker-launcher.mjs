@@ -30,6 +30,16 @@ export const DEFAULT_AGY_MODELS = [
 let cachedBinaryModels = { key: '', models: [] };
 let cachedActiveBrainModel = { key: '', modelId: null };
 let cachedResolvedProjectId = '';
+const MODEL_CATALOG_TTL_MS = 30_000;
+const modelCatalogCache = new Map();
+
+/**
+ * Clears the 30s model catalog cache used by discoverAvailableModels.
+ */
+export function clearModelCatalogCache() {
+  modelCatalogCache.clear();
+  cachedActiveBrainModel = { key: '', modelId: null };
+}
 
 function labelToModelId(label) {
   const clean = label.trim();
@@ -50,13 +60,15 @@ function detectActiveModelFromBrain(brainDir) {
       .filter((d) => d.isDirectory())
       .map((d) => {
         const logPath = join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
-        return existsSync(logPath) ? { logPath, mtimeMs: statSync(logPath).mtimeMs } : null;
+        if (!existsSync(logPath)) return null;
+        const st = statSync(logPath);
+        return { logPath, mtimeMs: st.mtimeMs, size: st.size };
       })
       .filter(Boolean)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, 5);
 
-    const cacheKey = entries.map((e) => `${e.logPath}:${e.mtimeMs}`).join('|');
+    const cacheKey = entries.map((e) => `${e.logPath}:${e.mtimeMs}:${e.size}`).join('|');
     if (cacheKey && cachedActiveBrainModel.key === cacheKey) {
       return cachedActiveBrainModel.modelId;
     }
@@ -102,6 +114,17 @@ export function discoverAvailableModels(options = {}) {
       : ''
   );
   const binPath = options.binaryPath !== undefined ? options.binaryPath : defaultBin;
+  const resolvedBrainDir = options.brainDir !== undefined
+    ? options.brainDir
+    : join(homedir(), '.gemini', 'antigravity', 'brain');
+
+  // Called on every /api/state poll; scanning the brain dir is only worth it every 30s.
+  const catalogKey = `${binPath || ''}|${resolvedBrainDir || ''}`;
+  const cachedCatalog = modelCatalogCache.get(catalogKey);
+  if (cachedCatalog && Date.now() - cachedCatalog.at < MODEL_CATALOG_TTL_MS) {
+    return { models: cachedCatalog.value.models.map((m) => ({ ...m })), activeModelId: cachedCatalog.value.activeModelId };
+  }
+
   const modelMap = new Map(DEFAULT_AGY_MODELS.map((m) => [m.id, { ...m }]));
 
   if (binPath && existsSync(binPath)) {
@@ -127,15 +150,11 @@ export function discoverAvailableModels(options = {}) {
     }
   }
 
-  const resolvedBrainDir = options.brainDir !== undefined
-    ? options.brainDir
-    : join(homedir(), '.gemini', 'antigravity', 'brain');
   const activeModelId = detectActiveModelFromBrain(resolvedBrainDir) || 'gemini-4-argon-medium';
 
-  return {
-    models: [...modelMap.values()],
-    activeModelId
-  };
+  const catalog = { models: [...modelMap.values()], activeModelId };
+  modelCatalogCache.set(catalogKey, { at: Date.now(), value: catalog });
+  return { models: catalog.models.map((m) => ({ ...m })), activeModelId };
 }
 
 function cleanRawTitle(rawTitle, roadmapItemId = null) {

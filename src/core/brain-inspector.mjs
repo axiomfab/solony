@@ -2,6 +2,22 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
+import { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
+
+// Stat-fingerprint caches (path -> { mtimeMs, size, value }) so idle sessions cost no parsing on 3s polls.
+const annotationCache = new Map();
+const artifactMetaCache = new Map();
+const progressCache = new Map();
+
+/**
+ * Clears all brain-inspector caches (annotations, artifact metadata, progress, transcript folds).
+ */
+export function clearBrainInspectorCache() {
+  annotationCache.clear();
+  artifactMetaCache.clear();
+  progressCache.clear();
+  clearJsonlFoldCache();
+}
 
 const WORKING_STALE_MS = 180_000;
 const DEFAULT_9STAGE_CUMULATIVE = { 1: 5, 2: 15, 3: 35, 4: 40, 5: 55, 6: 65, 7: 85, 8: 95, 9: 100 };
@@ -43,6 +59,12 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
     return { annotationTitle: '', pinned: false, archived: false };
   }
 
+  const stat = statSync(pbtxtPath);
+  const cached = annotationCache.get(pbtxtPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return { ...cached.value };
+  }
+
   const raw = readFileSync(pbtxtPath, 'utf8');
   const titleMatch = raw.match(/title:\s*"((?:[^"\\]|\\.)*)"/);
   const annotationTitle = titleMatch
@@ -51,7 +73,9 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
   const pinned = /\bpinned:\s*true\b/.test(raw);
   const archived = /\barchived:\s*true\b/.test(raw);
 
-  return { annotationTitle, pinned, archived };
+  const value = { annotationTitle, pinned, archived };
+  annotationCache.set(pbtxtPath, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+  return { ...value };
 }
 
 /**
@@ -67,7 +91,7 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
   }
   if (nowMs - mtimeMs > WORKING_STALE_MS) return false;
   if (lastStep.status === 'RUNNING' || lastStep.status === 'PENDING' || lastStep.status === 'IN_PROGRESS') return true;
-  if (lastStep.type === 'USER_INPUT' || lastStep.type === 'GENERIC' || lastStep.type === 'SYSTEM_MESSAGE') return true;
+  if (lastStep.type === 'USER_INPUT' || lastStep.type === 'GENERIC' || lastStep.type === 'SYSTEM_MESSAGE' || lastStep.type === 'EPHEMERAL_MESSAGE') return true;
   if (lastStep.type === 'PLANNER_RESPONSE') return Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0;
   return false;
 }
@@ -143,6 +167,26 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
   const dir = normalizePath(brainDir);
   if (!existsSync(dir)) return null;
 
+  // Fingerprint only the files that influence progress; recompute when any of them changes.
+  const relevant = readdirSync(dir)
+    .filter((e) => PROGRESS_FILE_REGEX.test(e))
+    .sort();
+  const fingerprint = relevant.map((e) => {
+    const st = statSync(join(dir, e));
+    return `${e}:${st.mtimeMs}:${st.size}`;
+  }).join('|') + '#' + JSON.stringify(customStageWeights || null);
+  const cached = progressCache.get(dir);
+  if (cached && cached.fingerprint === fingerprint) {
+    return cached.value ? { ...cached.value } : null;
+  }
+  const value = computeSessionProgress(dir, customStageWeights);
+  progressCache.set(dir, { fingerprint, value });
+  return value ? { ...value } : null;
+}
+
+const PROGRESS_FILE_REGEX = /^(task\.md|walkthrough\.md|implementation_plan\.md|0?[1-9]_[a-zA-Z0-9_-]+\.(md|json)(\.metadata\.json)?)$/i;
+
+function computeSessionProgress(dir, customStageWeights) {
   const taskFile = join(dir, 'task.md');
   if (existsSync(taskFile)) {
     const stat = statSync(taskFile);
@@ -215,6 +259,97 @@ export function deriveSessionProgress(brainDir, customStageWeights = null) {
 }
 
 /**
+ * Reads one `*.metadata.json` artifact sidecar with stat-fingerprint caching.
+ * @param {string} metaPath
+ * @returns {{ summary: string, feedbackMs: number } | null} `null` for malformed sidecars.
+ */
+function readArtifactMetaCached(metaPath) {
+  const stat = statSync(metaPath);
+  const cached = artifactMetaCache.get(metaPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.value;
+  let value = null;
+  try {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    if (meta && typeof meta === 'object') {
+      const summary = typeof meta.summary === 'string' && meta.summary.trim() ? cleanPromptText(meta.summary, 100) : '';
+      let feedbackMs = 0;
+      if (meta.requestFeedback === true) {
+        const metaTime = meta.updatedAt ? new Date(meta.updatedAt).getTime() : stat.mtimeMs;
+        if (!Number.isNaN(metaTime)) feedbackMs = metaTime;
+      }
+      value = { summary, feedbackMs };
+    }
+  } catch {
+    value = null; // malformed metadata sidecar
+  }
+  artifactMetaCache.set(metaPath, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+  return value;
+}
+
+/**
+ * Stable reducer folding `transcript.jsonl` steps into session state (used with foldJsonlIncremental).
+ */
+const TRANSCRIPT_REDUCER = {
+  createState: () => ({
+    seenUserInput: false,
+    firstPrompt: '',
+    latestPrompt: '',
+    isSubagent: false,
+    parentConversationId: null,
+    lastUserInputMs: 0,
+    lastSubagentSpawnMs: 0,
+    pendingAskQuestion: false,
+    pendingSubagents: new Set(),
+    customStageWeights: null,
+    agentEstimate: null,
+    lastStep: null
+  }),
+  reduce: (s, step) => {
+    if (!step || typeof step !== 'object') return;
+    s.lastStep = step;
+    const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
+    const validStepMs = Number.isNaN(stepTimeMs) ? 0 : stepTimeMs;
+    if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
+      s.seenUserInput = true;
+      if (validStepMs > 0) s.lastUserInputMs = validStepMs;
+      s.pendingAskQuestion = false;
+      s.pendingSubagents.clear();
+      const cleaned = cleanPromptText(step.content, 110);
+      if (cleaned) {
+        if (!s.firstPrompt) s.firstPrompt = cleaned;
+        s.latestPrompt = cleaned;
+      }
+    } else if (step.type === 'GENERIC' && typeof step.content === 'string') {
+      const subMatch = step.content.match(/Created the following subagent:\s*\{\s*"conversationId":\s*"([0-9a-f-]{36})"/i);
+      if (subMatch) {
+        s.pendingSubagents.add(subMatch[1]);
+        if (validStepMs > s.lastSubagentSpawnMs) s.lastSubagentSpawnMs = validStepMs;
+      }
+    } else if (step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+      const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
+      if (!s.seenUserInput && (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
+        s.isSubagent = true;
+        s.parentConversationId = senderMatch ? senderMatch[1] : null;
+      }
+      if (senderMatch) s.pendingSubagents.delete(senderMatch[1]);
+      if (step.content.includes('All your subagents and background tasks have been stopped')) {
+        s.pendingSubagents.clear();
+      }
+    } else if (step.type === 'PLANNER_RESPONSE') {
+      if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
+        s.pendingAskQuestion = true;
+      }
+      if (typeof step.content === 'string') {
+        const parsedWeights = parseStageWeightsFromText(step.content);
+        if (parsedWeights) s.customStageWeights = parsedWeights;
+        const parsedEst = parseAgentProgressFromText(step.content, validStepMs);
+        if (parsedEst) s.agentEstimate = parsedEst;
+      }
+    }
+  }
+};
+
+/**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
  * artifact count, effort-weighted progress, real-time `isWorking`, and `isWaitingForUser` state.
  */
@@ -252,74 +387,32 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
     for (const entry of readdirSync(brainDir)) {
       if (!entry.endsWith('.metadata.json')) continue;
       artifactCount += 1;
-      try {
-        const metaPath = join(brainDir, entry);
-        const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-        if (!firstArtifactSummary && meta && typeof meta.summary === 'string' && meta.summary.trim()) {
-          firstArtifactSummary = cleanPromptText(meta.summary, 100);
-        }
-        if (meta && meta.requestFeedback === true) {
-          const metaTime = meta.updatedAt ? new Date(meta.updatedAt).getTime() : statSync(metaPath).mtimeMs;
-          if (!Number.isNaN(metaTime) && metaTime > latestFeedbackReqMs) latestFeedbackReqMs = metaTime;
-        }
-      } catch { /* ignore malformed metadata sidecar */ }
+      const meta = readArtifactMetaCached(join(brainDir, entry));
+      if (!meta) continue;
+      if (!firstArtifactSummary && meta.summary) firstArtifactSummary = meta.summary;
+      if (meta.feedbackMs > latestFeedbackReqMs) latestFeedbackReqMs = meta.feedbackMs;
     }
 
+    // Incremental: only bytes appended since the previous poll are read and parsed.
     const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
-    if (existsSync(transcriptFile)) {
-      const fileStat = statSync(transcriptFile);
-      const lines = readFileSync(transcriptFile, 'utf8').split(/\r?\n/).filter(Boolean);
-      let seenUserInput = false;
-
-      for (const line of lines) {
-        try {
-          const step = JSON.parse(line);
-          lastStep = step;
-          const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
-          const validStepMs = Number.isNaN(stepTimeMs) ? 0 : stepTimeMs;
-          if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
-            seenUserInput = true;
-            if (validStepMs > 0) lastUserInputMs = validStepMs;
-            pendingAskQuestion = false;
-            pendingSubagents.clear();
-            const cleaned = cleanPromptText(step.content, 110);
-            if (cleaned) {
-              if (!firstPrompt) firstPrompt = cleaned;
-              latestPrompt = cleaned;
-            }
-          } else if (step.type === 'GENERIC' && typeof step.content === 'string') {
-            const subMatch = step.content.match(/Created the following subagent:\s*\{\s*"conversationId":\s*"([0-9a-f-]{36})"/i);
-            if (subMatch) {
-              pendingSubagents.add(subMatch[1]);
-              if (validStepMs > lastSubagentSpawnMs) lastSubagentSpawnMs = validStepMs;
-            }
-          } else if (step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
-            const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
-            if (!seenUserInput && (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
-              isSubagent = true;
-              parentConversationId = senderMatch ? senderMatch[1] : null;
-            }
-            if (senderMatch) pendingSubagents.delete(senderMatch[1]);
-            if (step.content.includes('All your subagents and background tasks have been stopped')) {
-              pendingSubagents.clear();
-            }
-          } else if (step.type === 'PLANNER_RESPONSE') {
-            if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
-              pendingAskQuestion = true;
-            }
-            if (typeof step.content === 'string') {
-              const parsedWeights = parseStageWeightsFromText(step.content);
-              if (parsedWeights) customStageWeights = parsedWeights;
-              const parsedEst = parseAgentProgressFromText(step.content, validStepMs);
-              if (parsedEst) agentEstimate = parsedEst;
-            }
-          }
-        } catch { /* ignore partial jsonl line */ }
-      }
+    const folded = foldJsonlIncremental(transcriptFile, TRANSCRIPT_REDUCER);
+    if (folded) {
+      const st = folded.state;
+      if (st.firstPrompt) firstPrompt = st.firstPrompt;
+      if (st.latestPrompt) latestPrompt = st.latestPrompt;
+      isSubagent = st.isSubagent;
+      parentConversationId = st.parentConversationId;
+      lastUserInputMs = st.lastUserInputMs;
+      lastSubagentSpawnMs = st.lastSubagentSpawnMs;
+      pendingAskQuestion = st.pendingAskQuestion;
+      customStageWeights = st.customStageWeights;
+      agentEstimate = st.agentEstimate;
+      lastStep = st.lastStep;
+      for (const id of st.pendingSubagents) pendingSubagents.add(id);
       const nowMs = Date.now();
       if (lastStep) {
-        isWorking = isTranscriptStepWorking(lastStep, fileStat.mtimeMs, nowMs) ||
-          (pendingSubagents.size > 0 && (nowMs - fileStat.mtimeMs) <= 600_000);
+        isWorking = isTranscriptStepWorking(lastStep, folded.mtimeMs, nowMs) ||
+          (pendingSubagents.size > 0 && (nowMs - folded.mtimeMs) <= 600_000);
       }
     }
     derivedProgress = deriveSessionProgress(brainDir, customStageWeights);

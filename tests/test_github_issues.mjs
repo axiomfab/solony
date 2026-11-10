@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   categorizeIssue,
+  clearGitHubIssuesCache,
+  refreshGitHubIssuesInBackground,
   enrichMilestonesWithIssues,
   extractIssueReferences,
   fetchGitHubIssues,
@@ -286,4 +289,62 @@ test('enrichMilestonesWithIssues - Failure Path 1: non-array roadmapItems throws
 test('enrichMilestonesWithIssues - Failure Path 2: non-array issues throws TypeError', () => {
   assert.throws(() => enrichMilestonesWithIssues([], null), TypeError);
   assert.throws(() => enrichMilestonesWithIssues([], {}), TypeError);
+});
+
+const fakeGh = (payload) => (_file, _args, _opts, cb) => setImmediate(() => cb(null, JSON.stringify(payload)));
+const ghIssue = (number) => ({ number, title: `[Bug] issue ${number}`, state: 'OPEN', labels: [], url: `https://github.com/o/r/issues/${number}` });
+
+test('fetchGitHubIssues (R8.2) - Happy Path: stale cache is served immediately while gh refreshes in the background', async () => {
+  const dir = createTempDir('solony-swr-');
+  const remoteInfo = { host: 'github.com', owner: 'o', repo: 'r', webUrl: 'https://github.com/o/r' };
+  clearGitHubIssuesCache();
+  try {
+    await refreshGitHubIssuesInBackground(dir, { remoteInfo, execFileFn: fakeGh([ghIssue(1)]) });
+    assert.deepEqual(fetchGitHubIssues(dir, { remoteInfo }).map((i) => i.number), [1]);
+
+    // Stale: returns the cached list synchronously and kicks off a non-blocking refresh
+    const stale = fetchGitHubIssues(dir, { remoteInfo, nowMs: Date.now() + 61_000, refreshExecFileFn: fakeGh([ghIssue(1), ghIssue(2)]) });
+    assert.deepEqual(stale.map((i) => i.number), [1]);
+    await refreshGitHubIssuesInBackground(dir, { remoteInfo }); // joins the in-flight refresh
+    assert.deepEqual(fetchGitHubIssues(dir, { remoteInfo }).map((i) => i.number), [1, 2]);
+
+    // gh failure (offline) keeps the previous list instead of wiping it
+    const kept = await refreshGitHubIssuesInBackground(dir, { remoteInfo, execFileFn: (_f, _a, _o, cb) => cb(new Error('offline')) });
+    assert.deepEqual(kept.map((i) => i.number), [1, 2]);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('refreshGitHubIssuesInBackground - Failure Path 1: invalid canonicalRoot or execFileFn throws TypeError', () => {
+  assert.throws(() => refreshGitHubIssuesInBackground(''), { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ });
+  assert.throws(() => refreshGitHubIssuesInBackground('C:/tmp', { execFileFn: 'gh' }), { name: 'TypeError', message: /CRITICAL: options\.execFileFn must be a function when provided\./ });
+});
+
+test('refreshGitHubIssuesInBackground & fetchGitHubIssues - Failure Path 2: missing root throws Error, invalid nowMs throws TypeError', () => {
+  assert.throws(() => refreshGitHubIssuesInBackground('C:/non_existent_solony_swr_999'), { name: 'Error', message: /CRITICAL: canonicalRoot does not exist/ });
+  const dir = createTempDir('solony-swr-bad-');
+  try {
+    assert.throws(() => fetchGitHubIssues(dir, { nowMs: 'soon' }), { name: 'TypeError', message: /CRITICAL: options\.nowMs must be a finite number when provided\./ });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getRepoRemoteInfo (R8.2) - negative results are cached so remote-less repos do not spawn git every poll', () => {
+  const dir = createTempDir('solony-noremote-');
+  clearGitHubIssuesCache();
+  try {
+    execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' });
+    let firstError = null;
+    try { getRepoRemoteInfo(dir); } catch (err) { firstError = err; }
+    assert.match(String(firstError?.message), /CRITICAL: (No remote\.origin\.url configured|Failed to retrieve git remote\.origin\.url)/);
+    let secondError = null;
+    try { getRepoRemoteInfo(dir); } catch (err) { secondError = err; }
+    assert.equal(secondError, firstError, 'second lookup must be served from the negative cache');
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

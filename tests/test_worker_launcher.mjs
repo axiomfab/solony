@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   DEFAULT_AGY_MODELS,
+  clearModelCatalogCache,
   discoverAvailableModels,
   executeAgentApiNewConversation,
   formatWorkerSessionTitle,
@@ -332,4 +333,36 @@ test('executeAgentApiNewConversation - Failure Path 2: invalid field types or un
     name: 'Error',
     message: /CRITICAL: agentapi binary crashed/
   });
+});
+
+test('discoverAvailableModels (R8.2) - Happy Path & Failure Path: 30s catalog cache until cleared; invalid options still throw', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-models-ttl-'));
+  clearModelCatalogCache();
+  try {
+    const logDir = join(tmpDir, 'brain', 'conv-1', '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const writeModel = (label) => writeFileSync(
+      join(logDir, 'transcript.jsonl'),
+      JSON.stringify({ content: `The user changed setting \`Model Selection\` from None to ${label}.\n` }) + '\n',
+      'utf8'
+    );
+    writeModel('Claude Opus 5.5 (Medium)');
+    const opts = { binaryPath: null, brainDir: join(tmpDir, 'brain') };
+    assert.equal(discoverAvailableModels(opts).activeModelId, 'claude-opus-5-5-medium');
+
+    // Within the TTL the brain dir is not rescanned
+    writeModel('Gemini 3.8 Flash (Medium)');
+    const cached = discoverAvailableModels(opts);
+    assert.equal(cached.activeModelId, 'claude-opus-5-5-medium');
+    cached.models[0].label = 'MUTATED';
+    assert.notEqual(discoverAvailableModels(opts).models[0].label, 'MUTATED', 'callers get copies, not the cached objects');
+
+    clearModelCatalogCache();
+    assert.equal(discoverAvailableModels(opts).activeModelId, 'gemini-3.8-flash-medium');
+
+    assert.throws(() => discoverAvailableModels({ brainDir: 7 }), { name: 'TypeError', message: /CRITICAL: options\.brainDir must be a string or null\./ });
+  } finally {
+    clearModelCatalogCache();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

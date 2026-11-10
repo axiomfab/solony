@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizePath } from './git-resolver.mjs';
@@ -8,10 +8,101 @@ import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 const CACHE_TTL_MS = 60_000;
 const remoteCache = new Map();
 const issuesCache = new Map();
+const inflightRefresh = new Map();
+const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'];
 
 export function clearGitHubIssuesCache() {
   remoteCache.clear();
   issuesCache.clear();
+  inflightRefresh.clear();
+}
+
+/**
+ * Builds the sorted issue list from raw `gh issue list` JSON output plus the optional
+ * `.solony/issues.json` fallback file.
+ * @param {string} root Normalized canonical root.
+ * @param {object|null} remoteInfo
+ * @param {string} rawOut Raw gh stdout (empty string when gh is unavailable).
+ * @returns {Array<object>}
+ */
+function collectIssues(root, remoteInfo, rawOut) {
+  const results = [];
+  if (typeof rawOut === 'string' && rawOut.trim()) {
+    try {
+      const parsed = JSON.parse(rawOut);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) results.push(categorizeIssue(item));
+      }
+    } catch { /* malformed gh output */ }
+  }
+
+  const localFile = join(root, '.solony', 'issues.json');
+  if (existsSync(localFile)) {
+    try {
+      const localData = JSON.parse(readFileSync(localFile, 'utf8'));
+      if (Array.isArray(localData)) {
+        const seen = new Set(results.map((r) => r.number));
+        for (const item of localData) {
+          const cat = categorizeIssue(item);
+          if (!seen.has(cat.number)) {
+            if (!cat.url && remoteInfo) cat.url = `${remoteInfo.webUrl}/issues/${cat.number}`;
+            results.push(cat);
+            seen.add(cat.number);
+          }
+        }
+      }
+    } catch { /* ignore corrupted */ }
+  }
+  return results.sort((a, b) => a.number - b.number);
+}
+
+/**
+ * Refreshes the cached GitHub issue list asynchronously (non-blocking `gh` call) so sidecar
+ * polls never wait on the network. Concurrent calls for the same root share one in-flight refresh.
+ * On `gh` failure the previous cached list is kept (and its timestamp bumped to back off).
+ * @param {string} canonicalRoot
+ * @param {{ remoteInfo?: object|null, execFileFn?: Function }} [options={}]
+ *   `execFileFn` follows the `child_process.execFile(file, args, opts, callback)` signature.
+ * @returns {Promise<Array<object>>}
+ */
+export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
+  }
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+  if (inflightRefresh.has(root)) return inflightRefresh.get(root);
+
+  let remoteInfo = options.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+  const runner = options.execFileFn || execFile;
+  const refresh = new Promise((resolveRaw) => {
+    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout) => {
+      resolveRaw(err ? null : String(stdout || ''));
+    });
+  }).then((rawOut) => {
+    const previous = issuesCache.get(root);
+    const list = (rawOut === null && previous) ? previous.value : collectIssues(root, remoteInfo, rawOut || '');
+    issuesCache.set(root, { at: Date.now(), value: list });
+    return list;
+  }).catch(() => {
+    const previous = issuesCache.get(root);
+    return previous ? previous.value : [];
+  }).finally(() => {
+    inflightRefresh.delete(root);
+  });
+  inflightRefresh.set(root, refresh);
+  return refresh;
 }
 
 export function parseGitHubRemote(remoteUrl) {
@@ -46,8 +137,17 @@ export function getRepoRemoteInfo(canonicalRoot) {
   }
   const now = Date.now();
   const cached = remoteCache.get(root);
-  if (cached && (now - cached.at < CACHE_TTL_MS)) return cached.value;
+  if (cached && (now - cached.at < CACHE_TTL_MS)) {
+    // Negative results are cached too, so repos without a GitHub remote don't spawn git on every poll.
+    if (cached.error) throw cached.error;
+    return cached.value;
+  }
 
+  const fail = (message) => {
+    const error = new Error(message);
+    remoteCache.set(root, { at: now, error });
+    return error;
+  };
   let remoteUrl;
   try {
     remoteUrl = execFileSync('git', ['-C', root, 'config', '--get', 'remote.origin.url'], {
@@ -56,12 +156,18 @@ export function getRepoRemoteInfo(canonicalRoot) {
       stdio: ['ignore', 'pipe', 'ignore']
     }).trim();
   } catch {
-    throw new Error(`CRITICAL: Failed to retrieve git remote.origin.url at '${root}'.`);
+    throw fail(`CRITICAL: Failed to retrieve git remote.origin.url at '${root}'.`);
   }
   if (!remoteUrl) {
-    throw new Error(`CRITICAL: No remote.origin.url configured at '${root}'.`);
+    throw fail(`CRITICAL: No remote.origin.url configured at '${root}'.`);
   }
-  const info = parseGitHubRemote(remoteUrl);
+  let info;
+  try {
+    info = parseGitHubRemote(remoteUrl);
+  } catch (err) {
+    remoteCache.set(root, { at: now, error: err });
+    throw err;
+  }
   remoteCache.set(root, { at: now, value: info });
   return info;
 }
@@ -135,11 +241,23 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
 
+  if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs))) {
+    throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
+  }
   const useCache = !options.execFn && !options.forceRefresh;
-  const now = Date.now();
+  const now = options.nowMs !== undefined ? options.nowMs : Date.now();
   if (useCache) {
     const cached = issuesCache.get(root);
-    if (cached && (now - cached.at < CACHE_TTL_MS)) return cached.value;
+    if (cached) {
+      // Stale-while-revalidate: never block a poll on gh once a list exists.
+      if (now - cached.at >= CACHE_TTL_MS) {
+        refreshGitHubIssuesInBackground(root, {
+          remoteInfo: options.remoteInfo || null,
+          ...(options.refreshExecFileFn ? { execFileFn: options.refreshExecFileFn } : {})
+        });
+      }
+      return cached.value;
+    }
   }
 
   const exec = options.execFn || execFileSync;
@@ -148,41 +266,17 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   }
 
-  const results = [];
+  let rawOut = '';
   try {
-    const rawOut = exec('gh', ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'], {
+    rawOut = exec('gh', GH_ISSUE_LIST_ARGS, {
       cwd: root,
       encoding: 'utf8',
       timeout: 3500,
       stdio: ['ignore', 'pipe', 'ignore']
-    });
-    if (rawOut && rawOut.trim()) {
-      const parsed = JSON.parse(rawOut);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) results.push(categorizeIssue(item));
-      }
-    }
+    }) || '';
   } catch { /* gh cli unavailable */ }
 
-  const localFile = join(root, '.solony', 'issues.json');
-  if (existsSync(localFile)) {
-    try {
-      const localData = JSON.parse(readFileSync(localFile, 'utf8'));
-      if (Array.isArray(localData)) {
-        const seen = new Set(results.map((r) => r.number));
-        for (const item of localData) {
-          const cat = categorizeIssue(item);
-          if (!seen.has(cat.number)) {
-            if (!cat.url && remoteInfo) cat.url = `${remoteInfo.webUrl}/issues/${cat.number}`;
-            results.push(cat);
-            seen.add(cat.number);
-          }
-        }
-      }
-    } catch { /* ignore corrupted */ }
-  }
-
-  const sorted = results.sort((a, b) => a.number - b.number);
+  const sorted = collectIssues(root, remoteInfo, rawOut);
   if (useCache) issuesCache.set(root, { at: now, value: sorted });
   return sorted;
 }
