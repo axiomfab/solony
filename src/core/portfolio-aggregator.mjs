@@ -4,7 +4,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
-import { extractSessionSummaryFromBrain } from './session-manager.mjs';
+import { extractSessionSummaryFromBrain, normalizeCheckpointStatus } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 
@@ -97,11 +97,28 @@ function enrichSessionForRead(sess, gitStateCache = null) {
   const storedPctTime = sess.progress?.updatedAtMs || 0;
   const brainPctTime = brainInfo.derivedProgress?.updatedAtMs || 0;
   const isUserManual = sess.progress && sess.progress.source === 'USER_MANUAL' && storedPctTime >= brainPctTime;
-  const resolvedProgress = isUserManual
+  const rawProgress = isUserManual
     ? sess.progress
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
+  const clampedPercent = Math.max(0, Math.min(100, Number(rawProgress?.percent) || 0));
+  const resolvedCheckpointStatus = normalizeCheckpointStatus(
+    rawProgress?.status || (sess.status !== 'IDLE' && sess.status !== 'ARCHIVED' ? sess.status : null),
+    clampedPercent
+  );
+  const resolvedProgress = {
+    ...rawProgress,
+    percent: clampedPercent,
+    status: resolvedCheckpointStatus
+  };
 
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
+  const isWaitingForUser = Boolean(!isWorking && (brainInfo.isWaitingForUser || resolvedCheckpointStatus === 'WAITING_FOR_USER'));
+  const resolvedSessionStatus = (sess.archived || sess.status === 'ARCHIVED' || sess.tier === 'ARCHIVED')
+    ? 'ARCHIVED'
+    : (sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED'
+        ? (sess.status || 'IDLE')
+        : (isWaitingForUser && resolvedCheckpointStatus === 'IN_PROGRESS' ? 'WAITING_FOR_USER' : resolvedCheckpointStatus));
+
   const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
   const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}|${sess.cleanedBranch || sess.git?.cleanedBranch || ''}`;
   const nowMs = Date.now();
@@ -136,9 +153,10 @@ function enrichSessionForRead(sess, gitStateCache = null) {
       : (Array.isArray(sess.artifacts)
           ? sess.artifacts
           : (sess.artifacts && typeof sess.artifacts === 'object' ? Object.keys(sess.artifacts).sort() : [])),
+    status: resolvedSessionStatus,
     progress: resolvedProgress,
     isWorking,
-    isWaitingForUser: Boolean(!isWorking && brainInfo.isWaitingForUser)
+    isWaitingForUser
   };
 }
 

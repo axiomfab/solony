@@ -34,6 +34,10 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     });
     assert.equal(Array.isArray(startRes.injectSteps), true);
     assert.match(startRes.injectSteps[0].systemMessage.systemMessage, /Lighting Engine/);
+    assert.match(
+      startRes.injectSteps[0].systemMessage.systemMessage,
+      /\[Solony Progress: <0-100>% \| <IN_PROGRESS\|WAITING_FOR_USER\|BLOCKED\|COMPLETED> — <1-sentence justification>\]/
+    );
 
     fs.writeFileSync(path.join(brainDir, 'task.md'), '- [x] Done\n- [ ] Todo\n', 'utf8');
 
@@ -50,6 +54,8 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.equal(sessionData.tier, 'ATOMIC');
     assert.equal(sessionData.issue, '#77');
     assert.equal(sessionData.progress.percent, 50);
+    assert.equal(sessionData.progress.status, 'IN_PROGRESS');
+    assert.equal(sessionData.status, 'IN_PROGRESS');
 
     // PreInvocation immediately registers a new session and auto-elevates Roadmap launches
     processHookEvent('PreInvocation', {
@@ -63,6 +69,56 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.equal(preData.tier, 'ATOMIC');
     assert.equal(preData.roadmapItemId, 'R7.1');
     assert.equal(preData.isWorking, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(brainDir, { recursive: true, force: true });
+  }
+});
+
+test('CHECKPOINT_RULE_MESSAGE & Stop Hook (R4 / #20) - Happy Path: injects status enum specification and persists parsed checkpoint status on Stop', () => {
+  assert.match(
+    CHECKPOINT_RULE_MESSAGE,
+    /\[Solony Progress: <0-100>% \| <IN_PROGRESS\|WAITING_FOR_USER\|BLOCKED\|COMPLETED> — <1-sentence justification>\]/
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-r4-'));
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-r4-'));
+  try {
+    execFileSync('git', ['init', '-b', 'feat/r4-checkpoint-status'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, {
+      workspaceId: 'solony-r4',
+      name: 'Solony R4',
+      description: 'Checkpoint enum',
+      roadmap: [{ id: 'R4', title: 'Add High-Level Checkpoint Status Enum', status: 'IN_PROGRESS' }]
+    });
+
+    const logsDir = path.join(brainDir, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        tool_calls: [],
+        content: '[Solony Progress: 100% | COMPLETED — Finished implementing checkpoint status enum and animated progress bar states.]'
+      }) + '\n',
+      'utf8'
+    );
+
+    processHookEvent('Stop', {
+      conversationId: 'conv-r4-stop',
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: brainDir
+    });
+
+    const sessionData = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'conv-r4-stop.json'), 'utf8')
+    );
+    assert.equal(sessionData.progress.percent, 100);
+    assert.equal(sessionData.progress.status, 'COMPLETED');
+    assert.equal(sessionData.status, 'COMPLETED');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(brainDir, { recursive: true, force: true });
@@ -263,7 +319,6 @@ test('buildPrunedWorktreeNotice - Happy Path & Failure Paths: names cleaned bran
   assert.throws(() => buildPrunedWorktreeNotice(null, 'C:/repo'), { name: 'TypeError', message: /CRITICAL: session must be a non-null object\./ });
   assert.throws(() => buildPrunedWorktreeNotice({}, '  '), { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ });
 });
-
 
 test('processHookEvent - Subagent Exemption: child subagents receive zero injections and create no session files across all lifecycle events', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-subagent-hook-ws-'));
