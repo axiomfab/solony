@@ -10,6 +10,40 @@
   const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
+  const SCRATCH_EXPANDED_STORAGE_KEY = 'solony.scratchExpanded';
+
+  /**
+   * Resolves the initial Scratch Tray expansion state, defaulting to false (collapsed)
+   * when no preference is stored in localStorage.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @returns {boolean}
+   */
+  function resolveInitialScratchExpanded(storage = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (!storage) return false;
+    return storage.getItem(SCRATCH_EXPANDED_STORAGE_KEY) === 'true';
+  }
+
+  /**
+   * Persists the Scratch Tray expansion state into localStorage and returns the boolean value.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {boolean} expanded
+   * @returns {boolean}
+   */
+  function persistScratchExpanded(storage, expanded) {
+    if (typeof expanded !== 'boolean') {
+      throw new TypeError('CRITICAL: expanded must be a boolean.');
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (storage) {
+      storage.setItem(SCRATCH_EXPANDED_STORAGE_KEY, String(expanded));
+    }
+    return expanded;
+  }
 
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -637,6 +671,8 @@
     renderSessionCard,
     renderWorkspaceTabs,
     renderWorkspaceTabPanel,
-    isMilestoneShipped
+    isMilestoneShipped,
+    resolveInitialScratchExpanded,
+    persistScratchExpanded
   };
 })();

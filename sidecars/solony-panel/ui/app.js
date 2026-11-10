@@ -1,7 +1,7 @@
 (function () {
   let currentState = null;
   let activeTab = 'roadmap';
-  let scratchExpanded = true;
+  let scratchExpanded = window.SolonyCards.resolveInitialScratchExpanded(typeof window !== 'undefined' && window.localStorage ? window.localStorage : null);
   let activeModalAction = null;
   let openGitDropdownId = null;
   let sortableInstances = [];
@@ -14,7 +14,7 @@
   const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard, persistScratchExpanded } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, shouldPollNow } = window.SolonyReconciler || {};
@@ -262,7 +262,13 @@
 
     const toggleScratch = document.getElementById('btn-toggle-scratch');
     if (toggleScratch) {
-      toggleScratch.onclick = () => { scratchExpanded = !scratchExpanded; render(); };
+      toggleScratch.onclick = () => {
+        scratchExpanded = persistScratchExpanded(
+          typeof window !== 'undefined' && window.localStorage ? window.localStorage : null,
+          !scratchExpanded
+        );
+        render();
+      };
     }
 
     document.querySelectorAll('[data-git-chip-toggle]').forEach((btn) => {

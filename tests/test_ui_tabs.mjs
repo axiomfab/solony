@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped, resolveInitialScratchExpanded, persistScratchExpanded } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -853,5 +853,70 @@ test('resolveArchiveWrapUpDefaults, buildArchiveSessionForm & promptArchiveSessi
   assert.throws(() => promptArchiveSession(null), {
     name: 'TypeError',
     message: /CRITICAL: ctx must be a non-null object\./
+  });
+});
+
+test('Collapse Scratch Tray by default (R14 / #13) - Happy Path: defaults scratchExpanded to false, persists to localStorage on toggle, and renders Show button without #scratch-tray-grid when collapsed', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, v); }
+  };
+
+  assert.equal(resolveInitialScratchExpanded(null), false);
+  assert.equal(resolveInitialScratchExpanded(mockStorage), false);
+
+  const mockState = {
+    workspace: { name: 'Solony', roadmap: [] },
+    clusters: [],
+    atomicProjects: [
+      { conversationId: 'atomic-12345678', title: 'Active Atomic Project', git: { branch: 'feat/r14', uncommittedFiles: 0 } }
+    ],
+    scratchSessions: [
+      { conversationId: 'scratch-87654321', summary: 'Hidden scratch session', git: { branch: 'main', uncommittedFiles: 0 } },
+      { conversationId: 'scratch-99999999', summary: 'Second scratch session', git: { branch: 'main', uncommittedFiles: 0 } }
+    ]
+  };
+
+  const collapsedHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: resolveInitialScratchExpanded(mockStorage)
+  });
+  assert.match(collapsedHtml, /<h4 id="scratch-tray-title" class="section-title">Scratch Tray \(2\)<\/h4>/);
+  assert.match(collapsedHtml, /<button class="btn btn-ghost" id="btn-toggle-scratch">Show<\/button>/);
+  assert.doesNotMatch(collapsedHtml, /id="scratch-tray-grid"/);
+  assert.doesNotMatch(collapsedHtml, /Hidden scratch session/);
+
+  const nextExpanded = persistScratchExpanded(mockStorage, true);
+  assert.equal(nextExpanded, true);
+  assert.equal(store.get('solony.scratchExpanded'), 'true');
+  assert.equal(resolveInitialScratchExpanded(mockStorage), true);
+
+  const expandedHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: nextExpanded
+  });
+  assert.match(expandedHtml, /<button class="btn btn-ghost" id="btn-toggle-scratch">Hide<\/button>/);
+  assert.match(expandedHtml, /id="scratch-tray-grid"/);
+  assert.match(expandedHtml, /Hidden scratch session/);
+
+  const collapsedAgain = persistScratchExpanded(mockStorage, false);
+  assert.equal(collapsedAgain, false);
+  assert.equal(store.get('solony.scratchExpanded'), 'false');
+  assert.equal(resolveInitialScratchExpanded(mockStorage), false);
+});
+
+test('Collapse Scratch Tray by default (R14 / #13) - Failure Path 1 & 2: invalid storage or non-boolean expanded throws TypeError', () => {
+  assert.throws(() => resolveInitialScratchExpanded({}), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with getItem\(key\)\./
+  });
+  assert.throws(() => persistScratchExpanded(null, 'false'), {
+    name: 'TypeError',
+    message: /CRITICAL: expanded must be a boolean\./
+  });
+  assert.throws(() => persistScratchExpanded({}, true), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with setItem\(key, value\)\./
   });
 });
