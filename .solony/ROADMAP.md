@@ -11,7 +11,7 @@
   - [x] **[R2.2]** Non-destructive in-place updater protecting custom prose and comments
   - [x] **[R2.3]** Automatic parent-child status synchronization
   - [x] **[R2.4]** Crash-resilient file reading guarding against null bytes
-- [ ] **[R3]** Crash resilience: harden data structures and processes against corruption from unexpected system crashes
+- [x] **[R3]** Crash resilience: harden data structures and processes against corruption from unexpected system crashes
 - [x] **[R4]** GitHub Issues integration: link GitHub bugs and feature issues to roadmap milestones
   - [x] **[R4.1]** GitHub Remote & Issue Resolution: extract remote repo info, fetch & categorize GitHub issues (bugs vs features) via gh CLI with resilient fallback
   - [x] **[R4.2]** Issue-Milestone Linking Core Engine: parse issue references (#123, GH-123) and associate issues with roadmap milestones
