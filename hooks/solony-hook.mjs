@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonSafe, writeJsonAtomic } from '../src/core/fs-atomic.mjs';
 import {
   ensureRoadmapWorktree,
   getGitMetadata,
@@ -44,7 +45,8 @@ export function buildPrunedWorktreeNotice(session, canonicalRoot) {
 export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].';
 
 /**
- * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`.
+ * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`,
+ * safely skipping corrupted or NUL-filled files.
  * @param {string} canonicalRoot
  * @returns {Array<object>}
  */
@@ -55,8 +57,11 @@ function loadClusters(canonicalRoot) {
   }
   const clusters = [];
   for (const entry of readdirSync(projectsDir)) {
-    if (entry.endsWith('.json')) {
-      clusters.push(JSON.parse(readFileSync(join(projectsDir, entry), 'utf8')));
+    if (entry.endsWith('.json') && !entry.startsWith('.')) {
+      const parsed = readJsonSafe(join(projectsDir, entry), null);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        clusters.push(parsed);
+      }
     }
   }
   return clusters;
@@ -122,15 +127,8 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
  * @returns {object|null}
  */
 function readSessionFile(sessionFile) {
-  if (!existsSync(sessionFile)) return null;
-  const raw = readFileSync(sessionFile, 'utf8');
-  if (!raw.trim() || raw.includes('\u0000')) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
+  const parsed = readJsonSafe(sessionFile, null);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
 }
 
 /**
@@ -208,8 +206,8 @@ export function processHookEvent(eventName, payload) {
     return {};
   }
 
-  const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
-  if (workspace.enabled === false) {
+  const workspace = readJsonSafe(workspaceFile, null);
+  if (!workspace || typeof workspace !== 'object' || workspace.enabled === false) {
     return {};
   }
 
@@ -249,7 +247,7 @@ export function processHookEvent(eventName, payload) {
         existing.isWorking = true;
         existing.lastEvent = 'PreInvocation';
         existing.updatedAt = new Date(nowMs).toISOString();
-        writeFileSync(sessionFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+        writeJsonAtomic(sessionFile, existing);
       }
       return injectSteps.length > 0 ? { injectSteps } : {};
     }
@@ -279,9 +277,7 @@ export function processHookEvent(eventName, payload) {
 
   if (cleanEvent === 'SessionStart') {
     const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
-    const existingSession = existsSync(existingFile)
-      ? JSON.parse(readFileSync(existingFile, 'utf8'))
-      : { tier: 'SCRATCH', clusterId: null };
+    const existingSession = readSessionFile(existingFile) || { tier: 'SCRATCH', clusterId: null };
 
     if (existingSession.roadmapItemId || existingSession.title) {
       const sidebarTitle = formatWorkerSessionTitle({
@@ -353,7 +349,7 @@ export function processHookEvent(eventName, payload) {
     }
     syncSidebarTitle(conversationId, evaluated);
     const { injectSteps } = computePreInvocationInjection(evaluated, canonicalRoot);
-    writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    writeJsonAtomic(existingFile, { ...evaluated, isWorking: true, updatedAt: new Date().toISOString() });
     return { injectSteps };
   }
 
@@ -361,7 +357,7 @@ export function processHookEvent(eventName, payload) {
     const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
     mkdirSync(sessionsDir, { recursive: true });
     const sessionFile = join(sessionsDir, `${conversationId}.json`);
-    const prevRecord = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, 'utf8')) : null;
+    const prevRecord = readSessionFile(sessionFile);
     const isPrunedRecord = Boolean(prevRecord?.git?.worktreeCleaned);
     const effectiveWtPath = (prevRecord?.isLinkedWorktree && prevRecord?.worktreePath && existsSync(prevRecord.worktreePath))
       ? prevRecord.worktreePath
@@ -448,16 +444,16 @@ export function processHookEvent(eventName, payload) {
       syncAnnotationTitle(conversationId, sidebarTitle);
     }
 
-    writeFileSync(sessionFile, JSON.stringify(finalSession, null, 2) + '\n', 'utf8');
+    writeJsonAtomic(sessionFile, finalSession);
 
     if (finalSession.clusterId) {
       const clusterFile = join(canonicalRoot, '.solony', 'projects', `${finalSession.clusterId}.json`);
-      if (existsSync(clusterFile)) {
-        const clusterData = JSON.parse(readFileSync(clusterFile, 'utf8'));
+      const clusterData = readJsonSafe(clusterFile, null);
+      if (clusterData && typeof clusterData === 'object') {
         const bundled = Array.isArray(clusterData.bundledSessions) ? clusterData.bundledSessions : [];
         if (!bundled.includes(conversationId)) {
           clusterData.bundledSessions = [...bundled, conversationId];
-          writeFileSync(clusterFile, JSON.stringify(clusterData, null, 2) + '\n', 'utf8');
+          writeJsonAtomic(clusterFile, clusterData);
         }
       }
     }

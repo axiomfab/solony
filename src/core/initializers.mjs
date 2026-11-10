@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, normalizePath } from './git-resolver.mjs';
 
 /**
@@ -40,8 +41,8 @@ export function initWorkspace(canonicalRoot, options) {
   const workspaceFile = join(solonyDir, 'workspace.json');
   let existingRoadmap = [];
   if (existsSync(workspaceFile)) {
-    const prev = JSON.parse(readFileSync(workspaceFile, 'utf8'));
-    if (Array.isArray(prev.roadmap)) {
+    const prev = readJsonSafe(workspaceFile, null);
+    if (prev && typeof prev === 'object' && Array.isArray(prev.roadmap)) {
       existingRoadmap = prev.roadmap;
     }
   }
@@ -55,7 +56,7 @@ export function initWorkspace(canonicalRoot, options) {
     roadmap: Array.isArray(options.roadmap) ? options.roadmap : existingRoadmap
   };
 
-  writeFileSync(workspaceFile, JSON.stringify(workspaceData, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(workspaceFile, workspaceData);
   ensureGitExclude(root);
 
   return workspaceData;
@@ -104,7 +105,7 @@ export function initProgram(programRoot, options) {
       : []
   };
 
-  writeFileSync(programFile, JSON.stringify(programData, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(programFile, programData);
   return programData;
 }
 

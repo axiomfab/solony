@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 
 const DEFAULT_BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -283,7 +284,7 @@ export function ensureGitExclude(canonicalRoot) {
   if (missing.length === 0) return true;
 
   const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-  writeFileSync(excludeFile, `${existing}${prefix}${missing.join('\n')}\n`, 'utf8');
+  writeFileAtomic(excludeFile, `${existing}${prefix}${missing.join('\n')}\n`);
   return true;
 }
 
@@ -374,7 +375,10 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
     throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
   }
 
-  const sessionData = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const sessionData = readJsonSafe(sessionFile);
+  if (!sessionData) {
+    throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
+  }
   const liveGit = resolveSessionGitState(sessionData);
   const branchName = (liveGit.branch || sessionData.git?.branch || '').trim();
 
@@ -446,7 +450,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
     updatedAt: new Date().toISOString()
   };
 
-  writeFileSync(sessionFile, JSON.stringify(updatedSession, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, updatedSession);
   return {
     conversationId: convId,
     branch: branchName,
@@ -482,7 +486,10 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
     throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
   }
 
-  const sessionData = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const sessionData = readJsonSafe(sessionFile, null);
+  if (!sessionData || typeof sessionData !== 'object') {
+    throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
+  }
   const liveGit = resolveSessionGitState(sessionData);
 
   if ((Number(liveGit.uncommittedFiles) || 0) > 0) {
@@ -560,7 +567,7 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
     updatedAt: new Date().toISOString()
   };
 
-  writeFileSync(sessionFile, JSON.stringify(updatedSession, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(sessionFile, updatedSession);
   return {
     conversationId: convId,
     branch: baseBranch,

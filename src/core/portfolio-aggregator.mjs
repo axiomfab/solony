@@ -1,5 +1,6 @@
-import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
@@ -36,7 +37,8 @@ export function detectWorkspaceMode(targetPath) {
 }
 
 /**
- * Reads all JSON files from a directory cleanly.
+ * Reads all JSON files from a directory cleanly, skipping temporary atomic files
+ * (`.tmp`) and corrupted/NUL-filled files.
  * @param {string} dirPath
  * @returns {Array<object>}
  */
@@ -46,16 +48,11 @@ function readJsonDirectory(dirPath) {
   }
   const results = [];
   for (const entry of readdirSync(dirPath)) {
-    if (entry.endsWith('.json')) {
+    if (entry.endsWith('.json') && !entry.startsWith('.')) {
       const fullPath = join(dirPath, entry);
-      try {
-        const raw = readFileSync(fullPath, 'utf8');
-        if (!raw.trim() || raw.includes('\u0000')) {
-          continue;
-        }
-        results.push(JSON.parse(raw));
-      } catch {
-        // Silently skip corrupted or un-flushed crash files to prevent board failure
+      const parsed = readJsonSafe(fullPath, null);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        results.push(parsed);
       }
     }
   }
@@ -157,7 +154,19 @@ export function getWorkspaceBoardState(canonicalRoot) {
     throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
   }
 
-  const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+  let workspace = readJsonSafe(workspaceFile, null);
+  if (!workspace || typeof workspace !== 'object') {
+    const folderName = basename(root) || 'Workspace';
+    workspace = {
+      schemaVersion: '0.2.0',
+      workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
+      name: folderName,
+      enabled: true,
+      description: '',
+      roadmap: []
+    };
+    writeJsonAtomic(workspaceFile, workspace);
+  }
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
@@ -184,10 +193,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
   }
 
   const orderFile = join(root, '.solony', 'board-order.json');
-  let customOrders = null;
-  if (existsSync(orderFile)) {
-    try { customOrders = JSON.parse(readFileSync(orderFile, 'utf8')); } catch { /* ignore */ }
-  }
+  const customOrders = existsSync(orderFile) ? readJsonSafe(orderFile, null) : null;
   const activeOrderMap = Array.isArray(customOrders?.active) ? buildCustomOrderMap(customOrders.active) : null;
   const scratchOrderMap = Array.isArray(customOrders?.scratch) ? buildCustomOrderMap(customOrders.scratch) : null;
   const clusterOrderMap = Array.isArray(customOrders?.clusters) ? buildCustomOrderMap(customOrders.clusters) : null;
@@ -336,7 +342,19 @@ export function getProgramPortfolioState(programRoot) {
     throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
   }
 
-  const program = JSON.parse(readFileSync(programFile, 'utf8'));
+  let program = readJsonSafe(programFile, null);
+  if (!program || typeof program !== 'object') {
+    const folderName = basename(root) || 'Program HQ';
+    program = {
+      schemaVersion: '0.2.0',
+      programId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'program-hq',
+      name: `${folderName} Program`,
+      objective: '',
+      workspaces: [],
+      crossWorkspaceDependencies: []
+    };
+    writeJsonAtomic(programFile, program);
+  }
   const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
 
   const workspaceRollups = enrolled.map((entry) => {

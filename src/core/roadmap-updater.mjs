@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
 
@@ -45,11 +46,11 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
 
   if (!existsSync(filePath)) {
     const content = serializeRoadmapMarkdown([item], workspaceName || 'Workspace');
-    writeFileSync(filePath, content, 'utf8');
+    writeFileAtomic(filePath, content);
     return parseRoadmapMarkdown(content);
   }
 
-  const raw = readFileSync(filePath, 'utf8');
+  const raw = readFileSync(filePath, 'utf8').replace(/\0/g, '');
   const parsed = parseRoadmapMarkdown(raw);
   const lines = raw.split(/\r?\n/);
   const targetId = item.id.trim();
@@ -80,7 +81,7 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
       }
 
       const updatedRaw = lines.join('\n');
-      writeFileSync(filePath, updatedRaw, 'utf8');
+      writeFileAtomic(filePath, updatedRaw);
       return parseRoadmapMarkdown(updatedRaw);
     }
   }
@@ -94,7 +95,7 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
         `$1${newMark}$2`
       );
       const updatedRaw = lines.join('\n');
-      writeFileSync(filePath, updatedRaw, 'utf8');
+      writeFileAtomic(filePath, updatedRaw);
       return parseRoadmapMarkdown(updatedRaw);
     }
   }
@@ -105,7 +106,7 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
   const newLine = `- [${newMark}] **[${targetId}]** ${item.title || targetId}${metaSuffix}`;
   const prefix = raw.length > 0 && !raw.endsWith('\n') ? '\n' : '';
   const updatedRaw = `${raw}${prefix}${newLine}\n`;
-  writeFileSync(filePath, updatedRaw, 'utf8');
+  writeFileAtomic(filePath, updatedRaw);
   return parseRoadmapMarkdown(updatedRaw);
 }
 
@@ -134,6 +135,6 @@ export function loadWorkspaceRoadmap(canonicalRoot, workspaceConfig) {
 
   const initialItems = Array.isArray(workspaceConfig.roadmap) ? workspaceConfig.roadmap : [];
   const mdContent = serializeRoadmapMarkdown(initialItems, workspaceConfig.name || 'Workspace');
-  writeFileSync(roadmapMdPath, mdContent, 'utf8');
+  writeFileAtomic(roadmapMdPath, mdContent);
   return parseRoadmapMarkdown(mdContent);
 }

@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { resolveRoadmapFilePath, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
@@ -38,7 +39,7 @@ export function bundleSessionsToCluster(canonicalRoot, clusterConfig) {
   const now = new Date().toISOString();
 
   const existing = existsSync(clusterFile)
-    ? JSON.parse(readFileSync(clusterFile, 'utf8'))
+    ? readJsonSafe(clusterFile, null)
     : null;
 
   const mergedSessions = Array.from(
@@ -77,7 +78,7 @@ export function bundleSessionsToCluster(canonicalRoot, clusterConfig) {
       : (existing && Array.isArray(existing.decisions) ? existing.decisions : [])
   };
 
-  writeFileSync(clusterFile, JSON.stringify(clusterData, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(clusterFile, clusterData);
 
   for (const sessionId of mergedSessions) {
     elevateSession(root, sessionId, {
@@ -116,12 +117,20 @@ export function unbundleSession(canonicalRoot, conversationId, clusterId) {
     throw new Error(`CRITICAL: Cluster file not found: '${clusterFile}'.`);
   }
 
-  const cluster = JSON.parse(readFileSync(clusterFile, 'utf8'));
+  const cluster = readJsonSafe(clusterFile, {
+    schemaVersion: '0.2.0',
+    clusterId: cleanClusterId,
+    title: cleanClusterId,
+    status: 'ACTIVE',
+    bundledSessions: [],
+    deliverables: [],
+    decisions: []
+  });
   cluster.bundledSessions = Array.isArray(cluster.bundledSessions)
     ? cluster.bundledSessions.filter((id) => id !== cleanConvId)
     : [];
 
-  writeFileSync(clusterFile, JSON.stringify(cluster, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(clusterFile, cluster);
 
   const session = elevateSession(root, cleanConvId, {
     clusterId: null
@@ -149,12 +158,21 @@ export function upsertClusterDeliverable(canonicalRoot, clusterId, deliverableUp
   }
 
   const root = normalizePath(canonicalRoot);
-  const clusterFile = join(root, '.solony', 'projects', `${clusterId.trim()}.json`);
+  const cleanClusterId = clusterId.trim();
+  const clusterFile = join(root, '.solony', 'projects', `${cleanClusterId}.json`);
   if (!existsSync(clusterFile)) {
     throw new Error(`CRITICAL: Cluster file not found: '${clusterFile}'.`);
   }
 
-  const cluster = JSON.parse(readFileSync(clusterFile, 'utf8'));
+  const cluster = readJsonSafe(clusterFile, {
+    schemaVersion: '0.2.0',
+    clusterId: cleanClusterId,
+    title: cleanClusterId,
+    status: 'ACTIVE',
+    bundledSessions: [],
+    deliverables: [],
+    decisions: []
+  });
   const deliverables = Array.isArray(cluster.deliverables) ? cluster.deliverables : [];
   const targetId = deliverableUpdate.id.trim();
   const idx = deliverables.findIndex((d) => d.id === targetId);
@@ -178,7 +196,7 @@ export function upsertClusterDeliverable(canonicalRoot, clusterId, deliverableUp
 
   cluster.deliverables = deliverables;
   cluster.progress = computeProgress(deliverables, 'done');
-  writeFileSync(clusterFile, JSON.stringify(cluster, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(clusterFile, cluster);
   return cluster;
 }
 
@@ -211,7 +229,15 @@ export function upsertRoadmapItem(canonicalRoot, item) {
     throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
   }
 
-  const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
+  const folderName = basename(root) || 'Workspace';
+  const workspace = readJsonSafe(workspaceFile, {
+    schemaVersion: '0.2.0',
+    workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
+    name: folderName,
+    enabled: true,
+    description: '',
+    roadmap: []
+  });
   const cleanItem = {
     id: item.id.trim(),
     title: item.title.trim(),
@@ -225,6 +251,6 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   const updatedRoadmap = updateRoadmapMarkdownInPlace(roadmapMdPath, cleanItem, workspace.name || 'Workspace');
 
   workspace.roadmap = updatedRoadmap;
-  writeFileSync(workspaceFile, JSON.stringify(workspace, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(workspaceFile, workspace);
   return workspace;
 }
