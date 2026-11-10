@@ -163,3 +163,39 @@ test('getWorkspaceBoardState - Resilience: ignores NUL-byte and malformed JSON c
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState (R11 / #10) - Happy Path: exposes session artifacts array from brain dir or stored session record', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r11-board-'));
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r11-board-brain-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'r11-ws',
+      name: 'R11 Workspace',
+      description: 'Testing artifact list exposure'
+    });
+    fs.writeFileSync(path.join(tmpBrain, 'walkthrough.md.metadata.json'), JSON.stringify({ summary: 'Walkthrough' }), 'utf8');
+    fs.writeFileSync(path.join(tmpBrain, 'implementation_plan.md.metadata.json'), JSON.stringify({ summary: 'Plan' }), 'utf8');
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessionsDir, 'sess-r11-brain.json'),
+      JSON.stringify({
+        conversationId: 'sess-r11-brain',
+        tier: 'ATOMIC',
+        title: 'R11 Worker',
+        artifactDirectoryPath: tmpBrain,
+        git: { branch: 'feat/r11', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    const board = getWorkspaceBoardState(tmpDir);
+    assert.equal(board.atomicProjects.length, 1);
+    assert.equal(board.atomicProjects[0].artifactCount, 2);
+    assert.deepEqual(board.atomicProjects[0].artifacts, ['implementation_plan.md', 'walkthrough.md']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+  }
+});

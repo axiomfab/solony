@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, renderRoadmapRow, renderSessionCard } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -551,4 +551,92 @@ test('renderRoadmapRow (R9.3 / #8) & Git status chip CSS (R9.1 / #6) - Happy Pat
   assert.match(stylesCss, /\.git-chip-seg\.pill-dirty\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
   assert.match(stylesCss, /\.git-chip-seg\.pill-clean\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
   assert.match(stylesCss, /\.roadmap-chevron\.is-spacer\s*\{\s*visibility:\s*hidden;/);
+});
+
+test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Happy Path: formats milestone and artifact document list tooltips on worker cards', () => {
+  const roadmap = [
+    {
+      id: 'R8',
+      title: 'Optimize worker/agent/session monitoring',
+      subTasks: [
+        { id: 'R8.1', title: 'Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path' }
+      ]
+    },
+    {
+      id: 'R11',
+      title: 'Worker card hover tooltips: full milestone titles and artifact document previews'
+    }
+  ];
+
+  assert.equal(
+    resolveMilestoneTooltip('R8.1', roadmap),
+    'Milestone R8.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path'
+  );
+  assert.equal(
+    resolveMilestoneTooltip('R11', roadmap),
+    'Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews'
+  );
+  assert.equal(resolveMilestoneTooltip('R99', roadmap), 'Milestone R99');
+
+  const artTooltip = formatArtifactsTooltip(3, ['architecture_plan.md', 'benchmark_results.md', 'test_summary.md']);
+  assert.equal(
+    artTooltip,
+    'Artifacts (3):\n• architecture_plan.md\n• benchmark_results.md\n• test_summary.md'
+  );
+  assert.equal(formatArtifactsTooltip(2, []), 'Artifacts (2)');
+
+  const cardHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r11-card',
+      title: 'R11 Worker Card',
+      roadmapItemId: 'R8.1',
+      artifactCount: 3,
+      artifacts: ['architecture_plan.md', 'benchmark_results.md', 'test_summary.md'],
+      git: { branch: 'feat/r11', uncommittedFiles: 0 }
+    },
+    false,
+    { roadmap }
+  );
+  assert.match(cardHtml, /title="Milestone R8\.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path"/);
+  assert.match(cardHtml, /title="Artifacts \(3\):\n• architecture_plan\.md\n• benchmark_results\.md\n• test_summary\.md"/);
+
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: { name: 'Solony', roadmap },
+      clusters: [],
+      atomicProjects: [
+        {
+          conversationId: 'sess-r11-panel',
+          title: 'Panel Worker',
+          roadmapItemId: 'R11',
+          artifactCount: 2,
+          artifacts: ['implementation_plan.md', 'walkthrough.md'],
+          git: { branch: 'feat/r11', uncommittedFiles: 0 }
+        }
+      ],
+      scratchSessions: []
+    },
+    { activeTab: 'workers', scratchExpanded: false }
+  );
+  assert.match(panelHtml, /title="Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews"/);
+  assert.match(panelHtml, /title="Artifacts \(2\):\n• implementation_plan\.md\n• walkthrough\.md"/);
+});
+
+test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
+  assert.throws(() => resolveMilestoneTooltip(''), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmapItemId must be a non-empty string\./
+  });
+  assert.throws(() => resolveMilestoneTooltip('R11', 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmap must be an Array when provided\./
+  });
+  assert.throws(() => formatArtifactsTooltip(-1, []), {
+    name: 'TypeError',
+    message: /CRITICAL: artifactCount must be a non-negative integer\./
+  });
+  assert.throws(() => formatArtifactsTooltip(1, 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: artifacts must be an Array when provided\./
+  });
 });

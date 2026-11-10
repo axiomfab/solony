@@ -90,6 +90,64 @@
     return `<a class="inline-pill inline-pill-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${ISSUE_SVG} ${escapeHtml(displayLabel)}</a>`;
   }
 
+  /**
+   * Resolves the full hover tooltip for a milestone or sub-task pill (`Milestone <ID>: <Full Title>`).
+   * @param {string} roadmapItemId
+   * @param {Array<object>} [roadmap=[]]
+   * @returns {string}
+   */
+  function resolveMilestoneTooltip(roadmapItemId, roadmap = []) {
+    if (typeof roadmapItemId !== 'string' || !roadmapItemId.trim()) {
+      throw new TypeError('CRITICAL: roadmapItemId must be a non-empty string.');
+    }
+    if (roadmap !== undefined && roadmap !== null && !Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array when provided.');
+    }
+    const cleanId = roadmapItemId.trim();
+    for (const item of roadmap || []) {
+      if (item && item.id === cleanId && typeof item.title === 'string' && item.title.trim()) {
+        return `Milestone ${cleanId}: ${item.title.trim()}`;
+      }
+      for (const st of item?.subTasks || []) {
+        if (st && st.id === cleanId && typeof st.title === 'string' && st.title.trim()) {
+          return `Milestone ${cleanId}: ${st.title.trim()}`;
+        }
+      }
+    }
+    return `Milestone ${cleanId}`;
+  }
+
+  /**
+   * Formats the hover tooltip for a session's artifacts pill (`Artifacts (N):\n• <doc>`).
+   * @param {number} artifactCount
+   * @param {Array<string|object>} [artifacts=[]]
+   * @returns {string}
+   */
+  function formatArtifactsTooltip(artifactCount, artifacts = []) {
+    if (typeof artifactCount !== 'number' || !Number.isInteger(artifactCount) || artifactCount < 0) {
+      throw new TypeError('CRITICAL: artifactCount must be a non-negative integer.');
+    }
+    if (artifacts !== undefined && artifacts !== null && !Array.isArray(artifacts)) {
+      throw new TypeError('CRITICAL: artifacts must be an Array when provided.');
+    }
+    const names = [];
+    for (const item of artifacts || []) {
+      if (typeof item === 'string' && item.trim()) {
+        names.push(item.trim());
+      } else if (item && typeof item === 'object') {
+        const name = typeof item.name === 'string' && item.name.trim()
+          ? item.name.trim()
+          : (typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '');
+        if (name) names.push(name);
+      }
+    }
+    const effectiveCount = artifactCount > 0 ? artifactCount : names.length;
+    if (names.length === 0) {
+      return `Artifacts (${effectiveCount})`;
+    }
+    return `Artifacts (${effectiveCount}):\n${names.map((n) => `• ${n}`).join('\n')}`;
+  }
+
   function formatRelativeTime(isoStr) {
     if (!isoStr) return '';
     const date = new Date(isoStr);
@@ -377,7 +435,7 @@
           </div>
         </div>
         <div class="inline-controls-row">
-          ${c.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
+          ${c.roadmapItemId ? `<span class="inline-pill" title="${escapeHtml(resolveMilestoneTooltip(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []))}">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
           <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
           <span class="inline-pill">${c.progress?.percent || 0}%</span>
         </div>
@@ -399,6 +457,13 @@
     const isGitLoading = pendingGitIds.has(s.conversationId);
     const gitErr = gitActionErrors.get(s.conversationId) || '';
     const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr });
+    const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
+    const artifactList = Array.isArray(s.artifacts)
+      ? s.artifacts
+      : (s.artifacts && typeof s.artifacts === 'object' ? Object.keys(s.artifacts).sort() : []);
+    const resolvedArtifactCount = (typeof s.artifactCount === 'number' && s.artifactCount > 0)
+      ? s.artifactCount
+      : artifactList.length;
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
@@ -412,10 +477,10 @@
           </div>
         </div>
         <div class="inline-controls-row">
-          ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
+          ${s.roadmapItemId ? `<span class="inline-pill" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
           ${gitChipHtml}
-          ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
+          ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
         </div>
         ${!isScratch && s.progress?.reason ? `<div class="meta-row" style="font-size:11.5px;opacity:0.9">${escapeHtml(s.progress.reason)}</div>` : ''}
         ${!isScratch ? `<div class="progress-track" title="${escapeHtml(s.progress?.reason || '')}"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
@@ -484,7 +549,8 @@
       pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
       repoWebUrl: ws.repoWebUrl || null,
-      issues: ws.issues || []
+      issues: ws.issues || [],
+      roadmap
     };
     const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c, cardOpts)).join('');
     const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false, cardOpts)).join('');
@@ -525,6 +591,8 @@
     escapeHtml,
     renderIssuePills,
     renderSessionIssueLink,
+    resolveMilestoneTooltip,
+    formatArtifactsTooltip,
     buildRoadmapOptions,
     renderGitStatusPills,
     renderGitStatusChip,

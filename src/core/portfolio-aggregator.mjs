@@ -130,7 +130,12 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
     pinned: Boolean(brainInfo.pinned || sess.pinned),
     archived: Boolean(brainInfo.archived || sess.archived || sess.tier === 'ARCHIVED'),
-    artifactCount: brainInfo.artifactCount || sess.artifactCount || 0,
+    artifactCount: brainInfo.artifactCount || sess.artifactCount || (Array.isArray(brainInfo.artifacts) && brainInfo.artifacts.length > 0 ? brainInfo.artifacts.length : (Array.isArray(sess.artifacts) ? sess.artifacts.length : (sess.artifacts && typeof sess.artifacts === 'object' ? Object.keys(sess.artifacts).length : 0))) || 0,
+    artifacts: (Array.isArray(brainInfo.artifacts) && brainInfo.artifacts.length > 0)
+      ? brainInfo.artifacts
+      : (Array.isArray(sess.artifacts)
+          ? sess.artifacts
+          : (sess.artifacts && typeof sess.artifacts === 'object' ? Object.keys(sess.artifacts).sort() : [])),
     progress: resolvedProgress,
     isWorking,
     isWaitingForUser: Boolean(!isWorking && brainInfo.isWaitingForUser)

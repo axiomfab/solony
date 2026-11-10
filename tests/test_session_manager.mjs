@@ -461,3 +461,22 @@ test('deriveSessionProgress (R8.2) - Failure Paths: cache invalidates when task.
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
 });
+
+test('extractSessionSummaryFromBrain (R11 / #10) - Happy Path: collects sorted artifacts array alongside artifactCount', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r11-brain-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r11-annot-'));
+  clearBrainInspectorCache();
+  try {
+    fs.writeFileSync(path.join(tmpBrain, 'test_summary.md.metadata.json'), JSON.stringify({ summary: 'Test summary' }), 'utf8');
+    fs.writeFileSync(path.join(tmpBrain, 'architecture_plan.md.metadata.json'), JSON.stringify({ summary: 'Arch plan' }), 'utf8');
+    fs.writeFileSync(path.join(tmpBrain, 'benchmark_results.md.metadata.json'), JSON.stringify({ summary: 'Benchmarks' }), 'utf8');
+
+    const res = extractSessionSummaryFromBrain('conv-r11-artifacts', tmpBrain, null, tmpAnnot);
+    assert.equal(res.artifactCount, 3);
+    assert.deepEqual(res.artifacts, ['architecture_plan.md', 'benchmark_results.md', 'test_summary.md']);
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});
