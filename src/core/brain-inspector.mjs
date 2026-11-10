@@ -371,6 +371,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   let isSubagent = false;
   let parentConversationId = null;
   let artifactCount = 0;
+  const artifacts = [];
   let firstArtifactSummary = '';
   let isWorking = false;
   let derivedProgress = null;
@@ -384,9 +385,13 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   const pendingSubagents = new Set();
 
   if (existsSync(brainDir)) {
-    for (const entry of readdirSync(brainDir)) {
+    for (const entry of readdirSync(brainDir).sort()) {
       if (!entry.endsWith('.metadata.json')) continue;
       artifactCount += 1;
+      const artifactName = entry.slice(0, -'.metadata.json'.length).trim();
+      if (artifactName) {
+        artifacts.push(artifactName);
+      }
       const meta = readArtifactMetaCached(join(brainDir, entry));
       if (!meta) continue;
       if (!firstArtifactSummary && meta.summary) firstArtifactSummary = meta.summary;
@@ -432,7 +437,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
     summary, annotationTitle, lastPrompt: latestPrompt || firstPrompt || summary,
-    isSubagent, parentConversationId, pinned, archived, artifactCount,
+    isSubagent, parentConversationId, pinned, archived, artifactCount, artifacts,
     derivedProgress: bestProgress, isWorking, isWaitingForUser
   };
 }

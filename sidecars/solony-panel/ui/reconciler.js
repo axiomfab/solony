@@ -117,6 +117,13 @@
     const activeGrid = doc.getElementById('active-board-grid');
     if (!activeGrid) return false;
 
+    const effectiveCardOpts = {
+      ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
+      roadmap: Array.isArray(cardOpts?.roadmap)
+        ? cardOpts.roadmap
+        : (Array.isArray(state.workspace?.roadmap) ? state.workspace.roadmap : [])
+    };
+
     const clusters = state.clusters || [];
     const atomics = state.atomicProjects || [];
     const activeItems = [
@@ -127,7 +134,7 @@
     reconcileCardGrid(
       activeGrid,
       activeItems,
-      (item) => item.__kind === 'cluster' ? renderers.renderClusterCard(item, cardOpts) : renderers.renderSessionCard(item, false, cardOpts),
+      (item) => item.__kind === 'cluster' ? renderers.renderClusterCard(item, effectiveCardOpts) : renderers.renderSessionCard(item, false, effectiveCardOpts),
       (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
     );
 
@@ -145,7 +152,7 @@
       reconcileCardGrid(
         scratchGrid,
         scratchList,
-        (s) => renderers.renderSessionCard(s, true, cardOpts),
+        (s) => renderers.renderSessionCard(s, true, effectiveCardOpts),
         (s) => s.conversationId
       );
     }
