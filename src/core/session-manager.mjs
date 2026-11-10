@@ -122,6 +122,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
     existing.isWorking = isWorking;
     existing.summary = brainInfo.summary || existing.summary;
+    existing.firstPrompt = brainInfo.firstPrompt || existing.firstPrompt;
     existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
     existing.isSubagent = brainInfo.isSubagent || Boolean(existing.isSubagent);
     existing.pinned = brainInfo.pinned;
@@ -143,6 +144,7 @@ export function writeScratchSession(canonicalRoot, payload) {
     workspaceRoot: root,
     tier: 'SCRATCH',
     summary: brainInfo.summary,
+    firstPrompt: brainInfo.firstPrompt,
     lastPrompt: brainInfo.lastPrompt,
     isSubagent: brainInfo.isSubagent,
     pinned: brainInfo.pinned,
@@ -189,18 +191,27 @@ export function evaluateAutoElevation(sessionData, clusters) {
   let extractedRoadmapId = sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null);
   let extractedTitle = sessionData.title || null;
 
-  // Detect sessions launched via the "+ New Session" button on a Roadmap row
-  const promptText = String(sessionData.lastPrompt || sessionData.summary || '');
+  // Detect sessions launched via the "+ New Session" button on a Roadmap row or titled with [R...]
+  const promptText = String(sessionData.firstPrompt || sessionData.lastPrompt || sessionData.summary || '');
   const rmPromptMatch = promptText.match(/Start an Atomic Project addressing Roadmap Milestone \[([A-Za-z0-9._-]+)\]\s*([^\r\n.]+)/i);
+  const titleText = String(sessionData.annotationTitle || sessionData.title || sessionData.summary || '');
+  const titleMatch = titleText.match(/\[(R[0-9]+(?:\.[0-9]+)?)\]\s*([^\r\n.]+)/i);
+
   if (rmPromptMatch) {
     if (!extractedRoadmapId) extractedRoadmapId = rmPromptMatch[1].trim();
     if (!extractedTitle) extractedTitle = rmPromptMatch[2].trim();
+  } else if (titleMatch) {
+    if (!extractedRoadmapId) extractedRoadmapId = titleMatch[1].trim();
+    if (!extractedTitle) extractedTitle = titleMatch[2].trim();
   }
 
   if (!lockedTiers.has(sessionData.tier)) {
     if (rmPromptMatch) {
       shouldElevate = true;
       elevationReason = 'roadmap_milestone_launch';
+    } else if (titleMatch) {
+      shouldElevate = true;
+      elevationReason = 'roadmap_milestone_title';
     } else if (matchedCluster) {
       shouldElevate = true;
       elevationReason = 'cluster_pattern_match';

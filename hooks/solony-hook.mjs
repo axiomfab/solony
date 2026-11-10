@@ -250,6 +250,17 @@ export function processHookEvent(eventName, payload) {
     const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${rawConvId}.json`);
     const existing = readSessionFile(sessionFile);
     if (existing) {
+      if (existing.tier !== 'ATOMIC' && existing.tier !== 'ARCHIVED') {
+        const clusters = loadClusters(canonicalRoot);
+        const evaluated = evaluateAutoElevation({
+          ...existing,
+          annotationTitle: initialBrainCheck.annotationTitle,
+          firstPrompt: initialBrainCheck.firstPrompt
+        }, clusters);
+        if (evaluated.tier === 'ATOMIC') {
+          Object.assign(existing, evaluated);
+        }
+      }
       const nowMs = Date.now();
       const { injectSteps, contextChanged: assignmentChanged } = computePreInvocationInjection(existing, canonicalRoot);
       // R7: one-time notice after the worktree was merged and pruned from the board.

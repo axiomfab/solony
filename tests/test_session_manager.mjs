@@ -578,6 +578,28 @@ test('detectSubagentFromBrain - Happy Path & Edge Cases: detects parent message 
     const subResult = detectSubagentFromBrain('subagent-conv-1', tmpBrain);
     assert.equal(subResult.isSubagent, true);
     assert.equal(subResult.parentConversationId, 'parent-conv-99');
+
+    // Edge Case / Parent Orchestrator: receives messages from child subagents
+    const parentMessagesDir = path.join(tmpBrain, '.system_generated', 'messages');
+    fs.writeFileSync(
+      path.join(parentMessagesDir, 'child-to-parent.json'),
+      JSON.stringify({
+        id: 'msg-child-1',
+        sender: 'subagent-conv-1',
+        recipient: 'parent-conv-99',
+        renderDetails: { messageTitle: 'Message from narrative_editor (stage3_narrative_editor)' },
+        sourceMetadata: {
+          tool: {
+            conversationId: 'subagent-conv-1',
+            toolCall: { name: 'send_message' }
+          }
+        }
+      }),
+      'utf8'
+    );
+    const parentResult = detectSubagentFromBrain('parent-conv-99', tmpBrain);
+    assert.equal(parentResult.isSubagent, false);
+    assert.equal(parentResult.parentConversationId, null);
   } finally {
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
