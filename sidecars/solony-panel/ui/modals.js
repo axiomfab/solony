@@ -44,6 +44,26 @@
       throw new Error('CRITICAL: Modal DOM elements (#modal-title, #modal-body, #modal-overlay) are missing.');
     }
 
+    // Dismiss any active overflow menus so they do not linger in the background
+    if (typeof doc.querySelectorAll === 'function') {
+      if (root.SolonyCards && typeof root.SolonyCards.dismissOverflowMenus === 'function') {
+        root.SolonyCards.dismissOverflowMenus(doc);
+      } else {
+        const wraps = doc.querySelectorAll('.overflow-menu-wrap.is-open');
+        if (wraps && typeof wraps.forEach === 'function') {
+          wraps.forEach((w) => { if (w.classList && typeof w.classList.remove === 'function') w.classList.remove('is-open'); });
+        }
+        const btns = doc.querySelectorAll('.overflow-btn.active');
+        if (btns && typeof btns.forEach === 'function') {
+          btns.forEach((b) => { if (b.classList && typeof b.classList.remove === 'function') b.classList.remove('active'); });
+        }
+        const menus = doc.querySelectorAll('.overflow-menu-dropdown:not(.hidden)');
+        if (menus && typeof menus.forEach === 'function') {
+          menus.forEach((m) => { if (m.classList && typeof m.classList.add === 'function') m.classList.add('hidden'); });
+        }
+      }
+    }
+
     titleEl.textContent = title;
     bodyEl.innerHTML = html;
     overlayEl.classList.remove('hidden');

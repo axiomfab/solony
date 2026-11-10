@@ -1138,6 +1138,46 @@
     `;
   }
 
+  /**
+   * Immediately closes and hides all active overflow menus in the DOM.
+   * Strips .is-open from .overflow-menu-wrap, strips .active from .overflow-btn,
+   * and adds .hidden to .overflow-menu-dropdown.
+   * @param {Document|HTMLElement} doc
+   * @returns {number} count of menus dismissed
+   */
+  function dismissOverflowMenus(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') {
+      throw new TypeError('CRITICAL: doc must be a DOM Document or Element with querySelectorAll.');
+    }
+    let dismissedCount = 0;
+    const wraps = doc.querySelectorAll('.overflow-menu-wrap.is-open');
+    if (wraps && typeof wraps.forEach === 'function') {
+      wraps.forEach((wrap) => {
+        if (wrap.classList && typeof wrap.classList.remove === 'function') {
+          wrap.classList.remove('is-open');
+          dismissedCount += 1;
+        }
+      });
+    }
+    const btns = doc.querySelectorAll('.overflow-btn.active');
+    if (btns && typeof btns.forEach === 'function') {
+      btns.forEach((btn) => {
+        if (btn.classList && typeof btn.classList.remove === 'function') {
+          btn.classList.remove('active');
+        }
+      });
+    }
+    const dropdowns = doc.querySelectorAll('.overflow-menu-dropdown:not(.hidden)');
+    if (dropdowns && typeof dropdowns.forEach === 'function') {
+      dropdowns.forEach((dd) => {
+        if (dd.classList && typeof dd.classList.add === 'function') {
+          dd.classList.add('hidden');
+        }
+      });
+    }
+    return dismissedCount;
+  }
+
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     escapeHtml,
@@ -1168,6 +1208,7 @@
     resolveInitialScratchExpanded,
     persistScratchExpanded,
     resolveInitialHideIdleWorkspaces,
-    persistHideIdleWorkspaces
+    persistHideIdleWorkspaces,
+    dismissOverflowMenus
   };
 })();

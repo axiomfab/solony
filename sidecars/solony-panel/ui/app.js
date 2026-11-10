@@ -24,7 +24,7 @@
   const gitActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, dismissOverflowMenus } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
@@ -398,6 +398,15 @@
       };
     });
 
+    document.querySelectorAll('.overflow-menu-item').forEach((item) => {
+      item.addEventListener('click', () => {
+        openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
+      }, true);
+    });
+
     document.querySelectorAll('[data-overflow-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -413,6 +422,9 @@
       btn.onclick = async (e) => {
         e.stopPropagation();
         openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
         const workspaceId = btn.getAttribute('data-program-remove-ws');
         if (!workspaceId) return;
         const nextState = await apiCall('/api/program-remove-workspace', 'POST', { workspaceId });
@@ -712,6 +724,9 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
         const sess = findSessionById(btn.getAttribute('data-edit-session'));
         if (!sess) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
@@ -754,6 +769,9 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
         const convId = btn.getAttribute('data-archive-session');
         const sess = findSessionById(convId);
         if (!sess) return;
@@ -856,6 +874,9 @@
     }
     if (openOverflowMenuId && (!e.target || !e.target.closest('[data-overflow-wrap]'))) {
       openOverflowMenuId = null;
+      if (typeof dismissOverflowMenus === 'function') {
+        dismissOverflowMenus(document);
+      }
       changed = true;
     }
     if (changed) {
