@@ -394,24 +394,57 @@ export function getProgramPortfolioState(programRoot) {
         name: entry.name || entry.workspaceId || basename(wsPath) || 'Unreachable Workspace',
         path: wsPath || entry.path || '',
         reachable: false,
+        activeWorkersCount: 0,
+        isWorking: false,
         board: null
       };
     }
     const board = getWorkspaceBoardState(wsPath);
+    const clustersCount = Array.isArray(board.clusters) ? board.clusters.length : 0;
+    const atomicsCount = Array.isArray(board.atomicProjects) ? board.atomicProjects.length : 0;
+    const activeWorkersCount = clustersCount + atomicsCount;
+    const isWorking = (Array.isArray(board.clusters) && board.clusters.some((c) => Boolean(c.isWorking))) ||
+      (Array.isArray(board.atomicProjects) && board.atomicProjects.some((a) => Boolean(a.isWorking)));
     return {
       ...entry,
       workspaceId: board.workspace?.workspaceId || entry.workspaceId || basename(wsPath),
       name: board.workspace?.name || entry.name || entry.workspaceId || basename(wsPath),
       path: wsPath,
       reachable: true,
+      activeWorkersCount,
+      isWorking,
       board
     };
   });
+
+  const totalActiveWorkers = workspaceRollups.reduce(
+    (sum, w) => sum + (w && w.reachable ? (Number(w.activeWorkersCount) || 0) : 0),
+    0
+  );
+  const activeWorkspaceCount = workspaceRollups.filter(
+    (w) => w && w.reachable && (Number(w.activeWorkersCount) || 0) > 0
+  ).length;
+  const idleWorkspaceCount = workspaceRollups.filter(
+    (w) => w && w.reachable && (Number(w.activeWorkersCount) || 0) === 0
+  ).length;
+  const totalWorkingNow = workspaceRollups.reduce((sum, w) => {
+    if (!w || !w.reachable || !w.board) return sum;
+    const workingClusters = (w.board.clusters || []).filter((c) => Boolean(c.isWorking)).length;
+    const workingAtomics = (w.board.atomicProjects || []).filter((a) => Boolean(a.isWorking)).length;
+    return sum + workingClusters + workingAtomics;
+  }, 0);
 
   return {
     mode: 'PROGRAM',
     programRoot: root,
     program,
+    summary: {
+      workspaceCount: workspaceRollups.length,
+      activeWorkspaceCount,
+      idleWorkspaceCount,
+      totalActiveWorkers,
+      totalWorkingNow
+    },
     workspaces: workspaceRollups,
     crossWorkspaceDependencies: Array.isArray(program.crossWorkspaceDependencies)
       ? program.crossWorkspaceDependencies

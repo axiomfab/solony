@@ -1,20 +1,27 @@
 (function () {
+  const storageRef = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
   let currentState = null;
   let activeTab = 'roadmap';
-  let scratchExpanded = window.SolonyCards.resolveInitialScratchExpanded(typeof window !== 'undefined' && window.localStorage ? window.localStorage : null);
+  let scratchExpanded = window.SolonyCards.resolveInitialScratchExpanded(storageRef);
+  let hideIdleWorkspaces = typeof window.SolonyCards.resolveInitialHideIdleWorkspaces === 'function'
+    ? window.SolonyCards.resolveInitialHideIdleWorkspaces(storageRef)
+    : false;
   let activeModalAction = null;
   let openGitDropdownId = null;
+  let openOverflowMenuId = null;
   let sortableInstances = [];
   let isDragging = false;
   let isRefreshing = false;
   let lastStateSignature = '';
   const expandedMilestones = new Set();
+  const collapsedWorkspaceIds = new Set();
+  const expandedIdleWorkspaceIds = new Set();
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
   const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
@@ -143,13 +150,74 @@
     render();
   }
 
+  function syncTopBarForMode(state) {
+    const badge = document.getElementById('mode-badge');
+    const headerTitle = document.getElementById('header-title');
+    const topActions = typeof document.querySelector === 'function' ? document.querySelector('.top-actions') : null;
+    const isProgram = state && state.mode === 'PROGRAM';
+
+    if (document.body && document.body.classList) {
+      if (isProgram) document.body.classList.add('is-program-mode');
+      else document.body.classList.remove('is-program-mode');
+    }
+
+    if (isProgram) {
+      const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+      const totalWorkers = workspaces.reduce((sum, w) => {
+        if (!w || !w.reachable || !w.board) return sum;
+        return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+      }, 0);
+      const idleCount = workspaces.filter((w) => {
+        if (!w || !w.reachable || !w.board) return false;
+        const c = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+        return c === 0;
+      }).length;
+      const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
+      const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
+      if (headerTitle) headerTitle.textContent = 'Program Portfolio';
+      if (badge) badge.textContent = `${workspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}`;
+
+      if (topActions) {
+        topActions.innerHTML = `
+          <button type="button" class="btn btn-ghost${hideIdleWorkspaces ? ' active' : ''}" id="btn-top-hide-idle" data-hide-idle="${hideIdleWorkspaces}" title="Toggle idle workspaces">${hideIdleWorkspaces ? `Show idle (${idleCount})` : 'Hide idle'}</button>
+          <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
+          <button type="button" class="btn btn-primary" id="btn-top-enroll-workspace">+ Add Workspace</button>
+        `;
+        const syncBtn = document.getElementById('btn-refresh');
+        if (syncBtn) syncBtn.onclick = () => refresh(false);
+        const topIdleBtn = document.getElementById('btn-top-hide-idle');
+        if (topIdleBtn) {
+          topIdleBtn.onclick = () => {
+            hideIdleWorkspaces = typeof persistHideIdleWorkspaces === 'function'
+              ? persistHideIdleWorkspaces(storageRef, !hideIdleWorkspaces)
+              : !hideIdleWorkspaces;
+            render();
+          };
+        }
+        const topEnrollBtn = document.getElementById('btn-top-enroll-workspace');
+        if (topEnrollBtn && typeof promptEnrollWorkspace === 'function') {
+          topEnrollBtn.onclick = () => {
+            activeModalAction = promptEnrollWorkspace({ doc: document, apiCall, onCompleted: onModalStateCompleted });
+          };
+        }
+      }
+      return;
+    }
+
+    if (badge && state) badge.textContent = state.mode;
+    if (topActions && document.getElementById('btn-top-enroll-workspace')) {
+      topActions.innerHTML = `<button class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>`;
+      const syncBtn = document.getElementById('btn-refresh');
+      if (syncBtn) syncBtn.onclick = () => refresh(false);
+    }
+  }
+
   function render(isLiveUpdate) {
     const main = document.getElementById('main-content');
-    const badge = document.getElementById('mode-badge');
     const headerTitle = document.getElementById('header-title');
 
     if (!currentState) return;
-    badge.textContent = currentState.mode;
+    syncTopBarForMode(currentState);
 
     if (currentState.mode === 'UNINITIALIZED') {
       headerTitle.textContent = currentState.suggestedName || 'Solony';
@@ -175,13 +243,22 @@
     }
 
     if (currentState.mode === 'PROGRAM') {
-      headerTitle.textContent = currentState.program?.name || 'Program HQ';
+      const portfolioViewOpts = {
+        openGitDropdownId,
+        openOverflowMenuId,
+        pendingGitIds,
+        pendingArchiveIds,
+        gitActionErrors,
+        hideIdleWorkspaces,
+        collapsedWorkspaceIds,
+        expandedIdleWorkspaceIds
+      };
       if (isLiveUpdate && document.getElementById('program-portfolio-panel') && typeof reconcileProgramPortfolioBoard === 'function') {
         const reconciled = reconcileProgramPortfolioBoard(
           document,
           currentState,
           { renderClusterCard, renderSessionCard },
-          { openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors }
+          portfolioViewOpts
         );
         if (reconciled) {
           bindWorkspaceEvents();
@@ -189,18 +266,13 @@
         }
       }
       sortableInstances = destroySortables(sortableInstances);
-      main.innerHTML = renderProgramPortfolioPanel(currentState, {
-        openGitDropdownId,
-        pendingGitIds,
-        pendingArchiveIds,
-        gitActionErrors
-      });
+      main.innerHTML = renderProgramPortfolioPanel(currentState, portfolioViewOpts);
       bindWorkspaceEvents();
       return;
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -238,7 +310,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -269,6 +341,7 @@
         if ((targetTab === 'roadmap' || targetTab === 'workers') && targetTab !== activeTab) {
           activeTab = targetTab;
           openGitDropdownId = null;
+          openOverflowMenuId = null;
           render();
         }
       };
@@ -292,9 +365,51 @@
       };
     }
 
+    const toggleHideIdleBtn = document.getElementById('btn-toggle-hide-idle');
+    if (toggleHideIdleBtn) {
+      toggleHideIdleBtn.onclick = () => {
+        hideIdleWorkspaces = typeof persistHideIdleWorkspaces === 'function'
+          ? persistHideIdleWorkspaces(storageRef, !hideIdleWorkspaces)
+          : !hideIdleWorkspaces;
+        render();
+      };
+    }
+
+    document.querySelectorAll('[data-toggle-ws-collapse]').forEach((hdr) => {
+      hdr.onclick = (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, a, [data-overflow-wrap]')) {
+          return;
+        }
+        const wsId = hdr.getAttribute('data-toggle-ws-collapse');
+        if (!wsId) return;
+        const sectionEl = typeof hdr.closest === 'function' ? hdr.closest('[data-program-ws-section]') : null;
+        const isIdle = sectionEl ? sectionEl.getAttribute('data-is-idle') === 'true' : false;
+        if (isIdle) {
+          if (expandedIdleWorkspaceIds.has(wsId)) expandedIdleWorkspaceIds.delete(wsId);
+          else expandedIdleWorkspaceIds.add(wsId);
+        } else {
+          if (collapsedWorkspaceIds.has(wsId)) collapsedWorkspaceIds.delete(wsId);
+          else collapsedWorkspaceIds.add(wsId);
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-overflow-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const menuId = btn.getAttribute('data-overflow-toggle');
+        if (!menuId) return;
+        openGitDropdownId = null;
+        openOverflowMenuId = openOverflowMenuId === menuId ? null : menuId;
+        render(true);
+      };
+    });
+
     document.querySelectorAll('[data-program-remove-ws]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        openOverflowMenuId = null;
         const workspaceId = btn.getAttribute('data-program-remove-ws');
         if (!workspaceId) return;
         const nextState = await apiCall('/api/program-remove-workspace', 'POST', { workspaceId });
@@ -356,10 +471,7 @@
     const toggleScratch = document.getElementById('btn-toggle-scratch');
     if (toggleScratch) {
       toggleScratch.onclick = () => {
-        scratchExpanded = persistScratchExpanded(
-          typeof window !== 'undefined' && window.localStorage ? window.localStorage : null,
-          !scratchExpanded
-        );
+        scratchExpanded = persistScratchExpanded(storageRef, !scratchExpanded);
         render();
       };
     }
@@ -369,6 +481,7 @@
         e.stopPropagation();
         const convId = btn.getAttribute('data-git-chip-toggle');
         if (!convId || pendingGitIds.has(convId)) return;
+        openOverflowMenuId = null;
         openGitDropdownId = openGitDropdownId === convId ? null : convId;
         render(true);
       };
@@ -468,6 +581,7 @@
     document.querySelectorAll('[data-edit-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        openOverflowMenuId = null;
         const sess = findSessionById(btn.getAttribute('data-edit-session'));
         if (!sess) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
@@ -509,6 +623,7 @@
     document.querySelectorAll('[data-archive-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        openOverflowMenuId = null;
         const convId = btn.getAttribute('data-archive-session');
         const sess = findSessionById(convId);
         if (!sess) return;
@@ -604,8 +719,16 @@
   }
 
   document.addEventListener('click', (e) => {
+    let changed = false;
     if (openGitDropdownId && (!e.target || !e.target.closest('[data-git-chip-wrap]'))) {
       openGitDropdownId = null;
+      changed = true;
+    }
+    if (openOverflowMenuId && (!e.target || !e.target.closest('[data-overflow-wrap]'))) {
+      openOverflowMenuId = null;
+      changed = true;
+    }
+    if (changed) {
       render(true);
     }
   });

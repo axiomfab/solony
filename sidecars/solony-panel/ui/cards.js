@@ -11,6 +11,8 @@
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
   const SCRATCH_EXPANDED_STORAGE_KEY = 'solony.scratchExpanded';
+  const HIDE_IDLE_STORAGE_KEY = 'solony.hideIdleWorkspaces';
+  const STALE_SESSION_THRESHOLD_MS = 60 * 60 * 1000;
 
   /**
    * Resolves the initial Scratch Tray expansion state, defaulting to false (collapsed)
@@ -45,8 +47,128 @@
     return expanded;
   }
 
+  /**
+   * Resolves the initial "Hide idle workspaces" preference in Program HQ mode, defaulting to false.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @returns {boolean}
+   */
+  function resolveInitialHideIdleWorkspaces(storage = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (!storage) return false;
+    return storage.getItem(HIDE_IDLE_STORAGE_KEY) === 'true';
+  }
+
+  /**
+   * Persists the "Hide idle workspaces" preference into localStorage and returns the boolean value.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {boolean} hideIdle
+   * @returns {boolean}
+   */
+  function persistHideIdleWorkspaces(storage, hideIdle) {
+    if (typeof hideIdle !== 'boolean') {
+      throw new TypeError('CRITICAL: hideIdle must be a boolean.');
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (storage) {
+      storage.setItem(HIDE_IDLE_STORAGE_KEY, String(hideIdle));
+    }
+    return hideIdle;
+  }
+
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  /**
+   * Shortens and normalizes local filesystem paths (`~/Desktop/solony` or `.../Projects/thetunemachine_agy`)
+   * while returning the full normalized canonical path for tooltips.
+   * @param {string} rawPath
+   * @param {{ maxSegments?: number }} [options={}]
+   * @returns {{ display: string, full: string }}
+   */
+  function formatDisplayPath(rawPath, options = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      throw new TypeError('CRITICAL: rawPath must be a non-empty string.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const maxSegments = options.maxSegments !== undefined ? options.maxSegments : 2;
+    if (typeof maxSegments !== 'number' || !Number.isInteger(maxSegments) || maxSegments < 1) {
+      throw new TypeError('CRITICAL: options.maxSegments must be a positive integer.');
+    }
+
+    const full = rawPath.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '');
+    const homeMatch = full.match(/^(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+\/(.+)$/);
+    if (homeMatch) {
+      const relParts = homeMatch[1].split('/').filter(Boolean);
+      if (relParts.length <= maxSegments) {
+        return { display: `~/${relParts.join('/')}`, full };
+      }
+      return { display: `.../${relParts.slice(-maxSegments).join('/')}`, full };
+    }
+
+    if (full.startsWith('~/')) {
+      const relParts = full.slice(2).split('/').filter(Boolean);
+      if (relParts.length <= maxSegments) {
+        return { display: `~/${relParts.join('/')}`, full };
+      }
+      return { display: `.../${relParts.slice(-maxSegments).join('/')}`, full };
+    }
+
+    const parts = full.split('/').filter(Boolean);
+    if (parts.length > maxSegments + 1) {
+      return { display: `.../${parts.slice(-maxSegments).join('/')}`, full };
+    }
+    return { display: full, full };
+  }
+
+  /**
+   * Formats compact worker counter badges (`3 atomic`, `1 cluster • 2 atomic`, or `Idle`)
+   * without verbose zero-count redundancy.
+   * @param {number} clusterCount
+   * @param {number} atomicCount
+   * @returns {string}
+   */
+  function formatWorkspaceWorkerBadge(clusterCount, atomicCount) {
+    if (typeof clusterCount !== 'number' || !Number.isInteger(clusterCount) || clusterCount < 0) {
+      throw new TypeError('CRITICAL: clusterCount must be a non-negative integer.');
+    }
+    if (typeof atomicCount !== 'number' || !Number.isInteger(atomicCount) || atomicCount < 0) {
+      throw new TypeError('CRITICAL: atomicCount must be a non-negative integer.');
+    }
+    const parts = [];
+    if (clusterCount > 0) {
+      parts.push(`${clusterCount} cluster${clusterCount === 1 ? '' : 's'}`);
+    }
+    if (atomicCount > 0) {
+      parts.push(`${atomicCount} atomic`);
+    }
+    return parts.length > 0 ? parts.join(' • ') : 'Idle';
+  }
+
+  /**
+   * Determines whether a non-working session is stale/paused (e.g. inactive for >= 1 hour).
+   * @param {object} sess
+   * @param {number} [nowMs=Date.now()]
+   * @returns {boolean}
+   */
+  function isSessionStale(sess, nowMs = Date.now()) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+      throw new TypeError('CRITICAL: nowMs must be a positive finite number.');
+    }
+    if (sess.isWorking) return false;
+    if (!sess.updatedAt || typeof sess.updatedAt !== 'string') return false;
+    const updatedMs = new Date(sess.updatedAt).getTime();
+    if (Number.isNaN(updatedMs)) return false;
+    return (nowMs - updatedMs) >= STALE_SESSION_THRESHOLD_MS;
   }
 
   function renderIssuePills(issues) {
@@ -516,16 +638,19 @@
     const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
     const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
+    const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
     const pendingArchiveIds = cardOpts && cardOpts.pendingArchiveIds instanceof Set ? cardOpts.pendingArchiveIds : new Set();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
+    const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
     const isArchiving = pendingArchiveIds.has(s.conversationId);
     const gitErr = gitActionErrors.get(s.conversationId) || '';
     const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr });
     const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
     const isMilestoneDone = s.roadmapItemId ? isMilestoneShipped(s.roadmapItemId, roadmapList) : false;
+    const isStale = isSessionStale(s);
     const artifactList = Array.isArray(s.artifacts)
       ? s.artifacts
       : (s.artifacts && typeof s.artifacts === 'object' ? Object.keys(s.artifacts).sort() : []);
@@ -534,15 +659,21 @@
       : artifactList.length;
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
         <div class="card-header">
           <div class="card-title-text" style="display:flex;align-items:center;gap:7px">
             ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
           </div>
           <div class="card-top-actions">
-            <button class="icon-btn" data-edit-session="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
             <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
-            <button class="icon-btn archive-btn" data-archive-session="${escapeHtml(s.conversationId)}" title="Archive session">✕</button>
+            <div class="overflow-menu-wrap${isOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="sess:${escapeHtml(s.conversationId)}">
+              <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
+              <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
+                <button type="button" class="overflow-menu-item" role="menuitem" data-edit-session="${escapeHtml(s.conversationId)}">${EDIT_SVG}<span>Edit worker details</span></button>
+                <button type="button" class="overflow-menu-item" role="menuitem" data-archive-session="${escapeHtml(s.conversationId)}"><span>Archive / Close session</span></button>
+                <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-terminate-session="${escapeHtml(s.conversationId)}" data-archive-session="${escapeHtml(s.conversationId)}"><span>Terminate worker</span></button>
+              </div>
+            </div>
           </div>
         </div>
         <div class="inline-controls-row">
@@ -587,7 +718,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -615,6 +746,7 @@
 
     const cardOpts = {
       openGitDropdownId: openGitDropdownId || null,
+      openOverflowMenuId: openOverflowMenuId || null,
       pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
       pendingArchiveIds: pendingArchiveIds instanceof Set ? pendingArchiveIds : new Set(),
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
@@ -658,6 +790,7 @@
 
   /**
    * Summarizes active milestones for a workspace in Program HQ mode.
+   * Uses compact `✓ X/Y milestones` format when all milestones are shipped.
    * @param {Array<object>} [roadmap=[]]
    * @returns {string}
    */
@@ -668,10 +801,11 @@
     if (roadmap.length === 0) {
       return 'No milestones';
     }
+    const totalCount = roadmap.filter(Boolean).length;
     const active = roadmap.filter((m) => m && m.status !== 'SHIPPED');
     const shippedCount = roadmap.filter((m) => m && m.status === 'SHIPPED').length;
     if (active.length === 0) {
-      return `All ${shippedCount} milestone${shippedCount === 1 ? '' : 's'} shipped`;
+      return `✓ ${shippedCount}/${totalCount} milestones`;
     }
     const preview = active.slice(0, 2).map((m) => `[${m.id}] ${m.title}`).join(' • ');
     const extra = active.length > 2 ? ` (+${active.length - 2} more)` : '';
@@ -680,8 +814,8 @@
 
   /**
    * Renders a single horizontal workspace section inside the Program HQ Portfolio view.
-   * Displays Workspace Name, directory path, active milestone summary, worker counts,
-   * and active worker cards (`renderClusterCard`, `renderSessionCard`), or an unreachable state.
+   * Flattens workspace headers into clean collapsible section dividers with compact counters,
+   * formatted paths, default-collapsed idle workspaces, and a `⋯` overflow menu.
    * @param {object} wsEntry
    * @param {object} [viewOpts={}]
    * @returns {string}
@@ -698,6 +832,18 @@
     const wsName = String(wsEntry.board?.workspace?.name || wsEntry.name || wsId).trim();
     const wsPath = String(wsEntry.path || wsEntry.board?.canonicalRoot || '').trim();
     const priority = String(wsEntry.priority || 'P1').trim();
+    const pathInfo = wsPath ? formatDisplayPath(wsPath) : { display: 'Unknown path', full: 'Unknown path' };
+    const openOverflowMenuId = viewOpts.openOverflowMenuId || null;
+    const isWsOverflowOpen = openOverflowMenuId === `ws:${wsId}`;
+
+    const wsOverflowHtml = `
+      <div class="overflow-menu-wrap${isWsOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="ws:${escapeHtml(wsId)}">
+        <button type="button" class="icon-btn overflow-btn${isWsOverflowOpen ? ' active' : ''}" data-overflow-toggle="ws:${escapeHtml(wsId)}" aria-label="Workspace actions" title="Workspace actions">⋯</button>
+        <div class="overflow-menu-dropdown${isWsOverflowOpen ? '' : ' hidden'}" data-overflow-menu="ws:${escapeHtml(wsId)}" role="menu">
+          <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-program-remove-ws="${escapeHtml(wsId)}"><span>Remove workspace from Program HQ</span></button>
+        </div>
+      </div>
+    `;
 
     if (!wsEntry.reachable || !wsEntry.board || typeof wsEntry.board !== 'object') {
       return `
@@ -708,15 +854,15 @@
                 <span class="badge">${escapeHtml(priority)}</span>
                 <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
                 <span class="inline-pill pill-dirty" title="Workspace directory or .solony/workspace.json could not be accessed">⚠️ Unreachable</span>
+                <span class="program-ws-path" title="${escapeHtml(pathInfo.full)}"><code>${escapeHtml(pathInfo.display)}</code></span>
               </div>
-              <div class="program-ws-path"><code>${escapeHtml(wsPath || 'Unknown path')}</code></div>
             </div>
             <div class="program-ws-actions">
-              <button class="icon-btn archive-btn" data-program-remove-ws="${escapeHtml(wsId)}" title="Remove workspace from Program HQ">✕</button>
+              ${wsOverflowHtml}
             </div>
           </div>
           <div class="program-ws-unreachable-card">
-            Workspace directory <code>${escapeHtml(wsPath || wsId)}</code> is unreachable or missing <code>.solony/workspace.json</code>.
+            Workspace directory <code title="${escapeHtml(pathInfo.full)}">${escapeHtml(wsPath || wsId)}</code> is unreachable or missing <code>.solony/workspace.json</code>.
           </div>
         </section>
       `;
@@ -728,11 +874,21 @@
     const clusters = Array.isArray(board.clusters) ? board.clusters : [];
     const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
     const activeWorkersCount = clusters.length + atomics.length;
+    const isIdle = activeWorkersCount === 0;
     const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
     const milestoneSummary = summarizeWorkspaceMilestones(roadmap);
+    const workerBadgeText = formatWorkspaceWorkerBadge(clusters.length, atomics.length);
+    const allMilestonesShipped = milestoneSummary.startsWith('✓ ');
+
+    const collapsedSet = viewOpts.collapsedWorkspaceIds instanceof Set ? viewOpts.collapsedWorkspaceIds : new Set();
+    const expandedIdleSet = viewOpts.expandedIdleWorkspaceIds instanceof Set ? viewOpts.expandedIdleWorkspaceIds : new Set();
+    const isCollapsed = isIdle
+      ? !expandedIdleSet.has(wsId)
+      : collapsedSet.has(wsId);
 
     const cardOpts = {
       openGitDropdownId: viewOpts.openGitDropdownId || null,
+      openOverflowMenuId: viewOpts.openOverflowMenuId || null,
       pendingGitIds: viewOpts.pendingGitIds instanceof Set ? viewOpts.pendingGitIds : new Set(),
       pendingArchiveIds: viewOpts.pendingArchiveIds instanceof Set ? viewOpts.pendingArchiveIds : new Set(),
       gitActionErrors: viewOpts.gitActionErrors instanceof Map ? viewOpts.gitActionErrors : new Map(),
@@ -743,31 +899,33 @@
 
     const clustersHtml = clusters.map((c) => renderClusterCard(c, cardOpts)).join('');
     const atomicsHtml = atomics.map((a) => renderSessionCard(a, false, cardOpts)).join('');
+    const gridHiddenCls = (isCollapsed || isIdle) ? ' hidden' : '';
 
     return `
-      <section class="program-ws-section" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}">
-        <div class="program-ws-header">
+      <section class="program-ws-section${isIdle ? ' is-idle' : ''}${isCollapsed ? ' is-collapsed' : ''}${isAnyWorking ? ' is-working' : ''}" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}" data-is-idle="${isIdle}">
+        <div class="program-ws-header" data-toggle-ws-collapse="${escapeHtml(wsId)}" role="button" tabindex="0" aria-expanded="${!isCollapsed}">
           <div class="program-ws-title-group">
             <div class="program-ws-title-row">
+              <span class="program-ws-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
               ${isAnyWorking ? LOADER_HTML : ''}
               <span class="badge">${escapeHtml(priority)}</span>
               <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
-              <span class="inline-pill" data-program-ws-counts="${escapeHtml(wsId)}" title="Active worker sessions and clusters">${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'} (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} atomic)</span>
-              <span class="inline-pill" data-program-ws-milestone="${escapeHtml(wsId)}" title="${escapeHtml(milestoneSummary)}">${MILESTONE_SVG} ${escapeHtml(milestoneSummary)}</span>
+              <span class="inline-pill${isIdle ? ' pill-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${activeWorkersCount} active worker(s)">${escapeHtml(workerBadgeText)}</span>
+              <span class="inline-pill${allMilestonesShipped ? ' pill-clean' : ''}" data-program-ws-milestone="${escapeHtml(wsId)}" title="${escapeHtml(milestoneSummary)}">${MILESTONE_SVG} ${escapeHtml(milestoneSummary)}</span>
+              <span class="program-ws-path" title="${escapeHtml(pathInfo.full)}"><code>${escapeHtml(pathInfo.display)}</code></span>
             </div>
-            <div class="program-ws-path"><code>${escapeHtml(wsPath)}</code></div>
           </div>
           <div class="program-ws-actions">
-            <button class="icon-btn archive-btn" data-program-remove-ws="${escapeHtml(wsId)}" title="Remove workspace from Program HQ">✕</button>
+            ${wsOverflowHtml}
           </div>
         </div>
-        <div id="program-ws-grid-${escapeHtml(wsId)}" class="card-grid" data-program-ws-grid="${escapeHtml(wsId)}" data-empty-hint="No active workers in ${escapeHtml(wsName)}.">${clustersHtml}${atomicsHtml}</div>
+        <div id="program-ws-grid-${escapeHtml(wsId)}" class="card-grid program-ws-grid${gridHiddenCls}" data-program-ws-grid="${escapeHtml(wsId)}">${clustersHtml}${atomicsHtml}</div>
       </section>
     `;
   }
 
   /**
-   * Renders the complete Program HQ Portfolio multi-workspace view (Mode 2).
+   * Renders the consolidated Program HQ Portfolio multi-workspace view (Mode 2).
    * @param {object} state
    * @param {object} [viewOpts={}]
    * @returns {string}
@@ -781,26 +939,44 @@
     }
 
     const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    const hideIdle = Boolean(viewOpts.hideIdleWorkspaces);
     const totalWorkers = workspaces.reduce((sum, w) => {
       if (!w || !w.reachable || !w.board) return sum;
       return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
     }, 0);
-    const objective = typeof state.program.objective === 'string' && state.program.objective.trim()
-      ? state.program.objective.trim()
-      : 'Cross-workspace portfolio overview';
+    const idleCount = workspaces.filter((w) => {
+      if (!w || !w.reachable || !w.board) return false;
+      const count = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+      return count === 0;
+    }).length;
 
-    const sectionsHtml = workspaces.map((w) => renderProgramWorkspaceSection(w, viewOpts)).join('');
+    const visibleWorkspaces = hideIdle
+      ? workspaces.filter((w) => {
+          if (!w || !w.reachable || !w.board) return true;
+          const count = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+          return count > 0;
+        })
+      : workspaces;
+
+    const sectionsHtml = visibleWorkspaces.map((w) => renderProgramWorkspaceSection(w, viewOpts)).join('');
+    const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
+    const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
+    const emptyHint = hideIdle && workspaces.length > 0
+      ? `All ${workspaces.length} enrolled workspaces are currently idle.`
+      : 'No workspaces enrolled yet. Click + Add Workspace to enroll a Solony workspace.';
 
     return `
       <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Program HQ Portfolio">
-        <div class="section-header">
-          <div>
-            <h4 id="program-portfolio-title" class="section-title">Portfolio Workspaces (${workspaces.length}) • Active Workers (${totalWorkers})</h4>
-            <span class="section-hint">${escapeHtml(objective)}</span>
+        <div class="program-portfolio-bar">
+          <div class="program-portfolio-summary">
+            <span id="program-portfolio-title" class="program-portfolio-counter">${workspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}</span>
           </div>
-          <button class="btn btn-primary" id="btn-enroll-workspace">+ Add Workspace</button>
+          <div class="program-portfolio-controls">
+            <button type="button" class="btn btn-ghost${hideIdle ? ' active' : ''}" id="btn-toggle-hide-idle" data-hide-idle="${hideIdle}" title="Toggle idle workspaces">${hideIdle ? `Show idle (${idleCount})` : 'Hide idle'}</button>
+            <button type="button" class="btn btn-primary" id="btn-enroll-workspace">+ Add Workspace</button>
+          </div>
         </div>
-        <div id="program-workspaces-list" class="program-workspaces-list" data-empty-hint="No workspaces enrolled yet. Click + Add Workspace to enroll a Solony workspace.">${sectionsHtml}</div>
+        <div id="program-workspaces-list" class="program-workspaces-list" data-empty-hint="${escapeHtml(emptyHint)}">${sectionsHtml}</div>
       </div>
     `;
   }
@@ -808,6 +984,9 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     escapeHtml,
+    formatDisplayPath,
+    formatWorkspaceWorkerBadge,
+    isSessionStale,
     renderIssuePills,
     renderSessionIssueLink,
     resolveMilestoneTooltip,
@@ -825,6 +1004,8 @@
     renderProgramPortfolioPanel,
     isMilestoneShipped,
     resolveInitialScratchExpanded,
-    persistScratchExpanded
+    persistScratchExpanded,
+    resolveInitialHideIdleWorkspaces,
+    persistHideIdleWorkspaces
   };
 })();

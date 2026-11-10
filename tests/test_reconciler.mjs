@@ -149,7 +149,7 @@ test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids an
 
   const renderers = {
     renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
-    renderSessionCard: (s, isScratch) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
+    renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
   };
 
   const result = reconcileWorkersBoard(mockDoc, state, renderers);
@@ -198,10 +198,10 @@ test('shouldPollNow - Failure Path 2: non-boolean flags throw TypeError', () => 
   assert.throws(() => shouldPollNow({ hidden: false }, null), { name: 'TypeError', message: /CRITICAL: flags must contain/ });
 });
 
-test('reconcileProgramPortfolioBoard (R1 / #15) - Happy Path: reconciles multi-workspace worker grids in-place without layout jumps', () => {
+test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconciles multi-workspace worker grids in-place and respects hideIdleWorkspaces filter', () => {
   const listEl = createMockElement('div', { id: 'program-workspaces-list' });
-  const sec1 = createMockElement('section', { 'data-program-ws-section': 'ws-1' });
-  const sec2 = createMockElement('section', { 'data-program-ws-section': 'ws-2' });
+  const sec1 = createMockElement('section', { 'data-program-ws-section': 'ws-1', 'data-is-idle': 'false' });
+  const sec2 = createMockElement('section', { 'data-program-ws-section': 'ws-2', 'data-is-idle': 'false' });
   listEl.appendChild(sec1);
   listEl.appendChild(sec2);
 
@@ -212,7 +212,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15) - Happy Path: reconciles multi-w
   existingCard.ownerDocument = grid1.ownerDocument;
   grid1.appendChild(existingCard);
 
-  const titleEl = { textContent: 'Portfolio Workspaces (2) • Active Workers (1)' };
+  const titleEl = { textContent: '2 Workspaces • 1 Active Worker' };
   const mockDoc = {
     getElementById: (id) => {
       if (id === 'program-workspaces-list') return listEl;
@@ -243,6 +243,15 @@ test('reconcileProgramPortfolioBoard (R1 / #15) - Happy Path: reconciles multi-w
           clusters: [{ clusterId: 'c2', title: 'Cluster 2' }],
           atomicProjects: []
         }
+      },
+      {
+        workspaceId: 'ws-idle',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'ws-idle', roadmap: [] },
+          clusters: [],
+          atomicProjects: []
+        }
       }
     ]
   };
@@ -252,16 +261,16 @@ test('reconcileProgramPortfolioBoard (R1 / #15) - Happy Path: reconciles multi-w
     renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
   };
 
-  const reconciled = reconcileProgramPortfolioBoard(mockDoc, state, renderers);
+  const reconciled = reconcileProgramPortfolioBoard(mockDoc, state, renderers, { hideIdleWorkspaces: true });
   assert.equal(reconciled, true);
   assert.equal(grid1.children[0], existingCard);
   assert.equal(existingCard.innerHTML, 'Updated Worker Title');
   assert.equal(grid2.children.length, 1);
   assert.equal(grid2.children[0].getAttribute('data-cluster-card'), 'c2');
-  assert.equal(titleEl.textContent, 'Portfolio Workspaces (2) • Active Workers (2)');
+  assert.equal(titleEl.textContent, '3 Workspaces • 2 Active Workers');
 });
 
-test('reconcileProgramPortfolioBoard (R1 / #15) - Failure Path 1 & 2: invalid doc, state, or renderers throw TypeError', () => {
+test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Failure Path 1 & 2: invalid doc, state, or renderers throw TypeError', () => {
   assert.throws(() => reconcileProgramPortfolioBoard(null, {}, {}), {
     name: 'TypeError',
     message: /CRITICAL: doc must be a valid DOM Document\./
