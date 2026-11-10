@@ -2,4 +2,4 @@
 
 > Edit checkboxes directly (`[ ]` Planned, `[/]` In Progress, `[x]` Shipped). Indented `- [ ]` sub-items (`R1.1`, `R1.2`) automatically calculate milestone completion.
 
-- [ ] **[R1]** Implement Portfolio prototype [#15]
+- [x] **[R1]** Implement Portfolio prototype [#15]
