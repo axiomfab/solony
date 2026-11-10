@@ -686,6 +686,29 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
   assert.equal(completedDefaults.defaultCloseIssue, true);
   assert.deepEqual(completedDefaults.issueNumbers, [11]);
 
+  // Already-shipped milestone must also be pre-checked
+  const shippedRoadmap = [
+    {
+      id: 'R12',
+      title: 'Archive worker session from card close (✕) button [#11]',
+      status: 'SHIPPED',
+      linkedIssues: [{ number: 11, state: 'CLOSED' }]
+    }
+  ];
+  const alreadyShippedDefaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'sess-r12-shipped',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 100 },
+      git: { branch: 'main', isMerged: true }
+    },
+    shippedRoadmap
+  );
+  assert.equal(alreadyShippedDefaults.milestoneAlreadyShipped, true);
+  assert.equal(alreadyShippedDefaults.defaultShipMilestone, true);
+
   // Smart preselection heuristics: early discard (0% progress, not merged) -> unchecked
   const earlyDiscardDefaults = resolveArchiveWrapUpDefaults(
     {
