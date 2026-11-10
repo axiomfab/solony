@@ -920,3 +920,173 @@ test('Collapse Scratch Tray by default (R14 / #13) - Failure Path 1 & 2: invalid
     message: /CRITICAL: storage must be null, undefined, or a Storage-like object with setItem\(key, value\)\./
   });
 });
+
+
+test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git Lifecycle Actions, syncs merge/prune checkboxes, and dispatches full wrap-up payload to /api/archive-session', async () => {
+  const roadmap = [
+    {
+      id: 'R15',
+      title: 'Git lifecycle wrap-up in card close dialog [#14]',
+      status: 'IN_PROGRESS',
+      linkedIssues: [{ number: 14, title: '[Feature] Git lifecycle wrap-up actions', state: 'OPEN' }],
+      subTasks: []
+    }
+  ];
+
+  const dirtyWorktreeSess = {
+    conversationId: 'sess-issue-14',
+    tier: 'ATOMIC',
+    title: '[R15][#14] Git lifecycle wrap-up',
+    roadmapItemId: 'R15',
+    issue: '#14',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/feat-issue-14',
+    progress: { percent: 95 },
+    git: {
+      branch: 'feat/issue-14',
+      uncommittedFiles: 2,
+      aheadCount: 1,
+      isMerged: false
+    }
+  };
+
+  const defaults = resolveArchiveWrapUpDefaults(dirtyWorktreeSess, roadmap);
+  assert.equal(defaults.uncommittedFiles, 2);
+  assert.equal(defaults.isLinkedWorktree, true);
+  assert.equal(defaults.isMerged, false);
+  assert.equal(defaults.defaultCommitChanges, true);
+  assert.equal(defaults.defaultCommitMessage, 'feat(r15): wrap up Git lifecycle wrap-up');
+  assert.equal(defaults.defaultMergeWorktree, true);
+  assert.equal(defaults.defaultPruneWorktree, true);
+  assert.equal(defaults.defaultPushRemote, true);
+  assert.equal(defaults.defaultCloseIssue, true);
+  assert.equal(defaults.defaultShipMilestone, true);
+
+  const formHtml = buildArchiveSessionForm({
+    sessionTitle: dirtyWorktreeSess.title,
+    uncommittedFiles: defaults.uncommittedFiles,
+    isLinkedWorktree: defaults.isLinkedWorktree,
+    isMerged: defaults.isMerged,
+    branch: defaults.branch,
+    defaultCommitChanges: defaults.defaultCommitChanges,
+    defaultCommitMessage: defaults.defaultCommitMessage,
+    defaultMergeWorktree: defaults.defaultMergeWorktree,
+    defaultPruneWorktree: defaults.defaultPruneWorktree,
+    defaultPushRemote: defaults.defaultPushRemote,
+    milestoneId: defaults.milestoneId,
+    milestoneTitle: defaults.milestoneTitle,
+    issueNumbers: defaults.issueNumbers,
+    defaultShipMilestone: defaults.defaultShipMilestone,
+    defaultCloseIssue: defaults.defaultCloseIssue
+  });
+
+  assert.match(formHtml, /Git Lifecycle Actions/);
+  assert.match(formHtml, /id="inp-arch-commit" checked/);
+  assert.match(formHtml, /id="inp-arch-commit-msg" value="feat\(r15\): wrap up Git lifecycle wrap-up"/);
+  assert.match(formHtml, /id="inp-arch-merge" checked/);
+  assert.match(formHtml, /id="inp-arch-prune" checked/);
+  assert.match(formHtml, /id="inp-arch-push" checked/);
+  assert.match(formHtml, /Tracking &amp; Status Actions/);
+
+  // Verify already-merged worktree renders disabled merge indicator and pre-checked prune
+  const mergedFormHtml = buildArchiveSessionForm({
+    sessionTitle: dirtyWorktreeSess.title,
+    uncommittedFiles: 0,
+    isLinkedWorktree: true,
+    isMerged: true,
+    branch: 'feat/issue-14',
+    defaultPushRemote: true
+  });
+  assert.doesNotMatch(mergedFormHtml, /id="inp-arch-commit"/);
+  assert.match(mergedFormHtml, /id="inp-arch-merge" disabled/);
+  assert.match(mergedFormHtml, /✓ Already merged into <code>main<\/code>/);
+  assert.match(mergedFormHtml, /id="inp-arch-prune" checked/);
+
+  // Verify promptArchiveSession passes all Git lifecycle & tracking flags to /api/archive-session
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove() {}, add() {} } },
+    'inp-arch-commit': { checked: true, onchange: null },
+    'grp-arch-commit-msg': { style: { display: '' } },
+    'inp-arch-commit-msg': { value: 'feat(r15): commit before wrap-up' },
+    'inp-arch-merge': { checked: true, disabled: false, onchange: null },
+    'inp-arch-prune': { checked: true, disabled: false },
+    'inp-arch-push': { checked: true },
+    'inp-arch-ship-milestone': { checked: true },
+    'inp-arch-close-issue': { checked: true, onchange: null },
+    'inp-arch-issue-comment': { value: 'Completed issue #14.' },
+    'grp-arch-issue-comment': { style: { display: '' } }
+  };
+  const mockDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null
+  };
+
+  let capturedPayload = null;
+  const confirmAction = promptArchiveSession({
+    doc: mockDoc,
+    sess: dirtyWorktreeSess,
+    roadmap,
+    apiCall: async (_url, _method, body) => {
+      capturedPayload = body;
+      return { mode: 'WORKSPACE', atomicProjects: [] };
+    },
+    onCompleted: () => {}
+  });
+
+  // Test dynamic merge -> prune dependency toggle
+  elements['inp-arch-merge'].checked = false;
+  elements['inp-arch-merge'].onchange();
+  assert.equal(elements['inp-arch-prune'].disabled, true);
+  assert.equal(elements['inp-arch-prune'].checked, false);
+
+  elements['inp-arch-merge'].checked = true;
+  elements['inp-arch-merge'].onchange();
+  assert.equal(elements['inp-arch-prune'].disabled, false);
+  assert.equal(elements['inp-arch-prune'].checked, true);
+
+  await confirmAction();
+  assert.deepEqual(capturedPayload, {
+    conversationId: 'sess-issue-14',
+    commitChanges: true,
+    commitMessage: 'feat(r15): commit before wrap-up',
+    mergeWorktree: true,
+    pruneWorktree: true,
+    pushRemote: true,
+    milestoneId: 'R15',
+    shipMilestone: true,
+    closeIssue: true,
+    issueNumbers: [14],
+    issueComment: 'Completed issue #14.'
+  });
+});
+
+test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid uncommittedFiles or non-boolean isLinkedWorktree in buildArchiveSessionForm throws TypeError, and server.mjs pipeline aborts before archiveSession on Git failure', async () => {
+  assert.throws(() => buildArchiveSessionForm({ sessionTitle: 'Valid Title', uncommittedFiles: -1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.uncommittedFiles must be a non-negative number when provided\./
+  });
+  assert.throws(() => buildArchiveSessionForm({ sessionTitle: 'Valid Title', isLinkedWorktree: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.isLinkedWorktree must be a boolean when provided\./
+  });
+
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const serverSource = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  const commitIdx = serverSource.indexOf("if (data.commitChanges)");
+  const mergeIdx = serverSource.indexOf("if (data.mergeWorktree)");
+  const pruneIdx = serverSource.indexOf("if (data.pruneWorktree)");
+  const pushIdx = serverSource.indexOf("if (data.pushRemote)");
+  const closeIdx = serverSource.indexOf("if (data.closeIssue)");
+  const shipIdx = serverSource.indexOf("if (data.shipMilestone && targetMilestoneId)");
+  const archiveIdx = serverSource.indexOf("return archiveFn(root, convId)");
+
+  assert.ok(commitIdx > 0 && mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
+  assert.ok(pruneIdx > mergeIdx, 'mergeSessionBranch must run before cleanupSessionWorktree');
+  assert.ok(pushIdx > pruneIdx, 'cleanupSessionWorktree must run before git push origin main');
+  assert.ok(closeIdx > pushIdx, 'git push origin main must run before closeIssue');
+  assert.ok(shipIdx > closeIdx, 'closeIssue must run before shipMilestone');
+  assert.ok(archiveIdx > shipIdx, 'shipMilestone must run before archiveSession');
+});

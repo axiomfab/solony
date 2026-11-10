@@ -334,6 +334,17 @@
    * @returns {{
    *   isScratch: boolean,
    *   isWorkCompleted: boolean,
+   *   uncommittedFiles: number,
+   *   isLinkedWorktree: boolean,
+   *   isMerged: boolean,
+   *   worktreeCleaned: boolean,
+   *   branch: string,
+   *   aheadCount: number,
+   *   defaultCommitChanges: boolean,
+   *   defaultCommitMessage: string,
+   *   defaultMergeWorktree: boolean,
+   *   defaultPruneWorktree: boolean,
+   *   defaultPushRemote: boolean,
    *   milestoneId: string | null,
    *   milestoneTitle: string,
    *   milestoneAlreadyShipped: boolean,
@@ -402,9 +413,37 @@
     }
 
     const issueNumbers = [...issueNums].sort((a, b) => a - b);
+    const rawTitle = (sess.title || sess.annotationTitle || sess.summary || `Session ${String(sess.conversationId || '').slice(0, 8)}`)
+      .replace(/^(?:\[[^\]]+\]\s*)+/, '')
+      .trim() || 'session changes';
+    const scopePrefix = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
+    const defaultCommitMessage = `${scopePrefix}: wrap up ${rawTitle}`;
+    const uncommittedFiles = Math.max(0, Math.trunc(Number(sess.git?.uncommittedFiles) || 0));
+    const aheadCount = Math.max(0, Math.trunc(Number(sess.git?.aheadCount) || 0));
+    const isLinkedWorktree = Boolean(sess.isLinkedWorktree && !worktreeCleaned);
+    const branch = typeof sess.git?.branch === 'string' && sess.git.branch.trim()
+      ? sess.git.branch.trim()
+      : 'main';
+    const hasGitWork = uncommittedFiles > 0 || aheadCount > 0 || isMerged || worktreeCleaned;
+    const defaultCommitChanges = uncommittedFiles > 0;
+    const defaultMergeWorktree = Boolean(isLinkedWorktree && !isMerged);
+    const defaultPruneWorktree = Boolean(isLinkedWorktree && (isMerged || defaultMergeWorktree));
+    const defaultPushRemote = Boolean(!isScratch && (isWorkCompleted || hasGitWork || defaultMergeWorktree));
+
     return {
       isScratch,
       isWorkCompleted,
+      uncommittedFiles,
+      isLinkedWorktree,
+      isMerged,
+      worktreeCleaned,
+      branch,
+      aheadCount,
+      defaultCommitChanges,
+      defaultCommitMessage,
+      defaultMergeWorktree,
+      defaultPruneWorktree,
+      defaultPushRemote,
       milestoneId,
       milestoneTitle,
       milestoneAlreadyShipped,
@@ -419,13 +458,24 @@
    * @param {{
    *   sessionTitle: string,
    *   isWorking?: boolean,
+   *   uncommittedFiles?: number,
+   *   isLinkedWorktree?: boolean,
+   *   isMerged?: boolean,
+   *   worktreeCleaned?: boolean,
+   *   branch?: string,
+   *   defaultCommitChanges?: boolean,
+   *   defaultCommitMessage?: string,
+   *   defaultMergeWorktree?: boolean,
+   *   defaultPruneWorktree?: boolean,
+   *   defaultPushRemote?: boolean,
    *   milestoneId?: string | null,
    *   milestoneTitle?: string,
    *   milestoneAlreadyShipped?: boolean,
    *   issueNumbers?: Array<number>,
    *   defaultShipMilestone?: boolean,
    *   defaultCloseIssue?: boolean,
-   *   defaultComment?: string
+   *   defaultComment?: string,
+   *   errorMessage?: string
    * }} params
    * @returns {string}
    */
@@ -436,19 +486,85 @@
     if (typeof params.sessionTitle !== 'string' || !params.sessionTitle.trim()) {
       throw new TypeError('CRITICAL: params.sessionTitle must be a non-empty string.');
     }
+    if (params.uncommittedFiles !== undefined && (typeof params.uncommittedFiles !== 'number' || Number.isNaN(params.uncommittedFiles) || params.uncommittedFiles < 0)) {
+      throw new TypeError('CRITICAL: params.uncommittedFiles must be a non-negative number when provided.');
+    }
+    if (params.isLinkedWorktree !== undefined && typeof params.isLinkedWorktree !== 'boolean') {
+      throw new TypeError('CRITICAL: params.isLinkedWorktree must be a boolean when provided.');
+    }
 
     const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const isWorking = Boolean(params.isWorking);
+    const uncommittedFiles = typeof params.uncommittedFiles === 'number' ? Math.trunc(params.uncommittedFiles) : 0;
+    const isLinkedWorktree = Boolean(params.isLinkedWorktree);
+    const isMerged = Boolean(params.isMerged);
+    const branch = typeof params.branch === 'string' && params.branch.trim() ? params.branch.trim() : '';
+    const commitChecked = params.defaultCommitChanges !== undefined ? Boolean(params.defaultCommitChanges) : uncommittedFiles > 0;
+    const cleanTitle = params.sessionTitle.trim().replace(/^(?:\[[^\]]+\]\s*)+/, '').trim() || params.sessionTitle.trim();
+    const defaultCommitMessage = typeof params.defaultCommitMessage === 'string' && params.defaultCommitMessage.trim()
+      ? params.defaultCommitMessage.trim()
+      : `feat: wrap up ${cleanTitle}`;
+    const mergeChecked = params.defaultMergeWorktree !== undefined
+      ? Boolean(params.defaultMergeWorktree && !isMerged)
+      : Boolean(isLinkedWorktree && !isMerged);
+    const pruneEnabled = isMerged || mergeChecked;
+    const pruneChecked = params.defaultPruneWorktree !== undefined
+      ? Boolean(params.defaultPruneWorktree && pruneEnabled)
+      : Boolean(isLinkedWorktree && pruneEnabled);
+    const pushChecked = params.defaultPushRemote !== undefined ? Boolean(params.defaultPushRemote) : true;
+
     const milestoneId = typeof params.milestoneId === 'string' && params.milestoneId.trim() ? params.milestoneId.trim() : null;
     const milestoneTitle = typeof params.milestoneTitle === 'string' && params.milestoneTitle.trim() ? params.milestoneTitle.trim() : '';
     const issueNumbers = Array.isArray(params.issueNumbers) ? params.issueNumbers.filter((n) => Number.isInteger(n) && n > 0) : [];
     const shipChecked = params.defaultShipMilestone ? ' checked' : '';
     const closeChecked = params.defaultCloseIssue ? ' checked' : '';
     const defaultComment = typeof params.defaultComment === 'string' ? params.defaultComment : '';
+    const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim() ? params.errorMessage.trim() : '';
 
     const workingBanner = isWorking
       ? `<div class="archive-warning-banner" role="alert">⚠️ This worker is currently executing turns. Are you sure you want to archive it?</div>`
       : '';
+    const errorBanner = errorMessage
+      ? `<div class="git-dropdown-error" id="archive-modal-error" role="alert" style="margin-bottom:10px">${esc(errorMessage)}</div>`
+      : `<div class="git-dropdown-error hidden" id="archive-modal-error" role="alert" style="margin-bottom:10px"></div>`;
+
+    const commitOptionHtml = uncommittedFiles > 0
+      ? `<label class="archive-option-row">
+           <input type="checkbox" id="inp-arch-commit"${commitChecked ? ' checked' : ''} />
+           <span>Commit uncommitted changes in worktree (<strong>${uncommittedFiles}</strong> file${uncommittedFiles === 1 ? '' : 's'})</span>
+         </label>
+         <div class="form-group" id="grp-arch-commit-msg" style="margin-top:4px;margin-bottom:4px;${commitChecked ? '' : 'display:none'}">
+           <label>Commit Message</label>
+           <input type="text" id="inp-arch-commit-msg" value="${esc(defaultCommitMessage)}" placeholder="feat: wrap up session changes" />
+         </div>`
+      : '';
+
+    const branchCode = branch && branch !== 'main' ? ` (<code>${esc(branch)}</code>)` : '';
+    const worktreeOptionsHtml = isLinkedWorktree
+      ? `${isMerged
+          ? `<label class="archive-option-row" style="opacity:0.75;cursor:default">
+               <input type="checkbox" id="inp-arch-merge" disabled />
+               <span>✓ Already merged into <code>main</code>${branchCode}</span>
+             </label>`
+          : `<label class="archive-option-row">
+               <input type="checkbox" id="inp-arch-merge"${mergeChecked ? ' checked' : ''} />
+               <span>Merge worktree branch${branchCode} into <code>main</code></span>
+             </label>`}
+         <label class="archive-option-row">
+           <input type="checkbox" id="inp-arch-prune"${pruneChecked ? ' checked' : ''}${pruneEnabled ? '' : ' disabled'} />
+           <span>Prune worktree &amp; delete branch</span>
+         </label>`
+      : '';
+
+    const pushOptionHtml = `<label class="archive-option-row">
+      <input type="checkbox" id="inp-arch-push"${pushChecked ? ' checked' : ''} />
+      <span>Push <code>main</code> to <code>origin</code></span>
+    </label>`;
+
+    const gitLifecycleHtml = `<div class="archive-options-group" style="margin-bottom:10px">
+      <div class="section-title" style="font-size:10.5px;margin-bottom:2px">Git Lifecycle Actions</div>
+      ${commitOptionHtml}${worktreeOptionsHtml}${pushOptionHtml}
+    </div>`;
 
     const milestoneOptionHtml = milestoneId
       ? `<label class="archive-option-row">
@@ -469,10 +585,19 @@
          </div>`
       : '';
 
+    const trackingSectionHtml = (milestoneOptionHtml || issueOptionHtml)
+      ? `<div class="archive-options-group">
+           <div class="section-title" style="font-size:10.5px;margin-bottom:2px">Tracking &amp; Status Actions</div>
+           ${issueOptionHtml}${milestoneOptionHtml}
+         </div>`
+      : '';
+
     return `
       ${workingBanner}
+      ${errorBanner}
       <div class="archive-session-summary">Archive <strong>${esc(params.sessionTitle.trim())}</strong> and move it to Antigravity's Archived list.</div>
-      ${(milestoneOptionHtml || issueOptionHtml) ? `<div class="archive-options-group">${milestoneOptionHtml}${issueOptionHtml}</div>` : ''}
+      ${gitLifecycleHtml}
+      ${trackingSectionHtml}
     `;
   }
 
@@ -505,6 +630,16 @@
     const html = buildArchiveSessionForm({
       sessionTitle,
       isWorking: Boolean(sess.isWorking),
+      uncommittedFiles: defaults.uncommittedFiles,
+      isLinkedWorktree: defaults.isLinkedWorktree,
+      isMerged: defaults.isMerged,
+      worktreeCleaned: defaults.worktreeCleaned,
+      branch: defaults.branch,
+      defaultCommitChanges: defaults.defaultCommitChanges,
+      defaultCommitMessage: defaults.defaultCommitMessage,
+      defaultMergeWorktree: defaults.defaultMergeWorktree,
+      defaultPruneWorktree: defaults.defaultPruneWorktree,
+      defaultPushRemote: defaults.defaultPushRemote,
       milestoneId: defaults.milestoneId,
       milestoneTitle: defaults.milestoneTitle,
       milestoneAlreadyShipped: defaults.milestoneAlreadyShipped,
@@ -514,10 +649,22 @@
     });
 
     const confirmAction = openModal(doc, 'Archive & Wrap-Up Session', html, async () => {
+      const commitEl = doc.getElementById('inp-arch-commit');
+      const commitMsgEl = doc.getElementById('inp-arch-commit-msg');
+      const mergeEl = doc.getElementById('inp-arch-merge');
+      const pruneEl = doc.getElementById('inp-arch-prune');
+      const pushEl = doc.getElementById('inp-arch-push');
       const shipEl = doc.getElementById('inp-arch-ship-milestone');
       const closeEl = doc.getElementById('inp-arch-close-issue');
       const commentEl = doc.getElementById('inp-arch-issue-comment');
 
+      const commitChanges = Boolean(commitEl && commitEl.checked);
+      const commitMessage = (commitMsgEl && typeof commitMsgEl.value === 'string' && commitMsgEl.value.trim())
+        ? commitMsgEl.value.trim()
+        : defaults.defaultCommitMessage;
+      const mergeWorktree = Boolean(mergeEl && !mergeEl.disabled && mergeEl.checked);
+      const pruneWorktree = Boolean(pruneEl && !pruneEl.disabled && pruneEl.checked);
+      const pushRemote = Boolean(pushEl && pushEl.checked);
       const shipMilestone = Boolean(shipEl && shipEl.checked);
       const closeIssue = Boolean(closeEl && closeEl.checked);
       const issueComment = (commentEl && typeof commentEl.value === 'string' && commentEl.value.trim())
@@ -532,6 +679,11 @@
       try {
         const nextState = await apiCall('/api/archive-session', 'POST', {
           conversationId: convId,
+          commitChanges,
+          commitMessage,
+          mergeWorktree,
+          pruneWorktree,
+          pushRemote,
           milestoneId: defaults.milestoneId,
           shipMilestone,
           closeIssue,
@@ -547,6 +699,27 @@
         }
       }
     });
+
+    const commitCheckbox = doc.getElementById('inp-arch-commit');
+    const commitMsgGroup = doc.getElementById('grp-arch-commit-msg');
+    if (commitCheckbox && commitMsgGroup) {
+      commitCheckbox.onchange = () => {
+        commitMsgGroup.style.display = commitCheckbox.checked ? 'flex' : 'none';
+      };
+    }
+
+    const mergeCheckbox = doc.getElementById('inp-arch-merge');
+    const pruneCheckbox = doc.getElementById('inp-arch-prune');
+    if (mergeCheckbox && pruneCheckbox && !defaults.isMerged) {
+      mergeCheckbox.onchange = () => {
+        pruneCheckbox.disabled = !mergeCheckbox.checked;
+        if (!mergeCheckbox.checked) {
+          pruneCheckbox.checked = false;
+        } else {
+          pruneCheckbox.checked = true;
+        }
+      };
+    }
 
     const closeIssueCheckbox = doc.getElementById('inp-arch-close-issue');
     const commentGroup = doc.getElementById('grp-arch-issue-comment');
