@@ -174,11 +174,11 @@
   /**
    * Resolves the visual state tone for a worker session's inline progress bar and card accents:
    * - `'stalled'`: crimson/red when blocked, stalled, or encountering a git/recovery error
-   * - `'working'`: warm amber when actively executing turns or awaiting user input
+   * - `'waiting'`: warm amber/yellow when paused waiting for user input
    * - `'healthy'`: green for healthy progress
    * @param {object} sess
    * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
-   * @returns {'stalled' | 'working' | 'healthy'}
+   * @returns {'stalled' | 'waiting' | 'healthy'}
    */
   function resolveSessionProgressTone(sess, options = {}) {
     if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
@@ -188,6 +188,7 @@
       throw new TypeError('CRITICAL: options must be a non-null plain object.');
     }
     const statusStr = typeof sess.status === 'string' ? sess.status.trim().toUpperCase() : '';
+    const progressStatusStr = typeof sess.progress?.status === 'string' ? sess.progress.status.trim().toUpperCase() : '';
     const reasonStr = typeof sess.progress?.reason === 'string' ? sess.progress.reason : '';
     const summaryStr = typeof sess.summary === 'string' ? sess.summary : '';
     const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
@@ -197,14 +198,15 @@
       statusStr === 'STALLED' ||
       statusStr === 'BLOCKED' ||
       statusStr === 'ERROR' ||
+      progressStatusStr === 'BLOCKED' ||
       hasGitError ||
       stalledRegex.test(reasonStr) ||
       stalledRegex.test(summaryStr)
     ) {
       return 'stalled';
     }
-    if (Boolean(sess.isWorking || sess.isWaitingForUser)) {
-      return 'working';
+    if (!sess.isWorking && (Boolean(sess.isWaitingForUser) || statusStr === 'WAITING_FOR_USER' || progressStatusStr === 'WAITING_FOR_USER')) {
+      return 'waiting';
     }
     return 'healthy';
   }
@@ -705,7 +707,7 @@
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
-            ${s.isWorking ? LOADER_HTML : ''}${escapeHtml(label)}
+            ${escapeHtml(label)}
           </span>
           <div class="card-top-actions">
             ${miniGit}
@@ -720,7 +722,7 @@
       <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}">
         <div class="card-header">
           <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
-            ${c.isWorking ? LOADER_HTML : ''}
+
             <span class="badge badge-purple">CLUSTER</span>
             <div class="card-title-text">${escapeHtml(c.title)}</div>
           </div>
@@ -781,7 +783,7 @@
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
-              ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
+              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
             </div>
           </div>
           <div class="card-top-actions">
@@ -1025,7 +1027,7 @@
           <div class="program-ws-title-group">
             <div class="program-ws-title-row">
               <span class="program-ws-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
-              ${isAnyWorking ? LOADER_HTML : ''}
+
               <span class="badge">${escapeHtml(priority)}</span>
               <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
               <span class="inline-pill${isIdle ? ' pill-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${activeWorkersCount} active worker(s)">${escapeHtml(workerBadgeText)}</span>
