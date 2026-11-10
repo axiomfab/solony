@@ -263,3 +263,86 @@ test('buildPrunedWorktreeNotice - Happy Path & Failure Paths: names cleaned bran
   assert.throws(() => buildPrunedWorktreeNotice(null, 'C:/repo'), { name: 'TypeError', message: /CRITICAL: session must be a non-null object\./ });
   assert.throws(() => buildPrunedWorktreeNotice({}, '  '), { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ });
 });
+
+
+test('processHookEvent - Subagent Exemption: child subagents receive zero injections and create no session files across all lifecycle events', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-subagent-hook-ws-'));
+  const subBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-subagent-brain-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, {
+      workspaceId: 'subagent-exempt-ws',
+      name: 'Subagent Exemption WS',
+      description: 'Testing subagent hook isolation',
+      roadmap: [{ id: 'R1', title: 'Test Feature', status: 'IN_PROGRESS' }]
+    });
+
+    // Simulate Antigravity pre-startup message written by invoke_subagent before SessionStart
+    const messagesDir = path.join(subBrain, '.system_generated', 'messages');
+    fs.mkdirSync(messagesDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(messagesDir, 'initial-prompt.json'),
+      JSON.stringify({
+        id: 'msg-sub-1',
+        sender: 'parent-orchestrator-conv',
+        recipient: 'child-worker-conv',
+        renderDetails: { messageTitle: 'Message from Parent Agent' },
+        sourceMetadata: {
+          tool: {
+            conversationId: 'parent-orchestrator-conv',
+            toolCall: { name: 'invoke_subagent' }
+          }
+        }
+      }),
+      'utf8'
+    );
+
+    const childConvId = 'child-worker-conv';
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${childConvId}.json`);
+
+    // 1. SessionStart on subagent: must return empty object (ZERO injectSteps, no Workspace Context)
+    const startRes = processHookEvent('SessionStart', {
+      conversationId: childConvId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: subBrain
+    });
+    assert.deepEqual(startRes, {});
+    assert.equal(fs.existsSync(sessionFile), false);
+
+    // 2. PreInvocation on subagent: must return empty object (ZERO injectSteps, no Checkpoint Rule)
+    const preRes = processHookEvent('PreInvocation', {
+      conversationId: childConvId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: subBrain
+    });
+    assert.deepEqual(preRes, {});
+    assert.equal(fs.existsSync(sessionFile), false);
+
+    // 3. Stop on subagent: must return empty object and never create session file on the board
+    const stopRes = processHookEvent('Stop', {
+      conversationId: childConvId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: subBrain
+    });
+    assert.deepEqual(stopRes, {});
+    assert.equal(fs.existsSync(sessionFile), false);
+
+    // 4. Payload-level flags (isSubagent or parentConversationId) also immediately exempt
+    const directPayload1 = processHookEvent('SessionStart', {
+      conversationId: 'sub-direct-flag',
+      workspacePaths: [tmpDir],
+      isSubagent: true
+    });
+    assert.deepEqual(directPayload1, {});
+
+    const directPayload2 = processHookEvent('PreInvocation', {
+      conversationId: 'sub-direct-parent',
+      workspacePaths: [tmpDir],
+      parentConversationId: 'parent-123'
+    });
+    assert.deepEqual(directPayload2, {});
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(subBrain, { recursive: true, force: true });
+  }
+});

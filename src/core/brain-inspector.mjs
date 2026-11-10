@@ -289,6 +289,68 @@ function readArtifactMetaCached(metaPath) {
 /**
  * Stable reducer folding `transcript.jsonl` steps into session state (used with foldJsonlIncremental).
  */
+/**
+ * Determines whether a conversation is an ephemeral child subagent by inspecting
+ * `.system_generated/messages/` (populated before SessionStart) or transcript steps.
+ * @param {string} conversationId
+ * @param {string|null} [explicitBrainDir]
+ * @returns {{ isSubagent: boolean, parentConversationId: string|null }}
+ */
+export function detectSubagentFromBrain(conversationId, explicitBrainDir) {
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (explicitBrainDir !== undefined && explicitBrainDir !== null && typeof explicitBrainDir !== 'string') {
+    throw new TypeError('CRITICAL: explicitBrainDir must be a string or null.');
+  }
+
+  const convId = conversationId.trim();
+  let brainDir = (explicitBrainDir && explicitBrainDir.trim())
+    ? normalizePath(explicitBrainDir)
+    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
+
+  // If explicitBrainDir points to a nested directory, walk up to the brain root
+  if (existsSync(join(brainDir, '..', '.system_generated'))) {
+    brainDir = normalizePath(join(brainDir, '..'));
+  }
+
+  const messagesDir = join(brainDir, '.system_generated', 'messages');
+  if (existsSync(messagesDir)) {
+    const searchDirs = [messagesDir, join(messagesDir, 'undelivered')];
+    for (const dir of searchDirs) {
+      if (!existsSync(dir)) continue;
+      for (const entry of readdirSync(dir)) {
+        if (!entry.endsWith('.json') || entry === 'read.json') continue;
+        const filePath = join(dir, entry);
+        try {
+          const raw = readFileSync(filePath, 'utf8');
+          const msg = JSON.parse(raw);
+          if (msg && typeof msg === 'object') {
+            const title = typeof msg.renderDetails?.messageTitle === 'string' ? msg.renderDetails.messageTitle : '';
+            const toolName = typeof msg.sourceMetadata?.tool?.toolCall?.name === 'string' ? msg.sourceMetadata.tool.toolCall.name : '';
+            const sender = typeof msg.sender === 'string' ? msg.sender.trim() : '';
+
+            const isParentTitle = /parent\s*agent/i.test(title);
+            const isInvokeSubagent = toolName === 'invoke_subagent';
+            const isIncomingChild = Boolean(sender && sender !== convId && !sender.includes('/') && /^Message from/i.test(title));
+
+            if (isParentTitle || isInvokeSubagent || isIncomingChild) {
+              const parentConversationId = (sender && !sender.includes('/'))
+                ? sender
+                : (typeof msg.sourceMetadata?.tool?.conversationId === 'string' ? msg.sourceMetadata.tool.conversationId : null);
+              return { isSubagent: true, parentConversationId };
+            }
+          }
+        } catch {
+          // ignore corrupted or unreadable message sidecars
+        }
+      }
+    }
+  }
+
+  return { isSubagent: false, parentConversationId: null };
+}
+
 const TRANSCRIPT_REDUCER = {
   createState: () => ({
     seenUserInput: false,
@@ -368,8 +430,9 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
 
   let firstPrompt = '';
   let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput, 110) : '';
-  let isSubagent = false;
-  let parentConversationId = null;
+  const initialSubagent = detectSubagentFromBrain(convId, explicitBrainDir);
+  let isSubagent = initialSubagent.isSubagent;
+  let parentConversationId = initialSubagent.parentConversationId;
   let artifactCount = 0;
   const artifacts = [];
   let firstArtifactSummary = '';
@@ -405,8 +468,8 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
       const st = folded.state;
       if (st.firstPrompt) firstPrompt = st.firstPrompt;
       if (st.latestPrompt) latestPrompt = st.latestPrompt;
-      isSubagent = st.isSubagent;
-      parentConversationId = st.parentConversationId;
+      isSubagent = Boolean(st.isSubagent || isSubagent);
+      parentConversationId = st.parentConversationId || parentConversationId;
       lastUserInputMs = st.lastUserInputMs;
       lastSubagentSpawnMs = st.lastSubagentSpawnMs;
       pendingAskQuestion = st.pendingAskQuestion;

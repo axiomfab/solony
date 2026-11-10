@@ -24,6 +24,7 @@ export {
 
 export {
   readAnnotationMetadata,
+  detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
   matchBranchPattern,
   harvestArtifactMetadata,
