@@ -442,6 +442,28 @@
       "lineIndex": 45,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R13",
+      "title": "Inherit milestone linked issues on worker session launch [#12]",
+      "status": "SHIPPED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 46,
+      "subTasks": [],
+      "subProgress": null
+    },
+    {
+      "id": "R14",
+      "title": "Collapse Scratch Tray by default on Solony board load [#13]",
+      "status": "SHIPPED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 47,
+      "subTasks": [],
+      "subProgress": null
     }
   ]
 }
