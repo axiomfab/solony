@@ -45,15 +45,21 @@ let lastPreparedLaunch = null;
 const app = new SidecarApp();
 const readLocal = (rel) => readFileSync(join(HERE, rel), 'utf8');
 
-app.page('/', () => readLocal('ui/index.html'));
-app.page('/ui/sortable.min.js', () => readLocal('ui/sortable.min.js'));
-app.page('/ui/cards.js', () => readLocal('ui/cards.js'));
-app.page('/ui/reconciler.js', () => readLocal('ui/reconciler.js'));
-app.page('/ui/modals.js', () => readLocal('ui/modals.js'));
-app.page('/ui/drag-drop.js', () => readLocal('ui/drag-drop.js'));
-app.page('/ui/app.js', () => readLocal('ui/app.js'));
-app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css' }), 'GET');
-app.api('/ui/tabs.css', () => new Response(readLocal('ui/tabs.css'), { contentType: 'text/css' }), 'GET');
+const NO_CACHE_HEADERS = {
+  'Cache-Control': 'no-cache, no-store, must-revalidate',
+  'Pragma': 'no-cache',
+  'Expires': '0'
+};
+
+app.page('/', () => new Response(readLocal('ui/index.html'), { contentType: 'text/html; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/sortable.min.js', () => new Response(readLocal('ui/sortable.min.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/cards.js', () => new Response(readLocal('ui/cards.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/reconciler.js', () => new Response(readLocal('ui/reconciler.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/modals.js', () => new Response(readLocal('ui/modals.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/drag-drop.js', () => new Response(readLocal('ui/drag-drop.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/app.js', () => new Response(readLocal('ui/app.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
+app.api('/ui/tabs.css', () => new Response(readLocal('ui/tabs.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
 
 function resolveTargetWorkspace(data) {
   if (data && typeof data.workspacePath === 'string' && data.workspacePath.trim()) {
