@@ -24,6 +24,8 @@ export {
 } from './initializers.mjs';
 
 export {
+  CHECKPOINT_STATUS_VALUES,
+  normalizeCheckpointStatus,
   readAnnotationMetadata,
   detectSubagentFromBrain,
   extractSessionSummaryFromBrain,

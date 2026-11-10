@@ -42,7 +42,7 @@ export function buildPrunedWorktreeNotice(session, canonicalRoot) {
 /**
  * Short per-invocation reminder delivered as an `ephemeralMessage` (never persisted in the transcript).
  */
-export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].';
+export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
 
 /**
  * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`,
@@ -319,7 +319,7 @@ export function processHookEvent(eventName, payload) {
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
       `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
-      `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
+      `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
     ].join('\n');
 
     return {
@@ -405,6 +405,7 @@ export function processHookEvent(eventName, payload) {
     if (typeof payload.artifactDirectoryPath === 'string' && payload.artifactDirectoryPath.trim()) {
       harvested = harvestArtifactMetadata(payload.artifactDirectoryPath);
     }
+    const stopProgress = initialBrainCheck.derivedProgress || harvested.taskProgress || existing.progress;
 
     const clusters = loadClusters(canonicalRoot);
     const candidate = {
@@ -422,7 +423,8 @@ export function processHookEvent(eventName, payload) {
       ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
       ...(payload.transcriptPath ? { transcriptPath: normalizePath(payload.transcriptPath) } : {}),
       ...(Object.keys(harvested.artifacts).length > 0 ? { artifacts: harvested.artifacts } : {}),
-      ...(harvested.taskProgress ? { progress: harvested.taskProgress } : {})
+      ...(stopProgress ? { progress: stopProgress } : {}),
+      ...(stopProgress?.status ? { status: stopProgress.status } : {})
     };
 
     const isAlreadyArchived = Boolean(existing.archived || initialBrainCheck.archived || existing.status === 'ARCHIVED');

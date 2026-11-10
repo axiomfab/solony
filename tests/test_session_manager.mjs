@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CHECKPOINT_STATUS_VALUES,
+  normalizeCheckpointStatus,
   deriveSessionProgress,
   detectSubagentFromBrain,
   parseAgentProgressFromText,
@@ -136,7 +138,7 @@ test('harvestArtifactMetadata - Happy Path: parses metadata.json and task.md che
 
     const res = harvestArtifactMetadata(tmpDir);
     assert.equal(res.artifacts['task.md'].summary, 'Working on shader nodes');
-    assert.deepEqual(res.taskProgress, { percent: 50, source: 'DERIVED' });
+    assert.deepEqual(res.taskProgress, { percent: 50, status: 'IN_PROGRESS', source: 'DERIVED' });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -283,11 +285,13 @@ test('deriveSessionProgress - Happy Path & Failure Paths: computes stage and tas
     fs.writeFileSync(path.join(tmpBrain, '06_promo.md'), '# Promo\n', 'utf8');
     const stageProg = deriveSessionProgress(tmpBrain);
     assert.equal(stageProg.percent, 65);
+    assert.equal(stageProg.status, 'IN_PROGRESS');
     assert.equal(stageProg.source, 'DERIVED_STAGES');
 
     fs.writeFileSync(path.join(tmpBrain, 'task.md'), '- [x] Step 1\n- [x] Step 2\n- [x] Step 3\n- [ ] Step 4\n', 'utf8');
     const taskProg = deriveSessionProgress(tmpBrain);
     assert.equal(taskProg.percent, 75);
+    assert.equal(taskProg.status, 'IN_PROGRESS');
     assert.equal(taskProg.source, 'DERIVED_TASKS');
 
     assert.throws(() => deriveSessionProgress(''), {
@@ -306,6 +310,7 @@ test('deriveSessionProgress - Happy Path & Failure Paths: computes stage and tas
 test('parseAgentProgressFromText - Happy Path & Failure Paths: extracts percentage and justification', () => {
   const est = parseAgentProgressFromText('**85%** — All creative writing, audio synthesis, artwork, and 1080p video rendering are complete through Stage 7.');
   assert.equal(est.percent, 85);
+  assert.equal(est.status, 'IN_PROGRESS');
   assert.equal(est.source, 'AGENT_ESTIMATE');
   assert.match(est.reason, /All creative writing/);
 
@@ -547,7 +552,6 @@ test('archiveSession (R12 / #11) - Failure Path 1 & 2: invalid canonicalRoot, co
   });
 });
 
-
 test('detectSubagentFromBrain - Happy Path & Edge Cases: detects parent message sidecar before SessionStart', () => {
   const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-subagent-'));
   try {
@@ -614,4 +618,109 @@ test('detectSubagentFromBrain - Failure Path 1 & 2: invalid conversationId or ex
     name: 'TypeError',
     message: /CRITICAL: explicitBrainDir must be a string or null\./
   });
+});
+
+test('normalizeCheckpointStatus & parseAgentProgressFromText (R4 / #20) - Happy Path: parses explicit checkpoint status enum and defaults legacy tags cleanly', () => {
+  assert.deepEqual(CHECKPOINT_STATUS_VALUES, ['IN_PROGRESS', 'WAITING_FOR_USER', 'BLOCKED', 'COMPLETED']);
+  assert.equal(normalizeCheckpointStatus('IN_PROGRESS', 35), 'IN_PROGRESS');
+  assert.equal(normalizeCheckpointStatus('WAITING_FOR_USER', 40), 'WAITING_FOR_USER');
+  assert.equal(normalizeCheckpointStatus('BLOCKED', 60), 'BLOCKED');
+  assert.equal(normalizeCheckpointStatus('COMPLETED', 100), 'COMPLETED');
+  // Legacy fallback: null/omitted status defaults to COMPLETED when percent === 100 and IN_PROGRESS when percent < 100
+  assert.equal(normalizeCheckpointStatus(null, 100), 'COMPLETED');
+  assert.equal(normalizeCheckpointStatus(undefined, 75), 'IN_PROGRESS');
+
+  const inProg = parseAgentProgressFromText('[Solony Progress: 45% | IN_PROGRESS — Completed Stage 4 audio synthesis and starting Stage 5.]', 12345);
+  assert.deepEqual(inProg, {
+    percent: 45,
+    status: 'IN_PROGRESS',
+    reason: 'Completed Stage 4 audio synthesis and starting Stage 5.',
+    source: 'AGENT_ESTIMATE',
+    updatedAtMs: 12345
+  });
+
+  const waiting = parseAgentProgressFromText('[Solony Progress: 60% | WAITING_FOR_USER — Paused awaiting user approval on implementation_plan.md.]', 20000);
+  assert.deepEqual(waiting, {
+    percent: 60,
+    status: 'WAITING_FOR_USER',
+    reason: 'Paused awaiting user approval on implementation_plan.md.',
+    source: 'AGENT_ESTIMATE',
+    updatedAtMs: 20000
+  });
+
+  const blocked = parseAgentProgressFromText('[Solony Progress: 50% | BLOCKED — Merge conflict on src/core/brain-inspector.mjs requires resolution.]', 30000);
+  assert.deepEqual(blocked, {
+    percent: 50,
+    status: 'BLOCKED',
+    reason: 'Merge conflict on src/core/brain-inspector.mjs requires resolution.',
+    source: 'AGENT_ESTIMATE',
+    updatedAtMs: 30000
+  });
+
+  const completed = parseAgentProgressFromText('[Solony Progress: 100% | COMPLETED — All unit tests passing and milestone R4 shipped.]', 40000);
+  assert.deepEqual(completed, {
+    percent: 100,
+    status: 'COMPLETED',
+    reason: 'All unit tests passing and milestone R4 shipped.',
+    source: 'AGENT_ESTIMATE',
+    updatedAtMs: 40000
+  });
+
+  // Backward compatibility: legacy checkpoint tag without "| <STATUS>"
+  const legacyMid = parseAgentProgressFromText('[Solony Progress: 30% — Completed Stage 8; uploaded all 8 commentary videos.]', 50000);
+  assert.equal(legacyMid.percent, 30);
+  assert.equal(legacyMid.status, 'IN_PROGRESS');
+  assert.equal(legacyMid.reason, 'Completed Stage 8; uploaded all 8 commentary videos.');
+
+  const legacyDone = parseAgentProgressFromText('[Solony Progress: 100% — Finished all tasks.]', 60000);
+  assert.equal(legacyDone.percent, 100);
+  assert.equal(legacyDone.status, 'COMPLETED');
+  assert.equal(legacyDone.reason, 'Finished all tasks.');
+});
+
+test('normalizeCheckpointStatus (R4 / #20) - Failure Path 1 & 2: non-string rawStatus or non-numeric percent throws TypeError', () => {
+  assert.throws(() => normalizeCheckpointStatus(123, 50), {
+    name: 'TypeError',
+    message: /CRITICAL: rawStatus must be a string, null, or undefined\./
+  });
+  assert.throws(() => normalizeCheckpointStatus('IN_PROGRESS', '50'), {
+    name: 'TypeError',
+    message: /CRITICAL: percent must be a valid number between 0 and 100\./
+  });
+  assert.throws(() => normalizeCheckpointStatus('IN_PROGRESS', Number.NaN), {
+    name: 'TypeError',
+    message: /CRITICAL: percent must be a valid number between 0 and 100\./
+  });
+});
+
+test('extractSessionSummaryFromBrain (R4 / #20) - Happy Path: explicit WAITING_FOR_USER checkpoint tag sets isWaitingForUser=true when idle', () => {
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r4-brain-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r4-annot-'));
+  clearBrainInspectorCache();
+  try {
+    const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const nowIso = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        tool_calls: [],
+        content: 'I have prepared the migration options.\n\n[Solony Progress: 40% | WAITING_FOR_USER — Paused for user selection on database schema option.]'
+      }) + '\n',
+      'utf8'
+    );
+
+    const summary = extractSessionSummaryFromBrain('conv-r4-wait', tmpBrain, null, tmpAnnot);
+    assert.equal(summary.isWorking, false);
+    assert.equal(summary.isWaitingForUser, true);
+    assert.equal(summary.derivedProgress.percent, 40);
+    assert.equal(summary.derivedProgress.status, 'WAITING_FOR_USER');
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
 });

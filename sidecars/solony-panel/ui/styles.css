@@ -445,6 +445,30 @@ body {
   background: var(--accent-green);
 }
 
+.card-inline-progress.tone-completed .card-progress-pct {
+  color: #22c55e;
+}
+
+.card-inline-progress.tone-completed .card-progress-fill {
+  background: #16a34a;
+}
+
+@keyframes solony-progress-bar-pulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+  }
+  50% {
+    opacity: 0.42;
+    box-shadow: 0 0 2px rgba(34, 197, 94, 0.15);
+  }
+}
+
+.card-inline-progress.is-pulsing .card-progress-fill,
+.card-inline-progress.is-pulsing .card-progress-pct {
+  animation: solony-progress-bar-pulse 1.5s infinite ease-in-out;
+}
+
 .card-inline-progress.tone-stalled .card-progress-pct {
   color: #f87171;
 }

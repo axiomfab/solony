@@ -23,6 +23,47 @@ const WORKING_STALE_MS = 180_000;
 const DEFAULT_9STAGE_CUMULATIVE = { 1: 5, 2: 15, 3: 35, 4: 40, 5: 55, 6: 65, 7: 85, 8: 95, 9: 100 };
 const WAITING_PROMPT_REGEX = /\?(\s*$|\s*\n|\s*\[Solony)|\b(for user approval|waiting for user|awaiting your|please review|once approved|let me know|would you like|shall we|should I|please confirm)\b/i;
 
+export const CHECKPOINT_STATUS_VALUES = Object.freeze([
+  'IN_PROGRESS',
+  'WAITING_FOR_USER',
+  'BLOCKED',
+  'COMPLETED'
+]);
+
+const CHECKPOINT_STATUS_SET = new Set(CHECKPOINT_STATUS_VALUES);
+
+/**
+ * Normalizes a checkpoint status token (`IN_PROGRESS`, `WAITING_FOR_USER`, `BLOCKED`, `COMPLETED`),
+ * defaulting to `COMPLETED` when `percent === 100` and `IN_PROGRESS` when `percent < 100`.
+ * @param {string|null|undefined} rawStatus
+ * @param {number} percent
+ * @returns {'IN_PROGRESS' | 'WAITING_FOR_USER' | 'BLOCKED' | 'COMPLETED'}
+ */
+export function normalizeCheckpointStatus(rawStatus, percent) {
+  if (typeof percent !== 'number' || Number.isNaN(percent) || percent < 0 || percent > 100) {
+    throw new TypeError('CRITICAL: percent must be a valid number between 0 and 100.');
+  }
+  if (rawStatus !== undefined && rawStatus !== null && typeof rawStatus !== 'string') {
+    throw new TypeError('CRITICAL: rawStatus must be a string, null, or undefined.');
+  }
+  if (typeof rawStatus === 'string' && rawStatus.trim()) {
+    const clean = rawStatus.trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (CHECKPOINT_STATUS_SET.has(clean)) {
+      return clean;
+    }
+    if (clean === 'STALLED' || clean === 'ERROR' || clean === 'FAILED') {
+      return 'BLOCKED';
+    }
+    if (clean === 'WAITING' || clean === 'AWAITING_USER') {
+      return 'WAITING_FOR_USER';
+    }
+    if (clean === 'DONE' || clean === 'SHIPPED' || clean === 'FINISHED') {
+      return 'COMPLETED';
+    }
+  }
+  return percent === 100 ? 'COMPLETED' : 'IN_PROGRESS';
+}
+
 export function cleanPromptText(rawText, maxLen) {
   if (typeof rawText !== 'string') return '';
   let text = rawText;
@@ -98,16 +139,19 @@ export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
 
 /**
  * Determines whether an idle (`!isWorking`) session is explicitly waiting for user input/approval:
- * 1. Pending `ask_question` tool call since the last `USER_INPUT`
- * 2. Artifact with `requestFeedback: true` updated since the last `USER_INPUT` (and not superseded by subagent dispatch)
- * 3. Final `PLANNER_RESPONSE` explicitly asking a question or requesting user review/approval
+ * 1. Explicit `WAITING_FOR_USER` checkpoint status from the latest progress tag
+ * 2. Pending `ask_question` tool call since the last `USER_INPUT`
+ * 3. Artifact with `requestFeedback: true` updated since the last `USER_INPUT` (and not superseded by subagent dispatch)
+ * 4. Final `PLANNER_RESPONSE` explicitly asking a question or requesting user review/approval
  */
 export function isSessionWaitingForUser(state) {
   if (!state || typeof state !== 'object' || typeof state.isWorking !== 'boolean') {
     throw new TypeError('CRITICAL: state with boolean isWorking is required.');
   }
-  const { isWorking, lastStep, pendingAskQuestion = false, latestFeedbackReqMs = 0, lastUserInputMs = 0, lastSubagentSpawnMs = 0, pendingSubagentCount = 0 } = state;
-  if (isWorking || pendingSubagentCount > 0 || !lastStep || typeof lastStep !== 'object') return false;
+  const { isWorking, lastStep, pendingAskQuestion = false, latestFeedbackReqMs = 0, lastUserInputMs = 0, lastSubagentSpawnMs = 0, pendingSubagentCount = 0, agentStatus = null } = state;
+  if (isWorking || pendingSubagentCount > 0) return false;
+  if (typeof agentStatus === 'string' && agentStatus.trim().toUpperCase() === 'WAITING_FOR_USER') return true;
+  if (!lastStep || typeof lastStep !== 'object') return false;
   if (pendingAskQuestion) return true;
   if (latestFeedbackReqMs > 0 && latestFeedbackReqMs >= lastUserInputMs && latestFeedbackReqMs >= lastSubagentSpawnMs) return true;
   if (lastStep.type === 'PLANNER_RESPONSE' && typeof lastStep.content === 'string') {
@@ -117,23 +161,51 @@ export function isSessionWaitingForUser(state) {
 }
 
 /**
- * Parses an agent progress estimate from a `PLANNER_RESPONSE` text block.
+ * Parses an agent progress estimate and high-level checkpoint status from a `PLANNER_RESPONSE` text block.
+ * Supports both `[Solony Progress: <0-100>% | <STATUS> — <justification>]` and legacy `[Solony Progress: <0-100>% — <justification>]`.
+ * @param {string} text
+ * @param {number} [updatedAtMs=0]
+ * @returns {{ percent: number, status: 'IN_PROGRESS'|'WAITING_FOR_USER'|'BLOCKED'|'COMPLETED', reason: string, source: string, updatedAtMs: number } | null}
  */
 export function parseAgentProgressFromText(text, updatedAtMs = 0) {
   if (typeof text !== 'string' || !text.trim()) return null;
   const clean = text.trim();
-  const tagMatch = clean.match(/\[Solony Progress:\s*(\d{1,3})%\s*[^a-zA-Z0-9[\r\n]+\s*([^\r\n]+)\]/i);
-  if (tagMatch) {
-    return { percent: Math.max(0, Math.min(100, Number(tagMatch[1]))), reason: tagMatch[2].trim(), source: 'AGENT_ESTIMATE', updatedAtMs };
+  const tagMatches = [...clean.matchAll(/\[Solony Progress:\s*(\d{1,3})%\s*(?:\|\s*([A-Za-z_ -]+?)\s*)?(?:—|--|-|:)\s*([^\r\n\]]+)\]/gi)];
+  if (tagMatches.length > 0) {
+    const lastMatch = tagMatches[tagMatches.length - 1];
+    const percent = Math.max(0, Math.min(100, Number(lastMatch[1])));
+    const status = normalizeCheckpointStatus(lastMatch[2] || null, percent);
+    return {
+      percent,
+      status,
+      reason: lastMatch[3].trim(),
+      source: 'AGENT_ESTIMATE',
+      updatedAtMs
+    };
   }
-  const leadMatch = clean.match(/^\s*\*{0,2}(\d{1,3})%\*{0,2}\s*(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
+  const leadMatch = clean.match(/^\s*\*{0,2}(\d{1,3})%\*{0,2}\s*(?:\|\s*([A-Za-z_ -]+?)\s*)?(?:—|--|-|:)\s*([^\r\n\]`]+)/i);
   if (leadMatch) {
-    return { percent: Math.max(0, Math.min(100, Number(leadMatch[1]))), reason: leadMatch[2].replace(/\*{1,2}/g, '').trim(), source: 'AGENT_ESTIMATE', updatedAtMs };
+    const percent = Math.max(0, Math.min(100, Number(leadMatch[1])));
+    const status = normalizeCheckpointStatus(leadMatch[2] || null, percent);
+    return {
+      percent,
+      status,
+      reason: leadMatch[3].replace(/\*{1,2}/g, '').trim(),
+      source: 'AGENT_ESTIMATE',
+      updatedAtMs
+    };
   }
   const approxMatch = clean.match(/\b(\d{1,3})%\s+complete\b/i);
   if (approxMatch) {
+    const percent = Math.max(0, Math.min(100, Number(approxMatch[1])));
     const firstSentence = clean.split(/\r?\n/)[0].replace(/\*{1,2}/g, '').trim();
-    return { percent: Math.max(0, Math.min(100, Number(approxMatch[1]))), reason: firstSentence.slice(0, 140), source: 'AGENT_ESTIMATE', updatedAtMs };
+    return {
+      percent,
+      status: normalizeCheckpointStatus(null, percent),
+      reason: firstSentence.slice(0, 140),
+      source: 'AGENT_ESTIMATE',
+      updatedAtMs
+    };
   }
   return null;
 }
@@ -195,7 +267,14 @@ function computeSessionProgress(dir, customStageWeights) {
     const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
     const total = doneCount + openCount;
     if (total > 0) {
-      return { percent: Math.round((doneCount / total) * 100), reason: `${doneCount}/${total} tasks completed in task.md`, source: 'DERIVED_TASKS', updatedAtMs: stat.mtimeMs };
+      const percent = Math.round((doneCount / total) * 100);
+      return {
+        percent,
+        status: normalizeCheckpointStatus(null, percent),
+        reason: `${doneCount}/${total} tasks completed in task.md`,
+        source: 'DERIVED_TASKS',
+        updatedAtMs: stat.mtimeMs
+      };
     }
   }
 
@@ -241,6 +320,7 @@ function computeSessionProgress(dir, customStageWeights) {
     const activeInfo = stageMap.get(activeStage);
     return {
       percent,
+      status: normalizeCheckpointStatus(null, percent),
       reason: activeInfo.metaSummary || `Completed through Stage ${activeStage} (${activeInfo.entry})`,
       source: 'DERIVED_STAGES',
       updatedAtMs: activeInfo.mtimeMs
@@ -249,11 +329,11 @@ function computeSessionProgress(dir, customStageWeights) {
 
   const walkthroughFile = join(dir, 'walkthrough.md');
   if (existsSync(walkthroughFile)) {
-    return { percent: 100, reason: 'Walkthrough completed', source: 'DERIVED_WALKTHROUGH', updatedAtMs: statSync(walkthroughFile).mtimeMs };
+    return { percent: 100, status: 'COMPLETED', reason: 'Walkthrough completed', source: 'DERIVED_WALKTHROUGH', updatedAtMs: statSync(walkthroughFile).mtimeMs };
   }
   const planFile = join(dir, 'implementation_plan.md');
   if (existsSync(planFile)) {
-    return { percent: 25, reason: 'Implementation plan drafted', source: 'DERIVED_PLAN', updatedAtMs: statSync(planFile).mtimeMs };
+    return { percent: 25, status: 'IN_PROGRESS', reason: 'Implementation plan drafted', source: 'DERIVED_PLAN', updatedAtMs: statSync(planFile).mtimeMs };
   }
   return null;
 }
@@ -286,9 +366,6 @@ function readArtifactMetaCached(metaPath) {
   return value;
 }
 
-/**
- * Stable reducer folding `transcript.jsonl` steps into session state (used with foldJsonlIncremental).
- */
 /**
  * Determines whether a conversation is an ephemeral child subagent by inspecting
  * `.system_generated/messages/` (populated before SessionStart) or transcript steps.
@@ -501,9 +578,18 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   }
 
   const isWaitingForUser = isSessionWaitingForUser({
-    isWorking, lastStep, pendingAskQuestion, latestFeedbackReqMs, lastUserInputMs, lastSubagentSpawnMs,
-    pendingSubagentCount: pendingSubagents.size
+    isWorking,
+    lastStep,
+    pendingAskQuestion,
+    latestFeedbackReqMs,
+    lastUserInputMs,
+    lastSubagentSpawnMs,
+    pendingSubagentCount: pendingSubagents.size,
+    agentStatus: bestProgress?.status || agentEstimate?.status || null
   });
+  if (bestProgress && isWaitingForUser && bestProgress.status === 'IN_PROGRESS') {
+    bestProgress = { ...bestProgress, status: 'WAITING_FOR_USER' };
+  }
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
     summary, annotationTitle, lastPrompt: latestPrompt || firstPrompt || summary,

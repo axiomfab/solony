@@ -8,6 +8,7 @@ const {
   formatDisplayPath,
   formatWorkspaceWorkerBadge,
   isSessionStale,
+  resolveSessionCheckpointStatus,
   resolveSessionProgressTone,
   resolveSessionNarrative,
   formatNarrativeHtml,
@@ -1623,7 +1624,7 @@ test('Active worker green progress tone & removal of 4-dot header loading spinne
     false
   );
   assert.match(workingCardHtml, /class="project-card session-card is-working"/);
-  assert.match(workingCardHtml, /class="card-inline-progress tone-healthy"/);
+  assert.match(workingCardHtml, /class="card-inline-progress tone-healthy is-pulsing"/);
   assert.doesNotMatch(workingCardHtml, /tone-waiting/);
   assert.doesNotMatch(workingCardHtml, /working-dots/);
 
@@ -1688,7 +1689,7 @@ test('Git Popover Commit Workflow & Context-Aware Actions (#21) - Happy Path: su
     }
   };
   const dirtyMainHtml = renderGitStatusChip(dirtyMainSession, { isScratch: false, isOpen: true });
-  assert.match(dirtyMainHtml, /<span>State<\/span><span>Base • ● 12 uncommitted<\/span>/);
+  assert.match(dirtyMainHtml, /<span>State<\/span><span>Base \u2022 \u25cf 12 uncommitted<\/span>/);
   assert.match(dirtyMainHtml, /data-commit-changes="sess-dirty-main-21"/);
   assert.match(dirtyMainHtml, /Commit changes \(12 files\)/);
   assert.match(dirtyMainHtml, /data-commit-msg-input="sess-dirty-main-21"[^>]*value="feat: update Fix #21"/);
@@ -1710,7 +1711,7 @@ test('Git Popover Commit Workflow & Context-Aware Actions (#21) - Happy Path: su
     }
   };
   const cleanMainHtml = renderGitStatusChip(cleanMainSession, { isScratch: false, isOpen: true });
-  assert.match(cleanMainHtml, /✓ Working tree clean \(main\)/);
+  assert.match(cleanMainHtml, /\u2713 Working tree clean \(main\)/);
   assert.doesNotMatch(cleanMainHtml, /Merge into main/);
 });
 
@@ -1724,3 +1725,101 @@ test('resolveDefaultCommitMessage (#21) - Failure Path 1 & 2: null or non-object
     message: /CRITICAL: target must be a non-null plain object\./
   });
 });
+
+test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20) - Happy Path: maps IN_PROGRESS, WAITING_FOR_USER, BLOCKED, and COMPLETED to distinct visual states', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. resolveSessionCheckpointStatus enum mapping
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: true, progress: { percent: 45, status: 'IN_PROGRESS' } }), 'IN_PROGRESS');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, progress: { percent: 45, status: 'IN_PROGRESS' } }), 'IN_PROGRESS');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, progress: { percent: 60, status: 'WAITING_FOR_USER' } }), 'WAITING_FOR_USER');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, isWaitingForUser: true, progress: { percent: 60 } }), 'WAITING_FOR_USER');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, progress: { percent: 50, status: 'BLOCKED' } }), 'BLOCKED');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, status: 'COMPLETED', progress: { percent: 100 } }), 'COMPLETED');
+  assert.equal(resolveSessionCheckpointStatus({ isWorking: false, progress: { percent: 100 } }), 'COMPLETED');
+
+  // 2. resolveSessionProgressTone mapping
+  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 45, status: 'IN_PROGRESS' } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 60, status: 'WAITING_FOR_USER' } }), 'waiting');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, status: 'BLOCKED' } }), 'stalled');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 100, status: 'COMPLETED' } }), 'completed');
+
+  // 3. Actively Working (IN_PROGRESS + isWorking: true) -> pulsing emerald green bar (.tone-healthy.is-pulsing)
+  const workingCard = renderSessionCard(
+    {
+      conversationId: 'r4-working-11111111',
+      title: '[R4] Active Worker',
+      isWorking: true,
+      progress: { percent: 55, status: 'IN_PROGRESS', reason: 'Running verification suite.' },
+      git: { branch: 'feat/r4', uncommittedFiles: 0 }
+    },
+    false
+  );
+  assert.match(workingCard, /class="card-inline-progress tone-healthy is-pulsing"/);
+  assert.match(workingCard, /data-checkpoint-status="IN_PROGRESS"/);
+  assert.match(workingCard, /<span class="card-progress-pct">55%<\/span>/);
+
+  // 4. Idle In-Progress (IN_PROGRESS + isWorking: false) -> static emerald green bar (.tone-healthy without .is-pulsing)
+  const idleInProgCard = renderSessionCard(
+    {
+      conversationId: 'r4-idle-22222222',
+      title: '[R4] Idle In-Progress Worker',
+      isWorking: false,
+      progress: { percent: 55, status: 'IN_PROGRESS', reason: 'Completed Stage 3.' },
+      git: { branch: 'feat/r4', uncommittedFiles: 0 }
+    },
+    false
+  );
+  assert.match(idleInProgCard, /class="card-inline-progress tone-healthy"/);
+  assert.doesNotMatch(idleInProgCard, /is-pulsing/);
+
+  // 5. Waiting for User (WAITING_FOR_USER) -> warm amber bar (.tone-waiting) + blinking chat icon (.is-waiting-user)
+  const waitingCard = renderSessionCard(
+    {
+      conversationId: 'r4-waiting-33333333',
+      title: '[R4] Waiting Worker',
+      isWorking: false,
+      progress: { percent: 60, status: 'WAITING_FOR_USER', reason: 'Awaiting user decision on schema.' },
+      git: { branch: 'feat/r4', uncommittedFiles: 0 }
+    },
+    false
+  );
+  assert.match(waitingCard, /class="card-inline-progress tone-waiting"/);
+  assert.match(waitingCard, /data-checkpoint-status="WAITING_FOR_USER"/);
+  assert.match(waitingCard, /class="icon-btn is-waiting-user"[^>]*data-open-chat="r4-waiting-33333333"/);
+
+  // 6. Completed (COMPLETED / 100%) -> static solid green bar (.tone-completed) with "? 100%" indicator
+  const completedCard = renderSessionCard(
+    {
+      conversationId: 'r4-completed-44444444',
+      title: '[R4] Completed Worker',
+      isWorking: false,
+      progress: { percent: 100, status: 'COMPLETED', reason: 'All deliverables and tests complete.' },
+      git: { branch: 'feat/r4', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+    },
+    false
+  );
+  assert.match(completedCard, /class="card-inline-progress tone-completed"/);
+  assert.doesNotMatch(completedCard, /is-pulsing/);
+  assert.match(completedCard, /data-checkpoint-status="COMPLETED"/);
+  assert.match(completedCard, /<span class="card-progress-pct">\u2713 100%<\/span>/);
+
+  // 7. Verify CSS keyframes and tone-completed styles exist in styles.css
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /@keyframes solony-progress-bar-pulse/);
+  assert.match(stylesCss, /\.card-inline-progress\.tone-completed \.card-progress-fill/);
+  assert.match(stylesCss, /\.card-inline-progress\.is-pulsing \.card-progress-fill/);
+});
+
+test('High-Level Checkpoint Status Enum (R4 / #20) - Failure Path 1 & 2: resolveSessionCheckpointStatus throws TypeError on invalid sess or options', () => {
+  assert.throws(() => resolveSessionCheckpointStatus(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionCheckpointStatus({}, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+

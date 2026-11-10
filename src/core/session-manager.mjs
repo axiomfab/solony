@@ -4,22 +4,26 @@ import { basename, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import {
+  CHECKPOINT_STATUS_VALUES,
   clearBrainInspectorCache,
   deriveSessionProgress,
   detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
+  normalizeCheckpointStatus,
   parseAgentProgressFromText,
   readAnnotationMetadata
 } from './brain-inspector.mjs';
 
 export {
+  CHECKPOINT_STATUS_VALUES,
   deriveSessionProgress,
   detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
+  normalizeCheckpointStatus,
   parseAgentProgressFromText,
   readAnnotationMetadata
 };
@@ -70,7 +74,8 @@ export function harvestArtifactMetadata(artifactDirectoryPath) {
     const openCount = (taskContent.match(/^\s*[-*]\s*\[[ /]\]/gm) || []).length;
     const total = doneCount + openCount;
     if (total > 0) {
-      taskProgress = { percent: Math.round((doneCount / total) * 100), source: 'DERIVED' };
+      const percent = Math.round((doneCount / total) * 100);
+      taskProgress = { percent, status: normalizeCheckpointStatus(null, percent), source: 'DERIVED' };
     }
     if (!artifacts['task.md']) {
       artifacts['task.md'] = {
@@ -231,6 +236,10 @@ export function evaluateAutoElevation(sessionData, clusters) {
   const issueMatch = branch.match(/(?:#|GH-|issue-)(\d+)/i);
   const extractedIssue = issueMatch ? `#${issueMatch[1]}` : (sessionData.issue || null);
   const firstArtifactSummary = artifacts['task.md']?.summary || artifacts['implementation_plan.md']?.summary;
+  const resolvedProgress = sessionData.progress || { percent: 0, status: 'IN_PROGRESS', source: 'DERIVED' };
+  const resolvedStatus = resolvedProgress.status
+    ? normalizeCheckpointStatus(resolvedProgress.status, Number(resolvedProgress.percent) || 0)
+    : (sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'));
 
   return {
     ...sessionData,
@@ -240,8 +249,8 @@ export function evaluateAutoElevation(sessionData, clusters) {
     roadmapItemId: extractedRoadmapId,
     issue: extractedIssue,
     title: sessionData.annotationTitle || extractedTitle || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
-    status: sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'),
-    progress: sessionData.progress || { percent: 0, source: 'DERIVED' },
+    status: resolvedStatus,
+    progress: resolvedProgress,
     decisions: Array.isArray(sessionData.decisions) ? sessionData.decisions : []
   };
 }
@@ -349,13 +358,21 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     tier: 'SCRATCH',
     git: { branch: 'main', uncommittedFiles: 0 }
   });
+  const nextProgress = patch.progress !== undefined ? patch.progress : existing.progress;
+  const nextStatus = patch.status !== undefined
+    ? String(patch.status).trim()
+    : (patch.progress && typeof patch.progress === 'object' && typeof patch.progress.percent === 'number'
+        ? normalizeCheckpointStatus(patch.progress.status || null, Math.max(0, Math.min(100, patch.progress.percent)))
+        : existing.status);
+
   const updated = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...(patch.issue !== undefined ? { issue: patch.issue ? String(patch.issue).trim() : null } : {}),
     ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
-    ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
+    ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
+    ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
     ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
     updatedAt: new Date().toISOString()
