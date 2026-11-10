@@ -2,7 +2,10 @@ export {
   normalizePath,
   resolveCanonicalRoot,
   getGitMetadata,
-  ensureGitExclude
+  resolveSessionGitState,
+  ensureGitExclude,
+  ensureRoadmapWorktree,
+  cleanupSessionWorktree
 } from './git-resolver.mjs';
 
 export {
@@ -33,7 +36,8 @@ export {
 export {
   detectWorkspaceMode,
   getWorkspaceBoardState,
-  getProgramPortfolioState
+  getProgramPortfolioState,
+  clearSessionGitStateCache
 } from './portfolio-aggregator.mjs';
 
 export {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const DEFAULT_BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
@@ -139,7 +139,7 @@ export function getGitMetadata(worktreePath) {
  * Resolves live Git metadata for a session across active worktrees, canonical workspaces,
  * and post-merge deleted worktrees.
  * @param {object} sess
- * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean }}
+ * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean }}
  */
 export function resolveSessionGitState(sess) {
   if (!sess || typeof sess !== 'object') {
@@ -159,11 +159,12 @@ export function resolveSessionGitState(sess) {
       uncommittedFiles: storedGit.uncommittedFiles || 0,
       lastCommit: storedGit.lastCommit || '',
       aheadCount: storedGit.aheadCount || 0,
-      isMerged: Boolean(storedGit.isMerged)
+      isMerged: Boolean(storedGit.isMerged),
+      ...(storedGit.worktreeCleaned ? { worktreeCleaned: true } : {})
     };
   }
 
-  if (!sess.isLinkedWorktree) {
+  if (!sess.isLinkedWorktree && !storedGit.worktreeCleaned) {
     const liveRootGit = getGitMetadata(root);
     if (!storedGit.branch || storedGit.branch === liveRootGit.branch) {
       return liveRootGit;
@@ -188,7 +189,8 @@ export function resolveSessionGitState(sess) {
     uncommittedFiles: sess.isLinkedWorktree ? 0 : (storedGit.uncommittedFiles || 0),
     lastCommit: storedGit.lastCommit || '',
     aheadCount: mergedInRoot ? 0 : (storedGit.aheadCount || 0),
-    isMerged: mergedInRoot
+    isMerged: mergedInRoot,
+    ...(storedGit.worktreeCleaned ? { worktreeCleaned: true } : {})
   };
 }
 
@@ -274,4 +276,119 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
     const fallbackGit = getGitMetadata(root);
     return { branchName: fallbackGit.branch, worktreePath: root, isLinkedWorktree: false, git: fallbackGit };
   }
+}
+
+/**
+ * Prunes/deletes a session's linked Git worktree and merged feature branch once the branch
+ * is merged and the working tree is clean.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ deleteBranch?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ */
+export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-array object.');
+  }
+  if (options.deleteBranch !== undefined && typeof options.deleteBranch !== 'boolean') {
+    throw new TypeError('CRITICAL: options.deleteBranch must be a boolean when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const sessionData = JSON.parse(readFileSync(sessionFile, 'utf8'));
+  const liveGit = resolveSessionGitState(sessionData);
+
+  if ((Number(liveGit.uncommittedFiles) || 0) > 0) {
+    throw new Error(`CRITICAL: Cannot clean up worktree for session '${convId}' because it has ${liveGit.uncommittedFiles} uncommitted file(s).`);
+  }
+  if (!liveGit.isMerged) {
+    throw new Error(`CRITICAL: Cannot clean up worktree for session '${convId}' because branch '${liveGit.branch}' is not merged.`);
+  }
+
+  let worktreeRemoved = false;
+  const wtPath = typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim()
+    ? normalizePath(sessionData.worktreePath)
+    : '';
+
+  if (wtPath && wtPath.toLowerCase() !== root.toLowerCase()) {
+    if (existsSync(wtPath)) {
+      try {
+        execFileSync('git', ['-C', root, 'worktree', 'remove', wtPath], GIT_EXEC_OPTS);
+        worktreeRemoved = true;
+      } catch {
+        rmSync(wtPath, { recursive: true, force: true });
+        try {
+          execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+        } catch {
+          // ignore prune failure if not a git repo
+        }
+        worktreeRemoved = !existsSync(wtPath);
+      }
+    } else {
+      try {
+        execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+      } catch {
+        // ignore
+      }
+      worktreeRemoved = true;
+    }
+  }
+
+  const shouldDeleteBranch = options.deleteBranch !== false;
+  const branchName = liveGit.branch || sessionData.git?.branch || 'main';
+  let branchDeleted = false;
+
+  if (shouldDeleteBranch && branchName && !DEFAULT_BASE_BRANCHES.has(branchName)) {
+    try {
+      const currentRootBranch = execFileSync('git', ['-C', root, 'branch', '--show-current'], GIT_EXEC_OPTS).trim();
+      if (currentRootBranch !== branchName) {
+        execFileSync('git', ['-C', root, 'show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], GIT_EXEC_OPTS);
+        execFileSync('git', ['-C', root, 'branch', '-d', branchName], GIT_EXEC_OPTS);
+        branchDeleted = true;
+      }
+    } catch {
+      branchDeleted = false;
+    }
+  }
+
+  const updatedSession = {
+    ...sessionData,
+    isLinkedWorktree: false,
+    worktreePath: null,
+    ...(wtPath ? { cleanedWorktreePath: wtPath } : {}),
+    git: {
+      ...liveGit,
+      branch: branchName,
+      uncommittedFiles: 0,
+      aheadCount: 0,
+      isMerged: true,
+      worktreeCleaned: true
+    },
+    updatedAt: new Date().toISOString()
+  };
+
+  writeFileSync(sessionFile, JSON.stringify(updatedSession, null, 2) + '\n', 'utf8');
+  return {
+    conversationId: convId,
+    branch: branchName,
+    worktreeRemoved,
+    branchDeleted,
+    session: updatedSession
+  };
 }

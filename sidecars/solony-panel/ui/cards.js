@@ -9,6 +9,7 @@
   const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
   const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
+  const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -68,6 +69,106 @@
     if (uncommitted > 0) pills.push(`<span class="inline-pill pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
     else if (!isScratch) pills.push(`<span class="inline-pill pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
     return pills.join('');
+  }
+
+  /**
+   * Renders a single consolidated Git status chip combining branch name, merge/ahead state,
+   * cleanliness, and an interactive dropdown for worktree/branch cleanup.
+   * @param {object} target Session object or Git metadata object
+   * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean }} [options={}]
+   * @returns {string}
+   */
+  function renderGitStatusChip(target, options = {}) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) {
+      throw new TypeError('CRITICAL: target must be a non-null object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null object.');
+    }
+    const isScratch = options.isScratch !== undefined ? options.isScratch : false;
+    if (typeof isScratch !== 'boolean') {
+      throw new TypeError('CRITICAL: options.isScratch must be a boolean.');
+    }
+
+    const isSession = Boolean(target.conversationId || target.git);
+    const git = isSession ? (target.git && typeof target.git === 'object' ? target.git : { branch: 'main', uncommittedFiles: 0 }) : target;
+    const convId = isSession && typeof target.conversationId === 'string' ? target.conversationId : '';
+    const isLinkedWorktree = Boolean(isSession && target.isLinkedWorktree);
+    const worktreePath = isSession && typeof target.worktreePath === 'string' ? target.worktreePath : '';
+    const branch = git.branch || 'main';
+    const uncommitted = Number(git.uncommittedFiles) || 0;
+    const aheadCount = Number(git.aheadCount) || 0;
+    const isMerged = Boolean(git.isMerged);
+    const worktreeCleaned = Boolean(git.worktreeCleaned);
+    const isOpen = Boolean(options.isOpen);
+    const isCompact = Boolean(options.compact);
+
+    const segments = [];
+    if (!isCompact) {
+      segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
+    } else if (!isMerged && aheadCount === 0 && uncommitted === 0) {
+      segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
+    }
+
+    if (isMerged) {
+      segments.push(`<span class="git-chip-seg pill-merged" title="Branch merged into base branch">✓ Merged</span>`);
+    } else if (aheadCount > 0) {
+      segments.push(`<span class="git-chip-seg pill-ahead" title="${aheadCount} commit(s) ahead of base branch">↑${aheadCount} ahead</span>`);
+    }
+
+    if (uncommitted > 0) {
+      segments.push(`<span class="git-chip-seg pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
+    } else if (!isScratch) {
+      segments.push(`<span class="git-chip-seg pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
+    }
+
+    const chipTone = uncommitted > 0
+      ? 'tone-dirty'
+      : (isMerged ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'));
+
+    const tooltip = isLinkedWorktree && worktreePath
+      ? `Isolated Git Worktree: ${worktreePath}`
+      : `Git branch: ${branch}`;
+
+    if (!convId) {
+      return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}" title="${escapeHtml(tooltip)}">${segments.join('<span class="git-chip-sep">•</span>')}</span></div>`;
+    }
+
+    const isBaseBranch = BASE_BRANCHES.has(branch);
+    const canCleanup = !worktreeCleaned && isMerged && uncommitted === 0 && (isLinkedWorktree || !isBaseBranch);
+
+    let locationLabel = 'Canonical Workspace';
+    if (worktreeCleaned) locationLabel = 'Worktree Pruned';
+    else if (isLinkedWorktree) locationLabel = 'Isolated Worktree';
+
+    let actionHtml = '';
+    if (worktreeCleaned) {
+      actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
+    } else if (canCleanup) {
+      actionHtml = `<button type="button" class="git-dropdown-action" data-cleanup-worktree="${escapeHtml(convId)}">Prune worktree &amp; delete branch</button>`;
+    } else {
+      const reason = uncommitted > 0
+        ? `${uncommitted} uncommitted file(s)`
+        : (!isMerged ? 'branch not yet merged' : 'base branch active');
+      actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Requires merged feature branch and clean working tree">Prune worktree (${escapeHtml(reason)})</button>`;
+    }
+
+    return `
+      <div class="git-chip-wrap${isOpen ? ' is-open' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
+        <button type="button" class="git-status-chip ${chipTone}" data-git-chip-toggle="${escapeHtml(convId)}" title="${escapeHtml(tooltip)}">
+          ${segments.join('<span class="git-chip-sep">•</span>')}
+          <span class="git-chip-caret">▾</span>
+        </button>
+        <div class="git-chip-dropdown${isOpen ? '' : ' hidden'}" data-git-dropdown="${escapeHtml(convId)}">
+          <div class="git-dropdown-meta">
+            <div class="git-dropdown-row"><span>Branch</span><code>${escapeHtml(branch)}</code></div>
+            <div class="git-dropdown-row"><span>Checkout</span><span>${escapeHtml(locationLabel)}</span></div>
+            <div class="git-dropdown-row"><span>State</span><span>${isMerged ? 'Merged' : (aheadCount > 0 ? `${aheadCount} ahead` : 'Base')} • ${uncommitted > 0 ? `${uncommitted} dirty` : 'Clean'}</span></div>
+          </div>
+          ${actionHtml}
+        </div>
+      </div>
+    `;
   }
 
   function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
@@ -140,12 +241,13 @@
     `;
   }
 
-  function renderClusterCard(c) {
+  function renderClusterCard(c, cardOpts = {}) {
+    const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
       const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
-      const miniGit = s.git ? renderGitStatusPills(s.git, true) : '';
+      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId }) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
@@ -183,13 +285,14 @@
     `;
   }
 
-  function renderSessionCard(s, isScratch) {
+  function renderSessionCard(s, isScratch, cardOpts = {}) {
     const label = s.title || s.annotationTitle || s.summary || `Session ${s.conversationId.slice(0, 8)}`;
     const relTime = formatRelativeTime(s.updatedAt);
     const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
     const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
-    const gitObj = s.git && typeof s.git === 'object' ? s.git : { branch: 'main', uncommittedFiles: 0 };
-    const statusPillsHtml = renderGitStatusPills(gitObj, Boolean(isScratch));
+    const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
+    const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
+    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen });
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
@@ -205,8 +308,7 @@
         <div class="inline-controls-row">
           ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
-          <span class="inline-pill" title="${s.isLinkedWorktree && s.worktreePath ? `Isolated Git Worktree: ${escapeHtml(s.worktreePath)}` : `Git branch: ${escapeHtml(gitObj.branch || 'main')}`}">${GIT_BRANCH_SVG} ${escapeHtml(gitObj.branch || 'main')}</span>
-          ${statusPillsHtml}
+          ${gitChipHtml}
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
         ${!isScratch && s.progress?.reason ? `<div class="meta-row" style="font-size:11.5px;opacity:0.9">${escapeHtml(s.progress.reason)}</div>` : ''}
@@ -245,7 +347,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -271,10 +373,11 @@
       `;
     }
 
-    const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c)).join('');
-    const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false)).join('');
+    const cardOpts = { openGitDropdownId: openGitDropdownId || null };
+    const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c, cardOpts)).join('');
+    const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false, cardOpts)).join('');
     const scratchList = state.scratchSessions || [];
-    const scratchHtml = scratchList.map((s) => renderSessionCard(s, true)).join('');
+    const scratchHtml = scratchList.map((s) => renderSessionCard(s, true, cardOpts)).join('');
 
     return `
       <div id="tab-panel-workers" class="tab-panel" role="tabpanel">
@@ -311,6 +414,7 @@
     renderIssuePills,
     buildRoadmapOptions,
     renderGitStatusPills,
+    renderGitStatusChip,
     renderRoadmapRow,
     renderClusterCard,
     renderSessionCard,

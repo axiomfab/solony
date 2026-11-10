@@ -1,10 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
   bundleSessionsToCluster,
+  cleanupSessionWorktree,
+  clearSessionGitStateCache,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
@@ -164,6 +165,19 @@ app.api('/api/session-update', (data) => {
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/git-cleanup', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to clean up a session worktree.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  cleanupSessionWorktree(canonicalRoot, data.conversationId.trim(), {
+    deleteBranch: data.deleteBranch !== false
+  });
+  clearSessionGitStateCache();
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

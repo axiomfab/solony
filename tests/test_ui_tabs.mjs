@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -73,6 +73,49 @@ test('renderGitStatusPills - Failure Path 1 & 2: invalid git object or non-boole
   assert.throws(() => renderGitStatusPills({ branch: 'main' }, 'no'), {
     name: 'TypeError',
     message: /CRITICAL: isScratch must be a boolean\./
+  });
+});
+
+test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and worktree cleanup dropdown', () => {
+  const mergedSession = {
+    conversationId: 'sess-r7-merged',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r7',
+    git: { branch: 'feat/r7-git-chip', uncommittedFiles: 0, aheadCount: 0, isMerged: true }
+  };
+  const mergedChipHtml = renderGitStatusChip(mergedSession, { isScratch: false, isOpen: true });
+  assert.match(mergedChipHtml, /class="git-chip-wrap is-open"/);
+  assert.match(mergedChipHtml, /data-git-chip-toggle="sess-r7-merged"/);
+  assert.match(mergedChipHtml, /feat\/r7-git-chip/);
+  assert.match(mergedChipHtml, /✓ Merged/);
+  assert.match(mergedChipHtml, /✓ Clean/);
+  assert.match(mergedChipHtml, /data-cleanup-worktree="sess-r7-merged"/);
+  assert.match(mergedChipHtml, /Prune worktree &amp; delete branch/);
+
+  const dirtySession = {
+    conversationId: 'sess-r7-dirty',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r7',
+    git: { branch: 'feat/r7-dirty', uncommittedFiles: 2, aheadCount: 1, isMerged: false }
+  };
+  const dirtyChipHtml = renderGitStatusChip(dirtySession, { isScratch: false, isOpen: false });
+  assert.match(dirtyChipHtml, /↑1 ahead/);
+  assert.match(dirtyChipHtml, /● 2 uncommitted/);
+  assert.match(dirtyChipHtml, /disabled[^>]*>Prune worktree \(2 uncommitted file\(s\)\)/);
+});
+
+test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {
+  assert.throws(() => renderGitStatusChip(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null object\./
+  });
+  assert.throws(() => renderGitStatusChip({ branch: 'main' }, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null object\./
+  });
+  assert.throws(() => renderGitStatusChip({ branch: 'main' }, { isScratch: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.isScratch must be a boolean\./
   });
 });
 
