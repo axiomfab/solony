@@ -435,11 +435,13 @@ body {
   transition: width 0.25s ease, background-color 0.2s ease;
 }
 
-.card-inline-progress.tone-healthy .card-progress-pct {
+.card-inline-progress.tone-healthy .card-progress-pct,
+.card-inline-progress.tone-working .card-progress-pct {
   color: #4ade80;
 }
 
-.card-inline-progress.tone-healthy .card-progress-fill {
+.card-inline-progress.tone-healthy .card-progress-fill,
+.card-inline-progress.tone-working .card-progress-fill {
   background: var(--accent-green);
 }
 
@@ -451,11 +453,11 @@ body {
   background: #ef4444;
 }
 
-.card-inline-progress.tone-working .card-progress-pct {
+.card-inline-progress.tone-waiting .card-progress-pct {
   color: #fbbf24;
 }
 
-.card-inline-progress.tone-working .card-progress-fill {
+.card-inline-progress.tone-waiting .card-progress-fill {
   background: var(--accent-amber);
 }
 

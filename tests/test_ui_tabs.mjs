@@ -1479,8 +1479,8 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: r
 
   // 1. Progress tone resolution
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 30, reason: 'Completed Stage 8' } }), 'healthy');
-  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 70, reason: 'Uploading commentary' } }), 'working');
-  assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'working');
+  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 70, reason: 'Uploading commentary' } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'waiting');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, reason: 'Consolidate script draft following restart (stalled).' } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ status: 'BLOCKED', progress: { percent: 40 } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ isWorking: true }, { errorMessage: 'Merge conflict' }), 'stalled');
@@ -1599,5 +1599,59 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Failure Path 
   assert.throws(() => formatNarrativeHtml(42), {
     name: 'TypeError',
     message: /CRITICAL: narrative must be a string\./
+  });
+});
+
+test('Active worker green progress tone & removal of 4-dot header loading spinner (#22) - Happy Path: working sessions render green tone-healthy without working-dots in card headers while waiting sessions render tone-waiting', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 0 } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: true, isWaitingForUser: true, progress: { percent: 25 } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, isWaitingForUser: true, progress: { percent: 40 } }), 'waiting');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, status: 'WAITING_FOR_USER', progress: { percent: 40 } }), 'waiting');
+
+  const workingCardHtml = renderSessionCard(
+    {
+      conversationId: '871defed-1111-2222-3333-444444444444',
+      title: 'Fix #21',
+      isWorking: true,
+      progress: { percent: 0 },
+      git: { branch: 'feat/worker-fix-21', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+    },
+    false
+  );
+  assert.match(workingCardHtml, /class="project-card session-card is-working"/);
+  assert.match(workingCardHtml, /class="card-inline-progress tone-healthy"/);
+  assert.doesNotMatch(workingCardHtml, /tone-waiting/);
+  assert.doesNotMatch(workingCardHtml, /working-dots/);
+
+  const waitingCardHtml = renderSessionCard(
+    {
+      conversationId: 'faccc9bb-1111-2222-3333-444444444444',
+      title: '[R4][#20] Add High-Level Checkpoint Status Enum',
+      isWorking: false,
+      isWaitingForUser: true,
+      progress: { percent: 50 },
+      git: { branch: 'feat/r4', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+    },
+    false
+  );
+  assert.match(waitingCardHtml, /class="card-inline-progress tone-waiting"/);
+  assert.doesNotMatch(waitingCardHtml, /working-dots/);
+
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.card-inline-progress\.tone-healthy\s+\.card-progress-pct[^{]*\{\s*color:\s*#4ade80;/s);
+  assert.match(stylesCss, /\.card-inline-progress\.tone-waiting\s+\.card-progress-pct\s*\{\s*color:\s*#fbbf24;/s);
+});
+
+test('Active worker green progress tone & removal of 4-dot header loading spinner (#22) - Failure Path 1 & 2: invalid inputs to resolveSessionProgressTone throw TypeError', () => {
+  assert.throws(() => resolveSessionProgressTone(undefined), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionProgressTone({ isWorking: true }, 'invalid-options'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
   });
 });
