@@ -450,8 +450,30 @@
   }
 
   /**
+   * Computes a sensible default commit message for a worker session when committing dirty working tree changes.
+   * @param {object} target Session object or Git metadata object
+   * @returns {string}
+   */
+  function resolveDefaultCommitMessage(target) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) {
+      throw new TypeError('CRITICAL: target must be a non-null plain object.');
+    }
+    const milestoneId = typeof target.roadmapItemId === 'string' && target.roadmapItemId.trim()
+      ? target.roadmapItemId.trim()
+      : '';
+    const rawTitle = String(target.title || target.annotationTitle || target.summary || '')
+      .replace(/^(?:\[[^\]]+\]\s*)+/, '')
+      .trim();
+    const scope = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
+    if (rawTitle) {
+      return `${scope}: update ${rawTitle}`;
+    }
+    return `${scope}: update deliverables`;
+  }
+
+  /**
    * Renders a single consolidated Git status chip combining branch name, merge/ahead state,
-   * cleanliness, and an interactive dropdown for worktree/branch cleanup.
+   * cleanliness, and an interactive dropdown for committing, merging, and worktree/branch cleanup.
    * @param {object} target Session object or Git metadata object
    * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean }} [options={}]
    * @returns {string}
@@ -475,6 +497,7 @@
     const worktreePath = isSession && typeof target.worktreePath === 'string' ? target.worktreePath : '';
     const rawBranch = git.branch || 'main';
     const uncommitted = Number(git.uncommittedFiles) || 0;
+    const dirtyFiles = Array.isArray(git.dirtyFiles) ? git.dirtyFiles : [];
     const aheadCount = Number(git.aheadCount) || 0;
     const isMerged = Boolean(git.isMerged);
     const worktreeCleaned = Boolean(git.worktreeCleaned);
@@ -512,15 +535,46 @@
     if (worktreeCleaned) locationLabel = 'Worktree Pruned';
     else if (isLinkedWorktree) locationLabel = 'Isolated Worktree';
 
+    let dirtyFilesHtml = '';
+    if (!worktreeCleaned && uncommitted > 0 && dirtyFiles.length > 0) {
+      const fileItemsHtml = dirtyFiles.slice(0, 15).map((df) => {
+        const st = escapeHtml((df && df.status) ? df.status : 'M');
+        const fp = escapeHtml((df && df.path) ? df.path : '');
+        return `<li class="git-dirty-file-item"><code class="git-dirty-file-status">${st}</code><code class="git-dirty-file-path" title="${fp}">${fp}</code></li>`;
+      }).join('');
+      const moreCount = dirtyFiles.length - 15;
+      const moreHtml = moreCount > 0 ? `<li class="git-dirty-file-more">+${moreCount} more file(s)</li>` : '';
+      dirtyFilesHtml = `
+        <details class="git-dirty-files-details">
+          <summary class="git-dirty-files-summary">Review ${uncommitted} uncommitted file${uncommitted === 1 ? '' : 's'}</summary>
+          <ul class="git-dirty-files-list">${fileItemsHtml}${moreHtml}</ul>
+        </details>
+      `;
+    }
+
     let actionHtml = '';
     if (worktreeCleaned) {
       actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
+    } else if (uncommitted > 0) {
+      const defaultMsg = resolveDefaultCommitMessage(target);
+      const fileWord = uncommitted === 1 ? '1 file' : `${uncommitted} files`;
+      const secondaryHintHtml = !isBaseBranch && !isMerged
+        ? `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`
+        : '';
+      actionHtml = `
+        <div class="git-commit-workflow" data-git-commit-workflow="${escapeHtml(convId)}">
+          ${dirtyFilesHtml}
+          <input type="text" class="git-commit-input" data-commit-msg-input="${escapeHtml(convId)}" value="${escapeHtml(defaultMsg)}" placeholder="Commit message..." aria-label="Commit message" />
+          <button type="button" class="git-dropdown-action git-dropdown-commit-btn" data-commit-changes="${escapeHtml(convId)}">Commit changes (${fileWord})</button>
+          ${secondaryHintHtml}
+        </div>
+      `;
     } else if (!isMerged) {
       if (canMerge) {
         const commitWord = aheadCount === 1 ? 'commit' : 'commits';
         actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (${aheadCount} ${commitWord})</button>`;
-      } else if (uncommitted > 0) {
-        actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`;
+      } else if (isBaseBranch) {
+        actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled title="Working tree is clean on base branch">✓ Working tree clean (${escapeHtml(branch)})</button>`;
       } else {
         actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Commit changes on this feature branch before merging into main">Merge into main (no new commits)</button>`;
       }
@@ -1060,6 +1114,7 @@
     formatArtifactsTooltip,
     buildRoadmapOptions,
     renderGitStatusPills,
+    resolveDefaultCommitMessage,
     renderGitStatusChip,
     renderRoadmapRow,
     renderClusterCard,

@@ -17,6 +17,7 @@ const {
   renderProgramWorkspaceSection,
   renderProgramPortfolioPanel,
   renderGitStatusPills,
+  resolveDefaultCommitMessage,
   renderGitStatusChip,
   renderSessionIssueLink,
   resolveMilestoneTooltip,
@@ -1599,5 +1600,73 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Failure Path 
   assert.throws(() => formatNarrativeHtml(42), {
     name: 'TypeError',
     message: /CRITICAL: narrative must be a string\./
+  });
+});
+
+test('Git Popover Commit Workflow & Context-Aware Actions (#21) - Happy Path: surfaces Commit changes action, commit message input, and expandable dirty file list when uncommittedFiles > 0, and avoids Merge into main on base branch', () => {
+  assert.equal(
+    resolveDefaultCommitMessage({ roadmapItemId: 'R4', title: '[R4][#20] Checkpoint Status Enum' }),
+    'feat(r4): update Checkpoint Status Enum'
+  );
+  assert.equal(
+    resolveDefaultCommitMessage({ roadmapItemId: 'R3', title: '' }),
+    'feat(r3): update deliverables'
+  );
+  assert.equal(
+    resolveDefaultCommitMessage({ branch: 'main' }),
+    'feat: update deliverables'
+  );
+
+  // 1. Dirty checkout on main (Canonical Root) -> must show Commit changes, NOT disabled Merge into main
+  const dirtyMainSession = {
+    conversationId: 'sess-dirty-main-21',
+    title: 'Fix #21',
+    isLinkedWorktree: false,
+    git: {
+      branch: 'main',
+      uncommittedFiles: 12,
+      dirtyFiles: [
+        { status: 'M', path: 'sidecars/solony-panel/ui/cards.js' },
+        { status: '??', path: 'docs/assets/git_popover_uncommitted_files.png' }
+      ],
+      aheadCount: 0,
+      isMerged: false
+    }
+  };
+  const dirtyMainHtml = renderGitStatusChip(dirtyMainSession, { isScratch: false, isOpen: true });
+  assert.match(dirtyMainHtml, /<span>State<\/span><span>Base • ● 12 uncommitted<\/span>/);
+  assert.match(dirtyMainHtml, /data-commit-changes="sess-dirty-main-21"/);
+  assert.match(dirtyMainHtml, /Commit changes \(12 files\)/);
+  assert.match(dirtyMainHtml, /data-commit-msg-input="sess-dirty-main-21"[^>]*value="feat: update Fix #21"/);
+  assert.match(dirtyMainHtml, /Review 12 uncommitted files/);
+  assert.match(dirtyMainHtml, /sidecars\/solony-panel\/ui\/cards\.js/);
+  assert.doesNotMatch(dirtyMainHtml, /Merge into main/);
+
+  // 2. Clean checkout on main (Canonical Root) -> must show Working tree clean (main), NOT Merge into main
+  const cleanMainSession = {
+    conversationId: 'sess-clean-main-21',
+    title: 'Clean Main Session',
+    isLinkedWorktree: false,
+    git: {
+      branch: 'main',
+      uncommittedFiles: 0,
+      dirtyFiles: [],
+      aheadCount: 0,
+      isMerged: false
+    }
+  };
+  const cleanMainHtml = renderGitStatusChip(cleanMainSession, { isScratch: false, isOpen: true });
+  assert.match(cleanMainHtml, /✓ Working tree clean \(main\)/);
+  assert.doesNotMatch(cleanMainHtml, /Merge into main/);
+});
+
+test('resolveDefaultCommitMessage (#21) - Failure Path 1 & 2: null or non-object target throws TypeError', () => {
+  assert.throws(() => resolveDefaultCommitMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => resolveDefaultCommitMessage(['array']), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
   });
 });
