@@ -70,7 +70,8 @@ export function resolveCanonicalRootFast(targetPath) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
   }
-  const start = normalizePath(targetPath);
+  // Match `git rev-parse` output on Windows (upper-case drive letter) so string comparisons stay stable.
+  const start = normalizePath(targetPath).replace(/^([a-z]):/, (_m, drive) => `${drive.toUpperCase()}:`);
   if (!existsSync(start)) {
     throw new Error(`CRITICAL: targetPath does not exist on disk: '${start}'.`);
   }

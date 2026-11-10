@@ -340,6 +340,11 @@ test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linke
     assert.equal(linked.isLinkedWorktree, true);
     assert.equal(linked.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
     assert.equal(linked.worktreePath.toLowerCase(), wt.worktreePath.toLowerCase());
+
+    if (process.platform === 'win32') {
+      const lowerDrive = tmpDir.replace(/^([A-Za-z]):/, (_m, d) => `${d.toLowerCase()}:`);
+      assert.match(resolveCanonicalRootFast(lowerDrive).canonicalRoot, /^[A-Z]:\//);
+    }
   } finally {
     process.env.PATH = savedPath;
     fs.rmSync(tmpDir, { recursive: true, force: true });
