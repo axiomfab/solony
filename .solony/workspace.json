@@ -15,6 +15,17 @@
       "lineIndex": 4,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R2",
+      "title": "Improve Program Portfolio View Visualization & Ergonomics [#17]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 5,
+      "subTasks": [],
+      "subProgress": null
     }
   ]
 }
