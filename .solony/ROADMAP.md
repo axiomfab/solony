@@ -43,3 +43,4 @@
   - [x] **[R10.2]** Progressive Merge-then-Prune button visibility (hide Prune until merged) [#9]
   - [x] **[R10.3]** Immediate popover dismissal and right-side Git chip loading spinner during merge/prune actions [#9]
 - [x] **[R11]** Worker card hover tooltips: full milestone titles and artifact document previews [#10]
+- [ ] **[R12]** Archive worker session from card close (✕) button [#11]
