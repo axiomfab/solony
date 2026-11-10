@@ -24,7 +24,7 @@
   const gitActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, dismissOverflowMenus } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
@@ -507,6 +507,9 @@
           openOverflowMenuId = null;
           openGitDropdownId = convId;
           render(true);
+          if (typeof adjustGitDropdownPlacement === 'function') {
+            adjustGitDropdownPlacement(document);
+          }
         }, 250);
       };
       wrap.onmouseleave = () => {
@@ -546,6 +549,9 @@
         openOverflowMenuId = null;
         openGitDropdownId = openGitDropdownId === convId ? null : convId;
         render(true);
+        if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
+          adjustGitDropdownPlacement(document);
+        }
       };
     });
 
@@ -864,6 +870,18 @@
         });
       };
     });
+
+    if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
+      adjustGitDropdownPlacement(document);
+    }
+
+    document.querySelectorAll('.git-dirty-files-details').forEach((details) => {
+      details.ontoggle = () => {
+        if (typeof adjustGitDropdownPlacement === 'function') {
+          adjustGitDropdownPlacement(document);
+        }
+      };
+    });
   }
 
   document.addEventListener('click', (e) => {
@@ -894,6 +912,12 @@
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
     window.sidecar.onWorkspaceChange(() => refresh(false));
   }
+
+  window.addEventListener('resize', () => {
+    if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
+      adjustGitDropdownPlacement(document);
+    }
+  });
 
   // Poll every 3s only while the panel is visible; catch up immediately when it becomes visible again.
   setInterval(() => {
