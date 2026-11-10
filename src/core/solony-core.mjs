@@ -49,6 +49,8 @@ export {
   detectWorkspaceMode,
   getWorkspaceBoardState,
   getProgramPortfolioState,
+  enrollWorkspaceInProgram,
+  removeWorkspaceFromProgram,
   clearSessionGitStateCache
 } from './portfolio-aggregator.mjs';
 

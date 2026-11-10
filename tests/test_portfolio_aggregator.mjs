@@ -11,7 +11,9 @@ import {
   bundleSessionsToCluster,
   detectWorkspaceMode,
   getWorkspaceBoardState,
-  getProgramPortfolioState
+  getProgramPortfolioState,
+  enrollWorkspaceInProgram,
+  removeWorkspaceFromProgram
 } from '../src/core/solony-core.mjs';
 
 test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reverse-indexed roadmap, clusters, atomics, and scratch', () => {
@@ -282,5 +284,107 @@ test('getWorkspaceBoardState (R13 / #12) - Failure Paths 1 & 2: non-string canon
     assert.equal(board.atomicProjects[0].issue, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('enrollWorkspaceInProgram & removeWorkspaceFromProgram (R1 / #15) - Happy Path: validates .solony/workspace.json, persists { workspaceId, name, path } in program.json, and un-enrolls workspace', () => {
+  const progDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r1-prog-'));
+  const ws1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r1-ws1-'));
+  const ws2Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r1-ws2-'));
+  try {
+    initProgram(progDir, {
+      programId: 'hq-portfolio',
+      name: 'Program HQ Portfolio',
+      objective: 'Multi-workspace portfolio prototype'
+    });
+    initWorkspace(ws1Dir, {
+      workspaceId: 'alpha-engine',
+      name: 'Alpha Engine',
+      description: 'Core engine workspace',
+      roadmap: [{ id: 'R1', title: 'Implement Portfolio prototype', status: 'IN_PROGRESS', horizon: 'NOW' }]
+    });
+    initWorkspace(ws2Dir, {
+      workspaceId: 'beta-ui',
+      name: 'Beta UI',
+      description: 'Frontend workspace'
+    });
+
+    const afterFirst = enrollWorkspaceInProgram(progDir, { path: ws1Dir, priority: 'P0' });
+    assert.equal(afterFirst.mode, 'PROGRAM');
+    assert.equal(afterFirst.workspaces.length, 1);
+    assert.equal(afterFirst.workspaces[0].workspaceId, 'alpha-engine');
+    assert.equal(afterFirst.workspaces[0].name, 'Alpha Engine');
+    assert.equal(afterFirst.workspaces[0].priority, 'P0');
+    assert.equal(afterFirst.workspaces[0].reachable, true);
+
+    // Re-enrolling same workspace updates in place without duplicating
+    const afterUpdate = enrollWorkspaceInProgram(progDir, { path: ws1Dir, priority: 'P1' });
+    assert.equal(afterUpdate.workspaces.length, 1);
+    assert.equal(afterUpdate.workspaces[0].priority, 'P1');
+
+    const afterSecond = enrollWorkspaceInProgram(progDir, { path: ws2Dir });
+    assert.equal(afterSecond.workspaces.length, 2);
+    assert.equal(afterSecond.workspaces[1].workspaceId, 'beta-ui');
+    assert.equal(afterSecond.workspaces[1].name, 'Beta UI');
+
+    // Verify persistence on disk in .solony/program.json
+    const storedProgram = JSON.parse(fs.readFileSync(path.join(progDir, '.solony', 'program.json'), 'utf8'));
+    assert.equal(storedProgram.workspaces.length, 2);
+    assert.equal(storedProgram.workspaces[0].workspaceId, 'alpha-engine');
+    assert.equal(storedProgram.workspaces[0].name, 'Alpha Engine');
+    assert.ok(storedProgram.workspaces[0].path.endsWith(path.basename(ws1Dir)));
+
+    // Remove first workspace
+    const afterRemove = removeWorkspaceFromProgram(progDir, { workspaceId: 'alpha-engine' });
+    assert.equal(afterRemove.workspaces.length, 1);
+    assert.equal(afterRemove.workspaces[0].workspaceId, 'beta-ui');
+  } finally {
+    fs.rmSync(progDir, { recursive: true, force: true });
+    fs.rmSync(ws1Dir, { recursive: true, force: true });
+    fs.rmSync(ws2Dir, { recursive: true, force: true });
+  }
+});
+
+test('enrollWorkspaceInProgram & removeWorkspaceFromProgram (R1 / #15) - Failure Path 1 & 2: invalid arguments or uninitialized workspace path throws descriptive Error/TypeError', () => {
+  assert.throws(() => enrollWorkspaceInProgram('', { path: 'C:/tmp' }), {
+    name: 'TypeError',
+    message: /CRITICAL: programRoot must be a non-empty string\./
+  });
+  assert.throws(() => enrollWorkspaceInProgram('C:/tmp', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => enrollWorkspaceInProgram('C:/tmp', { path: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.path must be a non-empty string\./
+  });
+  assert.throws(() => removeWorkspaceFromProgram('', { workspaceId: 'ws-1' }), {
+    name: 'TypeError',
+    message: /CRITICAL: programRoot must be a non-empty string\./
+  });
+  assert.throws(() => removeWorkspaceFromProgram('C:/tmp', { workspaceId: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.workspaceId must be a non-empty string\./
+  });
+
+  const progDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r1-prog-fail-'));
+  const emptyWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r1-uninit-'));
+  try {
+    initProgram(progDir, {
+      programId: 'hq-fail',
+      name: 'Program HQ Fail Test',
+      objective: 'Test failure paths'
+    });
+    assert.throws(() => enrollWorkspaceInProgram(progDir, { path: emptyWsDir }), {
+      name: 'Error',
+      message: /CRITICAL: Target path .* does not contain an initialized Solony workspace/
+    });
+    assert.throws(() => removeWorkspaceFromProgram(progDir, { workspaceId: 'nonexistent-ws' }), {
+      name: 'Error',
+      message: /CRITICAL: Workspace 'nonexistent-ws' is not enrolled/
+    });
+  } finally {
+    fs.rmSync(progDir, { recursive: true, force: true });
+    fs.rmSync(emptyWsDir, { recursive: true, force: true });
   }
 });

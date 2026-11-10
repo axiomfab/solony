@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped, resolveInitialScratchExpanded, persistScratchExpanded } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, summarizeWorkspaceMilestones, renderProgramWorkspaceSection, renderProgramPortfolioPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped, resolveInitialScratchExpanded, persistScratchExpanded } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -15,8 +15,10 @@ const {
   buildLaunchWorkerForm,
   resolveArchiveWrapUpDefaults,
   buildArchiveSessionForm,
+  buildEnrollWorkspaceForm,
   promptLaunchWorkerSession,
-  promptArchiveSession
+  promptArchiveSession,
+  promptEnrollWorkspace
 } = globalThis.SolonyModals;
 const { destroySortables, initWorkspaceDragAndDrop } = globalThis.SolonyDragDrop;
 
@@ -1094,6 +1096,163 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   assert.ok(archiveIdx > shipIdx, 'shipMilestone must run before archiveSession');
 });
 
+test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - Happy Path: renders horizontal workspace sections with worker cards, unreachable states, and enrollment modal', async () => {
+  assert.equal(summarizeWorkspaceMilestones([]), 'No milestones');
+  assert.equal(
+    summarizeWorkspaceMilestones([{ id: 'R1', title: 'Portfolio Prototype', status: 'SHIPPED' }]),
+    'All 1 milestone shipped'
+  );
+  assert.equal(
+    summarizeWorkspaceMilestones([
+      { id: 'R1', title: 'Implement Portfolio prototype', status: 'IN_PROGRESS' },
+      { id: 'R2', title: 'Cross-workspace dependencies', status: 'PLANNED' }
+    ]),
+    '[R1] Implement Portfolio prototype • [R2] Cross-workspace dependencies'
+  );
+
+  const portfolioState = {
+    mode: 'PROGRAM',
+    programRoot: 'C:/projects/hq',
+    program: {
+      programId: 'solony-hq',
+      name: 'Solony Portfolio HQ',
+      objective: 'Unified multi-workspace worker supervision'
+    },
+    workspaces: [
+      {
+        workspaceId: 'solony-core',
+        name: 'Solony Core',
+        path: 'C:/projects/solony',
+        priority: 'P0',
+        reachable: true,
+        board: {
+          canonicalRoot: 'C:/projects/solony',
+          workspace: {
+            workspaceId: 'solony-core',
+            name: 'Solony Core',
+            repoWebUrl: 'https://github.com/axiomfab/solony',
+            roadmap: [
+              { id: 'R1', title: 'Implement Portfolio prototype [#15]', status: 'IN_PROGRESS', subTasks: [] }
+            ],
+            issues: [{ number: 15, title: 'Portfolio prototype', state: 'OPEN', type: 'feature' }]
+          },
+          clusters: [
+            { clusterId: 'c-portfolio', title: 'Portfolio Cluster', roadmapItemId: 'R1', progress: { percent: 50 }, sessions: [] }
+          ],
+          atomicProjects: [
+            {
+              conversationId: 'sess-r1-worker',
+              title: '[R1][#15] Implement Portfolio prototype',
+              roadmapItemId: 'R1',
+              issue: '#15',
+              isWorking: true,
+              progress: { percent: 75 },
+              git: { branch: 'feat/r1-portfolio', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+            }
+          ],
+          scratchSessions: []
+        }
+      },
+      {
+        workspaceId: 'missing-repo',
+        name: 'Missing Repo',
+        path: 'C:/projects/missing-repo',
+        priority: 'P2',
+        reachable: false,
+        board: null
+      }
+    ]
+  };
+
+  const panelHtml = renderProgramPortfolioPanel(portfolioState);
+  assert.match(panelHtml, /id="program-portfolio-panel"/);
+  assert.match(panelHtml, /Portfolio Workspaces \(2\) • Active Workers \(2\)/);
+  assert.match(panelHtml, /id="btn-enroll-workspace">\+ Add Workspace<\/button>/);
+  assert.match(panelHtml, /data-program-ws-section="solony-core"/);
+  assert.match(panelHtml, /Solony Core/);
+  assert.match(panelHtml, /C:\/projects\/solony/);
+  assert.match(panelHtml, /2 active workers \(1 cluster, 1 atomic\)/);
+  assert.match(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
+  assert.match(panelHtml, /Portfolio Cluster/);
+  assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
+  assert.match(panelHtml, /data-program-remove-ws="solony-core"/);
+  assert.match(panelHtml, /data-program-ws-section="missing-repo"/);
+  assert.match(panelHtml, /⚠️ Unreachable/);
+
+  const formHtml = buildEnrollWorkspaceForm({ defaultPath: 'C:/projects/new-ws', defaultPriority: 'P0' });
+  assert.match(formHtml, /id="inp-prog-ws-path" value="C:\/projects\/new-ws"/);
+  assert.match(formHtml, /<option value="P0" selected>P0 — Critical<\/option>/);
+
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove() {}, add() {} } },
+    'inp-prog-ws-path': { value: 'C:/projects/new-ws' },
+    'inp-prog-ws-priority': { value: 'P0' },
+    'enroll-ws-error': { textContent: '', classList: { remove() {}, add() {} } }
+  };
+  const mockDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null
+  };
+
+  let capturedReq = null;
+  let completedState = null;
+  const confirmEnroll = promptEnrollWorkspace({
+    doc: mockDoc,
+    apiCall: async (url, method, body) => {
+      capturedReq = { url, method, body };
+      return { mode: 'PROGRAM', workspaces: [{ workspaceId: 'new-ws' }] };
+    },
+    onCompleted: (st) => { completedState = st; }
+  });
+  await confirmEnroll();
+  assert.deepEqual(capturedReq, {
+    url: '/api/program-enroll-workspace',
+    method: 'POST',
+    body: { path: 'C:/projects/new-ws', priority: 'P0' }
+  });
+  assert.equal(completedState.mode, 'PROGRAM');
+});
+
+test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
+  assert.throws(() => summarizeWorkspaceMilestones('not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmap must be an Array\./
+  });
+  assert.throws(() => renderProgramWorkspaceSection(null), {
+    name: 'TypeError',
+    message: /CRITICAL: wsEntry must be a non-null plain object\./
+  });
+  assert.throws(() => renderProgramWorkspaceSection({ workspaceId: 'w1' }, null), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts must be a non-null plain object\./
+  });
+  assert.throws(() => renderProgramPortfolioPanel(null), {
+    name: 'TypeError',
+    message: /CRITICAL: state with a valid program object is required\./
+  });
+  assert.throws(() => renderProgramPortfolioPanel({ program: {} }, []), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts must be a non-null plain object\./
+  });
+  assert.throws(() => buildEnrollWorkspaceForm(null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null plain object\./
+  });
+  assert.throws(() => buildEnrollWorkspaceForm({ defaultPath: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.defaultPath must be a string when provided\./
+  });
+  assert.throws(() => promptEnrollWorkspace(null), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx must be a non-null plain object\./
+  });
+  assert.throws(() => promptEnrollWorkspace({ doc: { getElementById: () => ({}) }, apiCall: null, onCompleted: () => {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.apiCall and ctx\.onCompleted must be functions\./
+  });
+});
 
 test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js computes workersCount from clusters and atomics only', async () => {
   const fs = await import('node:fs');

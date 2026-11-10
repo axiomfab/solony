@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/reconciler.js';
 
-const { reconcileCardGrid, reconcileWorkersBoard } = globalThis.SolonyReconciler;
+const { reconcileCardGrid, reconcileWorkersBoard, reconcileProgramPortfolioBoard } = globalThis.SolonyReconciler;
 
 // Lightweight mock element builder for node testing
 function createMockElement(tagName = 'div', attributes = {}) {
@@ -196,4 +196,82 @@ test('shouldPollNow - Failure Path 2: non-boolean flags throw TypeError', () => 
   const { shouldPollNow } = globalThis.SolonyReconciler;
   assert.throws(() => shouldPollNow({ hidden: false }, { isDragging: 'no', modalOpen: false }), { name: 'TypeError', message: /CRITICAL: flags must contain boolean isDragging and modalOpen\./ });
   assert.throws(() => shouldPollNow({ hidden: false }, null), { name: 'TypeError', message: /CRITICAL: flags must contain/ });
+});
+
+test('reconcileProgramPortfolioBoard (R1 / #15) - Happy Path: reconciles multi-workspace worker grids in-place without layout jumps', () => {
+  const listEl = createMockElement('div', { id: 'program-workspaces-list' });
+  const sec1 = createMockElement('section', { 'data-program-ws-section': 'ws-1' });
+  const sec2 = createMockElement('section', { 'data-program-ws-section': 'ws-2' });
+  listEl.appendChild(sec1);
+  listEl.appendChild(sec2);
+
+  const grid1 = createMockElement('div', { id: 'program-ws-grid-ws-1' });
+  const grid2 = createMockElement('div', { id: 'program-ws-grid-ws-2' });
+  const existingCard = createMockElement('div', { 'data-session-id': 'a1', class: 'session-card' });
+  existingCard.innerHTML = 'Old Worker Title';
+  existingCard.ownerDocument = grid1.ownerDocument;
+  grid1.appendChild(existingCard);
+
+  const titleEl = { textContent: 'Portfolio Workspaces (2) • Active Workers (1)' };
+  const mockDoc = {
+    getElementById: (id) => {
+      if (id === 'program-workspaces-list') return listEl;
+      if (id === 'program-ws-grid-ws-1') return grid1;
+      if (id === 'program-ws-grid-ws-2') return grid2;
+      if (id === 'program-portfolio-title') return titleEl;
+      return null;
+    }
+  };
+
+  const state = {
+    mode: 'PROGRAM',
+    workspaces: [
+      {
+        workspaceId: 'ws-1',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'ws-1', roadmap: [] },
+          clusters: [],
+          atomicProjects: [{ conversationId: 'a1', title: 'Updated Worker Title' }]
+        }
+      },
+      {
+        workspaceId: 'ws-2',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'ws-2', roadmap: [] },
+          clusters: [{ clusterId: 'c2', title: 'Cluster 2' }],
+          atomicProjects: []
+        }
+      }
+    ]
+  };
+
+  const renderers = {
+    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
+    renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
+  };
+
+  const reconciled = reconcileProgramPortfolioBoard(mockDoc, state, renderers);
+  assert.equal(reconciled, true);
+  assert.equal(grid1.children[0], existingCard);
+  assert.equal(existingCard.innerHTML, 'Updated Worker Title');
+  assert.equal(grid2.children.length, 1);
+  assert.equal(grid2.children[0].getAttribute('data-cluster-card'), 'c2');
+  assert.equal(titleEl.textContent, 'Portfolio Workspaces (2) • Active Workers (2)');
+});
+
+test('reconcileProgramPortfolioBoard (R1 / #15) - Failure Path 1 & 2: invalid doc, state, or renderers throw TypeError', () => {
+  assert.throws(() => reconcileProgramPortfolioBoard(null, {}, {}), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a valid DOM Document\./
+  });
+  assert.throws(() => reconcileProgramPortfolioBoard({ getElementById: () => null }, null, {}), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a valid object\./
+  });
+  assert.throws(() => reconcileProgramPortfolioBoard({ getElementById: () => null }, {}, null), {
+    name: 'TypeError',
+    message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
+  });
 });
