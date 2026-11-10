@@ -92,6 +92,28 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   assert.match(mergedChipHtml, /data-cleanup-worktree="sess-r7-merged"/);
   assert.match(mergedChipHtml, /Prune worktree &amp; delete branch/);
 
+  const prunedSession = {
+    conversationId: 'sess-r7-pruned',
+    isLinkedWorktree: false,
+    worktreePath: null,
+    cleanedWorktreePath: 'C:/repo/.solony/worktrees/r7',
+    cleanedBranch: 'feat/r7-git-chip',
+    git: {
+      branch: 'main',
+      cleanedBranch: 'feat/r7-git-chip',
+      uncommittedFiles: 0,
+      aheadCount: 0,
+      isMerged: true,
+      worktreeCleaned: true
+    }
+  };
+  const prunedChipHtml = renderGitStatusChip(prunedSession, { isScratch: false, isOpen: true });
+  assert.match(prunedChipHtml, /<span>main<\/span>/);
+  assert.match(prunedChipHtml, /✓ Pruned/);
+  assert.match(prunedChipHtml, /<span>Active Checkout<\/span><code>main \(Canonical Root\)<\/code>/);
+  assert.match(prunedChipHtml, /<span>Cleaned Worktree<\/span><code>feat\/r7-git-chip<\/code>/);
+  assert.match(prunedChipHtml, /✓ Worktree &amp; branch cleaned/);
+
   const dirtySession = {
     conversationId: 'sess-r7-dirty',
     isLinkedWorktree: true,

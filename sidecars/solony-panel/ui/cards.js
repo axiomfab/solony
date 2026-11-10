@@ -95,40 +95,53 @@
     const convId = isSession && typeof target.conversationId === 'string' ? target.conversationId : '';
     const isLinkedWorktree = Boolean(isSession && target.isLinkedWorktree);
     const worktreePath = isSession && typeof target.worktreePath === 'string' ? target.worktreePath : '';
-    const branch = git.branch || 'main';
+    const rawBranch = git.branch || 'main';
     const uncommitted = Number(git.uncommittedFiles) || 0;
     const aheadCount = Number(git.aheadCount) || 0;
     const isMerged = Boolean(git.isMerged);
     const worktreeCleaned = Boolean(git.worktreeCleaned);
+    const explicitCleanedBranch = (isSession && typeof target.cleanedBranch === 'string' && target.cleanedBranch.trim())
+      ? target.cleanedBranch.trim()
+      : (typeof git.cleanedBranch === 'string' && git.cleanedBranch.trim() ? git.cleanedBranch.trim() : '');
+    const cleanedBranch = explicitCleanedBranch || (worktreeCleaned && !BASE_BRANCHES.has(rawBranch) ? rawBranch : '');
+    const branch = (worktreeCleaned && !BASE_BRANCHES.has(rawBranch)) ? 'main' : rawBranch;
+    const cleanedWorktreePath = isSession && typeof target.cleanedWorktreePath === 'string' ? target.cleanedWorktreePath : '';
     const isOpen = Boolean(options.isOpen);
     const isCompact = Boolean(options.compact);
 
     const segments = [];
     if (!isCompact) {
       segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
-    } else if (!isMerged && aheadCount === 0 && uncommitted === 0) {
+    } else if (!isMerged && aheadCount === 0 && uncommitted === 0 && !worktreeCleaned) {
       segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
     }
 
-    if (isMerged) {
+    if (worktreeCleaned) {
+      const prunedTitle = cleanedBranch
+        ? `Pruned worktree branch: ${cleanedBranch}`
+        : 'Isolated worktree merged and pruned';
+      segments.push(`<span class="git-chip-seg pill-merged" title="${escapeHtml(prunedTitle)}">✓ Pruned</span>`);
+    } else if (isMerged) {
       segments.push(`<span class="git-chip-seg pill-merged" title="Branch merged into base branch">✓ Merged</span>`);
     } else if (aheadCount > 0) {
       segments.push(`<span class="git-chip-seg pill-ahead" title="${aheadCount} commit(s) ahead of base branch">↑${aheadCount} ahead</span>`);
     }
 
-    if (uncommitted > 0) {
-      segments.push(`<span class="git-chip-seg pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
-    } else if (!isScratch) {
-      segments.push(`<span class="git-chip-seg pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
+    if (!worktreeCleaned) {
+      if (uncommitted > 0) {
+        segments.push(`<span class="git-chip-seg pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
+      } else if (!isScratch) {
+        segments.push(`<span class="git-chip-seg pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
+      }
     }
 
     const chipTone = uncommitted > 0
       ? 'tone-dirty'
-      : (isMerged ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'));
+      : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'));
 
-    const tooltip = isLinkedWorktree && worktreePath
-      ? `Isolated Git Worktree: ${worktreePath}`
-      : `Git branch: ${branch}`;
+    const tooltip = worktreeCleaned
+      ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
+      : (isLinkedWorktree && worktreePath ? `Isolated Git Worktree: ${worktreePath}` : `Git branch: ${branch}`);
 
     if (!convId) {
       return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}" title="${escapeHtml(tooltip)}">${segments.join('<span class="git-chip-sep">•</span>')}</span></div>`;
@@ -153,6 +166,19 @@
       actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Requires merged feature branch and clean working tree">Prune worktree (${escapeHtml(reason)})</button>`;
     }
 
+    const cleanedTargetLabel = cleanedBranch || cleanedWorktreePath || 'pruned';
+    const dropdownMetaHtml = worktreeCleaned
+      ? `
+            <div class="git-dropdown-row"><span>Active Checkout</span><code>${escapeHtml(branch)} (Canonical Root)</code></div>
+            <div class="git-dropdown-row"><span>Cleaned Worktree</span><code>${escapeHtml(cleanedTargetLabel)}</code></div>
+            <div class="git-dropdown-row"><span>State</span><span>Merged &amp; Pruned • Clean</span></div>
+      `
+      : `
+            <div class="git-dropdown-row"><span>Branch</span><code>${escapeHtml(branch)}</code></div>
+            <div class="git-dropdown-row"><span>Checkout</span><span>${escapeHtml(locationLabel)}</span></div>
+            <div class="git-dropdown-row"><span>State</span><span>${isMerged ? 'Merged' : (aheadCount > 0 ? `${aheadCount} ahead` : 'Base')} • ${uncommitted > 0 ? `${uncommitted} dirty` : 'Clean'}</span></div>
+      `;
+
     return `
       <div class="git-chip-wrap${isOpen ? ' is-open' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
         <button type="button" class="git-status-chip ${chipTone}" data-git-chip-toggle="${escapeHtml(convId)}" title="${escapeHtml(tooltip)}">
@@ -160,11 +186,7 @@
           <span class="git-chip-caret">▾</span>
         </button>
         <div class="git-chip-dropdown${isOpen ? '' : ' hidden'}" data-git-dropdown="${escapeHtml(convId)}">
-          <div class="git-dropdown-meta">
-            <div class="git-dropdown-row"><span>Branch</span><code>${escapeHtml(branch)}</code></div>
-            <div class="git-dropdown-row"><span>Checkout</span><span>${escapeHtml(locationLabel)}</span></div>
-            <div class="git-dropdown-row"><span>State</span><span>${isMerged ? 'Merged' : (aheadCount > 0 ? `${aheadCount} ahead` : 'Base')} • ${uncommitted > 0 ? `${uncommitted} dirty` : 'Clean'}</span></div>
-          </div>
+          <div class="git-dropdown-meta">${dropdownMetaHtml}</div>
           ${actionHtml}
         </div>
       </div>

@@ -183,7 +183,7 @@ test('resolveSessionGitState - Failure Path 1 & 2: invalid session argument thro
   });
 });
 
-test('cleanupSessionWorktree - Happy Path: prunes linked worktree and deletes merged feature branch once merged and clean', () => {
+test('cleanupSessionWorktree - Happy Path: prunes linked worktree, sets branch to main, stores cleanedBranch, and sets worktreePrunedNoticePending', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-cleanup-test-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
@@ -218,17 +218,43 @@ test('cleanupSessionWorktree - Happy Path: prunes linked worktree and deletes me
     clearSessionGitStateCache();
     const res = cleanupSessionWorktree(tmpDir, convId);
     assert.equal(res.conversationId, convId);
+    assert.equal(res.branch, 'main');
+    assert.equal(res.cleanedBranch, wt.branchName);
     assert.equal(res.worktreeRemoved, true);
     assert.equal(res.branchDeleted, true);
     assert.equal(fs.existsSync(wt.worktreePath), false);
     assert.equal(res.session.isLinkedWorktree, false);
     assert.equal(res.session.worktreePath, null);
+    assert.equal(res.session.cleanedWorktreePath, wt.worktreePath);
+    assert.equal(res.session.cleanedBranch, wt.branchName);
+    assert.equal(res.session.worktreePrunedNoticePending, true);
+    assert.equal(res.session.git.branch, 'main');
+    assert.equal(res.session.git.cleanedBranch, wt.branchName);
     assert.equal(res.session.git.isMerged, true);
     assert.equal(res.session.git.worktreeCleaned, true);
 
     const postCleanupState = resolveSessionGitState(res.session);
+    assert.equal(postCleanupState.branch, 'main');
+    assert.equal(postCleanupState.cleanedBranch, wt.branchName);
     assert.equal(postCleanupState.isMerged, true);
     assert.equal(postCleanupState.worktreeCleaned, true);
+
+    // Also verify legacy pruned session records where git.branch was still the deleted feature branch
+    const legacyState = resolveSessionGitState({
+      workspaceRoot: normalizePath(tmpDir),
+      isLinkedWorktree: false,
+      worktreePath: null,
+      git: {
+        branch: 'feat/r7-legacy-branch',
+        uncommittedFiles: 0,
+        aheadCount: 0,
+        isMerged: true,
+        worktreeCleaned: true
+      }
+    });
+    assert.equal(legacyState.branch, 'main');
+    assert.equal(legacyState.cleanedBranch, 'feat/r7-legacy-branch');
+    assert.equal(legacyState.worktreeCleaned, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

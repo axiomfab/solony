@@ -102,7 +102,7 @@ function enrichSessionForRead(sess, gitStateCache = null) {
 
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
   const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
-  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}`;
+  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}|${sess.cleanedBranch || sess.git?.cleanedBranch || ''}`;
   const nowMs = Date.now();
   let liveGit;
   if (gitStateCache instanceof Map && gitStateCache.has(gitKey)) {
@@ -119,6 +119,7 @@ function enrichSessionForRead(sess, gitStateCache = null) {
   }
   return {
     ...sess,
+    ...(liveGit.cleanedBranch && !sess.cleanedBranch ? { cleanedBranch: liveGit.cleanedBranch } : {}),
     git: liveGit,
     summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
     annotationTitle: brainInfo.annotationTitle || sess.annotationTitle || '',

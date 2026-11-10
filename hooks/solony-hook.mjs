@@ -154,6 +154,7 @@ export function processHookEvent(eventName, payload) {
     let activeWtPath = worktreePath;
     let activeBranch = git.branch;
     let isLinkedWt = isLinkedWorktree;
+    let prunedNotice = '';
 
     if (existsSync(existingFile)) {
       const existing = JSON.parse(readFileSync(existingFile, 'utf8'));
@@ -165,6 +166,17 @@ export function processHookEvent(eventName, payload) {
         activeWtPath = existing.worktreePath;
         activeBranch = existing.git.branch;
         isLinkedWt = Boolean(existing.isLinkedWorktree);
+      } else if (existing.git && existing.git.worktreeCleaned) {
+        activeWtPath = canonicalRoot;
+        activeBranch = existing.git.branch || 'main';
+        isLinkedWt = false;
+      }
+      if (existing.worktreePrunedNoticePending === true) {
+        const cleanedBranchName = existing.cleanedBranch || existing.git?.cleanedBranch || 'feature branch';
+        const cleanedWtPath = existing.cleanedWorktreePath || `${canonicalRoot}/.solony/worktrees`;
+        const mainBranch = existing.git?.branch || 'main';
+        prunedNotice = `\n[Solony Git Notice] Your isolated worktree ("${cleanedWtPath}") and branch ("${cleanedBranchName}") have been merged and pruned. You are now on "${mainBranch}" in the canonical root ("${canonicalRoot}"). Execute all file changes and shell commands inside "${canonicalRoot}".`;
+        existing.worktreePrunedNoticePending = false;
       }
       if (existing.roadmapItemId || existing.title) {
         const sidebarTitle = formatWorkerSessionTitle({
@@ -213,7 +225,7 @@ export function processHookEvent(eventName, payload) {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].${wtNote}`
+            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].${wtNote}${prunedNotice}`
           }
         }
       ]
@@ -225,11 +237,23 @@ export function processHookEvent(eventName, payload) {
     mkdirSync(sessionsDir, { recursive: true });
     const sessionFile = join(sessionsDir, `${conversationId}.json`);
     const prevRecord = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, 'utf8')) : null;
+    const isPrunedRecord = Boolean(prevRecord?.git?.worktreeCleaned);
     const effectiveWtPath = (prevRecord?.isLinkedWorktree && prevRecord?.worktreePath && existsSync(prevRecord.worktreePath))
       ? prevRecord.worktreePath
-      : worktreePath;
-    const effectiveIsLinked = Boolean(prevRecord?.isLinkedWorktree && effectiveWtPath !== canonicalRoot) || isLinkedWorktree;
-    const git = getGitMetadata(effectiveWtPath);
+      : (isPrunedRecord ? canonicalRoot : worktreePath);
+    const effectiveIsLinked = isPrunedRecord
+      ? false
+      : (Boolean(prevRecord?.isLinkedWorktree && effectiveWtPath !== canonicalRoot) || isLinkedWorktree);
+    const rawGit = getGitMetadata(effectiveWtPath);
+    const git = isPrunedRecord
+      ? {
+          ...rawGit,
+          branch: 'main',
+          ...(prevRecord.cleanedBranch || prevRecord.git?.cleanedBranch ? { cleanedBranch: prevRecord.cleanedBranch || prevRecord.git.cleanedBranch } : {}),
+          isMerged: true,
+          worktreeCleaned: true
+        }
+      : rawGit;
 
     const existing = prevRecord || writeScratchSession(canonicalRoot, {
       conversationId,
@@ -249,7 +273,7 @@ export function processHookEvent(eventName, payload) {
     const candidate = {
       ...existing,
       workspaceRoot: canonicalRoot,
-      worktreePath: effectiveWtPath,
+      worktreePath: isPrunedRecord ? null : effectiveWtPath,
       isLinkedWorktree: effectiveIsLinked,
       summary: initialBrainCheck.summary || existing.summary,
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,

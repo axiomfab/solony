@@ -139,7 +139,7 @@ export function getGitMetadata(worktreePath) {
  * Resolves live Git metadata for a session across active worktrees, canonical workspaces,
  * and post-merge deleted worktrees.
  * @param {object} sess
- * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean }}
+ * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean, cleanedBranch?: string }}
  */
 export function resolveSessionGitState(sess) {
   if (!sess || typeof sess !== 'object') {
@@ -153,14 +153,31 @@ export function resolveSessionGitState(sess) {
   const storedGit = sess.git && typeof sess.git === 'object' ? sess.git : { branch: 'main', uncommittedFiles: 0, lastCommit: '' };
   const root = typeof sess.workspaceRoot === 'string' && sess.workspaceRoot.trim() ? normalizePath(sess.workspaceRoot) : '';
 
+  if (storedGit.worktreeCleaned) {
+    const cleanedBranch = (typeof sess.cleanedBranch === 'string' && sess.cleanedBranch.trim())
+      ? sess.cleanedBranch.trim()
+      : ((typeof storedGit.cleanedBranch === 'string' && storedGit.cleanedBranch.trim())
+        ? storedGit.cleanedBranch.trim()
+        : (!DEFAULT_BASE_BRANCHES.has(storedGit.branch || '') ? storedGit.branch : null));
+    const activeBase = (root && existsSync(join(root, '.git')) && findBaseBranch(root)) || 'main';
+    return {
+      branch: activeBase,
+      uncommittedFiles: 0,
+      lastCommit: storedGit.lastCommit || '',
+      aheadCount: 0,
+      isMerged: true,
+      worktreeCleaned: true,
+      ...(cleanedBranch ? { cleanedBranch } : {})
+    };
+  }
+
   if (!root || !existsSync(join(root, '.git'))) {
     return {
       branch: storedGit.branch || 'main',
       uncommittedFiles: storedGit.uncommittedFiles || 0,
       lastCommit: storedGit.lastCommit || '',
       aheadCount: storedGit.aheadCount || 0,
-      isMerged: Boolean(storedGit.isMerged),
-      ...(storedGit.worktreeCleaned ? { worktreeCleaned: true } : {})
+      isMerged: Boolean(storedGit.isMerged)
     };
   }
 
@@ -189,8 +206,7 @@ export function resolveSessionGitState(sess) {
     uncommittedFiles: sess.isLinkedWorktree ? 0 : (storedGit.uncommittedFiles || 0),
     lastCommit: storedGit.lastCommit || '',
     aheadCount: mergedInRoot ? 0 : (storedGit.aheadCount || 0),
-    isMerged: mergedInRoot,
-    ...(storedGit.worktreeCleaned ? { worktreeCleaned: true } : {})
+    isMerged: mergedInRoot
   };
 }
 
@@ -284,7 +300,7 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
  * @param {string} canonicalRoot
  * @param {string} conversationId
  * @param {{ deleteBranch?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
  */
 export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
@@ -351,7 +367,7 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   }
 
   const shouldDeleteBranch = options.deleteBranch !== false;
-  const branchName = liveGit.branch || sessionData.git?.branch || 'main';
+  const branchName = liveGit.cleanedBranch || sessionData.cleanedBranch || liveGit.branch || sessionData.git?.branch || 'main';
   let branchDeleted = false;
 
   if (shouldDeleteBranch && branchName && !DEFAULT_BASE_BRANCHES.has(branchName)) {
@@ -367,14 +383,20 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
     }
   }
 
+  const baseBranch = findBaseBranch(root) || 'main';
+  const cleanedBranch = branchName;
+
   const updatedSession = {
     ...sessionData,
     isLinkedWorktree: false,
     worktreePath: null,
     ...(wtPath ? { cleanedWorktreePath: wtPath } : {}),
+    cleanedBranch,
+    worktreePrunedNoticePending: true,
     git: {
       ...liveGit,
-      branch: branchName,
+      branch: baseBranch,
+      cleanedBranch,
       uncommittedFiles: 0,
       aheadCount: 0,
       isMerged: true,
@@ -386,7 +408,8 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   writeFileSync(sessionFile, JSON.stringify(updatedSession, null, 2) + '\n', 'utf8');
   return {
     conversationId: convId,
-    branch: branchName,
+    branch: baseBranch,
+    cleanedBranch,
     worktreeRemoved,
     branchDeleted,
     session: updatedSession
