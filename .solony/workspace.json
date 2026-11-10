@@ -30,11 +30,22 @@
     {
       "id": "R3",
       "title": "Improve Worker Card Visualization & Compact Git Popover Interaction [#19]",
-      "status": "PLANNED",
+      "status": "SHIPPED",
       "targetDate": null,
       "timeframe": null,
       "horizon": "NOW",
       "lineIndex": 6,
+      "subTasks": [],
+      "subProgress": null
+    },
+    {
+      "id": "R4",
+      "title": "Add High-Level Checkpoint Status Enum & Animated Progress Bar States [#20]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 7,
       "subTasks": [],
       "subProgress": null
     }
