@@ -136,7 +136,7 @@
         const clusters = currentState.clusters || [];
         const atomics = currentState.atomicProjects || [];
         const scratchList = currentState.scratchSessions || [];
-        const workersCount = clusters.length + atomics.length + scratchList.length;
+        const workersCount = clusters.length + atomics.length;
         const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
@@ -163,7 +163,7 @@
     const scratchList = currentState.scratchSessions || [];
     headerTitle.textContent = ws.name;
 
-    const workersCount = clusters.length + atomics.length + scratchList.length;
+    const workersCount = clusters.length + atomics.length;
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });

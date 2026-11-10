@@ -1090,3 +1090,105 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   assert.ok(shipIdx > closeIdx, 'closeIssue must run before shipMilestone');
   assert.ok(archiveIdx > shipIdx, 'shipMilestone must run before archiveSession');
 });
+
+
+test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js computes workersCount from clusters and atomics only', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const vm = await import('node:vm');
+
+  const appSource = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.doesNotMatch(appSource, /clusters\.length\s*\+\s*atomics\.length\s*\+\s*scratchList\.length/);
+  const matches = appSource.match(/const workersCount = clusters\.length \+ atomics\.length;/g) || [];
+  assert.equal(matches.length, 2, 'Both live reconcile and full render paths in app.js must compute workersCount as clusters.length + atomics.length');
+
+  const recordedTabsCounts = [];
+  const mainEl = { innerHTML: '' };
+  const badgeEl = { textContent: '' };
+  const headerTitleEl = { textContent: '' };
+
+  const sandboxWindow = {
+    localStorage: null,
+    SolonyCards: {
+      ...globalThis.SolonyCards,
+      renderWorkspaceTabs: (activeTab, counts) => {
+        recordedTabsCounts.push({ activeTab, ...counts });
+        return globalThis.SolonyCards.renderWorkspaceTabs(activeTab, counts);
+      }
+    },
+    SolonyModals: globalThis.SolonyModals,
+    SolonyDragDrop: {
+      destroySortables: () => [],
+      initWorkspaceDragAndDrop: () => []
+    },
+    SolonyReconciler: {
+      reconcileWorkersBoard: () => true,
+      shouldPollNow: () => false
+    },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        mode: 'WORKSPACE',
+        workspace: {
+          name: 'Solony',
+          roadmap: [{ id: 'R1', title: 'Milestone 1', status: 'PLANNED' }]
+        },
+        clusters: [{ clusterId: 'c1', title: 'Cluster 1', sessions: [] }],
+        atomicProjects: [
+          { conversationId: 'atom-1', title: 'Atomic 1', git: { branch: 'feat/1', uncommittedFiles: 0 } },
+          { conversationId: 'atom-2', title: 'Atomic 2', git: { branch: 'feat/2', uncommittedFiles: 0 } }
+        ],
+        scratchSessions: [
+          { conversationId: 'scr-1', summary: 'Scratch 1', git: { branch: 'main', uncommittedFiles: 0 } },
+          { conversationId: 'scr-2', summary: 'Scratch 2', git: { branch: 'main', uncommittedFiles: 0 } },
+          { conversationId: 'scr-3', summary: 'Scratch 3', isWorking: true, git: { branch: 'main', uncommittedFiles: 0 } }
+        ]
+      })
+    })
+  };
+
+  const sandboxDoc = {
+    hidden: false,
+    getElementById: (id) => {
+      if (id === 'main-content') return mainEl;
+      if (id === 'mode-badge') return badgeEl;
+      if (id === 'header-title') return headerTitleEl;
+      if (id === 'btn-refresh' || id === 'modal-cancel' || id === 'modal-confirm' || id === 'modal-overlay') {
+        return { onclick: null };
+      }
+      return null;
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener: () => {},
+    createElement: () => ({ innerHTML: '', firstElementChild: null })
+  };
+
+  vm.runInNewContext(appSource, {
+    window: sandboxWindow,
+    document: sandboxDoc,
+    setInterval: () => 1,
+    setTimeout: () => 1,
+    console
+  });
+
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(recordedTabsCounts.length, 1);
+  assert.equal(recordedTabsCounts[0].roadmapCount, 1);
+  assert.equal(recordedTabsCounts[0].workersCount, 3, 'workersCount must equal 1 cluster + 2 atomics (excluding 3 scratch sessions)');
+  assert.equal(recordedTabsCounts[0].hasActiveWorking, true);
+  assert.match(mainEl.innerHTML, /<span class="tab-count">3<\/span>/);
+  assert.doesNotMatch(mainEl.innerHTML, /<span class="tab-count">6<\/span>/);
+});
+
+test('Exclude scratch workers from Workers tab count (#16) - Failure Path 1 & 2: renderWorkspaceTabs rejects negative or non-numeric workersCount', () => {
+  assert.throws(() => renderWorkspaceTabs('workers', { roadmapCount: 1, workersCount: -1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount\./
+  });
+  assert.throws(() => renderWorkspaceTabs('workers', { roadmapCount: 1, workersCount: '2' }), {
+    name: 'TypeError',
+    message: /CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount\./
+  });
+});
