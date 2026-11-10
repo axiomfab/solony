@@ -5,7 +5,7 @@ import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from 
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain } from './session-manager.mjs';
-import { enrichMilestonesWithIssues, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
+import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 
 /**
@@ -177,6 +177,27 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const gitStateCache = new Map();
   const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache));
 
+  const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
+  const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
+  const milestoneIssueMap = new Map();
+  for (const item of rawRoadmap) {
+    const itemRefs = extractIssueReferences(item.title || '');
+    if (itemRefs.length > 0) {
+      milestoneIssueMap.set(item.id, `#${itemRefs[0]}`);
+    }
+    for (const st of item.subTasks || []) {
+      const subRefs = extractIssueReferences(`${st.title || ''} ${st.description || ''}`);
+      if (subRefs.length > 0) {
+        milestoneIssueMap.set(st.id, `#${subRefs[0]}`);
+        if (!milestoneIssueMap.has(item.id)) {
+          milestoneIssueMap.set(item.id, `#${subRefs[0]}`);
+        }
+      } else if (itemRefs.length > 0) {
+        milestoneIssueMap.set(st.id, `#${itemRefs[0]}`);
+      }
+    }
+  }
+
   // Filter out child subagents and archived conversations
   const rawSessions = [];
   for (const sess of enrichedAll) {
@@ -194,7 +215,10 @@ export function getWorkspaceBoardState(canonicalRoot) {
     if (sess.archived) {
       continue;
     }
-    rawSessions.push(sess);
+    const inheritedIssue = (sess.tier === 'ATOMIC' && !sess.issue && sess.roadmapItemId && milestoneIssueMap.has(sess.roadmapItemId))
+      ? milestoneIssueMap.get(sess.roadmapItemId)
+      : (sess.issue || null);
+    rawSessions.push(inheritedIssue && !sess.issue ? { ...sess, issue: inheritedIssue } : sess);
   }
 
   const orderFile = join(root, '.solony', 'board-order.json');
@@ -247,8 +271,6 @@ export function getWorkspaceBoardState(canonicalRoot) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   ), { customOrderMap: scratchOrderMap });
 
-  const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
-  const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
   const roadmap = rawRoadmap.map((item) => {
     const matchesItemOrChild = (rmId) => rmId === item.id || (typeof rmId === 'string' && rmId.startsWith(`${item.id}.`));
     const linkedClusters = clusters.filter((c) => matchesItemOrChild(c.roadmapItemId));

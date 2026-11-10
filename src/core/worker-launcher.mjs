@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
+import { extractIssueReferences } from './github-issues.mjs';
+import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 const VALID_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
@@ -169,7 +171,67 @@ function cleanRawTitle(rawTitle, roadmapItemId = null) {
     const escapedRm = roadmapItemId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
     clean = clean.replace(new RegExp(`^\\[?${escapedRm}\\]?:?\\s*`, 'i'), '').trim();
   }
+  clean = clean.replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '').trim();
   return clean.replace(/^\s*\[?\s*\]?\s*/g, '').trim() || rawTitle.trim();
+}
+
+/**
+ * Resolves the first linked GitHub issue reference (`#N`) for a milestone or sub-milestone ID
+ * by inspecting the workspace's `ROADMAP.md` (with sub-tasks inheriting from their parent milestone
+ * when the sub-task itself has no direct issue tag).
+ * @param {string} canonicalRoot
+ * @param {string|null|undefined} milestoneId
+ * @returns {string|null}
+ */
+export function resolveMilestoneLinkedIssue(canonicalRoot, milestoneId) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (milestoneId === undefined || milestoneId === null) {
+    return null;
+  }
+  if (typeof milestoneId !== 'string') {
+    throw new TypeError('CRITICAL: milestoneId must be a string or null when provided.');
+  }
+  const cleanId = milestoneId.trim();
+  if (!cleanId) {
+    return null;
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const wsFile = join(root, '.solony', 'workspace.json');
+  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, null) : null;
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, wsConfig);
+  if (!existsSync(roadmapMdPath)) {
+    return null;
+  }
+
+  const raw = readFileSync(roadmapMdPath, 'utf8').replace(/\0/g, '');
+  const parsed = parseRoadmapMarkdown(raw);
+  for (const item of parsed) {
+    if (item.id === cleanId) {
+      const refs = extractIssueReferences(item.title || '');
+      if (refs.length > 0) return `#${refs[0]}`;
+      for (const st of item.subTasks || []) {
+        const subRefs = extractIssueReferences(`${st.title || ''} ${st.description || ''}`);
+        if (subRefs.length > 0) return `#${subRefs[0]}`;
+      }
+      return null;
+    }
+    for (const st of item.subTasks || []) {
+      if (st.id === cleanId) {
+        const subRefs = extractIssueReferences(`${st.title || ''} ${st.description || ''}`);
+        if (subRefs.length > 0) return `#${subRefs[0]}`;
+        const parentRefs = extractIssueReferences(item.title || '');
+        return parentRefs.length > 0 ? `#${parentRefs[0]}` : null;
+      }
+    }
+  }
+  return null;
 }
 
 export function formatWorkerSessionTitle(params) {
@@ -282,6 +344,17 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     ? options.milestoneId.trim()
     : null;
 
+  if (options.issue !== undefined && options.issue !== null && typeof options.issue !== 'string') {
+    throw new TypeError('CRITICAL: options.issue must be a string or null when provided.');
+  }
+  const explicitIssue = (typeof options.issue === 'string' && options.issue.trim())
+    ? options.issue.trim().replace(/^#?/, '#')
+    : null;
+  const titleIssueRefs = extractIssueReferences(options.title);
+  const resolvedIssue = explicitIssue
+    || (milestoneId ? resolveMilestoneLinkedIssue(root, milestoneId) : null)
+    || (titleIssueRefs.length > 0 ? `#${titleIssueRefs[0]}` : null);
+
   let customBranch = null;
   if (branchStrategy === 'custom_branch') {
     if (typeof options.customBranch !== 'string' || !options.customBranch.trim()) {
@@ -290,11 +363,16 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     customBranch = options.customBranch.trim();
   }
 
-  const formattedTitle = formatWorkerSessionTitle({ title: options.title, roadmapItemId: milestoneId });
+  const formattedTitle = formatWorkerSessionTitle({
+    title: options.title,
+    roadmapItemId: milestoneId,
+    issue: resolvedIssue
+  });
+  const cleanPromptTitle = cleanRawTitle(options.title, milestoneId);
   let worktreeInfo = { worktreePath: root, branchName: 'main', isLinkedWorktree: false };
 
   if (branchStrategy === 'isolated_worktree') {
-    const wt = ensureRoadmapWorktree(root, milestoneId || 'worker', options.title);
+    const wt = ensureRoadmapWorktree(root, milestoneId || 'worker', cleanPromptTitle);
     worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree };
   } else if (branchStrategy === 'custom_branch' && customBranch) {
     ensureGitExclude(root);
@@ -320,8 +398,8 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     ? '/plan '
     : (executionMode === 'goal' ? '/goal ' : (executionMode === 'boost' ? '/boost ' : ''));
   const corePrompt = milestoneId
-    ? `Start an Atomic Project addressing Roadmap Milestone [${milestoneId}] ${options.title.trim()}.`
-    : `Start an Atomic Project addressing ${options.title.trim()}.`;
+    ? `Start an Atomic Project addressing Roadmap Milestone [${milestoneId}] ${cleanPromptTitle}.`
+    : `Start an Atomic Project addressing ${cleanPromptTitle}.`;
 
   const promptSections = [`${modePrefix}${corePrompt}`];
   if (model !== 'default') promptSections.push(`[Execution Model Preference: ${model}]`);
@@ -336,7 +414,7 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     formattedTitle,
     prompt: promptSections.join('\n'),
     worktree: worktreeInfo,
-    launchConfig: { milestoneId, executionMode, model, branchStrategy, customBranch }
+    launchConfig: { milestoneId, issue: resolvedIssue, executionMode, model, branchStrategy, customBranch }
   };
 }
 
@@ -463,7 +541,7 @@ export function executeAgentApiNewConversation(options) {
           annotationTitle: resolvedTitle,
           roadmapItemId: prep.launchConfig?.milestoneId || null,
           clusterId: null,
-          issue: null,
+          issue: prep.launchConfig?.issue || null,
           workspaceRoot: root,
           worktreePath: wtPath,
           isLinkedWorktree: Boolean(prep.worktree?.isLinkedWorktree),
