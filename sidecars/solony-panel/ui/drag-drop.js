@@ -45,7 +45,10 @@
     const commonSortableOpts = {
       group: 'solony-projects',
       animation: 150,
-      filter: 'button',
+      forceFallback: true,
+      fallbackOnBody: true,
+      fallbackTolerance: 3,
+      filter: 'button, a',
       preventOnFilter: false,
       ghostClass: 'sortable-ghost',
       chosenClass: 'sortable-chosen',
@@ -64,9 +67,15 @@
           const sessionId = evt.item.getAttribute('data-session-id');
           const fromCluster = evt.item.getAttribute('data-from-cluster');
           if (!sessionId) return;
-          const nextState = fromCluster
+          let nextState = fromCluster
             ? await apiCall('/api/unbundle', 'POST', { conversationId: sessionId, clusterId: fromCluster })
             : await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
+          const orderedIds = Array.from(activeGrid.children)
+            .map((el) => el.getAttribute('data-session-id') || el.getAttribute('data-cluster-card'))
+            .filter(Boolean);
+          if (orderedIds.length > 0) {
+            nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
+          }
           onStateChange(nextState);
         },
         onUpdate: async () => {
@@ -89,7 +98,13 @@
           const sessionId = evt.item.getAttribute('data-session-id');
           const fromCluster = evt.item.getAttribute('data-from-cluster');
           if (!sessionId) return;
-          const nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId, clusterId: fromCluster || null });
+          let nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId, clusterId: fromCluster || null });
+          const orderedIds = Array.from(scratchGrid.children)
+            .map((el) => el.getAttribute('data-session-id'))
+            .filter(Boolean);
+          if (orderedIds.length > 0) {
+            nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
+          }
           onStateChange(nextState);
         },
         onUpdate: async () => {

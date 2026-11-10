@@ -128,13 +128,15 @@ test('reconcileCardGrid - Failure Path 1 & 2: invalid grid element or items thro
   });
 });
 
-test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids when present', () => {
+test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids and updates scratch title count when present', () => {
   const activeGrid = createMockElement('div', { id: 'active-board-grid' });
   const scratchGrid = createMockElement('div', { id: 'scratch-tray-grid' });
+  const scratchTitle = { textContent: 'Scratch Tray (3)' };
   const mockDoc = {
     getElementById: (id) => {
       if (id === 'active-board-grid') return activeGrid;
       if (id === 'scratch-tray-grid') return scratchGrid;
+      if (id === 'scratch-tray-title') return scratchTitle;
       return null;
     }
   };
@@ -157,6 +159,7 @@ test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids wh
   assert.equal(activeGrid.children[1].getAttribute('data-session-id'), 'a1');
   assert.equal(scratchGrid.children.length, 1);
   assert.equal(scratchGrid.children[0].getAttribute('data-session-id'), 's1');
+  assert.equal(scratchTitle.textContent, 'Scratch Tray (1)');
 });
 
 test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing renderers throw TypeError', () => {

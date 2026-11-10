@@ -56,17 +56,19 @@
   }
 
   function findSessionById(convId) {
-    const all = [
-      ...(currentState.atomicProjects || []),
-      ...(currentState.scratchSessions || []),
-      ...((currentState.clusters || []).flatMap((c) => c.sessions || []))
-    ];
+    const all = [...(currentState.atomicProjects || []), ...(currentState.scratchSessions || []), ...((currentState.clusters || []).flatMap((c) => c.sessions || []))];
     return all.find((s) => s.conversationId === convId);
+  }
+
+  function applyNextState(nextState) {
+    if (!nextState || typeof nextState !== 'object') return;
+    currentState = { ...currentState, ...nextState, availableModels: nextState.availableModels || currentState?.availableModels || [], activeModelId: nextState.activeModelId || currentState?.activeModelId || '' };
+    lastStateSignature = JSON.stringify(currentState) + '|' + [...pendingRoadmapIds.keys()].join(',');
   }
 
   function onModalStateCompleted(nextState) {
     activeModalAction = null;
-    currentState = nextState;
+    applyNextState(nextState);
     render();
   }
 
@@ -166,7 +168,11 @@
         Sortable: window.Sortable,
         state: currentState,
         apiCall,
-        onStateChange: (nextState) => { currentState = nextState; render(); },
+        onStateChange: (nextState) => {
+          isDragging = false;
+          applyNextState(nextState);
+          render();
+        },
         onDragStateChange: (dragging) => { isDragging = dragging; }
       });
     }

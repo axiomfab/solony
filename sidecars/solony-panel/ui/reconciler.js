@@ -130,9 +130,17 @@
       (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
     );
 
+    const scratchList = state.scratchSessions || [];
+    const scratchTitleEl = doc.getElementById('scratch-tray-title');
+    if (scratchTitleEl) {
+      const nextScratchTitle = `Scratch Tray (${scratchList.length})`;
+      if (scratchTitleEl.textContent !== nextScratchTitle) {
+        scratchTitleEl.textContent = nextScratchTitle;
+      }
+    }
+
     const scratchGrid = doc.getElementById('scratch-tray-grid');
     if (scratchGrid) {
-      const scratchList = state.scratchSessions || [];
       reconcileCardGrid(
         scratchGrid,
         scratchList,

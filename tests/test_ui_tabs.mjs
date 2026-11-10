@@ -280,25 +280,71 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   assert.equal(completedResult.formattedTitle, '[R5.2] Configurable session launch');
 });
 
-test('SolonyDragDrop - Happy Path: initializes Sortable instances on Workers grids and destroys cleanly', () => {
+test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFallback, promotes/demotes onAdd, and destroys cleanly', async () => {
   let destroyedCount = 0;
+  const createdMap = new Map();
   const fakeSortable = {
-    create: (el, opts) => ({ el, opts, destroy: () => { destroyedCount += 1; } })
+    create: (el, opts) => {
+      const inst = { el, opts, destroy: () => { destroyedCount += 1; } };
+      createdMap.set(el.id || 'cluster', inst);
+      return inst;
+    }
+  };
+  const activeGridEl = {
+    id: 'active-board-grid',
+    children: [{ getAttribute: (name) => (name === 'data-session-id' ? 's-promoted' : null) }]
+  };
+  const scratchGridEl = {
+    id: 'scratch-tray-grid',
+    children: [{ getAttribute: (name) => (name === 'data-session-id' ? 's-demoted' : null) }]
   };
   const fakeDoc = {
-    getElementById: (id) => (id === 'active-board-grid' || id === 'scratch-tray-grid' ? { id } : null),
+    getElementById: (id) => {
+      if (id === 'active-board-grid') return activeGridEl;
+      if (id === 'scratch-tray-grid') return scratchGridEl;
+      return null;
+    },
     querySelectorAll: () => [{ getAttribute: () => 'c1' }]
   };
 
+  const apiCalls = [];
+  let lastChangedState = null;
   const instances = initWorkspaceDragAndDrop({
     doc: fakeDoc,
     Sortable: fakeSortable,
     state: { clusters: [{ clusterId: 'c1', title: 'Cluster 1', roadmapItemId: 'R1' }] },
-    apiCall: async () => ({}),
-    onStateChange: () => {},
+    apiCall: async (path, method, body) => {
+      apiCalls.push({ path, method, body });
+      return { promoted: true, path };
+    },
+    onStateChange: (next) => { lastChangedState = next; },
     onDragStateChange: () => {}
   });
   assert.equal(instances.length, 3);
+
+  const activeSortable = createdMap.get('active-board-grid');
+  assert.equal(activeSortable.opts.forceFallback, true);
+  assert.equal(activeSortable.opts.fallbackOnBody, true);
+
+  // Simulate dropping a Scratch session onto Active Work Board
+  await activeSortable.opts.onAdd({
+    item: {
+      getAttribute: (attr) => (attr === 'data-session-id' ? 's-promoted' : null)
+    }
+  });
+  assert.equal(apiCalls.some((c) => c.path === '/api/elevate' && c.body.conversationId === 's-promoted'), true);
+  assert.equal(apiCalls.some((c) => c.path === '/api/reorder-cards' && c.body.targetTier === 'ATOMIC'), true);
+  assert.ok(lastChangedState);
+
+  // Simulate dropping an Active session back onto Scratch Tray
+  const scratchSortable = createdMap.get('scratch-tray-grid');
+  await scratchSortable.opts.onAdd({
+    item: {
+      getAttribute: (attr) => (attr === 'data-session-id' ? 's-demoted' : null)
+    }
+  });
+  assert.equal(apiCalls.some((c) => c.path === '/api/demote' && c.body.conversationId === 's-demoted'), true);
+  assert.equal(apiCalls.some((c) => c.path === '/api/reorder-cards' && c.body.targetTier === 'SCRATCH'), true);
 
   const cleared = destroySortables(instances);
   assert.deepEqual(cleared, []);

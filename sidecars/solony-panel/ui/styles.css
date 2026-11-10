@@ -254,7 +254,6 @@ body {
   border: 1px dashed var(--border-subtle);
   background: rgba(15, 23, 42, 0.25);
   transition: border-color 0.2s ease, background 0.2s ease;
-  contain: layout;
 }
 
 .card-grid:empty::after {
@@ -600,6 +599,8 @@ body {
   cursor: grabbing !important;
 }
 
-.project-card, .bundled-mini-card {
-  will-change: transform, opacity;
+.sortable-fallback {
+  opacity: 0.92 !important;
+  pointer-events: none !important;
+  z-index: 9999 !important;
 }

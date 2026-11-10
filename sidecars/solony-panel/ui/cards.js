@@ -294,7 +294,7 @@
         <div>
           <div class="section-header">
             <div>
-              <h4 class="section-title">Scratch Tray (${scratchList.length})</h4>
+              <h4 id="scratch-tray-title" class="section-title">Scratch Tray (${scratchList.length})</h4>
               <span class="section-hint">Drag up to promote • Drag Active cards down here to demote</span>
             </div>
             <button class="btn btn-ghost" id="btn-toggle-scratch">${scratchExpanded ? 'Hide' : 'Show'}</button>
