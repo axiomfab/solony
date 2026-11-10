@@ -42,4 +42,4 @@
   - [x] **[R10.1]** Core merge engine (mergeSessionBranch) and /api/git-merge endpoint with conflict rollback [#9]
   - [x] **[R10.2]** Progressive Merge-then-Prune button visibility (hide Prune until merged) [#9]
   - [x] **[R10.3]** Immediate popover dismissal and right-side Git chip loading spinner during merge/prune actions [#9]
-- [ ] **[R11]** Worker card hover tooltips: full milestone titles and artifact document previews [#10]
+- [x] **[R11]** Worker card hover tooltips: full milestone titles and artifact document previews [#10]
