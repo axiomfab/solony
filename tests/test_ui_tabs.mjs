@@ -8,6 +8,9 @@ const {
   formatDisplayPath,
   formatWorkspaceWorkerBadge,
   isSessionStale,
+  resolveSessionProgressTone,
+  resolveSessionNarrative,
+  formatNarrativeHtml,
   renderWorkspaceTabs,
   renderWorkspaceTabPanel,
   summarizeWorkspaceMilestones,
@@ -134,7 +137,7 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
     }
   };
   const prunedChipHtml = renderGitStatusChip(prunedSession, { isScratch: false, isOpen: true });
-  assert.match(prunedChipHtml, /<span>main<\/span>/);
+  assert.match(prunedChipHtml, /<span>Git<\/span>/);
   assert.match(prunedChipHtml, /✓ Pruned/);
   assert.match(prunedChipHtml, /<span>Active Checkout<\/span><code>main \(Canonical Root\)<\/code>/);
   assert.match(prunedChipHtml, /<span>Cleaned Worktree<\/span><code>feat\/r7-git-chip<\/code>/);
@@ -160,8 +163,19 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   };
   const aheadCleanChipHtml = renderGitStatusChip(aheadCleanSession, { isScratch: false, isOpen: true });
   assert.match(aheadCleanChipHtml, /data-merge-branch="sess-r10-ahead"/);
-  assert.match(aheadCleanChipHtml, /Merge into main \(↑3 commit\(s\)\)/);
+  assert.match(aheadCleanChipHtml, /Merge into main \(3 commits\)/);
   assert.doesNotMatch(aheadCleanChipHtml, /Prune worktree/);
+
+  const singleCommitAheadSession = {
+    conversationId: 'sess-r3-1-commit',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r3',
+    git: { branch: 'feat/r3-one-commit', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  const singleCommitHtml = renderGitStatusChip(singleCommitAheadSession, { isScratch: false, isOpen: true });
+  assert.match(singleCommitHtml, /Merge into main \(1 commit\)/);
+  assert.match(singleCommitHtml, /data-copy-branch="feat\/r3-one-commit"/);
+  assert.match(singleCommitHtml, /<span>Checkout<\/span><span>Isolated Worktree<\/span>/);
 
   const noAheadSession = {
     conversationId: 'sess-r10-no-ahead',
@@ -1456,5 +1470,134 @@ test('Exclude scratch workers from Workers tab count (#16) - Failure Path 1 & 2:
   assert.throws(() => renderWorkspaceTabs('workers', { roadmapCount: 1, workersCount: '2' }), {
     name: 'TypeError',
     message: /CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount\./
+  });
+});
+
+test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: renders inline progress bar with state tones, narrative with artifact highlights, compact footer metadata, and upward-anchored Git popover', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Progress tone resolution
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 30, reason: 'Completed Stage 8' } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 70, reason: 'Uploading commentary' } }), 'working');
+  assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'working');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, reason: 'Consolidate script draft following restart (stalled).' } }), 'stalled');
+  assert.equal(resolveSessionProgressTone({ status: 'BLOCKED', progress: { percent: 40 } }), 'stalled');
+  assert.equal(resolveSessionProgressTone({ isWorking: true }, { errorMessage: 'Merge conflict' }), 'stalled');
+
+  // 2. Narrative extraction & artifact filename highlighting
+  assert.equal(
+    resolveSessionNarrative({
+      title: '[R8.1] 1959: The Watershed Year of Jazz',
+      progress: { percent: 30, reason: 'Completed Stage 8; generated 08_youtube_manifest.md.' }
+    }),
+    'Completed Stage 8; generated 08_youtube_manifest.md.'
+  );
+  assert.equal(
+    resolveSessionNarrative({
+      title: '[R8.1] 1959: The Watershed Year of Jazz',
+      lastPrompt: 'Verify audio levels and export manifest.json'
+    }),
+    'Verify audio levels and export manifest.json'
+  );
+  assert.equal(
+    resolveSessionNarrative({
+      title: 'Identical Title',
+      summary: 'Identical Title'
+    }),
+    ''
+  );
+  assert.equal(
+    formatNarrativeHtml('Generated 08_youtube_manifest.md and <script>'),
+    'Generated <span class="narrative-file">08_youtube_manifest.md</span> and &lt;script&gt;'
+  );
+
+  // 3. Full Worker Card rendering (Healthy vs Stalled vs Working)
+  const healthyCard = renderSessionCard(
+    {
+      conversationId: 'e169c9b2-1111-2222-3333-444444444444',
+      title: '[R8.1] 1959: The Watershed Year of Jazz',
+      roadmapItemId: 'R8.1',
+      issue: '#11',
+      artifactCount: 8,
+      artifacts: ['08_youtube_manifest.md'],
+      updatedAt: new Date(Date.now() - 15 * 60_000).toISOString(),
+      progress: {
+        percent: 30,
+        reason: 'Completed Stage 8; uploaded all 8 commentary videos and generated 08_youtube_manifest.md.'
+      },
+      git: { branch: 'feat/r8-1-jazz', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+    },
+    false
+  );
+  assert.match(healthyCard, /class="card-inline-progress tone-healthy"/);
+  assert.match(healthyCard, /<span class="card-progress-pct">30%<\/span>/);
+  assert.match(healthyCard, /class="card-progress-fill" style="width:30%"/);
+  assert.match(healthyCard, /class="card-narrative"[^>]*>Completed Stage 8; uploaded all 8 commentary videos and generated <span class="narrative-file">08_youtube_manifest\.md<\/span>\.<\/div>/);
+  assert.match(healthyCard, /<span class="card-meta-left">15m ago • <code>#e169c9b2<\/code><\/span>/);
+  assert.match(healthyCard, /<span class="git-chip-branch">.*<span>Git<\/span><\/span>/);
+
+  // Verify standardized right-hand pill order: Git -> Artifacts -> Issue -> Milestone
+  const gitIdx = healthyCard.indexOf('data-git-chip-wrap="e169c9b2-1111-2222-3333-444444444444"');
+  const docIdx = healthyCard.indexOf('Artifacts (8)');
+  const issIdx = healthyCard.indexOf('#11</a>');
+  const rmIdx = healthyCard.indexOf('R8.1</span>');
+  assert.ok(gitIdx > 0 && docIdx > gitIdx && issIdx > docIdx && rmIdx > issIdx, 'Bottom-right pills must be ordered: Git, Artifacts, Issue, Milestone');
+
+  const stalledCard = renderSessionCard(
+    {
+      conversationId: '168bb840-aaaa-bbbb-cccc-dddddddddddd',
+      title: '[R7.1] Jimi Hendrix: The Sonic Alchemist & The Electric Church',
+      roadmapItemId: 'R7.1',
+      issue: '#2564',
+      artifactCount: 3,
+      isLinkedWorktree: false,
+      updatedAt: new Date().toISOString(),
+      progress: {
+        percent: 50,
+        reason: 'Consolidate script draft following restart (stalled).'
+      },
+      git: { branch: 'feat/r7-1-1-jimi-hendrix-the-sonic-alc', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+    },
+    false,
+    { openGitDropdownId: '168bb840-aaaa-bbbb-cccc-dddddddddddd' }
+  );
+  assert.match(stalledCard, /session-card\s+is-stalled/);
+  assert.match(stalledCard, /class="card-inline-progress tone-stalled"/);
+  assert.match(stalledCard, /class="card-narrative is-stalled"[^>]*>Consolidate script draft following restart \(stalled\)\.<\/div>/);
+  assert.match(stalledCard, /data-copy-branch="feat\/r7-1-1-jimi-hendrix-the-sonic-alc"/);
+  assert.match(stalledCard, /<span>Checkout<\/span><span>Canonical Root<\/span>/);
+  assert.match(stalledCard, /<span>State<\/span><span>Base • ✓ Clean<\/span>/);
+  assert.match(stalledCard, /Merge into main \(no new commits\)/);
+
+  // Verify upward-anchored popover CSS
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.git-chip-dropdown\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*6px\);[^}]*right:\s*0;/s);
+});
+
+test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Failure Path 1 & 2: invalid inputs to resolveSessionProgressTone, resolveSessionNarrative, and formatNarrativeHtml throw TypeError', () => {
+  assert.throws(() => resolveSessionProgressTone(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionProgressTone({}, []), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionNarrative(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionNarrative(['invalid']), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => formatNarrativeHtml(null), {
+    name: 'TypeError',
+    message: /CRITICAL: narrative must be a string\./
+  });
+  assert.throws(() => formatNarrativeHtml(42), {
+    name: 'TypeError',
+    message: /CRITICAL: narrative must be a string\./
   });
 });

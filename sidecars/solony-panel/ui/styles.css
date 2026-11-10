@@ -392,17 +392,159 @@ body {
 
 .card-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.card-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.card-inline-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.card-progress-pct {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  min-width: 32px;
+  line-height: 1;
+}
+
+.card-progress-track {
+  width: 68px;
+  height: 6px;
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.card-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.card-inline-progress.tone-healthy .card-progress-pct {
+  color: #4ade80;
+}
+
+.card-inline-progress.tone-healthy .card-progress-fill {
+  background: var(--accent-green);
+}
+
+.card-inline-progress.tone-stalled .card-progress-pct {
+  color: #f87171;
+}
+
+.card-inline-progress.tone-stalled .card-progress-fill {
+  background: #ef4444;
+}
+
+.card-inline-progress.tone-working .card-progress-pct {
+  color: #fbbf24;
+}
+
+.card-inline-progress.tone-working .card-progress-fill {
+  background: var(--accent-amber);
+}
+
+.project-card.session-card.is-stalled {
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+.project-card.session-card.is-stalled:hover {
+  border-color: rgba(239, 68, 68, 0.58);
+}
+
+.icon-btn.is-stalled-btn {
+  color: #f87171;
+}
+
+.icon-btn.is-stalled-btn:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
 }
 
 .card-title-text {
   font-weight: 600;
   font-size: 13.5px;
   line-height: 1.35;
-  word-break: break-word;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
   flex: 1;
+}
+
+.card-title-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-narrative {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #cbd5e1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.card-narrative.is-stalled {
+  color: #f87171;
+}
+
+.card-narrative .narrative-file {
+  color: #93c5fd;
+}
+
+.card-footer.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.card-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.card-meta-left code {
+  font-family: inherit;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.card-meta-right.inline-controls-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .card-top-actions {
@@ -596,8 +738,14 @@ body {
 
 button.git-status-chip:hover:not(:disabled),
 .git-chip-wrap.is-open .git-status-chip {
-  border-color: rgba(56, 189, 248, 0.55);
-  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+button.git-status-chip:hover:not(:disabled) .git-chip-branch,
+.git-chip-wrap.is-open .git-status-chip .git-chip-branch {
+  color: #4ade80;
 }
 
 button.git-status-chip.is-loading,
@@ -656,24 +804,33 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 
 .git-chip-dropdown {
   position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  min-width: 225px;
+  bottom: calc(100% + 6px);
+  right: 0;
+  min-width: 265px;
   background: #0f172a;
-  border: 1px solid rgba(56, 189, 248, 0.45);
+  border: 1px solid rgba(56, 189, 248, 0.42);
   border-radius: 8px;
-  padding: 8px 10px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
-  z-index: 40;
+  padding: 10px 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
+  z-index: 50;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.git-chip-dropdown::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -8px;
+  height: 8px;
+}
+
 .git-dropdown-meta {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   font-size: 11px;
 }
 
@@ -681,13 +838,30 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   color: var(--text-muted);
 }
 
 .git-dropdown-row code {
   color: #e2e8f0;
   font-size: 10.5px;
+}
+
+.git-branch-copy {
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+  transition: background 0.12s ease, color 0.12s ease;
+  max-width: 195px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-branch-copy:hover,
+.git-branch-copy.is-copied {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent-blue);
 }
 
 .git-dropdown-action {

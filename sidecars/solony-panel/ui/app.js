@@ -9,6 +9,8 @@
   let activeModalAction = null;
   let openGitDropdownId = null;
   let openOverflowMenuId = null;
+  let gitHoverOpenTimer = null;
+  let gitHoverCloseTimer = null;
   let sortableInstances = [];
   let isDragging = false;
   let isRefreshing = false;
@@ -476,14 +478,79 @@
       };
     }
 
+    document.querySelectorAll('[data-git-chip-wrap]').forEach((wrap) => {
+      wrap.onmouseenter = () => {
+        const convId = wrap.getAttribute('data-git-chip-wrap');
+        if (!convId || pendingGitIds.has(convId)) return;
+        if (gitHoverCloseTimer) {
+          clearTimeout(gitHoverCloseTimer);
+          gitHoverCloseTimer = null;
+        }
+        if (openGitDropdownId === convId) return;
+        if (gitHoverOpenTimer) clearTimeout(gitHoverOpenTimer);
+        gitHoverOpenTimer = setTimeout(() => {
+          gitHoverOpenTimer = null;
+          if (pendingGitIds.has(convId)) return;
+          openOverflowMenuId = null;
+          openGitDropdownId = convId;
+          render(true);
+        }, 250);
+      };
+      wrap.onmouseleave = () => {
+        const convId = wrap.getAttribute('data-git-chip-wrap');
+        if (gitHoverOpenTimer) {
+          clearTimeout(gitHoverOpenTimer);
+          gitHoverOpenTimer = null;
+        }
+        if (!convId || openGitDropdownId !== convId) return;
+        if (gitHoverCloseTimer) clearTimeout(gitHoverCloseTimer);
+        gitHoverCloseTimer = setTimeout(() => {
+          gitHoverCloseTimer = null;
+          if (openGitDropdownId === convId) {
+            openGitDropdownId = null;
+            render(true);
+          }
+        }, 180);
+      };
+    });
+
     document.querySelectorAll('[data-git-chip-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (gitHoverOpenTimer) {
+          clearTimeout(gitHoverOpenTimer);
+          gitHoverOpenTimer = null;
+        }
+        if (gitHoverCloseTimer) {
+          clearTimeout(gitHoverCloseTimer);
+          gitHoverCloseTimer = null;
+        }
         const convId = btn.getAttribute('data-git-chip-toggle');
         if (!convId || pendingGitIds.has(convId)) return;
         openOverflowMenuId = null;
         openGitDropdownId = openGitDropdownId === convId ? null : convId;
         render(true);
+      };
+    });
+
+    document.querySelectorAll('[data-copy-branch]').forEach((codeEl) => {
+      codeEl.onclick = async (e) => {
+        e.stopPropagation();
+        const branchName = codeEl.getAttribute('data-copy-branch');
+        if (!branchName) return;
+        try {
+          if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(branchName);
+          }
+          codeEl.classList.add('is-copied');
+          codeEl.setAttribute('title', `Copied: ${branchName}`);
+          setTimeout(() => {
+            codeEl.classList.remove('is-copied');
+            codeEl.setAttribute('title', `Click to copy branch: ${branchName}`);
+          }, 1200);
+        } catch {
+          // Ignore clipboard permission errors in sandboxed frames
+        }
       };
     });
 
