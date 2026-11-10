@@ -454,6 +454,21 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
   };
 
   writeJsonAtomic(sessionFile, updatedSession);
+
+  try {
+    const pkgFile = join(root, 'package.json');
+    if (existsSync(pkgFile)) {
+      const pkg = readJsonSafe(pkgFile, {});
+      if (pkg?.name === 'solony') {
+        const syncScript = join(root, 'scripts', 'sync-plugin.mjs');
+        if (existsSync(syncScript)) {
+          execFileSync(process.execPath, [syncScript], { cwd: root, stdio: 'ignore' });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal background sync
+  }
   return {
     conversationId: convId,
     branch: branchName,
@@ -571,6 +586,21 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   };
 
   writeJsonAtomic(sessionFile, updatedSession);
+
+  try {
+    const pkgFile = join(root, 'package.json');
+    if (existsSync(pkgFile)) {
+      const pkg = readJsonSafe(pkgFile, {});
+      if (pkg?.name === 'solony') {
+        const syncScript = join(root, 'scripts', 'sync-plugin.mjs');
+        if (existsSync(syncScript)) {
+          execFileSync(process.execPath, [syncScript], { cwd: root, stdio: 'ignore' });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal background sync
+  }
   return {
     conversationId: convId,
     branch: baseBranch,
