@@ -153,8 +153,27 @@
     return true;
   }
 
+  /**
+   * Decides whether the background poll should run right now. Skips polling while the panel
+   * (or IDE window) is hidden, during drag-and-drop, or while a modal is open.
+   * @param {{ hidden?: boolean, visibilityState?: string }} doc
+   * @param {{ isDragging: boolean, modalOpen: boolean }} flags
+   * @returns {boolean}
+   */
+  function shouldPollNow(doc, flags) {
+    if (!doc || typeof doc !== 'object') {
+      throw new TypeError('CRITICAL: doc must be a document-like object.');
+    }
+    if (!flags || typeof flags !== 'object' || typeof flags.isDragging !== 'boolean' || typeof flags.modalOpen !== 'boolean') {
+      throw new TypeError('CRITICAL: flags must contain boolean isDragging and modalOpen.');
+    }
+    if (doc.hidden === true || doc.visibilityState === 'hidden') return false;
+    return !flags.isDragging && !flags.modalOpen;
+  }
+
   root.SolonyReconciler = {
     reconcileCardGrid,
-    reconcileWorkersBoard
+    reconcileWorkersBoard,
+    shouldPollNow
   };
 })();

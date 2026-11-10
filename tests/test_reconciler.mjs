@@ -176,3 +176,24 @@ test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing rendere
     message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
   });
 });
+
+test('shouldPollNow (R8.3) - Happy Path: polls only when visible, not dragging, and no modal open', () => {
+  const { shouldPollNow } = globalThis.SolonyReconciler;
+  const idle = { isDragging: false, modalOpen: false };
+  assert.equal(shouldPollNow({ hidden: false, visibilityState: 'visible' }, idle), true);
+  assert.equal(shouldPollNow({ hidden: true, visibilityState: 'hidden' }, idle), false);
+  assert.equal(shouldPollNow({ visibilityState: 'hidden' }, idle), false);
+  assert.equal(shouldPollNow({ hidden: false }, { isDragging: true, modalOpen: false }), false);
+  assert.equal(shouldPollNow({ hidden: false }, { isDragging: false, modalOpen: true }), false);
+});
+
+test('shouldPollNow - Failure Path 1: missing doc throws TypeError', () => {
+  const { shouldPollNow } = globalThis.SolonyReconciler;
+  assert.throws(() => shouldPollNow(null, { isDragging: false, modalOpen: false }), { name: 'TypeError', message: /CRITICAL: doc must be a document-like object\./ });
+});
+
+test('shouldPollNow - Failure Path 2: non-boolean flags throw TypeError', () => {
+  const { shouldPollNow } = globalThis.SolonyReconciler;
+  assert.throws(() => shouldPollNow({ hidden: false }, { isDragging: 'no', modalOpen: false }), { name: 'TypeError', message: /CRITICAL: flags must contain boolean isDragging and modalOpen\./ });
+  assert.throws(() => shouldPollNow({ hidden: false }, null), { name: 'TypeError', message: /CRITICAL: flags must contain/ });
+});

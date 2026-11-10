@@ -366,3 +366,24 @@ test('discoverAvailableModels (R8.2) - Happy Path & Failure Path: 30s catalog ca
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('syncAnnotationTitle (R8.3) - Happy Path: identical title is a no-op (no rewrite), changed title is written', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-annot-noop-'));
+  try {
+    const first = syncAnnotationTitle('conv-noop', '[R8] Monitoring', tmpDir);
+    assert.equal(first.changed, true);
+    // Make the file read-only content-wise sentinel: an identical sync must not touch it
+    const before = readFileSync(first.pbtxtPath, 'utf8') + 'pinned:true\n';
+    writeFileSync(first.pbtxtPath, before, 'utf8');
+    const same = syncAnnotationTitle('conv-noop', '[R8] Monitoring', tmpDir);
+    assert.equal(same.changed, false);
+    assert.equal(readFileSync(first.pbtxtPath, 'utf8'), before);
+
+    const renamed = syncAnnotationTitle('conv-noop', '[R8] Monitoring v2', tmpDir);
+    assert.equal(renamed.changed, true);
+    assert.match(readFileSync(first.pbtxtPath, 'utf8'), /title:"\[R8\] Monitoring v2"/);
+    assert.match(readFileSync(first.pbtxtPath, 'utf8'), /pinned:true/);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -14,7 +14,7 @@
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
-  const { reconcileWorkersBoard } = window.SolonyReconciler || {};
+  const { reconcileWorkersBoard, shouldPollNow } = window.SolonyReconciler || {};
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -229,7 +229,7 @@
           },
           onCompleted: () => {
             activeModalAction = null;
-            for (const delay of [400, 1200, 2500]) setTimeout(() => refresh(false), delay);
+            setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
           },
           onError: (err, selectedRmId) => {
             activeModalAction = null;
@@ -375,7 +375,7 @@
           },
           onCompleted: () => {
             activeModalAction = null;
-            for (const delay of [400, 1200, 2500, 4000]) setTimeout(() => refresh(false), delay);
+            setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
             setTimeout(() => {
               if (pendingRoadmapIds.has(rmId)) { pendingRoadmapIds.delete(rmId); render(); }
             }, 15000);
@@ -412,9 +412,17 @@
     window.sidecar.onWorkspaceChange(() => refresh(false));
   }
 
+  // Poll every 3s only while the panel is visible; catch up immediately when it becomes visible again.
   setInterval(() => {
-    if (!isDragging && !activeModalAction) refresh(true);
+    if (typeof shouldPollNow === 'function'
+      ? shouldPollNow(document, { isDragging, modalOpen: Boolean(activeModalAction) })
+      : (!isDragging && !activeModalAction)) {
+      refresh(true);
+    }
   }, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh(true);
+  });
 
   refresh(false);
 })();

@@ -231,7 +231,7 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
   if (!existsSync(pbtxtPath)) {
     const initialContent = `title:"${cleanTitle}" last_user_view_time:{seconds:${Math.floor(Date.now() / 1000)} nanos:0}\n`;
     writeFileSync(pbtxtPath, initialContent, 'utf8');
-    return { annotationTitle: formattedTitle.trim(), pbtxtPath };
+    return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: true };
   }
 
   const existingContent = readFileSync(pbtxtPath, 'utf8');
@@ -239,8 +239,12 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
     ? existingContent.replace(/title:\s*"((?:[^"\\]|\\.)*)"/, `title:"${cleanTitle}"`)
     : `title:"${cleanTitle}" ${existingContent.trim()}\n`;
 
+  // Skip identical rewrites: they trigger IDE file watchers on every hook call.
+  if (updatedContent === existingContent) {
+    return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: false };
+  }
   writeFileSync(pbtxtPath, updatedContent, 'utf8');
-  return { annotationTitle: formattedTitle.trim(), pbtxtPath };
+  return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: true };
 }
 
 export function prepareWorkerLaunch(canonicalRoot, options) {

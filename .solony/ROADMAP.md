@@ -29,7 +29,11 @@
 - [x] **[R7]** Git management [#1] [#2] [#5]
   - [x] **[R7.1]** Consolidated Git status chip for worker cards merging branch, merge/ahead state, and cleanliness [#1]
   - [x] **[R7.2]** Worktree cleanup action and `/api/git-cleanup` endpoint from Git status chip dropdown [#2]
-- [ ] **[R8]** Optimize worker/agent/session monitoring [#4]
+- [x] **[R8]** Optimize worker/agent/session monitoring [#4]
+  - [x] **[R8.0]** Monitoring benchmark baseline (scripts/bench-monitoring.mjs)
+  - [x] **[R8.1]** Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path
+  - [x] **[R8.2]** Sidecar poll pipeline: incremental transcript tailing, stat caches, tiered Git TTLs, non-blocking gh refresh
+  - [x] **[R8.3]** UI & write hygiene: pause polling while hidden, collapse launch refresh bursts, skip no-op .pbtxt writes
 - [ ] **[R9]** Worker card UI polish: transparent Git status segments and clickable GitHub issue links [#6] [#7]
   - [ ] **[R9.1]** Remove nested background styling from Git status chip segments [#6]
   - [ ] **[R9.2]** Render clickable GitHub issue links on worker cards with repository URL resolution [#7]
