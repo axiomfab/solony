@@ -13,6 +13,7 @@ import {
   detectWorkspaceMode,
   discoverAvailableModels,
   elevateSession,
+  enrollWorkspaceInProgram,
   extractIssueReferences,
   getGitMetadata,
   getProgramPortfolioState,
@@ -23,6 +24,7 @@ import {
   mergeSessionBranch,
   normalizePath,
   readJsonSafe,
+  removeWorkspaceFromProgram,
   unbundleSession,
   updateSessionInline,
   upsertClusterDeliverable,
@@ -271,6 +273,29 @@ app.api('/api/init-program', (data) => {
 
   initProgram(canonicalRoot, { programId, name, objective });
   return getProgramPortfolioState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/program-enroll-workspace', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.path !== 'string' || !data.path.trim()) {
+    throw new TypeError('CRITICAL: path is required to enroll a workspace in the program.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return enrollWorkspaceInProgram(canonicalRoot, {
+    path: data.path.trim(),
+    priority: typeof data.priority === 'string' && data.priority.trim() ? data.priority.trim() : undefined
+  });
+}, 'POST');
+
+app.api('/api/program-remove-workspace', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.workspaceId !== 'string' || !data.workspaceId.trim()) {
+    throw new TypeError('CRITICAL: workspaceId is required to remove a workspace from the program.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return removeWorkspaceFromProgram(canonicalRoot, {
+    workspaceId: data.workspaceId.trim()
+  });
 }, 'POST');
 
 app.api('/api/elevate', (data) => {

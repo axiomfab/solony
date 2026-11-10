@@ -390,6 +390,9 @@ export function getProgramPortfolioState(programRoot) {
     if (!wsPath || !existsSync(wsConfigPath)) {
       return {
         ...entry,
+        workspaceId: entry.workspaceId || basename(wsPath) || 'unknown',
+        name: entry.name || entry.workspaceId || basename(wsPath) || 'Unreachable Workspace',
+        path: wsPath || entry.path || '',
         reachable: false,
         board: null
       };
@@ -397,6 +400,9 @@ export function getProgramPortfolioState(programRoot) {
     const board = getWorkspaceBoardState(wsPath);
     return {
       ...entry,
+      workspaceId: board.workspace?.workspaceId || entry.workspaceId || basename(wsPath),
+      name: board.workspace?.name || entry.name || entry.workspaceId || basename(wsPath),
+      path: wsPath,
       reachable: true,
       board
     };
@@ -411,4 +417,138 @@ export function getProgramPortfolioState(programRoot) {
       ? program.crossWorkspaceDependencies
       : []
   };
+}
+
+/**
+ * Enrolls an existing Solony workspace into a Program HQ (.solony/program.json).
+ * Validates that the target path contains an initialized Solony workspace (.solony/workspace.json)
+ * and persists `{ workspaceId, name, path }` in `.solony/program.json`.
+ * @param {string} programRoot
+ * @param {{ path: string, priority?: string }} options
+ * @returns {object} Updated Program HQ portfolio state
+ */
+export function enrollWorkspaceInProgram(programRoot, options) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.path !== 'string' || !options.path.trim()) {
+    throw new TypeError('CRITICAL: options.path must be a non-empty string.');
+  }
+  if (options.priority !== undefined && options.priority !== null && (typeof options.priority !== 'string' || !options.priority.trim())) {
+    throw new TypeError('CRITICAL: options.priority must be a non-empty string when provided.');
+  }
+
+  const root = normalizePath(programRoot);
+  const programFile = join(root, '.solony', 'program.json');
+  if (!existsSync(programFile)) {
+    throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
+  }
+
+  const targetRootInfo = resolveCanonicalRootFast(options.path.trim());
+  const wsCanonicalRoot = targetRootInfo.canonicalRoot;
+  const wsConfigFile = join(wsCanonicalRoot, '.solony', 'workspace.json');
+  if (!existsSync(wsConfigFile)) {
+    throw new Error(`CRITICAL: Target path '${wsCanonicalRoot}' does not contain an initialized Solony workspace (.solony/workspace.json).`);
+  }
+
+  const wsConfig = readJsonSafe(wsConfigFile, null);
+  if (!wsConfig || typeof wsConfig !== 'object' || Array.isArray(wsConfig)) {
+    throw new Error(`CRITICAL: Invalid or corrupted .solony/workspace.json at '${wsConfigFile}'.`);
+  }
+
+  const folderName = basename(wsCanonicalRoot) || 'workspace';
+  const workspaceId = (typeof wsConfig.workspaceId === 'string' && wsConfig.workspaceId.trim())
+    ? wsConfig.workspaceId.trim()
+    : (folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace');
+  const workspaceName = (typeof wsConfig.name === 'string' && wsConfig.name.trim())
+    ? wsConfig.name.trim()
+    : folderName;
+  const priority = (typeof options.priority === 'string' && options.priority.trim())
+    ? options.priority.trim()
+    : 'P1';
+
+  const program = readJsonSafe(programFile, null);
+  if (!program || typeof program !== 'object' || Array.isArray(program)) {
+    throw new Error(`CRITICAL: Invalid or corrupted program.json at '${programFile}'.`);
+  }
+
+  const existingList = Array.isArray(program.workspaces) ? [...program.workspaces] : [];
+  const nextEntry = {
+    workspaceId,
+    name: workspaceName,
+    path: wsCanonicalRoot,
+    priority,
+    active: true
+  };
+
+  const existingIdx = existingList.findIndex(
+    (entry) => entry && (entry.workspaceId === workspaceId || (entry.path && normalizePath(entry.path) === wsCanonicalRoot))
+  );
+  if (existingIdx >= 0) {
+    existingList[existingIdx] = {
+      ...existingList[existingIdx],
+      ...nextEntry
+    };
+  } else {
+    existingList.push(nextEntry);
+  }
+
+  const updatedProgram = {
+    ...program,
+    workspaces: existingList
+  };
+  writeJsonAtomic(programFile, updatedProgram);
+
+  return getProgramPortfolioState(root);
+}
+
+/**
+ * Un-enrolls / removes a workspace from a Program HQ (.solony/program.json) by workspaceId.
+ * @param {string} programRoot
+ * @param {{ workspaceId: string }} options
+ * @returns {object} Updated Program HQ portfolio state
+ */
+export function removeWorkspaceFromProgram(programRoot, options) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.workspaceId !== 'string' || !options.workspaceId.trim()) {
+    throw new TypeError('CRITICAL: options.workspaceId must be a non-empty string.');
+  }
+
+  const root = normalizePath(programRoot);
+  const programFile = join(root, '.solony', 'program.json');
+  if (!existsSync(programFile)) {
+    throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
+  }
+
+  const program = readJsonSafe(programFile, null);
+  if (!program || typeof program !== 'object' || Array.isArray(program)) {
+    throw new Error(`CRITICAL: Invalid or corrupted program.json at '${programFile}'.`);
+  }
+
+  const targetId = options.workspaceId.trim();
+  const existingList = Array.isArray(program.workspaces) ? program.workspaces : [];
+  const filteredList = existingList.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    return entry.workspaceId !== targetId;
+  });
+
+  if (filteredList.length === existingList.length) {
+    throw new Error(`CRITICAL: Workspace '${targetId}' is not enrolled in program '${program.programId || root}'.`);
+  }
+
+  const updatedProgram = {
+    ...program,
+    workspaces: filteredList
+  };
+  writeJsonAtomic(programFile, updatedProgram);
+
+  return getProgramPortfolioState(root);
 }

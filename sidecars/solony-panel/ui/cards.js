@@ -656,6 +656,155 @@
     `;
   }
 
+  /**
+   * Summarizes active milestones for a workspace in Program HQ mode.
+   * @param {Array<object>} [roadmap=[]]
+   * @returns {string}
+   */
+  function summarizeWorkspaceMilestones(roadmap = []) {
+    if (!Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array.');
+    }
+    if (roadmap.length === 0) {
+      return 'No milestones';
+    }
+    const active = roadmap.filter((m) => m && m.status !== 'SHIPPED');
+    const shippedCount = roadmap.filter((m) => m && m.status === 'SHIPPED').length;
+    if (active.length === 0) {
+      return `All ${shippedCount} milestone${shippedCount === 1 ? '' : 's'} shipped`;
+    }
+    const preview = active.slice(0, 2).map((m) => `[${m.id}] ${m.title}`).join(' • ');
+    const extra = active.length > 2 ? ` (+${active.length - 2} more)` : '';
+    return `${preview}${extra}`;
+  }
+
+  /**
+   * Renders a single horizontal workspace section inside the Program HQ Portfolio view.
+   * Displays Workspace Name, directory path, active milestone summary, worker counts,
+   * and active worker cards (`renderClusterCard`, `renderSessionCard`), or an unreachable state.
+   * @param {object} wsEntry
+   * @param {object} [viewOpts={}]
+   * @returns {string}
+   */
+  function renderProgramWorkspaceSection(wsEntry, viewOpts = {}) {
+    if (!wsEntry || typeof wsEntry !== 'object' || Array.isArray(wsEntry)) {
+      throw new TypeError('CRITICAL: wsEntry must be a non-null plain object.');
+    }
+    if (!viewOpts || typeof viewOpts !== 'object' || Array.isArray(viewOpts)) {
+      throw new TypeError('CRITICAL: viewOpts must be a non-null plain object.');
+    }
+
+    const wsId = String(wsEntry.workspaceId || wsEntry.board?.workspace?.workspaceId || 'unknown').trim() || 'unknown';
+    const wsName = String(wsEntry.board?.workspace?.name || wsEntry.name || wsId).trim();
+    const wsPath = String(wsEntry.path || wsEntry.board?.canonicalRoot || '').trim();
+    const priority = String(wsEntry.priority || 'P1').trim();
+
+    if (!wsEntry.reachable || !wsEntry.board || typeof wsEntry.board !== 'object') {
+      return `
+        <section class="program-ws-section is-unreachable" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}">
+          <div class="program-ws-header">
+            <div class="program-ws-title-group">
+              <div class="program-ws-title-row">
+                <span class="badge">${escapeHtml(priority)}</span>
+                <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
+                <span class="inline-pill pill-dirty" title="Workspace directory or .solony/workspace.json could not be accessed">⚠️ Unreachable</span>
+              </div>
+              <div class="program-ws-path"><code>${escapeHtml(wsPath || 'Unknown path')}</code></div>
+            </div>
+            <div class="program-ws-actions">
+              <button class="icon-btn archive-btn" data-program-remove-ws="${escapeHtml(wsId)}" title="Remove workspace from Program HQ">✕</button>
+            </div>
+          </div>
+          <div class="program-ws-unreachable-card">
+            Workspace directory <code>${escapeHtml(wsPath || wsId)}</code> is unreachable or missing <code>.solony/workspace.json</code>.
+          </div>
+        </section>
+      `;
+    }
+
+    const board = wsEntry.board;
+    const ws = board.workspace || {};
+    const roadmap = Array.isArray(ws.roadmap) ? ws.roadmap : [];
+    const clusters = Array.isArray(board.clusters) ? board.clusters : [];
+    const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
+    const activeWorkersCount = clusters.length + atomics.length;
+    const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
+    const milestoneSummary = summarizeWorkspaceMilestones(roadmap);
+
+    const cardOpts = {
+      openGitDropdownId: viewOpts.openGitDropdownId || null,
+      pendingGitIds: viewOpts.pendingGitIds instanceof Set ? viewOpts.pendingGitIds : new Set(),
+      pendingArchiveIds: viewOpts.pendingArchiveIds instanceof Set ? viewOpts.pendingArchiveIds : new Set(),
+      gitActionErrors: viewOpts.gitActionErrors instanceof Map ? viewOpts.gitActionErrors : new Map(),
+      repoWebUrl: ws.repoWebUrl || null,
+      issues: Array.isArray(ws.issues) ? ws.issues : [],
+      roadmap
+    };
+
+    const clustersHtml = clusters.map((c) => renderClusterCard(c, cardOpts)).join('');
+    const atomicsHtml = atomics.map((a) => renderSessionCard(a, false, cardOpts)).join('');
+
+    return `
+      <section class="program-ws-section" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}">
+        <div class="program-ws-header">
+          <div class="program-ws-title-group">
+            <div class="program-ws-title-row">
+              ${isAnyWorking ? LOADER_HTML : ''}
+              <span class="badge">${escapeHtml(priority)}</span>
+              <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
+              <span class="inline-pill" data-program-ws-counts="${escapeHtml(wsId)}" title="Active worker sessions and clusters">${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'} (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} atomic)</span>
+              <span class="inline-pill" data-program-ws-milestone="${escapeHtml(wsId)}" title="${escapeHtml(milestoneSummary)}">${MILESTONE_SVG} ${escapeHtml(milestoneSummary)}</span>
+            </div>
+            <div class="program-ws-path"><code>${escapeHtml(wsPath)}</code></div>
+          </div>
+          <div class="program-ws-actions">
+            <button class="icon-btn archive-btn" data-program-remove-ws="${escapeHtml(wsId)}" title="Remove workspace from Program HQ">✕</button>
+          </div>
+        </div>
+        <div id="program-ws-grid-${escapeHtml(wsId)}" class="card-grid" data-program-ws-grid="${escapeHtml(wsId)}" data-empty-hint="No active workers in ${escapeHtml(wsName)}.">${clustersHtml}${atomicsHtml}</div>
+      </section>
+    `;
+  }
+
+  /**
+   * Renders the complete Program HQ Portfolio multi-workspace view (Mode 2).
+   * @param {object} state
+   * @param {object} [viewOpts={}]
+   * @returns {string}
+   */
+  function renderProgramPortfolioPanel(state, viewOpts = {}) {
+    if (!state || typeof state !== 'object' || Array.isArray(state) || !state.program || typeof state.program !== 'object') {
+      throw new TypeError('CRITICAL: state with a valid program object is required.');
+    }
+    if (!viewOpts || typeof viewOpts !== 'object' || Array.isArray(viewOpts)) {
+      throw new TypeError('CRITICAL: viewOpts must be a non-null plain object.');
+    }
+
+    const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    const totalWorkers = workspaces.reduce((sum, w) => {
+      if (!w || !w.reachable || !w.board) return sum;
+      return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+    }, 0);
+    const objective = typeof state.program.objective === 'string' && state.program.objective.trim()
+      ? state.program.objective.trim()
+      : 'Cross-workspace portfolio overview';
+
+    const sectionsHtml = workspaces.map((w) => renderProgramWorkspaceSection(w, viewOpts)).join('');
+
+    return `
+      <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Program HQ Portfolio">
+        <div class="section-header">
+          <div>
+            <h4 id="program-portfolio-title" class="section-title">Portfolio Workspaces (${workspaces.length}) • Active Workers (${totalWorkers})</h4>
+            <span class="section-hint">${escapeHtml(objective)}</span>
+          </div>
+          <button class="btn btn-primary" id="btn-enroll-workspace">+ Add Workspace</button>
+        </div>
+        <div id="program-workspaces-list" class="program-workspaces-list" data-empty-hint="No workspaces enrolled yet. Click + Add Workspace to enroll a Solony workspace.">${sectionsHtml}</div>
+      </div>
+    `;
+  }
+
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     escapeHtml,
@@ -671,6 +820,9 @@
     renderSessionCard,
     renderWorkspaceTabs,
     renderWorkspaceTabPanel,
+    summarizeWorkspaceMilestones,
+    renderProgramWorkspaceSection,
+    renderProgramPortfolioPanel,
     isMilestoneShipped,
     resolveInitialScratchExpanded,
     persistScratchExpanded

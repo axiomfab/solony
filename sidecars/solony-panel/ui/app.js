@@ -14,10 +14,10 @@
   const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard, persistScratchExpanded } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession } = window.SolonyModals;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded } = window.SolonyCards;
+  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
-  const { reconcileWorkersBoard, shouldPollNow } = window.SolonyReconciler || {};
+  const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -65,8 +65,70 @@
   }
 
   function findSessionById(convId) {
+    if (!currentState) return null;
+    if (currentState.mode === 'PROGRAM') {
+      for (const w of currentState.workspaces || []) {
+        if (!w || !w.reachable || !w.board) continue;
+        const b = w.board;
+        const allWs = [...(b.atomicProjects || []), ...(b.scratchSessions || []), ...((b.clusters || []).flatMap((c) => c.sessions || []))];
+        const found = allWs.find((s) => s.conversationId === convId);
+        if (found) return found;
+      }
+      return null;
+    }
     const all = [...(currentState.atomicProjects || []), ...(currentState.scratchSessions || []), ...((currentState.clusters || []).flatMap((c) => c.sessions || []))];
     return all.find((s) => s.conversationId === convId);
+  }
+
+  function findClusterById(clusterId) {
+    if (!currentState) return null;
+    if (currentState.mode === 'PROGRAM') {
+      for (const w of currentState.workspaces || []) {
+        if (!w || !w.reachable || !w.board) continue;
+        const found = (w.board.clusters || []).find((c) => c.clusterId === clusterId);
+        if (found) return found;
+      }
+      return null;
+    }
+    return (currentState.clusters || []).find((c) => c.clusterId === clusterId);
+  }
+
+  function resolveCardWorkspaceContext(el) {
+    if (!el || typeof el.closest !== 'function' || !currentState || currentState.mode !== 'PROGRAM') {
+      return {
+        workspacePath: null,
+        roadmap: currentState?.workspace?.roadmap || [],
+        scopedApiCall: apiCall,
+        onMutationState: async (nextState) => nextState
+      };
+    }
+    const section = el.closest('[data-workspace-path]');
+    const wsPath = section ? section.getAttribute('data-workspace-path') : null;
+    if (!wsPath) {
+      return {
+        workspacePath: null,
+        roadmap: currentState?.workspace?.roadmap || [],
+        scopedApiCall: apiCall,
+        onMutationState: async (nextState) => nextState
+      };
+    }
+    const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsPath);
+    const roadmap = wsEntry?.board?.workspace?.roadmap || [];
+    const scopedApiCall = async (path, method, body) => {
+      const payload = body && typeof body === 'object' ? { ...body, workspacePath: wsPath } : body;
+      const res = await apiCall(path, method, payload);
+      if (currentState?.mode === 'PROGRAM' && res && res.mode === 'WORKSPACE') {
+        return apiCall('/api/state', 'GET');
+      }
+      return res;
+    };
+    const onMutationState = async (nextState) => {
+      if (currentState?.mode === 'PROGRAM' && nextState && nextState.mode === 'WORKSPACE') {
+        return apiCall('/api/state', 'GET');
+      }
+      return nextState;
+    };
+    return { workspacePath: wsPath, roadmap, scopedApiCall, onMutationState };
   }
 
   function applyNextState(nextState) {
@@ -113,18 +175,27 @@
     }
 
     if (currentState.mode === 'PROGRAM') {
-      headerTitle.textContent = currentState.program.name;
-      const wsCards = (currentState.workspaces || []).map((w) => {
-        if (!w.reachable) return `<div class="project-card"><strong>${escapeHtml(w.workspaceId)} (Unreachable)</strong><div class="meta-row">${escapeHtml(w.path)}</div></div>`;
-        const b = w.board;
-        return `
-          <div class="project-card">
-            <div class="card-header"><strong>${escapeHtml(b.workspace.name)}</strong><span class="badge">${escapeHtml(w.priority || 'P1')}</span></div>
-            <div class="meta-row"><span>Clusters: ${b.clusters.length}</span><span>Atomic: ${b.atomicProjects.length}</span><span>Milestones: ${b.workspace.roadmap.length}</span></div>
-          </div>
-        `;
-      }).join('');
-      main.innerHTML = `<div><div class="section-header"><h4 class="section-title">Enrolled Workspaces</h4></div><div class="card-grid" data-empty-hint="No workspaces enrolled yet.">${wsCards}</div></div>`;
+      headerTitle.textContent = currentState.program?.name || 'Program HQ';
+      if (isLiveUpdate && document.getElementById('program-portfolio-panel') && typeof reconcileProgramPortfolioBoard === 'function') {
+        const reconciled = reconcileProgramPortfolioBoard(
+          document,
+          currentState,
+          { renderClusterCard, renderSessionCard },
+          { openGitDropdownId, pendingGitIds, pendingArchiveIds, gitActionErrors }
+        );
+        if (reconciled) {
+          bindWorkspaceEvents();
+          return;
+        }
+      }
+      sortableInstances = destroySortables(sortableInstances);
+      main.innerHTML = renderProgramPortfolioPanel(currentState, {
+        openGitDropdownId,
+        pendingGitIds,
+        pendingArchiveIds,
+        gitActionErrors
+      });
+      bindWorkspaceEvents();
       return;
     }
 
@@ -210,6 +281,28 @@
       };
     }
 
+    const enrollWorkspaceBtn = document.getElementById('btn-enroll-workspace');
+    if (enrollWorkspaceBtn && typeof promptEnrollWorkspace === 'function') {
+      enrollWorkspaceBtn.onclick = () => {
+        activeModalAction = promptEnrollWorkspace({
+          doc: document,
+          apiCall,
+          onCompleted: onModalStateCompleted
+        });
+      };
+    }
+
+    document.querySelectorAll('[data-program-remove-ws]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const workspaceId = btn.getAttribute('data-program-remove-ws');
+        if (!workspaceId) return;
+        const nextState = await apiCall('/api/program-remove-workspace', 'POST', { workspaceId });
+        applyNextState(nextState);
+        render();
+      };
+    });
+
     const launchWorkerBtn = document.getElementById('btn-launch-worker');
     if (launchWorkerBtn) {
       launchWorkerBtn.onclick = () => {
@@ -286,12 +379,13 @@
         e.stopPropagation();
         const convId = btn.getAttribute('data-merge-branch');
         if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
         pendingGitIds.add(convId);
         render(true);
         try {
-          const nextState = await apiCall('/api/git-merge', 'POST', { conversationId: convId });
+          const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId });
           applyNextState(nextState);
         } catch (err) {
           console.error('Branch merge failed:', err);
@@ -309,12 +403,13 @@
         e.stopPropagation();
         const convId = btn.getAttribute('data-cleanup-worktree');
         if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
         pendingGitIds.add(convId);
         render(true);
         try {
-          const nextState = await apiCall('/api/git-cleanup', 'POST', { conversationId: convId });
+          const nextState = await wsCtx.scopedApiCall('/api/git-cleanup', 'POST', { conversationId: convId });
           applyNextState(nextState);
         } catch (err) {
           console.error('Worktree cleanup failed:', err);
@@ -332,7 +427,8 @@
         e.stopPropagation();
         const sess = findSessionById(btn.getAttribute('data-edit-session'));
         if (!sess) return;
-        activeModalAction = promptEditSession({ doc: document, sess, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted: onModalStateCompleted });
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        activeModalAction = promptEditSession({ doc: document, sess, roadmap: wsCtx.roadmap, escapeHtml, buildRoadmapOptions, apiCall: wsCtx.scopedApiCall, onCompleted: onModalStateCompleted });
       };
     });
 
@@ -340,16 +436,18 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         const clusterId = btn.getAttribute('data-edit-cluster');
-        const clusterObj = (currentState.clusters || []).find((c) => c.clusterId === clusterId);
+        const clusterObj = findClusterById(clusterId);
         if (!clusterObj) return;
-        activeModalAction = promptEditCluster({ doc: document, clusterObj, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted: onModalStateCompleted });
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        activeModalAction = promptEditCluster({ doc: document, clusterObj, roadmap: wsCtx.roadmap, escapeHtml, buildRoadmapOptions, apiCall: wsCtx.scopedApiCall, onCompleted: onModalStateCompleted });
       };
     });
 
     document.querySelectorAll('[data-unbundle]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const nextState = await apiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        const nextState = await wsCtx.scopedApiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
         applyNextState(nextState);
         render();
       };
@@ -371,11 +469,12 @@
         const convId = btn.getAttribute('data-archive-session');
         const sess = findSessionById(convId);
         if (!sess) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
         activeModalAction = promptArchiveSession({
           doc: document,
           sess,
-          roadmap,
-          apiCall,
+          roadmap: wsCtx.roadmap,
+          apiCall: wsCtx.scopedApiCall,
           onArchiveStart: (archivingConvId) => {
             activeModalAction = null;
             pendingArchiveIds.add(archivingConvId);

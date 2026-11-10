@@ -732,6 +732,99 @@
     return confirmAction;
   }
 
+  /**
+   * Builds the HTML form for enrolling an existing Solony workspace into Program HQ.
+   * @param {{ defaultPath?: string, defaultPriority?: string, errorMessage?: string }} [params={}]
+   * @returns {string}
+   */
+  function buildEnrollWorkspaceForm(params = {}) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null plain object.');
+    }
+    if (params.defaultPath !== undefined && typeof params.defaultPath !== 'string') {
+      throw new TypeError('CRITICAL: params.defaultPath must be a string when provided.');
+    }
+    if (params.defaultPriority !== undefined && typeof params.defaultPriority !== 'string') {
+      throw new TypeError('CRITICAL: params.defaultPriority must be a string when provided.');
+    }
+
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const defaultPath = typeof params.defaultPath === 'string' ? params.defaultPath.trim() : '';
+    const priority = typeof params.defaultPriority === 'string' && params.defaultPriority.trim()
+      ? params.defaultPriority.trim()
+      : 'P1';
+    const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim()
+      ? params.errorMessage.trim()
+      : '';
+
+    const errorHtml = errorMessage
+      ? `<div class="git-dropdown-error" id="enroll-ws-error" role="alert" style="margin-bottom:10px">${esc(errorMessage)}</div>`
+      : `<div class="git-dropdown-error hidden" id="enroll-ws-error" role="alert" style="margin-bottom:10px"></div>`;
+
+    return `
+      ${errorHtml}
+      <div class="form-group">
+        <label>Workspace Directory Path</label>
+        <input id="inp-prog-ws-path" value="${esc(defaultPath)}" placeholder="C:/Users/you/projects/my-workspace" />
+      </div>
+      <div class="form-group">
+        <label>Portfolio Priority</label>
+        <select id="inp-prog-ws-priority">
+          <option value="P0"${priority === 'P0' ? ' selected' : ''}>P0 — Critical</option>
+          <option value="P1"${priority === 'P1' ? ' selected' : ''}>P1 — High</option>
+          <option value="P2"${priority === 'P2' ? ' selected' : ''}>P2 — Standard</option>
+        </select>
+      </div>
+    `;
+  }
+
+  /**
+   * Opens the modal to enroll an existing Solony workspace into Program HQ.
+   * @param {object} ctx
+   * @returns {Function}
+   */
+  function promptEnrollWorkspace(ctx) {
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
+    }
+    const { doc, apiCall, onCompleted } = ctx;
+    assertDocument(doc);
+    if (typeof apiCall !== 'function' || typeof onCompleted !== 'function') {
+      throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
+    }
+
+    return openModal(doc, 'Add Solony Workspace', buildEnrollWorkspaceForm(ctx.defaults || {}), async () => {
+      const pathEl = doc.getElementById('inp-prog-ws-path');
+      const prioEl = doc.getElementById('inp-prog-ws-priority');
+      const errEl = doc.getElementById('enroll-ws-error');
+      const rawPath = pathEl && typeof pathEl.value === 'string' ? pathEl.value.trim() : '';
+      const priority = prioEl && typeof prioEl.value === 'string' && prioEl.value.trim() ? prioEl.value.trim() : 'P1';
+
+      if (!rawPath) {
+        if (errEl) {
+          errEl.textContent = 'Workspace directory path is required.';
+          if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      try {
+        const nextState = await apiCall('/api/program-enroll-workspace', 'POST', { path: rawPath, priority });
+        closeModal(doc);
+        onCompleted(nextState);
+      } catch (err) {
+        const msg = String(err?.message || 'Failed to enroll workspace').replace(/^CRITICAL:\s*/i, '');
+        if (errEl) {
+          errEl.textContent = msg;
+          if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+        }
+        if (typeof ctx.onError === 'function') {
+          ctx.onError(err);
+        }
+      }
+    });
+  }
+
   root.SolonyModals = {
     openModal,
     closeModal,
@@ -742,11 +835,13 @@
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,
     buildArchiveSessionForm,
+    buildEnrollWorkspaceForm,
     promptAddMilestone,
     promptCreateCluster,
     promptEditCluster,
     promptEditSession,
     promptLaunchWorkerSession,
-    promptArchiveSession
+    promptArchiveSession,
+    promptEnrollWorkspace
   };
 })();
