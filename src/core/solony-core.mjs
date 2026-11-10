@@ -1,6 +1,7 @@
 export {
   normalizePath,
   resolveCanonicalRoot,
+  resolveCanonicalRootFast,
   getGitMetadata,
   ensureGitExclude
 } from './git-resolver.mjs';

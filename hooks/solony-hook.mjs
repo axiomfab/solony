@@ -5,7 +5,7 @@ import {
   ensureRoadmapWorktree,
   getGitMetadata,
   normalizePath,
-  resolveCanonicalRoot
+  resolveCanonicalRootFast
 } from '../src/core/git-resolver.mjs';
 import {
   evaluateAutoElevation,
@@ -15,6 +15,14 @@ import {
 } from '../src/core/session-manager.mjs';
 import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
 import { formatWorkerSessionTitle, syncAnnotationTitle } from '../src/core/worker-launcher.mjs';
+
+/** Heartbeat interval: `PreInvocation` rewrites the session file at most this often while working. */
+const HEARTBEAT_INTERVAL_MS = 30_000;
+
+/**
+ * Short per-invocation reminder delivered as an `ephemeralMessage` (never persisted in the transcript).
+ */
+export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].';
 
 /**
  * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`.
@@ -33,6 +41,118 @@ function loadClusters(canonicalRoot) {
     }
   }
   return clusters;
+}
+
+/**
+ * Builds the key describing which project context the agent has been told about.
+ * A change in tier, milestone, cluster, or linked worktree changes the key and
+ * triggers exactly one `[Solony Active Project Context]` injection.
+ * @param {object} session
+ * @returns {string}
+ */
+export function buildSessionContextKey(session) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null object.');
+  }
+  if (typeof session.tier !== 'string' || !session.tier.trim()) {
+    throw new TypeError('CRITICAL: session.tier must be a non-empty string.');
+  }
+  const worktree = session.isLinkedWorktree && typeof session.worktreePath === 'string' ? session.worktreePath : '';
+  return [session.tier, session.roadmapItemId || '', session.clusterId || '', worktree].join('|');
+}
+
+/**
+ * Builds the one-time `[Solony Active Project Context]` system message for an ATOMIC session.
+ * @param {object} session
+ * @param {string} canonicalRoot
+ * @returns {string}
+ */
+export function buildActiveProjectContextMessage(session, canonicalRoot) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null object.');
+  }
+  if (typeof session.conversationId !== 'string' || !session.conversationId.trim()) {
+    throw new TypeError('CRITICAL: session.conversationId must be a non-empty string.');
+  }
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const assignment = [
+    session.roadmapItemId ? `Roadmap Milestone: ${session.roadmapItemId}` : null,
+    session.clusterId ? `Cluster: ${session.clusterId}` : null,
+    session.issue ? `Issue: ${session.issue}` : null
+  ].filter(Boolean).join(' | ');
+
+  const lines = [
+    '[Solony Active Project Context] This conversation is tracked as an Atomic Project on the Solony board.',
+    `- Title: ${session.title || session.summary || `Session ${session.conversationId.slice(0, 8)}`}`,
+    assignment ? `- ${assignment}` : null,
+    `- Session file: ${canonicalRoot}/.solony/sessions/${session.conversationId}.json`
+  ];
+  if (session.isLinkedWorktree && typeof session.worktreePath === 'string' && session.worktreePath) {
+    const branch = session.git && typeof session.git.branch === 'string' ? session.git.branch : 'unknown';
+    lines.push(`[Solony Worktree Isolation] Dedicated Git worktree active at "${session.worktreePath}" on branch "${branch}". Execute all file changes and shell commands for this project inside "${session.worktreePath}".`);
+  }
+  return lines.filter(Boolean).join('\n');
+}
+
+/**
+ * Reads a session JSON file, returning `null` when it is missing, empty, or corrupted
+ * (callers fall back to the slow path, which recreates or reports it).
+ * @param {string} sessionFile
+ * @returns {object|null}
+ */
+function readSessionFile(sessionFile) {
+  if (!existsSync(sessionFile)) return null;
+  const raw = readFileSync(sessionFile, 'utf8');
+  if (!raw.trim() || raw.includes('\u0000')) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Syncs the sidebar `.pbtxt` title for sessions that carry a title or milestone.
+ * @param {string} conversationId
+ * @param {object} session
+ */
+function syncSidebarTitle(conversationId, session) {
+  if (!session.roadmapItemId && !session.title) return;
+  const sidebarTitle = formatWorkerSessionTitle({
+    title: session.title || session.summary || `Session ${conversationId.slice(0, 8)}`,
+    roadmapItemId: session.roadmapItemId,
+    issue: session.issue
+  });
+  syncAnnotationTitle(conversationId, sidebarTitle);
+}
+
+/**
+ * Computes `PreInvocation` injections for a session and mutates it to record
+ * delivered context. ATOMIC sessions always receive the ephemeral checkpoint reminder;
+ * the persistent project context is injected only when `injectedContextKey` changes.
+ * @param {object} session Mutated in place (`injectedContextKey`).
+ * @param {string} canonicalRoot
+ * @returns {{ injectSteps: Array<object>, contextChanged: boolean }}
+ */
+function computePreInvocationInjection(session, canonicalRoot) {
+  if (session.tier !== 'ATOMIC') {
+    // Clearing the key guarantees a fresh injection if the session is promoted again later.
+    const hadKey = session.injectedContextKey !== undefined;
+    delete session.injectedContextKey;
+    return { injectSteps: [], contextChanged: hadKey };
+  }
+  const injectSteps = [];
+  const contextKey = buildSessionContextKey(session);
+  const contextChanged = session.injectedContextKey !== contextKey;
+  if (contextChanged) {
+    injectSteps.push({ systemMessage: { systemMessage: buildActiveProjectContextMessage(session, canonicalRoot) } });
+    session.injectedContextKey = contextKey;
+  }
+  injectSteps.push({ ephemeralMessage: CHECKPOINT_RULE_MESSAGE });
+  return { injectSteps, contextChanged };
 }
 
 /**
@@ -60,7 +180,8 @@ export function processHookEvent(eventName, payload) {
     return {};
   }
 
-  const { canonicalRoot, worktreePath, isLinkedWorktree } = resolveCanonicalRoot(rawWsPath);
+  // Filesystem-only root resolution: no `git` subprocess on the hot path.
+  const { canonicalRoot, worktreePath, isLinkedWorktree } = resolveCanonicalRootFast(rawWsPath);
   const workspaceFile = join(canonicalRoot, '.solony', 'workspace.json');
 
   // Fast Gatekeeper: exit immediately if Solony is not initialized or disabled on this workspace
@@ -78,13 +199,41 @@ export function processHookEvent(eventName, payload) {
     return {};
   }
 
+  const cleanEvent = eventName.trim();
+
+  // PreInvocation fires before EVERY model call of a turn. Existing session files belong to
+  // top-level conversations (subagent files are never kept), so we can skip the transcript
+  // parse and all git calls: read one JSON file, maybe write it, and return.
+  if (cleanEvent === 'PreInvocation') {
+    const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${rawConvId}.json`);
+    const existing = readSessionFile(sessionFile);
+    if (existing) {
+      const nowMs = Date.now();
+      const { injectSteps, contextChanged } = computePreInvocationInjection(existing, canonicalRoot);
+      const lastUpdateMs = Date.parse(existing.updatedAt || '');
+      const heartbeatDue = existing.isWorking !== true ||
+        existing.lastEvent !== 'PreInvocation' ||
+        Number.isNaN(lastUpdateMs) ||
+        nowMs - lastUpdateMs >= HEARTBEAT_INTERVAL_MS;
+
+      if (contextChanged && existing.tier === 'ATOMIC') {
+        syncSidebarTitle(rawConvId, existing);
+      }
+      if (contextChanged || heartbeatDue) {
+        existing.isWorking = true;
+        existing.lastEvent = 'PreInvocation';
+        existing.updatedAt = new Date(nowMs).toISOString();
+        writeFileSync(sessionFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+      }
+      return injectSteps.length > 0 ? { injectSteps } : {};
+    }
+  }
+
   const initialBrainCheck = extractSessionSummaryFromBrain(
     rawConvId,
     payload.artifactDirectoryPath || null,
     payload.lastUserInput || null
   );
-
-  const cleanEvent = eventName.trim();
 
   // Never create standalone session entries for child subagents
   if (initialBrainCheck.isSubagent) {
@@ -147,77 +296,39 @@ export function processHookEvent(eventName, payload) {
   }
 
   if (cleanEvent === 'PreInvocation') {
+    // Slow path: first PreInvocation of a conversation that has no session file yet.
     const git = getGitMetadata(worktreePath);
     const sessionsDir = join(canonicalRoot, '.solony', 'sessions');
     mkdirSync(sessionsDir, { recursive: true });
     const existingFile = join(sessionsDir, `${conversationId}.json`);
-    let activeWtPath = worktreePath;
-    let activeBranch = git.branch;
-    let isLinkedWt = isLinkedWorktree;
 
-    if (existsSync(existingFile)) {
-      const existing = JSON.parse(readFileSync(existingFile, 'utf8'));
-      existing.lastEvent = 'PreInvocation';
-      existing.isWorking = true;
-      existing.summary = initialBrainCheck.annotationTitle || existing.summary || initialBrainCheck.summary;
-      if (existing.worktreePath && existsSync(existing.worktreePath)) {
-        existing.git = getGitMetadata(existing.worktreePath);
-        activeWtPath = existing.worktreePath;
-        activeBranch = existing.git.branch;
-        isLinkedWt = Boolean(existing.isLinkedWorktree);
-      }
-      if (existing.roadmapItemId || existing.title) {
-        const sidebarTitle = formatWorkerSessionTitle({
-          title: existing.title || existing.summary,
-          roadmapItemId: existing.roadmapItemId,
-          issue: existing.issue
-        });
-        syncAnnotationTitle(conversationId, sidebarTitle);
-      }
-      existing.updatedAt = new Date().toISOString();
-      writeFileSync(existingFile, JSON.stringify(existing, null, 2) + '\n', 'utf8');
-    } else {
-      const created = writeScratchSession(canonicalRoot, {
-        conversationId,
-        lastEvent: 'PreInvocation',
-        isWorking: true,
-        git,
-        artifactDirectoryPath: payload.artifactDirectoryPath,
-        lastUserInput: payload.lastUserInput
-      });
-      const clusters = loadClusters(canonicalRoot);
-      const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle }, clusters);
-      if (evaluated.tier === 'ATOMIC') {
-        if (evaluated.roadmapItemId && !evaluated.isLinkedWorktree) {
-          const wt = ensureRoadmapWorktree(canonicalRoot, evaluated.roadmapItemId, evaluated.title || evaluated.summary || '');
-          evaluated.worktreePath = wt.worktreePath;
-          evaluated.isLinkedWorktree = wt.isLinkedWorktree;
-          evaluated.git = wt.git;
-          activeWtPath = wt.worktreePath;
-          activeBranch = wt.git.branch;
-          isLinkedWt = wt.isLinkedWorktree;
-        }
-        const sidebarTitle = formatWorkerSessionTitle({
-          title: evaluated.title || evaluated.summary || `Session ${conversationId.slice(0, 8)}`,
-          roadmapItemId: evaluated.roadmapItemId,
-          issue: evaluated.issue
-        });
-        syncAnnotationTitle(conversationId, sidebarTitle);
-        writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
-      }
+    const created = writeScratchSession(canonicalRoot, {
+      conversationId,
+      lastEvent: 'PreInvocation',
+      isWorking: true,
+      git,
+      artifactDirectoryPath: payload.artifactDirectoryPath,
+      lastUserInput: payload.lastUserInput
+    });
+    const clusters = loadClusters(canonicalRoot);
+    const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle }, clusters);
+    if (evaluated.tier !== 'ATOMIC') {
+      return {};
     }
-    const wtNote = isLinkedWt
-      ? `\n[Solony Worktree Isolation] Dedicated Git worktree active at "${activeWtPath}" on branch "${activeBranch}". Execute all file changes and shell commands for this project inside "${activeWtPath}".`
-      : '';
-    return {
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: `[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% — <1-sentence justification>].${wtNote}`
-          }
-        }
-      ]
-    };
+
+    if (evaluated.roadmapItemId && !evaluated.isLinkedWorktree) {
+      const wt = ensureRoadmapWorktree(canonicalRoot, evaluated.roadmapItemId, evaluated.title || evaluated.summary || '');
+      evaluated.worktreePath = wt.worktreePath;
+      evaluated.isLinkedWorktree = wt.isLinkedWorktree;
+      evaluated.git = wt.git;
+    } else if (isLinkedWorktree && !evaluated.worktreePath) {
+      evaluated.worktreePath = worktreePath;
+      evaluated.isLinkedWorktree = true;
+    }
+    syncSidebarTitle(conversationId, evaluated);
+    const { injectSteps } = computePreInvocationInjection(evaluated, canonicalRoot);
+    writeFileSync(existingFile, JSON.stringify({ ...evaluated, isWorking: true, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    return { injectSteps };
   }
 
   if (cleanEvent === 'Stop') {

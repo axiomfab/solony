@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 const DEFAULT_BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
@@ -53,6 +53,50 @@ export function resolveCanonicalRoot(worktreePath) {
   } catch {
     return { canonicalRoot: normalizedWorktree, worktreePath: normalizedWorktree, isLinkedWorktree: false, isGitRepo: false };
   }
+}
+
+/**
+ * Resolves the canonical repository root using only filesystem reads (no `git` subprocess).
+ * Walks up from `targetPath` to the nearest `.git` entry:
+ * - `.git` directory → regular checkout (canonical root = that directory's parent).
+ * - `.git` file with `gitdir: <root>/.git/worktrees/<name>` → linked worktree.
+ * Falls back to {@link resolveCanonicalRoot} for layouts it cannot parse (e.g. submodules)
+ * or when no `.git` entry exists.
+ * Designed for short-lived hook processes where every spawned `git` costs ~30-80ms on Windows.
+ * @param {string} targetPath
+ * @returns {{ canonicalRoot: string, worktreePath: string, isLinkedWorktree: boolean, isGitRepo: boolean }}
+ */
+export function resolveCanonicalRootFast(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
+  }
+  const start = normalizePath(targetPath);
+  if (!existsSync(start)) {
+    throw new Error(`CRITICAL: targetPath does not exist on disk: '${start}'.`);
+  }
+
+  let dir = start;
+  while (true) {
+    const dotGit = join(dir, '.git');
+    if (existsSync(dotGit)) {
+      if (statSync(dotGit).isDirectory()) {
+        return { canonicalRoot: dir, worktreePath: dir, isLinkedWorktree: false, isGitRepo: true };
+      }
+      const gitdirMatch = readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+?)\s*$/m);
+      if (gitdirMatch) {
+        const gitdir = normalizePath(isAbsolute(gitdirMatch[1]) ? gitdirMatch[1] : join(dir, gitdirMatch[1]));
+        const wtMatch = gitdir.match(/^(.+)\/\.git\/worktrees\/[^/]+$/);
+        if (wtMatch && existsSync(wtMatch[1])) {
+          return { canonicalRoot: wtMatch[1], worktreePath: dir, isLinkedWorktree: true, isGitRepo: true };
+        }
+      }
+      return resolveCanonicalRoot(start);
+    }
+    const parent = dirname(dir).replace(/\\/g, '/');
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return resolveCanonicalRoot(start);
 }
 
 function findBaseBranch(repoPath) {

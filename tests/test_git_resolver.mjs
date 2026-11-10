@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   normalizePath,
   resolveCanonicalRoot,
+  resolveCanonicalRootFast,
   getGitMetadata,
   resolveSessionGitState,
   ensureGitExclude,
@@ -178,5 +179,54 @@ test('resolveSessionGitState - Failure Path 1 & 2: invalid session argument thro
   assert.throws(() => resolveSessionGitState('invalid'), {
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null object\./
+  });
+});
+
+test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linked worktree without spawning git', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-fast-root-'));
+  const savedPath = process.env.PATH;
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+    const wt = ensureRoadmapWorktree(tmpDir, 'R8.1', 'Fast Root');
+    fs.mkdirSync(path.join(wt.worktreePath, 'nested', 'dir'), { recursive: true });
+
+    // With git unreachable, only the filesystem-based resolution can produce isGitRepo: true.
+    process.env.PATH = '';
+    const regular = resolveCanonicalRootFast(tmpDir);
+    assert.equal(regular.isGitRepo, true);
+    assert.equal(regular.isLinkedWorktree, false);
+    assert.equal(regular.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
+
+    const linked = resolveCanonicalRootFast(path.join(wt.worktreePath, 'nested', 'dir'));
+    assert.equal(linked.isGitRepo, true);
+    assert.equal(linked.isLinkedWorktree, true);
+    assert.equal(linked.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
+    assert.equal(linked.worktreePath.toLowerCase(), wt.worktreePath.toLowerCase());
+  } finally {
+    process.env.PATH = savedPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveCanonicalRootFast - Failure Path 1: empty or non-string input throws TypeError', () => {
+  assert.throws(() => resolveCanonicalRootFast(''), {
+    name: 'TypeError',
+    message: /CRITICAL: targetPath must be a non-empty string\./
+  });
+  assert.throws(() => resolveCanonicalRootFast(42), {
+    name: 'TypeError',
+    message: /CRITICAL: targetPath must be a non-empty string\./
+  });
+});
+
+test('resolveCanonicalRootFast - Failure Path 2: non-existent directory throws Error', () => {
+  assert.throws(() => resolveCanonicalRootFast('C:/non_existent_solony_dir_999999'), {
+    name: 'Error',
+    message: /CRITICAL: targetPath does not exist on disk/
   });
 });
