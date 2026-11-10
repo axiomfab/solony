@@ -221,12 +221,12 @@
   /**
    * Resolves the visual state tone for a worker session's inline progress bar and card accents:
    * - `'stalled'`: crimson/red when `BLOCKED`, stalled, or encountering a git/recovery error
-   * - `'working'`: warm amber/yellow when `WAITING_FOR_USER` (paused awaiting user input)
+   * - `'waiting'`: warm amber/yellow when `WAITING_FOR_USER` (paused awaiting user input)
    * - `'completed'`: static solid green when `COMPLETED` (`100%` finished)
    * - `'healthy'`: emerald green for `IN_PROGRESS` (pulses gently while `isWorking: true`)
    * @param {object} sess
    * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
-   * @returns {'stalled' | 'working' | 'completed' | 'healthy'}
+   * @returns {'stalled' | 'waiting' | 'completed' | 'healthy'}
    */
   function resolveSessionProgressTone(sess, options = {}) {
     const checkpointStatus = resolveSessionCheckpointStatus(sess, options);
@@ -234,7 +234,7 @@
       return 'stalled';
     }
     if (checkpointStatus === 'WAITING_FOR_USER') {
-      return 'working';
+      return 'waiting';
     }
     if (checkpointStatus === 'COMPLETED') {
       return 'completed';
@@ -483,8 +483,30 @@
   }
 
   /**
+   * Computes a sensible default commit message for a worker session when committing dirty working tree changes.
+   * @param {object} target Session object or Git metadata object
+   * @returns {string}
+   */
+  function resolveDefaultCommitMessage(target) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) {
+      throw new TypeError('CRITICAL: target must be a non-null plain object.');
+    }
+    const milestoneId = typeof target.roadmapItemId === 'string' && target.roadmapItemId.trim()
+      ? target.roadmapItemId.trim()
+      : '';
+    const rawTitle = String(target.title || target.annotationTitle || target.summary || '')
+      .replace(/^(?:\[[^\]]+\]\s*)+/, '')
+      .trim();
+    const scope = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
+    if (rawTitle) {
+      return `${scope}: update ${rawTitle}`;
+    }
+    return `${scope}: update deliverables`;
+  }
+
+  /**
    * Renders a single consolidated Git status chip combining branch name, merge/ahead state,
-   * cleanliness, and an interactive dropdown for worktree/branch cleanup.
+   * cleanliness, and an interactive dropdown for committing, merging, and worktree/branch cleanup.
    * @param {object} target Session object or Git metadata object
    * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean }} [options={}]
    * @returns {string}
@@ -508,6 +530,7 @@
     const worktreePath = isSession && typeof target.worktreePath === 'string' ? target.worktreePath : '';
     const rawBranch = git.branch || 'main';
     const uncommitted = Number(git.uncommittedFiles) || 0;
+    const dirtyFiles = Array.isArray(git.dirtyFiles) ? git.dirtyFiles : [];
     const aheadCount = Number(git.aheadCount) || 0;
     const isMerged = Boolean(git.isMerged);
     const worktreeCleaned = Boolean(git.worktreeCleaned);
@@ -545,15 +568,46 @@
     if (worktreeCleaned) locationLabel = 'Worktree Pruned';
     else if (isLinkedWorktree) locationLabel = 'Isolated Worktree';
 
+    let dirtyFilesHtml = '';
+    if (!worktreeCleaned && uncommitted > 0 && dirtyFiles.length > 0) {
+      const fileItemsHtml = dirtyFiles.slice(0, 15).map((df) => {
+        const st = escapeHtml((df && df.status) ? df.status : 'M');
+        const fp = escapeHtml((df && df.path) ? df.path : '');
+        return `<li class="git-dirty-file-item"><code class="git-dirty-file-status">${st}</code><code class="git-dirty-file-path" title="${fp}">${fp}</code></li>`;
+      }).join('');
+      const moreCount = dirtyFiles.length - 15;
+      const moreHtml = moreCount > 0 ? `<li class="git-dirty-file-more">+${moreCount} more file(s)</li>` : '';
+      dirtyFilesHtml = `
+        <details class="git-dirty-files-details">
+          <summary class="git-dirty-files-summary">Review ${uncommitted} uncommitted file${uncommitted === 1 ? '' : 's'}</summary>
+          <ul class="git-dirty-files-list">${fileItemsHtml}${moreHtml}</ul>
+        </details>
+      `;
+    }
+
     let actionHtml = '';
     if (worktreeCleaned) {
       actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
+    } else if (uncommitted > 0) {
+      const defaultMsg = resolveDefaultCommitMessage(target);
+      const fileWord = uncommitted === 1 ? '1 file' : `${uncommitted} files`;
+      const secondaryHintHtml = !isBaseBranch && !isMerged
+        ? `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`
+        : '';
+      actionHtml = `
+        <div class="git-commit-workflow" data-git-commit-workflow="${escapeHtml(convId)}">
+          ${dirtyFilesHtml}
+          <input type="text" class="git-commit-input" data-commit-msg-input="${escapeHtml(convId)}" value="${escapeHtml(defaultMsg)}" placeholder="Commit message..." aria-label="Commit message" />
+          <button type="button" class="git-dropdown-action git-dropdown-commit-btn" data-commit-changes="${escapeHtml(convId)}">Commit changes (${fileWord})</button>
+          ${secondaryHintHtml}
+        </div>
+      `;
     } else if (!isMerged) {
       if (canMerge) {
         const commitWord = aheadCount === 1 ? 'commit' : 'commits';
         actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (${aheadCount} ${commitWord})</button>`;
-      } else if (uncommitted > 0) {
-        actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`;
+      } else if (isBaseBranch) {
+        actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled title="Working tree is clean on base branch">✓ Working tree clean (${escapeHtml(branch)})</button>`;
       } else {
         actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Commit changes on this feature branch before merging into main">Merge into main (no new commits)</button>`;
       }
@@ -686,7 +740,7 @@
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
-            ${s.isWorking ? LOADER_HTML : ''}${escapeHtml(label)}
+            ${escapeHtml(label)}
           </span>
           <div class="card-top-actions">
             ${miniGit}
@@ -701,7 +755,7 @@
       <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}">
         <div class="card-header">
           <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
-            ${c.isWorking ? LOADER_HTML : ''}
+
             <span class="badge badge-purple">CLUSTER</span>
             <div class="card-title-text">${escapeHtml(c.title)}</div>
           </div>
@@ -766,7 +820,7 @@
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
-              ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
+              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
             </div>
           </div>
           <div class="card-top-actions">
@@ -1010,7 +1064,7 @@
           <div class="program-ws-title-group">
             <div class="program-ws-title-row">
               <span class="program-ws-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
-              ${isAnyWorking ? LOADER_HTML : ''}
+
               <span class="badge">${escapeHtml(priority)}</span>
               <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
               <span class="inline-pill${isIdle ? ' pill-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${activeWorkersCount} active worker(s)">${escapeHtml(workerBadgeText)}</span>
@@ -1100,6 +1154,7 @@
     formatArtifactsTooltip,
     buildRoadmapOptions,
     renderGitStatusPills,
+    resolveDefaultCommitMessage,
     renderGitStatusChip,
     renderRoadmapRow,
     renderClusterCard,

@@ -18,6 +18,7 @@ const {
   renderProgramWorkspaceSection,
   renderProgramPortfolioPanel,
   renderGitStatusPills,
+  resolveDefaultCommitMessage,
   renderGitStatusChip,
   renderSessionIssueLink,
   resolveMilestoneTooltip,
@@ -1481,7 +1482,7 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: r
   // 1. Progress tone resolution
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 30, reason: 'Completed Stage 8' } }), 'healthy');
   assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 70, reason: 'Uploading commentary' } }), 'healthy');
-  assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'working');
+  assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'waiting');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, reason: 'Consolidate script draft following restart (stalled).' } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ status: 'BLOCKED', progress: { percent: 40 } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ isWorking: true }, { errorMessage: 'Merge conflict' }), 'stalled');
@@ -1603,6 +1604,127 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Failure Path 
   });
 });
 
+test('Active worker green progress tone & removal of 4-dot header loading spinner (#22) - Happy Path: working sessions render green tone-healthy without working-dots in card headers while waiting sessions render tone-waiting', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 0 } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: true, isWaitingForUser: true, progress: { percent: 25 } }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, isWaitingForUser: true, progress: { percent: 40 } }), 'waiting');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, status: 'WAITING_FOR_USER', progress: { percent: 40 } }), 'waiting');
+
+  const workingCardHtml = renderSessionCard(
+    {
+      conversationId: '871defed-1111-2222-3333-444444444444',
+      title: 'Fix #21',
+      isWorking: true,
+      progress: { percent: 0 },
+      git: { branch: 'feat/worker-fix-21', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+    },
+    false
+  );
+  assert.match(workingCardHtml, /class="project-card session-card is-working"/);
+  assert.match(workingCardHtml, /class="card-inline-progress tone-healthy is-pulsing"/);
+  assert.doesNotMatch(workingCardHtml, /tone-waiting/);
+  assert.doesNotMatch(workingCardHtml, /working-dots/);
+
+  const waitingCardHtml = renderSessionCard(
+    {
+      conversationId: 'faccc9bb-1111-2222-3333-444444444444',
+      title: '[R4][#20] Add High-Level Checkpoint Status Enum',
+      isWorking: false,
+      isWaitingForUser: true,
+      progress: { percent: 50 },
+      git: { branch: 'feat/r4', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+    },
+    false
+  );
+  assert.match(waitingCardHtml, /class="card-inline-progress tone-waiting"/);
+  assert.doesNotMatch(waitingCardHtml, /working-dots/);
+
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.card-inline-progress\.tone-healthy\s+\.card-progress-pct[^{]*\{\s*color:\s*#4ade80;/s);
+  assert.match(stylesCss, /\.card-inline-progress\.tone-waiting\s+\.card-progress-pct\s*\{\s*color:\s*#fbbf24;/s);
+});
+
+test('Active worker green progress tone & removal of 4-dot header loading spinner (#22) - Failure Path 1 & 2: invalid inputs to resolveSessionProgressTone throw TypeError', () => {
+  assert.throws(() => resolveSessionProgressTone(undefined), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionProgressTone({ isWorking: true }, 'invalid-options'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('Git Popover Commit Workflow & Context-Aware Actions (#21) - Happy Path: surfaces Commit changes action, commit message input, and expandable dirty file list when uncommittedFiles > 0, and avoids Merge into main on base branch', () => {
+  assert.equal(
+    resolveDefaultCommitMessage({ roadmapItemId: 'R4', title: '[R4][#20] Checkpoint Status Enum' }),
+    'feat(r4): update Checkpoint Status Enum'
+  );
+  assert.equal(
+    resolveDefaultCommitMessage({ roadmapItemId: 'R3', title: '' }),
+    'feat(r3): update deliverables'
+  );
+  assert.equal(
+    resolveDefaultCommitMessage({ branch: 'main' }),
+    'feat: update deliverables'
+  );
+
+  // 1. Dirty checkout on main (Canonical Root) -> must show Commit changes, NOT disabled Merge into main
+  const dirtyMainSession = {
+    conversationId: 'sess-dirty-main-21',
+    title: 'Fix #21',
+    isLinkedWorktree: false,
+    git: {
+      branch: 'main',
+      uncommittedFiles: 12,
+      dirtyFiles: [
+        { status: 'M', path: 'sidecars/solony-panel/ui/cards.js' },
+        { status: '??', path: 'docs/assets/git_popover_uncommitted_files.png' }
+      ],
+      aheadCount: 0,
+      isMerged: false
+    }
+  };
+  const dirtyMainHtml = renderGitStatusChip(dirtyMainSession, { isScratch: false, isOpen: true });
+  assert.match(dirtyMainHtml, /<span>State<\/span><span>Base \u2022 \u25cf 12 uncommitted<\/span>/);
+  assert.match(dirtyMainHtml, /data-commit-changes="sess-dirty-main-21"/);
+  assert.match(dirtyMainHtml, /Commit changes \(12 files\)/);
+  assert.match(dirtyMainHtml, /data-commit-msg-input="sess-dirty-main-21"[^>]*value="feat: update Fix #21"/);
+  assert.match(dirtyMainHtml, /Review 12 uncommitted files/);
+  assert.match(dirtyMainHtml, /sidecars\/solony-panel\/ui\/cards\.js/);
+  assert.doesNotMatch(dirtyMainHtml, /Merge into main/);
+
+  // 2. Clean checkout on main (Canonical Root) -> must show Working tree clean (main), NOT Merge into main
+  const cleanMainSession = {
+    conversationId: 'sess-clean-main-21',
+    title: 'Clean Main Session',
+    isLinkedWorktree: false,
+    git: {
+      branch: 'main',
+      uncommittedFiles: 0,
+      dirtyFiles: [],
+      aheadCount: 0,
+      isMerged: false
+    }
+  };
+  const cleanMainHtml = renderGitStatusChip(cleanMainSession, { isScratch: false, isOpen: true });
+  assert.match(cleanMainHtml, /\u2713 Working tree clean \(main\)/);
+  assert.doesNotMatch(cleanMainHtml, /Merge into main/);
+});
+
+test('resolveDefaultCommitMessage (#21) - Failure Path 1 & 2: null or non-object target throws TypeError', () => {
+  assert.throws(() => resolveDefaultCommitMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => resolveDefaultCommitMessage(['array']), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+});
 
 test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20) - Happy Path: maps IN_PROGRESS, WAITING_FOR_USER, BLOCKED, and COMPLETED to distinct visual states', async () => {
   const fs = await import('node:fs');
@@ -1619,7 +1741,7 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
 
   // 2. resolveSessionProgressTone mapping
   assert.equal(resolveSessionProgressTone({ isWorking: true, progress: { percent: 45, status: 'IN_PROGRESS' } }), 'healthy');
-  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 60, status: 'WAITING_FOR_USER' } }), 'working');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 60, status: 'WAITING_FOR_USER' } }), 'waiting');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, status: 'BLOCKED' } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 100, status: 'COMPLETED' } }), 'completed');
 
@@ -1652,7 +1774,7 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
   assert.match(idleInProgCard, /class="card-inline-progress tone-healthy"/);
   assert.doesNotMatch(idleInProgCard, /is-pulsing/);
 
-  // 5. Waiting for User (WAITING_FOR_USER) -> warm amber bar (.tone-working) + blinking chat icon (.is-waiting-user)
+  // 5. Waiting for User (WAITING_FOR_USER) -> warm amber bar (.tone-waiting) + blinking chat icon (.is-waiting-user)
   const waitingCard = renderSessionCard(
     {
       conversationId: 'r4-waiting-33333333',
@@ -1663,11 +1785,11 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
     },
     false
   );
-  assert.match(waitingCard, /class="card-inline-progress tone-working"/);
+  assert.match(waitingCard, /class="card-inline-progress tone-waiting"/);
   assert.match(waitingCard, /data-checkpoint-status="WAITING_FOR_USER"/);
   assert.match(waitingCard, /class="icon-btn is-waiting-user"[^>]*data-open-chat="r4-waiting-33333333"/);
 
-  // 6. Completed (COMPLETED / 100%) -> static solid green bar (.tone-completed) with "✓ 100%" indicator
+  // 6. Completed (COMPLETED / 100%) -> static solid green bar (.tone-completed) with "? 100%" indicator
   const completedCard = renderSessionCard(
     {
       conversationId: 'r4-completed-44444444',
@@ -1681,7 +1803,7 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
   assert.match(completedCard, /class="card-inline-progress tone-completed"/);
   assert.doesNotMatch(completedCard, /is-pulsing/);
   assert.match(completedCard, /data-checkpoint-status="COMPLETED"/);
-  assert.match(completedCard, /<span class="card-progress-pct">✓ 100%<\/span>/);
+  assert.match(completedCard, /<span class="card-progress-pct">\u2713 100%<\/span>/);
 
   // 7. Verify CSS keyframes and tone-completed styles exist in styles.css
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
@@ -1700,3 +1822,4 @@ test('High-Level Checkpoint Status Enum (R4 / #20) - Failure Path 1 & 2: resolve
     message: /CRITICAL: options must be a non-null plain object\./
   });
 });
+

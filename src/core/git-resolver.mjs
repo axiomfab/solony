@@ -114,9 +114,9 @@ function findBaseBranch(repoPath) {
 }
 
 /**
- * Reads Git branch, uncommitted file count, last commit summary, ahead count, and merge status for a worktree.
+ * Reads Git branch, uncommitted file count, dirty file list, last commit summary, ahead count, and merge status for a worktree.
  * @param {string} worktreePath
- * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean }}
+ * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean }}
  */
 export function getGitMetadata(worktreePath) {
   if (typeof worktreePath !== 'string' || !worktreePath.trim()) {
@@ -129,6 +129,7 @@ export function getGitMetadata(worktreePath) {
 
   let branch = 'HEAD';
   let uncommittedFiles = 0;
+  let dirtyFiles = [];
   let lastCommit = '';
   let aheadCount = 0;
   let isMerged = false;
@@ -141,10 +142,17 @@ export function getGitMetadata(worktreePath) {
   }
 
   try {
-    const statusOut = execFileSync('git', ['-C', normalizedWorktree, 'status', '--porcelain'], GIT_EXEC_OPTS).trim();
-    uncommittedFiles = statusOut ? statusOut.split(/\r?\n/).filter(Boolean).length : 0;
+    const statusOut = execFileSync('git', ['-C', normalizedWorktree, 'status', '--porcelain'], GIT_EXEC_OPTS);
+    const statusLines = statusOut ? statusOut.split(/\r?\n/).filter((line) => line.trim().length > 0) : [];
+    uncommittedFiles = statusLines.length;
+    dirtyFiles = statusLines.map((line) => {
+      const status = line.slice(0, 2).trim() || 'M';
+      const filePath = line.slice(3).trim();
+      return { status, path: filePath };
+    });
   } catch {
     uncommittedFiles = 0;
+    dirtyFiles = [];
   }
 
   try {
@@ -178,14 +186,14 @@ export function getGitMetadata(worktreePath) {
     }
   }
 
-  return { branch, uncommittedFiles, lastCommit, aheadCount, isMerged };
+  return { branch, uncommittedFiles, dirtyFiles, lastCommit, aheadCount, isMerged };
 }
 
 /**
  * Resolves live Git metadata for a session across active worktrees, canonical workspaces,
  * and post-merge deleted worktrees.
  * @param {object} sess
- * @returns {{ branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean, cleanedBranch?: string }}
+ * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles?: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean, cleanedBranch?: string }}
  */
 export function resolveSessionGitState(sess) {
   if (!sess || typeof sess !== 'object') {
@@ -209,6 +217,7 @@ export function resolveSessionGitState(sess) {
     return {
       branch: activeBase,
       uncommittedFiles: 0,
+      dirtyFiles: [],
       lastCommit: storedGit.lastCommit || '',
       aheadCount: 0,
       isMerged: true,
@@ -221,6 +230,7 @@ export function resolveSessionGitState(sess) {
     return {
       branch: storedGit.branch || 'main',
       uncommittedFiles: storedGit.uncommittedFiles || 0,
+      dirtyFiles: Array.isArray(storedGit.dirtyFiles) ? storedGit.dirtyFiles : [],
       lastCommit: storedGit.lastCommit || '',
       aheadCount: storedGit.aheadCount || 0,
       isMerged: Boolean(storedGit.isMerged)
@@ -250,6 +260,7 @@ export function resolveSessionGitState(sess) {
   return {
     branch: storedGit.branch || 'main',
     uncommittedFiles: sess.isLinkedWorktree ? 0 : (storedGit.uncommittedFiles || 0),
+    dirtyFiles: sess.isLinkedWorktree ? [] : (Array.isArray(storedGit.dirtyFiles) ? storedGit.dirtyFiles : []),
     lastCommit: storedGit.lastCommit || '',
     aheadCount: mergedInRoot ? 0 : (storedGit.aheadCount || 0),
     isMerged: mergedInRoot
@@ -294,7 +305,7 @@ export function ensureGitExclude(canonicalRoot) {
  * @param {string} canonicalRoot
  * @param {string} roadmapItemId
  * @param {string} title
- * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, lastCommit: string, aheadCount: number, isMerged: boolean } }}
+ * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean } }}
  */
 export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
@@ -341,13 +352,112 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
 }
 
 /**
- * Prunes/deletes a session's linked Git worktree and merged feature branch once the branch
- * is merged and the working tree is clean.
+ * Stages and commits all uncommitted changes (`git add -A && git commit -m <msg>`) in a session's
+ * linked worktree (or canonical checkout), optionally pushes to `origin`, and updates the session file.
  * @param {string} canonicalRoot
  * @param {string} conversationId
- * @param {{ deleteBranch?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ * @param {{ commitMessage?: string, pushRemote?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, commitMessage: string, lastCommit: string, pushed: boolean, session: object }}
  */
+export function commitSessionChanges(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.commitMessage !== undefined && typeof options.commitMessage !== 'string') {
+    throw new TypeError('CRITICAL: options.commitMessage must be a string when provided.');
+  }
+  if (options.pushRemote !== undefined && typeof options.pushRemote !== 'boolean') {
+    throw new TypeError('CRITICAL: options.pushRemote must be a boolean when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const sessionData = readJsonSafe(sessionFile, null);
+  if (!sessionData || typeof sessionData !== 'object') {
+    throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
+  }
+
+  const rawTargetDir = (sessionData.isLinkedWorktree && typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
+    ? sessionData.worktreePath.trim()
+    : root;
+  const targetDir = normalizePath(rawTargetDir);
+  if (!existsSync(targetDir)) {
+    throw new Error(`CRITICAL: Target checkout directory does not exist: '${targetDir}'.`);
+  }
+
+  ensureGitExclude(root);
+
+  const liveGitBefore = getGitMetadata(targetDir);
+  if ((Number(liveGitBefore.uncommittedFiles) || 0) <= 0) {
+    throw new Error(`CRITICAL: Cannot commit changes for session '${convId}' because working tree '${targetDir}' has 0 uncommitted files.`);
+  }
+
+  const milestoneId = typeof sessionData.roadmapItemId === 'string' && sessionData.roadmapItemId.trim()
+    ? sessionData.roadmapItemId.trim()
+    : '';
+  const rawTitle = (sessionData.title || sessionData.annotationTitle || sessionData.summary || '')
+    .replace(/^(?:\[[^\]]+\]\s*)+/, '')
+    .trim();
+  const defaultScope = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
+  const defaultSummary = rawTitle ? `update ${rawTitle}` : 'update deliverables';
+  const resolvedMessage = (typeof options.commitMessage === 'string' && options.commitMessage.trim())
+    ? options.commitMessage.trim()
+    : `${defaultScope}: ${defaultSummary}`;
+
+  try {
+    execFileSync('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync('git', ['-C', targetDir, 'commit', '-m', resolvedMessage], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
+    throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
+  }
+
+  let pushed = false;
+  const refreshedGit = getGitMetadata(targetDir);
+  if (options.pushRemote) {
+    const pushBranch = refreshedGit.branch && refreshedGit.branch !== 'HEAD' ? refreshedGit.branch : 'main';
+    try {
+      execFileSync('git', ['-C', targetDir, 'push', 'origin', pushBranch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      pushed = true;
+    } catch (err) {
+      const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
+      throw new Error(`CRITICAL: Committed changes in '${targetDir}', but failed to push '${pushBranch}' to 'origin': ${detail}`);
+    }
+  }
+
+  const updatedSession = {
+    ...sessionData,
+    git: refreshedGit,
+    updatedAt: new Date().toISOString()
+  };
+
+  writeJsonAtomic(sessionFile, updatedSession);
+
+  return {
+    conversationId: convId,
+    branch: refreshedGit.branch,
+    commitMessage: resolvedMessage,
+    lastCommit: refreshedGit.lastCommit,
+    pushed,
+    session: updatedSession
+  };
+}
+
 /**
  * Merges a session's feature branch into the canonical repository's base branch (`main` / `master`).
  * Performs a fail-fast conflict rollback (`git merge --abort`) if `git merge` fails so the base branch
@@ -439,7 +549,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
     : '';
   const refreshedGit = (sessionData.isLinkedWorktree && wtPath && existsSync(wtPath))
     ? getGitMetadata(wtPath)
-    : { ...liveGit, aheadCount: 0, isMerged: true, uncommittedFiles: 0 };
+    : { ...liveGit, aheadCount: 0, isMerged: true, uncommittedFiles: 0, dirtyFiles: [] };
 
   const updatedSession = {
     ...sessionData,
@@ -447,6 +557,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
       ...refreshedGit,
       branch: branchName,
       uncommittedFiles: 0,
+      dirtyFiles: [],
       aheadCount: 0,
       isMerged: true
     },
@@ -479,6 +590,14 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
   };
 }
 
+/**
+ * Prunes/deletes a session's linked Git worktree and merged feature branch once the branch
+ * is merged and the working tree is clean.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ deleteBranch?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ */
 export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -578,6 +697,7 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
       branch: baseBranch,
       cleanedBranch,
       uncommittedFiles: 0,
+      dirtyFiles: [],
       aheadCount: 0,
       isMerged: true,
       worktreeCleaned: true

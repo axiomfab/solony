@@ -12,6 +12,7 @@ import {
   resolveSessionGitState,
   ensureGitExclude,
   ensureRoadmapWorktree,
+  commitSessionChanges,
   mergeSessionBranch,
   cleanupSessionWorktree
 } from '../src/core/git-resolver.mjs';
@@ -474,6 +475,102 @@ test('mergeSessionBranch (R10.1 / #9) - Failure Path 1 & 2: validates inputs, re
     const rootMetaAfterAbort = getGitMetadata(tmpDir);
     assert.equal(rootMetaAfterAbort.uncommittedFiles, 0);
     assert.equal(rootMetaAfterAbort.branch, 'main');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('commitSessionChanges (#21) - Happy Path: stages and commits dirty files in worktree or canonical checkout, extracts dirtyFiles, and updates session metadata', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-commit-changes-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R3', 'Compact Git Popover');
+    fs.writeFileSync(path.join(wt.worktreePath, 'popover.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), '# Updated\n', 'utf8');
+
+    const dirtyMeta = getGitMetadata(wt.worktreePath);
+    assert.equal(dirtyMeta.uncommittedFiles, 2);
+    assert.equal(Array.isArray(dirtyMeta.dirtyFiles), true);
+    assert.equal(dirtyMeta.dirtyFiles.length, 2);
+    assert.ok(dirtyMeta.dirtyFiles.some((df) => df.path === 'popover.js'));
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-commit-001';
+    const sessFile = path.join(sessionsDir, `${convId}.json`);
+    fs.writeFileSync(sessFile, JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      title: '[R3] Compact Git Popover',
+      roadmapItemId: 'R3',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: dirtyMeta
+    }, null, 2), 'utf8');
+
+    const res = commitSessionChanges(tmpDir, convId);
+    assert.equal(res.conversationId, convId);
+    assert.equal(res.branch, wt.branchName);
+    assert.equal(res.commitMessage, 'feat(r3): update Compact Git Popover');
+    assert.equal(res.pushed, false);
+    assert.equal(res.session.git.uncommittedFiles, 0);
+    assert.deepEqual(res.session.git.dirtyFiles, []);
+    assert.equal(res.session.git.aheadCount, 1);
+    assert.match(res.lastCommit, /feat\(r3\): update Compact Git Popover/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('commitSessionChanges (#21) - Failure Path 1 & 2: validates input types and throws when working tree has 0 uncommitted files', () => {
+  assert.throws(() => commitSessionChanges('', 'sess-1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => commitSessionChanges('C:/tmp', ''), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => commitSessionChanges('C:/tmp', 'sess-1', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => commitSessionChanges('C:/tmp', 'sess-1', { commitMessage: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.commitMessage must be a string when provided\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-commit-clean-fail-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Clean\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-clean-001';
+    fs.writeFileSync(path.join(sessionsDir, `${convId}.json`), JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      isLinkedWorktree: false,
+      git: getGitMetadata(tmpDir)
+    }, null, 2), 'utf8');
+
+    assert.throws(() => commitSessionChanges(tmpDir, convId), {
+      name: 'Error',
+      message: /0 uncommitted files/
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

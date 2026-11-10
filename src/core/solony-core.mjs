@@ -12,6 +12,7 @@ export {
   resolveSessionGitState,
   ensureGitExclude,
   ensureRoadmapWorktree,
+  commitSessionChanges,
   mergeSessionBranch,
   cleanupSessionWorktree
 } from './git-resolver.mjs';
