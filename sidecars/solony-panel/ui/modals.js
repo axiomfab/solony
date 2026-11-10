@@ -325,6 +325,228 @@
     return confirmAction;
   }
 
+  /**
+   * Computes smart preselection defaults and linked metadata for the Archive & Wrap-Up modal.
+   * Pre-checked when actual work was completed (`progress >= 80%`, `isMerged`, or `worktreeCleaned`);
+   * unchecked when discarding early (`progress === 0%`, 0 commits ahead, or scratch session).
+   * @param {object} sess
+   * @param {Array<object>} [roadmap=[]]
+   * @returns {{
+   *   isScratch: boolean,
+   *   isWorkCompleted: boolean,
+   *   milestoneId: string | null,
+   *   milestoneTitle: string,
+   *   milestoneAlreadyShipped: boolean,
+   *   issueNumbers: Array<number>,
+   *   defaultShipMilestone: boolean,
+   *   defaultCloseIssue: boolean
+   * }}
+   */
+  function resolveArchiveWrapUpDefaults(sess, roadmap = []) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (roadmap !== undefined && roadmap !== null && !Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array when provided.');
+    }
+
+    const isScratch = sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED';
+    const pct = Number(sess.progress?.percent) || 0;
+    const isMerged = Boolean(sess.git?.isMerged);
+    const worktreeCleaned = Boolean(sess.git?.worktreeCleaned);
+    const isWorkCompleted = !isScratch && (pct >= 80 || isMerged || worktreeCleaned);
+
+    const milestoneId = (typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim())
+      ? sess.roadmapItemId.trim()
+      : null;
+    let milestoneTitle = '';
+    let milestoneAlreadyShipped = false;
+    const issueNums = new Set();
+
+    const extractNums = (text) => {
+      if (typeof text !== 'string' || !text.trim()) return;
+      const re = /(?:^|[^\w])(?:#|GH-|issue-)(\d+)\b/gi;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const n = parseInt(m[1], 10);
+        if (Number.isInteger(n) && n > 0) issueNums.add(n);
+      }
+    };
+
+    extractNums(sess.issue || '');
+    extractNums(sess.title || '');
+
+    if (milestoneId && Array.isArray(roadmap)) {
+      for (const item of roadmap) {
+        if (item && item.id === milestoneId) {
+          milestoneTitle = typeof item.title === 'string' ? item.title : '';
+          milestoneAlreadyShipped = item.status === 'SHIPPED';
+          extractNums(item.title || '');
+          for (const li of item.linkedIssues || []) {
+            if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+          }
+          break;
+        }
+        for (const st of item?.subTasks || []) {
+          if (st && st.id === milestoneId) {
+            milestoneTitle = typeof st.title === 'string' ? st.title : '';
+            milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED');
+            extractNums(`${st.title || ''} ${st.description || ''}`);
+            for (const li of st.linkedIssues || []) {
+              if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    const issueNumbers = [...issueNums].sort((a, b) => a - b);
+    return {
+      isScratch,
+      isWorkCompleted,
+      milestoneId,
+      milestoneTitle,
+      milestoneAlreadyShipped,
+      issueNumbers,
+      defaultShipMilestone: Boolean(milestoneId && !milestoneAlreadyShipped && isWorkCompleted),
+      defaultCloseIssue: Boolean(issueNumbers.length > 0 && isWorkCompleted)
+    };
+  }
+
+  /**
+   * Builds the HTML form for the Archive & Wrap-Up modal.
+   * @param {{
+   *   sessionTitle: string,
+   *   isWorking?: boolean,
+   *   milestoneId?: string | null,
+   *   milestoneTitle?: string,
+   *   milestoneAlreadyShipped?: boolean,
+   *   issueNumbers?: Array<number>,
+   *   defaultShipMilestone?: boolean,
+   *   defaultCloseIssue?: boolean,
+   *   defaultComment?: string
+   * }} params
+   * @returns {string}
+   */
+  function buildArchiveSessionForm(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null plain object.');
+    }
+    if (typeof params.sessionTitle !== 'string' || !params.sessionTitle.trim()) {
+      throw new TypeError('CRITICAL: params.sessionTitle must be a non-empty string.');
+    }
+
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const isWorking = Boolean(params.isWorking);
+    const milestoneId = typeof params.milestoneId === 'string' && params.milestoneId.trim() ? params.milestoneId.trim() : null;
+    const milestoneTitle = typeof params.milestoneTitle === 'string' && params.milestoneTitle.trim() ? params.milestoneTitle.trim() : '';
+    const issueNumbers = Array.isArray(params.issueNumbers) ? params.issueNumbers.filter((n) => Number.isInteger(n) && n > 0) : [];
+    const shipChecked = params.defaultShipMilestone ? ' checked' : '';
+    const closeChecked = params.defaultCloseIssue ? ' checked' : '';
+    const defaultComment = typeof params.defaultComment === 'string' ? params.defaultComment : '';
+
+    const workingBanner = isWorking
+      ? `<div class="archive-warning-banner" role="alert">⚠️ This worker is currently executing turns. Are you sure you want to archive it?</div>`
+      : '';
+
+    const milestoneOptionHtml = milestoneId
+      ? `<label class="archive-option-row">
+           <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
+           <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
+         </label>`
+      : '';
+
+    const issueLabel = issueNumbers.map((n) => `#${n}`).join(', ');
+    const issueOptionHtml = issueNumbers.length > 0
+      ? `<label class="archive-option-row">
+           <input type="checkbox" id="inp-arch-close-issue" value="${esc(issueNumbers.join(','))}"${closeChecked} />
+           <span>Close linked GitHub Issue${issueNumbers.length > 1 ? 's' : ''} <strong>${esc(issueLabel)}</strong></span>
+         </label>
+         <div class="form-group" id="grp-arch-issue-comment" style="margin-top:6px;${params.defaultCloseIssue ? '' : 'display:none'}">
+           <label>Closing Remarks / Summary (Optional)</label>
+           <textarea id="inp-arch-issue-comment" rows="2" placeholder="Closed upon session completion.">${esc(defaultComment)}</textarea>
+         </div>`
+      : '';
+
+    return `
+      ${workingBanner}
+      <div class="archive-session-summary">Archive <strong>${esc(params.sessionTitle.trim())}</strong> and move it to Antigravity's Archived list.</div>
+      ${(milestoneOptionHtml || issueOptionHtml) ? `<div class="archive-options-group">${milestoneOptionHtml}${issueOptionHtml}</div>` : ''}
+    `;
+  }
+
+  /**
+   * Opens the Archive & Wrap-Up modal for a worker session card.
+   * @param {object} ctx
+   * @returns {Function | null}
+   */
+  function promptArchiveSession(ctx) {
+    if (!ctx || typeof ctx !== 'object') {
+      throw new TypeError('CRITICAL: ctx must be a non-null object.');
+    }
+    const { doc, sess, roadmap, apiCall, onCompleted } = ctx;
+    assertDocument(doc);
+    if (!sess || typeof sess !== 'object' || typeof sess.conversationId !== 'string' || !sess.conversationId.trim()) {
+      throw new TypeError('CRITICAL: ctx.sess with a valid conversationId is required.');
+    }
+    if (typeof apiCall !== 'function' || typeof onCompleted !== 'function') {
+      throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
+    }
+
+    if (sess.isWorking && typeof ctx.confirmFn === 'function') {
+      const confirmed = ctx.confirmFn('This worker is currently executing turns. Are you sure you want to archive it?');
+      if (!confirmed) return null;
+    }
+
+    const convId = sess.conversationId.trim();
+    const sessionTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+    const defaults = resolveArchiveWrapUpDefaults(sess, roadmap || []);
+    const html = buildArchiveSessionForm({
+      sessionTitle,
+      isWorking: Boolean(sess.isWorking),
+      milestoneId: defaults.milestoneId,
+      milestoneTitle: defaults.milestoneTitle,
+      milestoneAlreadyShipped: defaults.milestoneAlreadyShipped,
+      issueNumbers: defaults.issueNumbers,
+      defaultShipMilestone: defaults.defaultShipMilestone,
+      defaultCloseIssue: defaults.defaultCloseIssue
+    });
+
+    const confirmAction = openModal(doc, 'Archive & Wrap-Up Session', html, async () => {
+      const shipEl = doc.getElementById('inp-arch-ship-milestone');
+      const closeEl = doc.getElementById('inp-arch-close-issue');
+      const commentEl = doc.getElementById('inp-arch-issue-comment');
+
+      const shipMilestone = Boolean(shipEl && shipEl.checked);
+      const closeIssue = Boolean(closeEl && closeEl.checked);
+      const issueComment = (commentEl && typeof commentEl.value === 'string' && commentEl.value.trim())
+        ? commentEl.value.trim()
+        : 'Closed upon session completion.';
+
+      const nextState = await apiCall('/api/archive-session', 'POST', {
+        conversationId: convId,
+        milestoneId: defaults.milestoneId,
+        shipMilestone,
+        closeIssue,
+        issueNumbers: defaults.issueNumbers,
+        issueComment
+      });
+      closeModal(doc);
+      onCompleted(nextState);
+    });
+
+    const closeIssueCheckbox = doc.getElementById('inp-arch-close-issue');
+    const commentGroup = doc.getElementById('grp-arch-issue-comment');
+    if (closeIssueCheckbox && commentGroup) {
+      closeIssueCheckbox.onchange = () => {
+        commentGroup.style.display = closeIssueCheckbox.checked ? 'flex' : 'none';
+      };
+    }
+
+    return confirmAction;
+  }
+
   root.SolonyModals = {
     openModal,
     closeModal,
@@ -333,10 +555,13 @@
     buildEditSessionForm,
     buildModelOptionsHtml,
     buildLaunchWorkerForm,
+    resolveArchiveWrapUpDefaults,
+    buildArchiveSessionForm,
     promptAddMilestone,
     promptCreateCluster,
     promptEditCluster,
     promptEditSession,
-    promptLaunchWorkerSession
+    promptLaunchWorkerSession,
+    promptArchiveSession
   };
 })();

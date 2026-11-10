@@ -398,6 +398,12 @@ body {
   border-color: rgba(56, 189, 248, 0.3);
 }
 
+.icon-btn.archive-btn:hover {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
 .icon-btn.is-loading, .icon-btn:disabled {
   cursor: default;
   pointer-events: none;
@@ -702,6 +708,54 @@ a.inline-pill-link:hover { border-color: rgba(56, 189, 248, 0.55); background: r
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--accent-blue); }
 .form-group select option { background: #0f172a; color: #f8fafc; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* Archive & Wrap-Up Modal */
+.archive-warning-banner {
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.archive-session-summary {
+  font-size: 12px;
+  color: #e2e8f0;
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+
+.archive-options-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.archive-option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: #e2e8f0;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.archive-option-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0 0;
+  accent-color: var(--accent-blue);
+  flex-shrink: 0;
+  cursor: pointer;
+}
 
 /* GitHub Issue Pills */
 .issue-pill {

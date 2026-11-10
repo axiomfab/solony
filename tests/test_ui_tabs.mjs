@@ -13,7 +13,10 @@ const {
   buildEditSessionForm,
   buildModelOptionsHtml,
   buildLaunchWorkerForm,
-  promptLaunchWorkerSession
+  resolveArchiveWrapUpDefaults,
+  buildArchiveSessionForm,
+  promptLaunchWorkerSession,
+  promptArchiveSession
 } = globalThis.SolonyModals;
 const { destroySortables, initWorkspaceDragAndDrop } = globalThis.SolonyDragDrop;
 
@@ -638,5 +641,144 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Failure Pat
   assert.throws(() => formatArtifactsTooltip(1, 'not-an-array'), {
     name: 'TypeError',
     message: /CRITICAL: artifacts must be an Array when provided\./
+  });
+});
+
+test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: renders ✕ button, computes smart preselection heuristics, and submits /api/archive-session', async () => {
+  const roadmap = [
+    {
+      id: 'R12',
+      title: 'Archive worker session from card close (✕) button with wrap-up options [#11]',
+      status: 'IN_PROGRESS',
+      linkedIssues: [{ number: 11, title: '[Feature] Archive worker session', state: 'OPEN' }],
+      subTasks: []
+    }
+  ];
+
+  const cardHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r12-1',
+      title: '[R12][#11] Archive worker session',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 90, source: 'DERIVED' },
+      git: { branch: 'feat/r12', uncommittedFiles: 0, isMerged: true }
+    },
+    false,
+    { roadmap }
+  );
+  assert.match(cardHtml, /<button class="icon-btn archive-btn" data-archive-session="sess-r12-1" title="Archive session">✕<\/button>/);
+
+  // Smart preselection heuristics: work completed (progress >= 80% or merged) -> pre-checked
+  const completedDefaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'sess-r12-1',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 90 },
+      git: { branch: 'feat/r12', isMerged: true }
+    },
+    roadmap
+  );
+  assert.equal(completedDefaults.isWorkCompleted, true);
+  assert.equal(completedDefaults.defaultShipMilestone, true);
+  assert.equal(completedDefaults.defaultCloseIssue, true);
+  assert.deepEqual(completedDefaults.issueNumbers, [11]);
+
+  // Smart preselection heuristics: early discard (0% progress, not merged) -> unchecked
+  const earlyDiscardDefaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'sess-r12-2',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 0 },
+      git: { branch: 'feat/r12', isMerged: false, aheadCount: 0 }
+    },
+    roadmap
+  );
+  assert.equal(earlyDiscardDefaults.isWorkCompleted, false);
+  assert.equal(earlyDiscardDefaults.defaultShipMilestone, false);
+  assert.equal(earlyDiscardDefaults.defaultCloseIssue, false);
+
+  const formHtml = buildArchiveSessionForm({
+    sessionTitle: '[R12] Archive worker session',
+    isWorking: true,
+    milestoneId: 'R12',
+    milestoneTitle: 'Archive worker session from card close (✕) button',
+    issueNumbers: [11],
+    defaultShipMilestone: true,
+    defaultCloseIssue: true
+  });
+  assert.match(formHtml, /This worker is currently executing turns\. Are you sure you want to archive it\?/);
+  assert.match(formHtml, /id="inp-arch-ship-milestone"[^>]*checked/);
+  assert.match(formHtml, /id="inp-arch-close-issue"[^>]*checked/);
+
+  // Modal execution test
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove() {}, add() {} } },
+    'inp-arch-ship-milestone': { checked: true },
+    'inp-arch-close-issue': { checked: true, onchange: null },
+    'inp-arch-issue-comment': { value: 'Shipped R12 and closed #11.' },
+    'grp-arch-issue-comment': { style: { display: '' } }
+  };
+  const mockDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null
+  };
+
+  let capturedApi = null;
+  let completedState = null;
+  const confirmFn = promptArchiveSession({
+    doc: mockDoc,
+    sess: {
+      conversationId: 'sess-r12-1',
+      tier: 'ATOMIC',
+      title: '[R12] Archive worker session',
+      roadmapItemId: 'R12',
+      issue: '#11',
+      progress: { percent: 100 },
+      git: { branch: 'feat/r12', isMerged: true }
+    },
+    roadmap,
+    apiCall: async (url, method, body) => {
+      capturedApi = { url, method, body };
+      return { mode: 'WORKSPACE', atomicProjects: [] };
+    },
+    onCompleted: (st) => {
+      completedState = st;
+    }
+  });
+
+  await confirmFn();
+  assert.equal(capturedApi.url, '/api/archive-session');
+  assert.equal(capturedApi.method, 'POST');
+  assert.equal(capturedApi.body.conversationId, 'sess-r12-1');
+  assert.equal(capturedApi.body.shipMilestone, true);
+  assert.equal(capturedApi.body.closeIssue, true);
+  assert.deepEqual(capturedApi.body.issueNumbers, [11]);
+  assert.equal(capturedApi.body.issueComment, 'Shipped R12 and closed #11.');
+  assert.deepEqual(completedState, { mode: 'WORKSPACE', atomicProjects: [] });
+});
+
+test('resolveArchiveWrapUpDefaults, buildArchiveSessionForm & promptArchiveSession (R12 / #11) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
+  assert.throws(() => resolveArchiveWrapUpDefaults(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 's1' }, 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmap must be an Array when provided\./
+  });
+  assert.throws(() => buildArchiveSessionForm({ sessionTitle: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.sessionTitle must be a non-empty string\./
+  });
+  assert.throws(() => promptArchiveSession(null), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx must be a non-null object\./
   });
 });

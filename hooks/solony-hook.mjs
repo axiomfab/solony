@@ -409,8 +409,11 @@ export function processHookEvent(eventName, payload) {
       ...(harvested.taskProgress ? { progress: harvested.taskProgress } : {})
     };
 
-    const evaluated = evaluateAutoElevation(candidate, clusters);
-    const finalSession = evaluated.tier === 'SCRATCH'
+    const isAlreadyArchived = Boolean(existing.archived || initialBrainCheck.archived || existing.status === 'ARCHIVED');
+    const evaluated = isAlreadyArchived
+      ? { ...candidate, archived: true, status: 'ARCHIVED' }
+      : evaluateAutoElevation(candidate, clusters);
+    const finalSession = (!isAlreadyArchived && evaluated.tier === 'SCRATCH')
       ? {
           schemaVersion: '0.2.0',
           conversationId,
@@ -431,6 +434,7 @@ export function processHookEvent(eventName, payload) {
         }
       : {
           ...evaluated,
+          ...(isAlreadyArchived ? { archived: true, status: 'ARCHIVED', clusterId: null } : {}),
           isWorking: false,
           updatedAt: new Date().toISOString()
         };

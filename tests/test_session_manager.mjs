@@ -16,7 +16,8 @@ import {
   evaluateAutoElevation,
   elevateSession,
   demoteSessionToScratch,
-  updateSessionInline
+  updateSessionInline,
+  archiveSession
 } from '../src/core/session-manager.mjs';
 import { clearBrainInspectorCache } from '../src/core/brain-inspector.mjs';
 
@@ -479,4 +480,68 @@ test('extractSessionSummaryFromBrain (R11 / #10) - Happy Path: collects sorted a
     fs.rmSync(tmpBrain, { recursive: true, force: true });
     fs.rmSync(tmpAnnot, { recursive: true, force: true });
   }
+});
+
+test('archiveSession (R12 / #11) - Happy Path: updates .pbtxt annotation with archived:true and timestamp and marks session JSON as ARCHIVED', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r12-root-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r12-annot-'));
+  clearBrainInspectorCache();
+  try {
+    writeScratchSession(tmpRoot, {
+      conversationId: 'conv-r12-arch',
+      lastEvent: 'Stop',
+      git: { branch: 'feat/r12', uncommittedFiles: 0 }
+    });
+    elevateSession(tmpRoot, 'conv-r12-arch', {
+      title: '[R12] Archive worker session',
+      roadmapItemId: 'R12',
+      issue: '#11'
+    });
+    fs.writeFileSync(
+      path.join(tmpAnnot, 'conv-r12-arch.pbtxt'),
+      'title:"[R12] Archive worker session" last_user_view_time:{seconds:1794170000 nanos:0}\n',
+      'utf8'
+    );
+
+    const result = archiveSession(tmpRoot, 'conv-r12-arch', {
+      annotationsDir: tmpAnnot,
+      epochSeconds: 1794180000
+    });
+
+    assert.equal(result.session.archived, true);
+    assert.equal(result.session.status, 'ARCHIVED');
+    assert.equal(result.session.isWorking, false);
+    assert.ok(result.session.archivedAt);
+
+    const rawPbtxt = fs.readFileSync(result.pbtxtPath, 'utf8');
+    assert.match(rawPbtxt, /\barchived:true\b/);
+    assert.match(rawPbtxt, /\barchival_status_timestamp:\{seconds:1794180000 nanos:0\}/);
+
+    const meta = readAnnotationMetadata('conv-r12-arch', tmpAnnot);
+    assert.equal(meta.archived, true);
+    assert.equal(meta.annotationTitle, '[R12] Archive worker session');
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});
+
+test('archiveSession (R12 / #11) - Failure Path 1 & 2: invalid canonicalRoot, conversationId, or options throws TypeError', () => {
+  assert.throws(() => archiveSession('', 'conv-1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => archiveSession('C:/tmp', '   '), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => archiveSession('C:/tmp', 'conv-1', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => archiveSession('C:/tmp', 'conv-1', { annotationsDir: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.annotationsDir must be a string or null when provided\./
+  });
 });

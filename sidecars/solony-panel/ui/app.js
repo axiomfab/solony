@@ -14,7 +14,7 @@
   const gitActionErrors = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession } = window.SolonyModals;
+  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, shouldPollNow } = window.SolonyReconciler || {};
 
@@ -355,6 +355,21 @@
         if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
           window.sidecar.ui.toggleConversation(convId);
         }
+      };
+    });
+
+    document.querySelectorAll('[data-archive-session]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const sess = findSessionById(btn.getAttribute('data-archive-session'));
+        if (!sess) return;
+        activeModalAction = promptArchiveSession({
+          doc: document,
+          sess,
+          roadmap,
+          apiCall,
+          onCompleted: onModalStateCompleted
+        });
       };
     });
 

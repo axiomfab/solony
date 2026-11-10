@@ -3,17 +3,21 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
+  archiveSession,
   bundleSessionsToCluster,
   cleanupSessionWorktree,
   clearSessionGitStateCache,
+  closeGitHubIssue,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
   elevateSession,
+  extractIssueReferences,
   getProgramPortfolioState,
   getWorkspaceBoardState,
   initProgram,
   initWorkspace,
+  loadWorkspaceRoadmap,
   mergeSessionBranch,
   readJsonSafe,
   unbundleSession,
@@ -291,6 +295,72 @@ app.api('/api/link-issue', (data) => {
     issueNumber: data.issueNumber,
     action: data.action || 'add'
   });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/archive-session', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to archive a session.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const convId = data.conversationId.trim();
+  const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${convId}.json`);
+  const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+
+  const targetMilestoneId = (typeof data.milestoneId === 'string' && data.milestoneId.trim())
+    ? data.milestoneId.trim()
+    : (typeof existingSession?.roadmapItemId === 'string' && existingSession.roadmapItemId.trim() ? existingSession.roadmapItemId.trim() : '');
+
+  if (data.shipMilestone && targetMilestoneId) {
+    upsertRoadmapItem(canonicalRoot, {
+      id: targetMilestoneId,
+      title: targetMilestoneId,
+      status: 'SHIPPED'
+    });
+  }
+
+  if (data.closeIssue) {
+    const issueNums = new Set();
+    if (Array.isArray(data.issueNumbers)) {
+      for (const n of data.issueNumbers) {
+        const parsed = typeof n === 'string' ? parseInt(n.replace(/\D/g, ''), 10) : Number(n);
+        if (Number.isInteger(parsed) && parsed > 0) issueNums.add(parsed);
+      }
+    }
+    if (data.issueNumber !== undefined && data.issueNumber !== null) {
+      const parsed = typeof data.issueNumber === 'string' ? parseInt(data.issueNumber.replace(/\D/g, ''), 10) : Number(data.issueNumber);
+      if (Number.isInteger(parsed) && parsed > 0) issueNums.add(parsed);
+    }
+    if (issueNums.size === 0) {
+      for (const n of extractIssueReferences(`${existingSession?.issue || ''} ${existingSession?.title || ''}`)) {
+        issueNums.add(n);
+      }
+      if (targetMilestoneId) {
+        const wsFile = join(canonicalRoot, '.solony', 'workspace.json');
+        const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+        const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, wsConfig || {});
+        for (const rm of roadmapItems) {
+          if (rm.id === targetMilestoneId) {
+            for (const n of extractIssueReferences(rm.title || '')) issueNums.add(n);
+          }
+          for (const st of rm.subTasks || []) {
+            if (st.id === targetMilestoneId) {
+              for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) issueNums.add(n);
+            }
+          }
+        }
+      }
+    }
+    const comment = typeof data.issueComment === 'string' && data.issueComment.trim()
+      ? data.issueComment.trim()
+      : '';
+    for (const num of issueNums) {
+      closeGitHubIssue(canonicalRoot, { issueNumber: num, comment });
+    }
+  }
+
+  archiveSession(canonicalRoot, convId);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

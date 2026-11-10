@@ -474,6 +474,7 @@
           <div class="card-top-actions">
             <button class="icon-btn" data-edit-session="${escapeHtml(s.conversationId)}" title="Edit project details">${EDIT_SVG}</button>
             <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
+            <button class="icon-btn archive-btn" data-archive-session="${escapeHtml(s.conversationId)}" title="Archive session">✕</button>
           </div>
         </div>
         <div class="inline-controls-row">
