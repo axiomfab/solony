@@ -380,7 +380,7 @@
       for (const item of roadmap) {
         if (item && item.id === milestoneId) {
           milestoneTitle = typeof item.title === 'string' ? item.title : '';
-          milestoneAlreadyShipped = item.status === 'SHIPPED';
+          milestoneAlreadyShipped = Boolean(item.status === 'SHIPPED' || Number(item.progress) === 100 || Number(item.subProgress?.percent) === 100);
           extractNums(item.title || '');
           for (const li of item.linkedIssues || []) {
             if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
@@ -390,7 +390,7 @@
         for (const st of item?.subTasks || []) {
           if (st && st.id === milestoneId) {
             milestoneTitle = typeof st.title === 'string' ? st.title : '';
-            milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED');
+            milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED' || Number(st.progress) === 100);
             extractNums(`${st.title || ''} ${st.description || ''}`);
             for (const li of st.linkedIssues || []) {
               if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
@@ -409,7 +409,7 @@
       milestoneTitle,
       milestoneAlreadyShipped,
       issueNumbers,
-      defaultShipMilestone: Boolean(milestoneId && !milestoneAlreadyShipped && isWorkCompleted),
+      defaultShipMilestone: Boolean(milestoneId && !isScratch && (isWorkCompleted || milestoneAlreadyShipped)),
       defaultCloseIssue: Boolean(issueNumbers.length > 0 && isWorkCompleted)
     };
   }
