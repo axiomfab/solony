@@ -792,6 +792,38 @@ button.git-status-chip:disabled {
   border-color: rgba(56, 189, 248, 0.4);
 }
 
+.git-status-chip.tone-error {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.git-status-chip.tone-error .git-chip-branch {
+  color: #fca5a5;
+}
+
+button.git-status-chip.tone-error:hover:not(:disabled),
+.git-chip-wrap.is-open .git-status-chip.tone-error {
+  border-color: rgba(239, 68, 68, 0.85);
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+button.git-status-chip.tone-error:hover:not(:disabled) .git-chip-branch,
+.git-chip-wrap.is-open .git-status-chip.tone-error .git-chip-branch {
+  color: #f87171;
+}
+
+.git-chip-error-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.8);
+  flex-shrink: 0;
+  display: inline-block;
+}
+
 .git-chip-branch {
   display: inline-flex;
   align-items: center;

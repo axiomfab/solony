@@ -8,6 +8,7 @@ const {
   formatDisplayPath,
   formatWorkspaceWorkerBadge,
   isSessionStale,
+  isNarrativeStalled,
   resolveSessionCheckpointStatus,
   resolveSessionProgressTone,
   resolveSessionNarrative,
@@ -201,6 +202,10 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   assert.match(errorChipHtml, /data-resolve-conflict="sess-r10-ahead"/);
   assert.match(errorChipHtml, /Ask Worker to Resolve &amp; Merge/);
   assert.doesNotMatch(aheadCleanChipHtml, /data-resolve-conflict=/);
+  // Issue #25: Git button turns red with tone-error, error dot, and error tooltip
+  assert.match(errorChipHtml, /class="git-status-chip tone-error has-error/);
+  assert.match(errorChipHtml, /class="git-chip-error-dot"/);
+  assert.match(errorChipHtml, /title="Git error: Merge of feat\/r3 into main failed and was aborted"/);
 });
 
 test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {
@@ -1486,7 +1491,9 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: r
   assert.equal(resolveSessionProgressTone({ isWaitingForUser: true, progress: { percent: 70 } }), 'waiting');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, reason: 'Consolidate script draft following restart (stalled).' } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ status: 'BLOCKED', progress: { percent: 40 } }), 'stalled');
-  assert.equal(resolveSessionProgressTone({ isWorking: true }, { errorMessage: 'Merge conflict' }), 'stalled');
+  // Issue #25: Git merge/action errors are localized to the Git button, so isWorking stays healthy and completed stays completed
+  assert.equal(resolveSessionProgressTone({ isWorking: true }, { errorMessage: 'Merge conflict' }), 'healthy');
+  assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 100 } }, { errorMessage: 'Merge conflict' }), 'completed');
 
   // 2. Narrative extraction & artifact filename highlighting
   assert.equal(
@@ -1923,4 +1930,100 @@ test('Overflow menu dismissal in openModal (#23) - Happy Path: openModal immedia
   assert.equal(wrap.classList.contains('is-open'), false);
   assert.equal(btn.classList.contains('active'), false);
   assert.equal(menu.classList.contains('hidden'), true);
+});
+
+// --- Issue #25: Git Error Localization & Narrative Disambiguation ---
+
+test('isNarrativeStalled (#25) - Happy Path: distinguishes positive conflict resolution from active stalls', () => {
+  assert.equal(isNarrativeStalled('Resolved merge conflict with main on feat/worker-fix-25'), false);
+  assert.equal(isNarrativeStalled('Resolving merge conflict with main'), false);
+  assert.equal(isNarrativeStalled('Fixed merge conflict in test_ui_tabs.mjs'), false);
+  assert.equal(isNarrativeStalled('Merge conflict resolved cleanly'), false);
+  assert.equal(isNarrativeStalled('Merged without conflict'), false);
+  assert.equal(isNarrativeStalled('Normal task execution in progress'), false);
+  assert.equal(isNarrativeStalled('   '), false);
+
+  // Active stall keywords and unresolved conflicts return true
+  assert.equal(isNarrativeStalled('Merge conflict in sidecars/cards.js'), true);
+  assert.equal(isNarrativeStalled('Unresolved conflict on feat/branch'), true);
+  assert.equal(isNarrativeStalled('Worker stalled on step 4'), true);
+  assert.equal(isNarrativeStalled('Task blocked by missing permissions'), true);
+  assert.equal(isNarrativeStalled('Build failed with exit code 1'), true);
+  assert.equal(isNarrativeStalled('Process aborted by timeout'), true);
+});
+
+test('isNarrativeStalled (#25) - Failure Path 1 & 2: invalid text throws TypeError', () => {
+  assert.throws(() => isNarrativeStalled(null), {
+    name: 'TypeError',
+    message: /CRITICAL: text must be a string\./
+  });
+  assert.throws(() => isNarrativeStalled(12345), {
+    name: 'TypeError',
+    message: /CRITICAL: text must be a string\./
+  });
+});
+
+test('Completed worker card remains green on git merge conflict and localizes error to Git button (#25) - Happy Path', () => {
+  const completedSession = {
+    conversationId: 'sess-completed-conflict',
+    title: 'Implement Feature X',
+    isWorking: false,
+    git: {
+      branch: 'feat/feature-x',
+      aheadCount: 2,
+      uncommittedFiles: 0,
+      isMerged: false
+    },
+    progress: {
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Resolved merge conflict with main on feat/feature-x'
+    }
+  };
+
+  const gitActionErrors = new Map([
+    ['sess-completed-conflict', 'Merge conflict in src/core/index.mjs: Automatic merge failed']
+  ]);
+
+  // 1. resolveSessionCheckpointStatus & tone remain COMPLETED / completed
+  assert.equal(resolveSessionCheckpointStatus(completedSession, { errorMessage: gitActionErrors.get('sess-completed-conflict') }), 'COMPLETED');
+  assert.equal(resolveSessionProgressTone(completedSession, { errorMessage: gitActionErrors.get('sess-completed-conflict') }), 'completed');
+
+  // 2. renderSessionCard output keeps green completed tone and does NOT turn card red
+  const cardHtml = renderSessionCard(completedSession, false, { gitActionErrors });
+  assert.doesNotMatch(cardHtml, /session-card[^>]*is-stalled/);
+  assert.match(cardHtml, /card-inline-progress tone-completed/);
+  assert.match(cardHtml, /class="card-progress-pct">✓ 100%<\/span>/);
+  assert.match(cardHtml, /style="width:100%"/);
+  assert.doesNotMatch(cardHtml, /icon-btn[^>]*is-stalled-btn/);
+  assert.doesNotMatch(cardHtml, /card-narrative is-stalled/);
+
+  // 3. Git chip button alone turns red with error dot and error tooltip
+  assert.match(cardHtml, /class="git-status-chip tone-error has-error/);
+  assert.match(cardHtml, /class="git-chip-error-dot"/);
+  assert.match(cardHtml, /title="Git error: Merge conflict in src\/core\/index\.mjs: Automatic merge failed"/);
+});
+
+test('Positive narrative phrases with conflict do not trigger BLOCKED (#25) - Happy Path', () => {
+  const activeSessionWithPositiveNarrative = {
+    conversationId: 'sess-in-prog',
+    isWorking: true,
+    progress: {
+      percent: 65,
+      reason: 'Resolved merge conflict with main on feat/worker-fix-25'
+    }
+  };
+  assert.equal(resolveSessionCheckpointStatus(activeSessionWithPositiveNarrative), 'IN_PROGRESS');
+  assert.equal(resolveSessionProgressTone(activeSessionWithPositiveNarrative), 'healthy');
+
+  const stalledSessionWithConflict = {
+    conversationId: 'sess-stalled',
+    isWorking: false,
+    progress: {
+      percent: 50,
+      reason: 'Merge conflict detected in src/core/cards.mjs'
+    }
+  };
+  assert.equal(resolveSessionCheckpointStatus(stalledSessionWithConflict), 'BLOCKED');
+  assert.equal(resolveSessionProgressTone(stalledSessionWithConflict), 'stalled');
 });
