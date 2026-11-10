@@ -167,6 +167,9 @@
     const isOpen = Boolean(options.isOpen);
     const isCompact = Boolean(options.compact);
     const isLoading = Boolean(options.isLoading);
+    const errorMessage = typeof options.errorMessage === 'string' && options.errorMessage.trim()
+      ? options.errorMessage.trim()
+      : '';
 
     const segments = [];
     if (!isCompact) {
@@ -247,6 +250,9 @@
 
     const effectiveOpen = isOpen && !isLoading;
     const rightIndicatorHtml = isLoading ? LOADER_HTML : `<span class="git-chip-caret">▾</span>`;
+    const errorHtml = errorMessage
+      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>`
+      : '';
 
     return `
       <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
@@ -256,6 +262,7 @@
         </button>
         <div class="git-chip-dropdown${effectiveOpen ? '' : ' hidden'}" data-git-dropdown="${escapeHtml(convId)}">
           <div class="git-dropdown-meta">${dropdownMetaHtml}</div>
+          ${errorHtml}
           ${actionHtml}
         </div>
       </div>
@@ -335,12 +342,14 @@
   function renderClusterCard(c, cardOpts = {}) {
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+    const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const waitChatCls = (s.isWaitingForUser && !s.isWorking) ? ' is-waiting-user' : '';
       const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
       const isGitLoading = pendingGitIds.has(s.conversationId);
-      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading }) : '';
+      const gitErr = gitActionErrors.get(s.conversationId) || '';
+      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr }) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
@@ -385,9 +394,11 @@
     const waitChatTitle = (s.isWaitingForUser && !s.isWorking) ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+    const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isGitLoading = pendingGitIds.has(s.conversationId);
-    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading });
+    const gitErr = gitActionErrors.get(s.conversationId) || '';
+    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr });
 
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
@@ -442,7 +453,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, gitActionErrors } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -468,7 +479,13 @@
       `;
     }
 
-    const cardOpts = { openGitDropdownId: openGitDropdownId || null, pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(), repoWebUrl: ws.repoWebUrl || null, issues: ws.issues || [] };
+    const cardOpts = {
+      openGitDropdownId: openGitDropdownId || null,
+      pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
+      gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
+      repoWebUrl: ws.repoWebUrl || null,
+      issues: ws.issues || []
+    };
     const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c, cardOpts)).join('');
     const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false, cardOpts)).join('');
     const scratchList = state.scratchSessions || [];

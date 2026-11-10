@@ -11,6 +11,7 @@
   const expandedMilestones = new Set();
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
+  const gitActionErrors = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderClusterCard, renderSessionCard } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession } = window.SolonyModals;
@@ -127,7 +128,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, pendingGitIds, gitActionErrors, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -165,7 +166,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, pendingGitIds, gitActionErrors });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -279,6 +280,7 @@
         const convId = btn.getAttribute('data-merge-branch');
         if (!convId || pendingGitIds.has(convId)) return;
         openGitDropdownId = null;
+        gitActionErrors.delete(convId);
         pendingGitIds.add(convId);
         render(true);
         try {
@@ -286,6 +288,8 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Branch merge failed:', err);
+          gitActionErrors.set(convId, String(err?.message || 'Merge failed').replace(/^CRITICAL:\s*/i, ''));
+          openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
           render(true);
@@ -299,6 +303,7 @@
         const convId = btn.getAttribute('data-cleanup-worktree');
         if (!convId || pendingGitIds.has(convId)) return;
         openGitDropdownId = null;
+        gitActionErrors.delete(convId);
         pendingGitIds.add(convId);
         render(true);
         try {
@@ -306,6 +311,8 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Worktree cleanup failed:', err);
+          gitActionErrors.set(convId, String(err?.message || 'Worktree cleanup failed').replace(/^CRITICAL:\s*/i, ''));
+          openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
           render(true);

@@ -152,6 +152,9 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   assert.match(loadingChipHtml, /working-dots/);
   assert.doesNotMatch(loadingChipHtml, /git-chip-caret/);
   assert.match(loadingChipHtml, /git-chip-dropdown hidden"/);
+
+  const errorChipHtml = renderGitStatusChip(aheadCleanSession, { isScratch: false, isOpen: true, errorMessage: 'Merge of feat/r3 into main failed and was aborted' });
+  assert.match(errorChipHtml, /class="git-dropdown-error"[^>]*>Merge of feat\/r3 into main failed and was aborted<\/div>/);
 });
 
 test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {
