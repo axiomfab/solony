@@ -25,3 +25,5 @@
   - [x] **[R6.2]** Card Order Persistence API: store and update explicit card positions across Board & Tray
   - [x] **[R6.3]** UI DOM Reconciliation & In-Place Card Patching: prevent DOM destruction and layout jumps on live 3s poll
   - [x] **[R6.4]** Drag-and-Drop Reorder Stabilization: smooth reordering with Sortable onUpdate and state sync
+
+- [ ] **[R7]** Git management [#1] [#2]
