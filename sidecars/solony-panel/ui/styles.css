@@ -506,10 +506,14 @@ button.git-status-chip:hover,
   font-size: 10px;
 }
 
-.git-chip-seg.pill-merged { color: var(--accent-green); font-weight: 600; }
-.git-chip-seg.pill-ahead { color: var(--accent-blue); font-weight: 600; }
-.git-chip-seg.pill-dirty { color: var(--accent-amber); font-weight: 600; }
-.git-chip-seg.pill-clean { color: #86efac; }
+.git-chip-seg { background: transparent; border: none; padding: 0; }
+.git-chip-seg.pill-merged { background: transparent; border: none; color: var(--accent-green); font-weight: 600; }
+.git-chip-seg.pill-ahead { background: transparent; border: none; color: var(--accent-blue); font-weight: 600; }
+.git-chip-seg.pill-dirty { background: transparent; border: none; color: var(--accent-amber); font-weight: 600; }
+.git-chip-seg.pill-clean { background: transparent; border: none; color: #86efac; }
+a.inline-pill-link { text-decoration: none; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease; }
+a.inline-pill-link:hover { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); color: var(--accent-blue); }
+.roadmap-chevron.is-spacer { visibility: hidden; pointer-events: none; }
 
 .git-chip-caret {
   font-size: 9px;

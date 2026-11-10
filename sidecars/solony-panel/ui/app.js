@@ -126,7 +126,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];

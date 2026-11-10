@@ -32,6 +32,64 @@
     }).join('');
   }
 
+  /**
+   * Renders a worker session's issue tag as a clickable GitHub issue link when an issue number
+   * or URL can be resolved, falling back to a plain pill if non-linkable.
+   * @param {string|number} issueValue
+   * @param {{ repoWebUrl?: string|null, issues?: Array<object> }} [options={}]
+   * @returns {string}
+   */
+  function renderSessionIssueLink(issueValue, options = {}) {
+    if (typeof issueValue !== 'string' && typeof issueValue !== 'number') {
+      throw new TypeError('CRITICAL: issueValue must be a non-empty string or positive number.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const rawStr = String(issueValue).trim();
+    if (!rawStr) {
+      throw new TypeError('CRITICAL: issueValue must be a non-empty string or positive number.');
+    }
+
+    const urlMatch = rawStr.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)\b/i);
+    const numMatch = urlMatch ? [urlMatch[0], urlMatch[3]] : rawStr.match(/(?:^|#|\bGH-|\bissue-)(\d+)\b/i);
+    const issueNum = numMatch ? parseInt(numMatch[1], 10) : NaN;
+    const displayLabel = Number.isInteger(issueNum) && issueNum > 0
+      ? (urlMatch ? `#${issueNum}` : rawStr)
+      : rawStr;
+
+    if (!Number.isInteger(issueNum) || issueNum <= 0) {
+      if (/^https?:\/\//i.test(rawStr)) {
+        return `<a class="inline-pill inline-pill-link" href="${escapeHtml(rawStr)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(rawStr)}" onclick="event.stopPropagation()">${ISSUE_SVG} ${escapeHtml(displayLabel)}</a>`;
+      }
+      return `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(rawStr)}</span>`;
+    }
+
+    const knownIssues = Array.isArray(options.issues) ? options.issues : [];
+    const matchedIssue = knownIssues.find((i) => i && Number(i.number) === issueNum);
+    const repoWebUrl = typeof options.repoWebUrl === 'string' && options.repoWebUrl.trim()
+      ? options.repoWebUrl.trim().replace(/\/+$/, '')
+      : '';
+
+    let href = '';
+    if (urlMatch) {
+      href = rawStr;
+    } else if (matchedIssue && typeof matchedIssue.url === 'string' && /^https?:\/\//i.test(matchedIssue.url)) {
+      href = matchedIssue.url;
+    } else if (repoWebUrl && /^https?:\/\//i.test(repoWebUrl)) {
+      href = `${repoWebUrl}/issues/${issueNum}`;
+    } else {
+      href = `https://github.com/issues/${issueNum}`;
+    }
+
+    const titleSuffix = matchedIssue && matchedIssue.title && matchedIssue.title !== `#${issueNum}`
+      ? `: ${matchedIssue.title}`
+      : '';
+    const tooltip = `Open GitHub issue #${issueNum}${titleSuffix}`;
+
+    return `<a class="inline-pill inline-pill-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${ISSUE_SVG} ${escapeHtml(displayLabel)}</a>`;
+  }
+
   function formatRelativeTime(isoStr) {
     if (!isoStr) return '';
     const date = new Date(isoStr);
@@ -237,7 +295,7 @@
       <div class="roadmap-group">
         <div class="roadmap-row ${isShipped ? 'is-shipped' : ''}" ${hasSub ? `data-expand-roadmap="${escapeHtml(r.id)}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
-            ${hasSub ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : ''}
+            ${hasSub ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
             <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status">${checkSymbol}</button>
             <span class="badge">${escapeHtml(r.id)}</span>
             <span class="roadmap-title">${escapeHtml(r.title)}</span>
@@ -329,7 +387,7 @@
         </div>
         <div class="inline-controls-row">
           ${s.roadmapItemId ? `<span class="inline-pill">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
-          ${s.issue ? `<span class="inline-pill">${ISSUE_SVG} ${escapeHtml(s.issue)}</span>` : ''}
+          ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
           ${gitChipHtml}
           ${s.artifactCount ? `<span class="inline-pill">${DOC_SVG} ${s.artifactCount}</span>` : ''}
         </div>
@@ -395,7 +453,7 @@
       `;
     }
 
-    const cardOpts = { openGitDropdownId: openGitDropdownId || null };
+    const cardOpts = { openGitDropdownId: openGitDropdownId || null, repoWebUrl: ws.repoWebUrl || null, issues: ws.issues || [] };
     const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c, cardOpts)).join('');
     const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false, cardOpts)).join('');
     const scratchList = state.scratchSessions || [];
@@ -434,6 +492,7 @@
   root.SolonyCards = {
     escapeHtml,
     renderIssuePills,
+    renderSessionIssueLink,
     buildRoadmapOptions,
     renderGitStatusPills,
     renderGitStatusChip,

@@ -312,7 +312,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
       ...workspace,
       roadmapFile: roadmapFileDisplay,
       roadmap: enrichedRoadmap,
-      issues
+      issues,
+      repoWebUrl: remoteInfo?.webUrl || null
     },
     clusters,
     atomicProjects,

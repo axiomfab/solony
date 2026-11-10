@@ -4,7 +4,7 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip } = globalThis.SolonyCards;
+const { renderWorkspaceTabs, renderWorkspaceTabPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, renderRoadmapRow, renderSessionCard } = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -457,4 +457,67 @@ test('SolonyDragDrop - Failure Path 1 & 2: invalid instances or options throw Ty
     name: 'TypeError',
     message: /CRITICAL: opts\.state must be a non-null workspace state object\./
   });
+});
+
+
+test('renderSessionIssueLink (R9.2 / #7) - Happy Path: renders clickable GitHub issue pill on worker cards with repo URL & title lookup', () => {
+  const knownIssues = [
+    { number: 7, title: '[Feature] Make GitHub issue pill clickable', url: 'https://github.com/axiomfab/solony/issues/7', state: 'OPEN', type: 'feature' }
+  ];
+
+  const htmlFromIssue = renderSessionIssueLink('#7', { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues });
+  assert.match(htmlFromIssue, /<a class="inline-pill inline-pill-link"/);
+  assert.match(htmlFromIssue, /href="https:\/\/github\.com\/axiomfab\/solony\/issues\/7"/);
+  assert.match(htmlFromIssue, /target="_blank"/);
+  assert.match(htmlFromIssue, /title="Open GitHub issue #7: \[Feature\] Make GitHub issue pill clickable"/);
+  assert.match(htmlFromIssue, />.* #7<\/a>/);
+
+  const htmlFromRepo = renderSessionIssueLink('GH-42', { repoWebUrl: 'https://github.com/axiomfab/solony/' });
+  assert.match(htmlFromRepo, /href="https:\/\/github\.com\/axiomfab\/solony\/issues\/42"/);
+  assert.match(htmlFromRepo, />.* GH-42<\/a>/);
+
+  const htmlFromUrl = renderSessionIssueLink('https://github.com/owner/repo/issues/99');
+  assert.match(htmlFromUrl, /href="https:\/\/github\.com\/owner\/repo\/issues\/99"/);
+  assert.match(htmlFromUrl, />.* #99<\/a>/);
+
+  const sessionHtml = renderSessionCard(
+    { conversationId: 'sess-r9-7', title: 'Clickable issue test', issue: '#7', git: { branch: 'feat/r9', uncommittedFiles: 0 } },
+    false,
+    { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues }
+  );
+  assert.match(sessionHtml, /href="https:\/\/github\.com\/axiomfab\/solony\/issues\/7"/);
+});
+
+test('renderSessionIssueLink (R9.2 / #7) - Failure Path 1 & 2: invalid issueValue or options throws TypeError', () => {
+  assert.throws(() => renderSessionIssueLink(null), {
+    name: 'TypeError',
+    message: /CRITICAL: issueValue must be a non-empty string or positive number\./
+  });
+  assert.throws(() => renderSessionIssueLink('   '), {
+    name: 'TypeError',
+    message: /CRITICAL: issueValue must be a non-empty string or positive number\./
+  });
+  assert.throws(() => renderSessionIssueLink('#7', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('renderRoadmapRow (R9.3 / #8) & Git status chip CSS (R9.1 / #6) - Happy Path: aligns milestones with chevron spacer and enforces transparent git chip segments', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const rowWithoutSubs = renderRoadmapRow({ id: 'R3', title: 'Crash resilience', status: 'PLANNED', subTasks: [] }, false, new Set());
+  assert.match(rowWithoutSubs, /<span class="roadmap-chevron is-spacer" aria-hidden="true"><\/span>/);
+
+  const rowWithSubs = renderRoadmapRow({ id: 'R1', title: 'Tabs', status: 'SHIPPED', subTasks: [{ id: 'R1.1', title: 'Sub', done: true }] }, false, new Set());
+  assert.match(rowWithSubs, /<span class="roadmap-chevron">▸<\/span>/);
+  assert.doesNotMatch(rowWithSubs, /is-spacer/);
+
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.git-chip-seg\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
+  assert.match(stylesCss, /\.git-chip-seg\.pill-merged\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
+  assert.match(stylesCss, /\.git-chip-seg\.pill-dirty\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
+  assert.match(stylesCss, /\.git-chip-seg\.pill-clean\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
+  assert.match(stylesCss, /\.roadmap-chevron\.is-spacer\s*\{\s*visibility:\s*hidden;/);
 });
