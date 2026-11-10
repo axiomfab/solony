@@ -26,6 +26,17 @@
       "lineIndex": 5,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R3",
+      "title": "Improve Worker Card Visualization & Compact Git Popover Interaction [#19]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 6,
+      "subTasks": [],
+      "subProgress": null
     }
   ]
 }
