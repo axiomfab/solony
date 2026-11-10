@@ -22,6 +22,7 @@
   const pendingGitIds = new Set();
   const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
+  const commitMessageDrafts = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
@@ -506,6 +507,9 @@
         if (gitHoverCloseTimer) clearTimeout(gitHoverCloseTimer);
         gitHoverCloseTimer = setTimeout(() => {
           gitHoverCloseTimer = null;
+          if (document.activeElement && typeof document.activeElement.closest === 'function' && document.activeElement.closest(`[data-git-dropdown="${convId}"]`)) {
+            return;
+          }
           if (openGitDropdownId === convId) {
             openGitDropdownId = null;
             render(true);
@@ -568,6 +572,65 @@
       }
       return raw.replace(/^CRITICAL:\s*/i, '');
     }
+
+    document.querySelectorAll('[data-commit-msg-input]').forEach((inp) => {
+      const convId = inp.getAttribute('data-commit-msg-input');
+      if (convId && commitMessageDrafts.has(convId)) {
+        inp.value = commitMessageDrafts.get(convId);
+      }
+      inp.onclick = (e) => e.stopPropagation();
+      inp.oninput = () => {
+        if (convId) commitMessageDrafts.set(convId, inp.value);
+      };
+      inp.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          const dropdown = typeof inp.closest === 'function' ? inp.closest('[data-git-dropdown]') : null;
+          const commitBtn = dropdown && typeof dropdown.querySelector === 'function'
+            ? dropdown.querySelector('[data-commit-changes]')
+            : null;
+          if (commitBtn && typeof commitBtn.click === 'function') {
+            commitBtn.click();
+          }
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-commit-changes]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-commit-changes');
+        if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        const dropdown = typeof btn.closest === 'function' ? btn.closest('[data-git-dropdown]') : null;
+        const msgInput = dropdown && typeof dropdown.querySelector === 'function'
+          ? dropdown.querySelector('[data-commit-msg-input]')
+          : null;
+        const commitMessage = (msgInput && typeof msgInput.value === 'string' && msgInput.value.trim())
+          ? msgInput.value.trim()
+          : (commitMessageDrafts.get(convId) || '').trim();
+        gitActionErrors.delete(convId);
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/git-commit', 'POST', {
+            conversationId: convId,
+            ...(commitMessage ? { commitMessage } : {})
+          });
+          commitMessageDrafts.delete(convId);
+          applyNextState(nextState);
+          openGitDropdownId = convId;
+        } catch (err) {
+          console.error('Commit changes failed:', err);
+          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Commit failed'));
+          openGitDropdownId = convId;
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
+      };
+    });
 
     document.querySelectorAll('[data-merge-branch]').forEach((btn) => {
       btn.onclick = async (e) => {

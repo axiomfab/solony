@@ -9,6 +9,7 @@ import {
   cleanupSessionWorktree,
   clearSessionGitStateCache,
   closeGitHubIssue,
+  commitSessionChanges,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
@@ -362,6 +363,20 @@ app.api('/api/session-update', (data) => {
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/git-commit', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to commit session changes.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  commitSessionChanges(canonicalRoot, data.conversationId.trim(), {
+    commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
+    pushRemote: Boolean(data.pushRemote)
+  });
+  clearSessionGitStateCache();
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
