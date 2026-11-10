@@ -97,28 +97,51 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Failure Paths: invalid or u
   });
 });
 
-test('getProgramPortfolioState - Happy Path & Failure Paths: rolls up enrolled workspaces', () => {
+test('getProgramPortfolioState - Happy Path & Failure Paths: rolls up enrolled workspaces and summary metrics', () => {
   const progDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-prog-'));
   const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-subws-'));
+  const idleWsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-idlews-'));
   try {
     initWorkspace(wsDir, {
       workspaceId: 'sub-ws',
       name: 'Sub Workspace',
       description: 'Child repo'
     });
+    elevateSession(wsDir, 'sub-atomic-1', {
+      title: 'Active Worker 1',
+      roadmapItemId: 'R1',
+      progress: { percent: 50, source: 'DERIVED' }
+    });
+    initWorkspace(idleWsDir, {
+      workspaceId: 'idle-ws',
+      name: 'Idle Workspace',
+      description: 'Idle repo'
+    });
     initProgram(progDir, {
       programId: 'q4-hq',
       name: 'Q4 Program HQ',
       objective: 'Deliver all milestones',
-      workspaces: [{ workspaceId: 'sub-ws', path: wsDir, priority: 'P0', active: true }]
+      workspaces: [
+        { workspaceId: 'sub-ws', path: wsDir, priority: 'P0', active: true },
+        { workspaceId: 'idle-ws', path: idleWsDir, priority: 'P1', active: true }
+      ]
     });
 
     assert.equal(detectWorkspaceMode(progDir).mode, 'PROGRAM');
     const state = getProgramPortfolioState(progDir);
     assert.equal(state.mode, 'PROGRAM');
-    assert.equal(state.workspaces.length, 1);
+    assert.equal(state.workspaces.length, 2);
     assert.equal(state.workspaces[0].reachable, true);
+    assert.equal(state.workspaces[0].activeWorkersCount, 1);
+    assert.equal(state.workspaces[1].activeWorkersCount, 0);
     assert.equal(state.workspaces[0].board.workspace.workspaceId, 'sub-ws');
+    assert.deepEqual(state.summary, {
+      workspaceCount: 2,
+      activeWorkspaceCount: 1,
+      idleWorkspaceCount: 1,
+      totalActiveWorkers: 1,
+      totalWorkingNow: 0
+    });
 
     assert.throws(() => getProgramPortfolioState(''), {
       name: 'TypeError',
@@ -131,6 +154,7 @@ test('getProgramPortfolioState - Happy Path & Failure Paths: rolls up enrolled w
   } finally {
     fs.rmSync(progDir, { recursive: true, force: true });
     fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(idleWsDir, { recursive: true, force: true });
   }
 });
 

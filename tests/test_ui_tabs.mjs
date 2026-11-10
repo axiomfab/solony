@@ -4,7 +4,28 @@ import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
-const { renderWorkspaceTabs, renderWorkspaceTabPanel, summarizeWorkspaceMilestones, renderProgramWorkspaceSection, renderProgramPortfolioPanel, renderGitStatusPills, renderGitStatusChip, renderSessionIssueLink, resolveMilestoneTooltip, formatArtifactsTooltip, renderRoadmapRow, renderSessionCard, isMilestoneShipped, resolveInitialScratchExpanded, persistScratchExpanded } = globalThis.SolonyCards;
+const {
+  formatDisplayPath,
+  formatWorkspaceWorkerBadge,
+  isSessionStale,
+  renderWorkspaceTabs,
+  renderWorkspaceTabPanel,
+  summarizeWorkspaceMilestones,
+  renderProgramWorkspaceSection,
+  renderProgramPortfolioPanel,
+  renderGitStatusPills,
+  renderGitStatusChip,
+  renderSessionIssueLink,
+  resolveMilestoneTooltip,
+  formatArtifactsTooltip,
+  renderRoadmapRow,
+  renderSessionCard,
+  isMilestoneShipped,
+  resolveInitialScratchExpanded,
+  persistScratchExpanded,
+  resolveInitialHideIdleWorkspaces,
+  persistHideIdleWorkspaces
+} = globalThis.SolonyCards;
 const {
   openModal,
   closeModal,
@@ -498,7 +519,6 @@ test('SolonyDragDrop - Failure Path 1 & 2: invalid instances or options throw Ty
   });
 });
 
-
 test('renderSessionIssueLink (R9.2 / #7) - Happy Path: renders clickable GitHub issue pill on worker cards with repo URL & title lookup', () => {
   const knownIssues = [
     { number: 7, title: '[Feature] Make GitHub issue pill clickable', url: 'https://github.com/axiomfab/solony/issues/7', state: 'OPEN', type: 'feature' }
@@ -649,7 +669,7 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Failure Pat
   });
 });
 
-test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: renders ✕ button, computes smart preselection heuristics, and submits /api/archive-session', async () => {
+test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Happy Path: renders ⋯ menu actions, computes smart preselection heuristics, and submits /api/archive-session', async () => {
   const roadmap = [
     {
       id: 'R12',
@@ -672,7 +692,11 @@ test('Archive Session Card Button & Wrap-Up Modal (R12 / #11) - Happy Path: rend
     false,
     { roadmap }
   );
-  assert.match(cardHtml, /<button class="icon-btn archive-btn" data-archive-session="sess-r12-1" title="Archive session">✕<\/button>/);
+  assert.match(cardHtml, /data-overflow-toggle="sess:sess-r12-1"/);
+  assert.match(cardHtml, /data-edit-session="sess-r12-1"[^>]*>.*Edit worker details/s);
+  assert.match(cardHtml, /data-archive-session="sess-r12-1"[^>]*><span>Archive \/ Close session<\/span>/);
+  assert.match(cardHtml, /data-terminate-session="sess-r12-1"[^>]*><span>Terminate worker<\/span>/);
+  assert.doesNotMatch(cardHtml, /class="icon-btn archive-btn"[^>]*>✕<\/button>/);
 
   // Smart preselection heuristics: work completed (progress >= 80% or merged) -> pre-checked
   const completedDefaults = resolveArchiveWrapUpDefaults(
@@ -926,7 +950,6 @@ test('Collapse Scratch Tray by default (R14 / #13) - Failure Path 1 & 2: invalid
   });
 });
 
-
 test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git Lifecycle Actions, syncs merge/prune checkboxes, and dispatches full wrap-up payload to /api/archive-session', async () => {
   const roadmap = [
     {
@@ -1080,13 +1103,13 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   const fs = await import('node:fs');
   const path = await import('node:path');
   const serverSource = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
-  const commitIdx = serverSource.indexOf("if (data.commitChanges)");
-  const mergeIdx = serverSource.indexOf("if (data.mergeWorktree)");
-  const pruneIdx = serverSource.indexOf("if (data.pruneWorktree)");
-  const pushIdx = serverSource.indexOf("if (data.pushRemote)");
-  const closeIdx = serverSource.indexOf("if (data.closeIssue)");
-  const shipIdx = serverSource.indexOf("if (data.shipMilestone && targetMilestoneId)");
-  const archiveIdx = serverSource.indexOf("return archiveFn(root, convId)");
+  const commitIdx = serverSource.indexOf('if (data.commitChanges)');
+  const mergeIdx = serverSource.indexOf('if (data.mergeWorktree)');
+  const pruneIdx = serverSource.indexOf('if (data.pruneWorktree)');
+  const pushIdx = serverSource.indexOf('if (data.pushRemote)');
+  const closeIdx = serverSource.indexOf('if (data.closeIssue)');
+  const shipIdx = serverSource.indexOf('if (data.shipMilestone && targetMilestoneId)');
+  const archiveIdx = serverSource.indexOf('return archiveFn(root, convId)');
 
   assert.ok(commitIdx > 0 && mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
   assert.ok(pruneIdx > mergeIdx, 'mergeSessionBranch must run before cleanupSessionWorktree');
@@ -1096,11 +1119,11 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   assert.ok(archiveIdx > shipIdx, 'shipMilestone must run before archiveSession');
 });
 
-test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - Happy Path: renders horizontal workspace sections with worker cards, unreachable states, and enrollment modal', async () => {
+test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: renders flattened collapsible workspace sections, compact badges, shortened paths, idle workspace collapse/filtering, and ⋯ overflow menus', async () => {
   assert.equal(summarizeWorkspaceMilestones([]), 'No milestones');
   assert.equal(
     summarizeWorkspaceMilestones([{ id: 'R1', title: 'Portfolio Prototype', status: 'SHIPPED' }]),
-    'All 1 milestone shipped'
+    '✓ 1/1 milestones'
   );
   assert.equal(
     summarizeWorkspaceMilestones([
@@ -1109,6 +1132,25 @@ test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - 
     ]),
     '[R1] Implement Portfolio prototype • [R2] Cross-workspace dependencies'
   );
+
+  assert.equal(formatWorkspaceWorkerBadge(0, 0), 'Idle');
+  assert.equal(formatWorkspaceWorkerBadge(0, 3), '3 atomic');
+  assert.equal(formatWorkspaceWorkerBadge(1, 2), '1 cluster • 2 atomic');
+  assert.equal(formatWorkspaceWorkerBadge(2, 0), '2 clusters');
+
+  assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Desktop\\solony'), {
+    display: '~/Desktop/solony',
+    full: 'C:/Users/lukas/Desktop/solony'
+  });
+  assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Documents\\Projects\\thetunemachine_agy'), {
+    display: '.../Projects/thetunemachine_agy',
+    full: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy'
+  });
+
+  const now = Date.now();
+  assert.equal(isSessionStale({ isWorking: true, updatedAt: new Date(now - 5 * 3600_000).toISOString() }, now), false);
+  assert.equal(isSessionStale({ isWorking: false, updatedAt: new Date(now - 2 * 3600_000).toISOString() }, now), true);
+  assert.equal(isSessionStale({ isWorking: false, updatedAt: new Date(now - 10 * 60_000).toISOString() }, now), false);
 
   const portfolioState = {
     mode: 'PROGRAM',
@@ -1122,11 +1164,11 @@ test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - 
       {
         workspaceId: 'solony-core',
         name: 'Solony Core',
-        path: 'C:/projects/solony',
+        path: 'C:\\Users\\lukas\\Desktop\\solony',
         priority: 'P0',
         reachable: true,
         board: {
-          canonicalRoot: 'C:/projects/solony',
+          canonicalRoot: 'C:/Users/lukas/Desktop/solony',
           workspace: {
             workspaceId: 'solony-core',
             name: 'Solony Core',
@@ -1154,6 +1196,24 @@ test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - 
         }
       },
       {
+        workspaceId: 'idle-repo',
+        name: 'Idle Repo',
+        path: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy',
+        priority: 'P1',
+        reachable: true,
+        board: {
+          canonicalRoot: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy',
+          workspace: {
+            workspaceId: 'idle-repo',
+            name: 'Idle Repo',
+            roadmap: [{ id: 'R1', title: 'Shipped item', status: 'SHIPPED' }]
+          },
+          clusters: [],
+          atomicProjects: [],
+          scratchSessions: []
+        }
+      },
+      {
         workspaceId: 'missing-repo',
         name: 'Missing Repo',
         path: 'C:/projects/missing-repo',
@@ -1166,18 +1226,30 @@ test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - 
 
   const panelHtml = renderProgramPortfolioPanel(portfolioState);
   assert.match(panelHtml, /id="program-portfolio-panel"/);
-  assert.match(panelHtml, /Portfolio Workspaces \(2\) • Active Workers \(2\)/);
+  assert.match(panelHtml, /3 Workspaces • 2 Active Workers/);
+  assert.match(panelHtml, /id="btn-toggle-hide-idle"[^>]*>Hide idle<\/button>/);
   assert.match(panelHtml, /id="btn-enroll-workspace">\+ Add Workspace<\/button>/);
   assert.match(panelHtml, /data-program-ws-section="solony-core"/);
   assert.match(panelHtml, /Solony Core/);
-  assert.match(panelHtml, /C:\/projects\/solony/);
-  assert.match(panelHtml, /2 active workers \(1 cluster, 1 atomic\)/);
+  assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
+  assert.match(panelHtml, /1 cluster • 1 atomic/);
   assert.match(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
   assert.match(panelHtml, /Portfolio Cluster/);
   assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
-  assert.match(panelHtml, /data-program-remove-ws="solony-core"/);
+  assert.match(panelHtml, /data-overflow-toggle="ws:solony-core"/);
+  assert.match(panelHtml, /data-program-remove-ws="solony-core"[^>]*><span>Remove workspace from Program HQ<\/span>/);
+  assert.match(panelHtml, /class="program-ws-section is-idle is-collapsed"[^>]*data-program-ws-section="idle-repo"/);
+  assert.match(panelHtml, /✓ 1\/1 milestones/);
+  assert.match(panelHtml, /title="C:\/Users\/lukas\/Documents\/Projects\/thetunemachine_agy"><code>\.\.\.\/Projects\/thetunemachine_agy<\/code>/);
+  assert.doesNotMatch(panelHtml, /No active workers in/);
   assert.match(panelHtml, /data-program-ws-section="missing-repo"/);
   assert.match(panelHtml, /⚠️ Unreachable/);
+
+  // Hide idle workspaces filter active
+  const filteredHtml = renderProgramPortfolioPanel(portfolioState, { hideIdleWorkspaces: true });
+  assert.match(filteredHtml, /Show idle \(1\)/);
+  assert.doesNotMatch(filteredHtml, /data-program-ws-section="idle-repo"/);
+  assert.match(filteredHtml, /data-program-ws-section="solony-core"/);
 
   const formHtml = buildEnrollWorkspaceForm({ defaultPath: 'C:/projects/new-ws', defaultPriority: 'P0' });
   assert.match(formHtml, /id="inp-prog-ws-path" value="C:\/projects\/new-ws"/);
@@ -1215,7 +1287,39 @@ test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - 
   assert.equal(completedState.mode, 'PROGRAM');
 });
 
-test('Program HQ Portfolio Multi-Workspace View & Enrollment Modal (R1 / #15) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
+test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
+  assert.throws(() => formatDisplayPath(''), {
+    name: 'TypeError',
+    message: /CRITICAL: rawPath must be a non-empty string\./
+  });
+  assert.throws(() => formatDisplayPath('C:/repo', { maxSegments: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.maxSegments must be a positive integer\./
+  });
+  assert.throws(() => formatWorkspaceWorkerBadge(-1, 0), {
+    name: 'TypeError',
+    message: /CRITICAL: clusterCount must be a non-negative integer\./
+  });
+  assert.throws(() => formatWorkspaceWorkerBadge(0, '2'), {
+    name: 'TypeError',
+    message: /CRITICAL: atomicCount must be a non-negative integer\./
+  });
+  assert.throws(() => isSessionStale(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionStale({}, -10), {
+    name: 'TypeError',
+    message: /CRITICAL: nowMs must be a positive finite number\./
+  });
+  assert.throws(() => resolveInitialHideIdleWorkspaces({}), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with getItem\(key\)\./
+  });
+  assert.throws(() => persistHideIdleWorkspaces(null, 'true'), {
+    name: 'TypeError',
+    message: /CRITICAL: hideIdle must be a boolean\./
+  });
   assert.throws(() => summarizeWorkspaceMilestones('not-an-array'), {
     name: 'TypeError',
     message: /CRITICAL: roadmap must be an Array\./

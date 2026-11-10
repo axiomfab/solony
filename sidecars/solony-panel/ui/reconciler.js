@@ -162,7 +162,7 @@
 
   /**
    * Reconciles the Program HQ multi-workspace portfolio board in-place during 3s polling ticks.
-   * Returns false if the set of enrolled workspaces or their reachability changed (triggering a full render).
+   * Returns false if the set of visible workspaces, their reachability, or their idle/active transition changed.
    * @param {Document} doc
    * @param {object} state
    * @param {object} renderers
@@ -183,15 +183,24 @@
     const listEl = doc.getElementById('program-workspaces-list');
     if (!listEl) return false;
 
-    const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    const allWorkspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    const hideIdle = Boolean(cardOpts && cardOpts.hideIdleWorkspaces);
+    const visibleWorkspaces = hideIdle
+      ? allWorkspaces.filter((w) => {
+          if (!w || !w.reachable || !w.board) return true;
+          const cLen = Array.isArray(w.board.clusters) ? w.board.clusters.length : 0;
+          const aLen = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
+          return (cLen + aLen) > 0;
+        })
+      : allWorkspaces;
+
     const existingSections = Array.from(listEl.children || []);
-    if (existingSections.length !== workspaces.length) {
+    if (existingSections.length !== visibleWorkspaces.length) {
       return false;
     }
 
-    let totalWorkers = 0;
-    for (let i = 0; i < workspaces.length; i += 1) {
-      const wsEntry = workspaces[i];
+    for (let i = 0; i < visibleWorkspaces.length; i += 1) {
+      const wsEntry = visibleWorkspaces[i];
       const wsId = String(wsEntry?.workspaceId || wsEntry?.board?.workspace?.workspaceId || '').trim();
       const sectionEl = existingSections[i];
       if (!sectionEl || sectionEl.getAttribute('data-program-ws-section') !== wsId) {
@@ -209,7 +218,11 @@
         const clusters = Array.isArray(board.clusters) ? board.clusters : [];
         const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
         const activeWorkersCount = clusters.length + atomics.length;
-        totalWorkers += activeWorkersCount;
+        const isIdle = activeWorkersCount === 0;
+        const prevIdleAttr = sectionEl.getAttribute('data-is-idle');
+        if (prevIdleAttr !== null && prevIdleAttr !== String(isIdle)) {
+          return false;
+        }
 
         const wsCardOpts = {
           ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
@@ -234,9 +247,16 @@
       }
     }
 
+    const totalWorkers = allWorkspaces.reduce((sum, w) => {
+      if (!w || !w.reachable || !w.board) return sum;
+      return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+    }, 0);
+
     const titleEl = doc.getElementById('program-portfolio-title');
     if (titleEl) {
-      const nextTitle = `Portfolio Workspaces (${workspaces.length}) • Active Workers (${totalWorkers})`;
+      const wsWord = allWorkspaces.length === 1 ? 'Workspace' : 'Workspaces';
+      const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
+      const nextTitle = `${allWorkspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}`;
       if (titleEl.textContent !== nextTitle) {
         titleEl.textContent = nextTitle;
       }
