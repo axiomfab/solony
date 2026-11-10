@@ -26,7 +26,7 @@
   - [x] **[R6.3]** UI DOM Reconciliation & In-Place Card Patching: prevent DOM destruction and layout jumps on live 3s poll
   - [x] **[R6.4]** Drag-and-Drop Reorder Stabilization: smooth reordering with Sortable onUpdate and state sync
 
-- [x] **[R7]** Git management [#1] [#2]
+- [x] **[R7]** Git management [#1] [#2] [#5]
   - [x] **[R7.1]** Consolidated Git status chip for worker cards merging branch, merge/ahead state, and cleanliness [#1]
   - [x] **[R7.2]** Worktree cleanup action and `/api/git-cleanup` endpoint from Git status chip dropdown [#2]
 - [ ] **[R8]** Optimize worker/agent/session monitoring [#4]

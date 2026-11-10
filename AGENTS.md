@@ -1,0 +1,73 @@
+# Solony — Agent & Developer Architecture Guide
+
+This document is automatically loaded into Antigravity agent sessions working on **Solony**. Read this guide before modifying source files so you do not need redundant codebase discovery steps.
+
+---
+
+## 1. Repository & Runtime Topology
+
+Solony is an Antigravity (`agy`) plugin consisting of four layers:
+
+1. **Core Engine (`src/core/*.mjs`)** — Pure Node.js ES modules (`node:fs`, `node:path`, `node:child_process`) with zero external npm runtime dependencies:
+   * `solony-core.mjs`: Public barrel file exporting all core functions.
+   * `git-resolver.mjs`: Resolves linked Git worktrees back to the canonical repository root (`resolveCanonicalRoot`), reads branch/dirty/ahead/merged state (`getGitMetadata`, `resolveSessionGitState`), and provisions isolated `.solony/worktrees/<slug>` checkouts (`ensureRoadmapWorktree`).
+   * `initializers.mjs`: Scaffolds `.solony/workspace.json`, `.solony/program.json`, `.solony/ROADMAP.md`, `.solony/projects/`, and `.solony/sessions/`.
+   * `roadmap-parser.mjs` & `roadmap-updater.mjs` (re-exported via `roadmap-markdown.mjs`): Parses and updates `.solony/ROADMAP.md` in-place while preserving custom markdown prose, nested subtasks (`R1.1`), and parent-child completion rollups.
+   * `github-issues.mjs`: Parses GitHub remotes, queries `gh issue list` with TTL caching and `.solony/issues.json` fallback, categorizes `bug` vs `feature` issues, and links/unlinks `[#123]` tags in `.solony/ROADMAP.md`.
+   * `session-manager.mjs` & `brain-inspector.mjs`: Harvests live session state, progress percentages, and waiting-for-user status from `~/.gemini/antigravity/brain/<id>` and `~/.gemini/antigravity/annotations/<id>.pbtxt`; manages `SCRATCH`, `ATOMIC`, and `CLUSTER` transitions.
+   * `cluster-manager.mjs`: Bundles/unbundles sessions into `.solony/projects/<cluster-id>.json` and updates roadmap items.
+   * `card-ordering.mjs`: Deterministic, pinned-first card ordering using `.solony/board-order.json` so live polling updates never cause cards to jump.
+   * `portfolio-aggregator.mjs`: Combines workspace metadata, roadmap items, GitHub issues, clusters, atomic projects, and scratch sessions into the board state payload (`getWorkspaceBoardState`, `getProgramPortfolioState`). Includes crash-resilient JSON reading (`readJsonDirectory` skips NUL-byte corrupted files).
+   * `worker-launcher.mjs`: Formats standardized sidebar titles (`[R5][#1] Title`), updates `.pbtxt` annotations (`syncAnnotationTitle`), dynamically discovers Antigravity models (`discoverAvailableModels`), and prepares worktree/prompt payloads (`prepareWorkerLaunch`).
+
+2. **Sidecar Panel (`sidecars/solony-panel/`)**:
+   * `server.mjs`: `SidecarApp` HTTP server exposing `/api/state`, `/api/models`, `/api/prepare-launch`, `/api/elevate`, `/api/demote`, `/api/session-update`, `/api/bundle`, `/api/unbundle`, `/api/roadmap`, `/api/github-issues`, `/api/link-issue`, `/api/reorder-cards`, and the overridden `/_sidecar/new-conversation` endpoint (which passes both `--model` and `--title` to `agentapi new-conversation`).
+   * `ui/index.html`, `ui/styles.css`, `ui/tabs.css`: Sidecar HTML shell and dark-slate CSS styles.
+   * `ui/cards.js` (`window.SolonyCards`): Pure HTML rendering functions for tabs, roadmap rows, issue pills, git status badges, cluster cards, and session cards.
+   * `ui/modals.js` (`window.SolonyModals`): Modal controller and form builders (Add Milestone, Create/Edit Cluster, Edit Session, Launch Worker Session).
+   * `ui/reconciler.js` (`window.SolonyReconciler`): In-place DOM reconciliation for the Workers board during 3-second polling ticks.
+   * `ui/drag-drop.js` (`window.SolonyDragDrop`): SortableJS integration for promoting/demoting/bundling/reordering cards.
+   * `ui/app.js`: Top-level state loop, event delegation, and API client.
+
+3. **Lifecycle Hook (`hooks/solony-hook.mjs` & `hooks/hooks.json`)**:
+   * Runs on `SessionStart`, `PreInvocation`, and `Stop` to record `.solony/sessions/<conversationId>.json`, auto-elevate sessions on feature branches, sync `.pbtxt` sidebar titles, and inject the `[Solony Checkpoint Rule]`.
+
+4. **Skill CLI (`skills/solony-manager/scripts/solony-cli.mjs`)**:
+   * CLI wrapper around `src/core/solony-core.mjs` for chat-driven workspace management.
+
+---
+
+## 2. Critical Engineering Conventions
+
+1. **UI Modules Must Be Node-Testable (`globalThis` IIFE Pattern):**
+   * UI files in `sidecars/solony-panel/ui/` (`cards.js`, `modals.js`, `reconciler.js`, `drag-drop.js`) are imported directly by Node unit tests (`tests/test_ui_tabs.mjs`) without a browser DOM.
+   * Always wrap UI helper modules in `(function () { const root = typeof window !== 'undefined' ? window : globalThis; ... root.SolonyX = { ... }; })();` and pass `doc` (`document`) explicitly into DOM-mutating functions so unit tests can pass mock `doc` objects.
+2. **Dark Theme & CSS Grid Constraints (`styles.css`):**
+   * All form controls (`.form-group input`, `.form-group select`, `.form-group textarea`) must use dark-slate styling (`background: rgba(255, 255, 255, 0.06); color: inherit; box-sizing: border-box; width: 100%;`).
+   * Any multi-column CSS grid containing `<select>` or `<input>` elements must set `min-width: 0` on grid children so long option labels do not overflow the modal card.
+3. **Testing Contract (`npm test`):**
+   * Uses Node's built-in test runner (`node --test tests/*.mjs`).
+   * Every new exported function must have unit tests covering **1 Happy Path** and **2 Failure Paths** (strict input validation throwing `TypeError` or `Error` with `CRITICAL:` prefix).
+
+---
+
+## 3. Syncing to the Installed Global Plugin (MANDATORY)
+
+Antigravity serves the live Solony sidecar and hooks from the **installed global plugin directory**:
+`C:\Users\lukas\.gemini\config\plugins\solony` (or `~/.gemini/config/plugins/solony`).
+
+Whenever you finish and merge changes into `main` in `c:\Users\lukas\Desktop\solony`, you **MUST** sync `src/`, `hooks/`, `sidecars/`, and `skills/` to the installed plugin directory so the live UI reflects your changes immediately:
+
+```powershell
+$repo = "c:\Users\lukas\Desktop\solony"
+$plugin = "C:\Users\lukas\.gemini\config\plugins\solony"
+foreach ($d in @("src", "hooks", "sidecars", "skills")) {
+  Get-ChildItem -Path (Join-Path $repo $d) -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($repo.Length + 1)
+    $dest = Join-Path $plugin $rel
+    $destDir = Split-Path $dest -Parent
+    if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+    Copy-Item -Path $_.FullName -Destination $dest -Force
+  }
+}
+```
