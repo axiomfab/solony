@@ -74,6 +74,7 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reve
     assert.equal(r2.activeClusters.length, 1);
     assert.equal(r2.activeAtomicProjects.length, 1);
     assert.equal(r2.progress.percent, 65); // average of 50% cluster and 80% atomic
+    assert.equal('repoWebUrl' in board.workspace, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
