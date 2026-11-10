@@ -28,7 +28,8 @@ const {
   resolveInitialScratchExpanded,
   persistScratchExpanded,
   resolveInitialHideIdleWorkspaces,
-  persistHideIdleWorkspaces
+  persistHideIdleWorkspaces,
+  dismissOverflowMenus
 } = globalThis.SolonyCards;
 const {
   openModal,
@@ -1723,4 +1724,106 @@ test('resolveDefaultCommitMessage (#21) - Failure Path 1 & 2: null or non-object
     name: 'TypeError',
     message: /CRITICAL: target must be a non-null plain object\./
   });
+});
+
+
+test('dismissOverflowMenus (#23) - Happy Path: immediately dismisses and hides all open overflow dropdowns, buttons, and wraps', () => {
+  function createMockElement(initialClasses = []) {
+    const classList = new Set(initialClasses);
+    return {
+      classList: {
+        has: (c) => classList.has(c),
+        contains: (c) => classList.has(c),
+        add: (c) => classList.add(c),
+        remove: (c) => classList.delete(c)
+      }
+    };
+  }
+
+  const wrap1 = createMockElement(['overflow-menu-wrap', 'is-open']);
+  const wrap2 = createMockElement(['overflow-menu-wrap', 'is-open']);
+  const wrapClosed = createMockElement(['overflow-menu-wrap']);
+
+  const btn1 = createMockElement(['icon-btn', 'overflow-btn', 'active']);
+  const btn2 = createMockElement(['icon-btn', 'overflow-btn', 'active']);
+
+  const menu1 = createMockElement(['overflow-menu-dropdown']);
+  const menu2 = createMockElement(['overflow-menu-dropdown']);
+  const menuAlreadyHidden = createMockElement(['overflow-menu-dropdown', 'hidden']);
+
+  const mockDoc = {
+    querySelectorAll: (selector) => {
+      if (selector === '.overflow-menu-wrap.is-open') return [wrap1, wrap2];
+      if (selector === '.overflow-btn.active') return [btn1, btn2];
+      if (selector === '.overflow-menu-dropdown:not(.hidden)') return [menu1, menu2];
+      return [];
+    }
+  };
+
+  const count = dismissOverflowMenus(mockDoc);
+  assert.equal(count, 2);
+
+  assert.equal(wrap1.classList.contains('is-open'), false);
+  assert.equal(wrap2.classList.contains('is-open'), false);
+  assert.equal(wrapClosed.classList.contains('is-open'), false);
+
+  assert.equal(btn1.classList.contains('active'), false);
+  assert.equal(btn2.classList.contains('active'), false);
+
+  assert.equal(menu1.classList.contains('hidden'), true);
+  assert.equal(menu2.classList.contains('hidden'), true);
+});
+
+test('dismissOverflowMenus (#23) - Failure Path 1 & 2: invalid doc or missing querySelectorAll throws TypeError', () => {
+  assert.throws(() => dismissOverflowMenus(null), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a DOM Document or Element with querySelectorAll\./
+  });
+  assert.throws(() => dismissOverflowMenus({}), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a DOM Document or Element with querySelectorAll\./
+  });
+});
+
+test('Overflow menu dismissal in openModal (#23) - Happy Path: openModal immediately dismisses background overflow menus', () => {
+  function createMockElement(initialClasses = []) {
+    const classList = new Set(initialClasses);
+    return {
+      classList: {
+        has: (c) => classList.has(c),
+        contains: (c) => classList.has(c),
+        add: (c) => classList.add(c),
+        remove: (c) => classList.delete(c)
+      }
+    };
+  }
+
+  const wrap = createMockElement(['overflow-menu-wrap', 'is-open']);
+  const btn = createMockElement(['icon-btn', 'overflow-btn', 'active']);
+  const menu = createMockElement(['overflow-menu-dropdown']);
+  const overlay = createMockElement(['hidden']);
+
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': overlay
+  };
+
+  const mockDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: (selector) => {
+      if (selector === '.overflow-menu-wrap.is-open') return [wrap];
+      if (selector === '.overflow-btn.active') return [btn];
+      if (selector === '.overflow-menu-dropdown:not(.hidden)') return [menu];
+      return [];
+    }
+  };
+
+  openModal(mockDoc, 'Archive Session', '<div>Confirm</div>', () => {});
+
+  assert.equal(overlay.classList.contains('hidden'), false);
+  assert.equal(wrap.classList.contains('is-open'), false);
+  assert.equal(btn.classList.contains('active'), false);
+  assert.equal(menu.classList.contains('hidden'), true);
 });
