@@ -34,6 +34,7 @@
   - [x] **[R8.1]** Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path
   - [x] **[R8.2]** Sidecar poll pipeline: incremental transcript tailing, stat caches, tiered Git TTLs, non-blocking gh refresh
   - [x] **[R8.3]** UI & write hygiene: pause polling while hidden, collapse launch refresh bursts, skip no-op .pbtxt writes
-- [ ] **[R9]** Worker card UI polish: transparent Git status segments and clickable GitHub issue links [#6] [#7]
+- [ ] **[R9]** UI Polish: transparent Git status segments, clickable GitHub issue links, and milestone alignment [#6] [#7] [#8]
   - [ ] **[R9.1]** Remove nested background styling from Git status chip segments [#6]
   - [ ] **[R9.2]** Render clickable GitHub issue links on worker cards with repository URL resolution [#7]
+  - [ ] **[R9.3]** Horizontally align milestone checkboxes and badges with chevron spacer [#8]
