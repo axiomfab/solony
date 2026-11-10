@@ -10,6 +10,7 @@ const {
   isSessionStale,
   resolveSessionCheckpointStatus,
   resolveSessionProgressTone,
+  isSessionProgressPulsing,
   resolveSessionNarrative,
   formatNarrativeHtml,
   renderWorkspaceTabs,
@@ -1923,4 +1924,112 @@ test('Overflow menu dismissal in openModal (#23) - Happy Path: openModal immedia
   assert.equal(wrap.classList.contains('is-open'), false);
   assert.equal(btn.classList.contains('active'), false);
   assert.equal(menu.classList.contains('hidden'), true);
+});
+
+
+test('isSessionProgressPulsing (#26) - Happy Path: correctly identifies pulsing progress states for active working sessions, zero-progress sessions, and rejects idle/blocked states', () => {
+  // Active session at 0%
+  const activeZeroPctSess = { conversationId: 'c1', isWorking: true, progress: { percent: 0 } };
+  assert.equal(isSessionProgressPulsing(activeZeroPctSess), true);
+
+  // Active session at 50%
+  const activeFiftyPctSess = { conversationId: 'c2', isWorking: true, progress: { percent: 50 } };
+  assert.equal(isSessionProgressPulsing(activeFiftyPctSess), true);
+
+  // Idle session at 0%
+  const idleZeroPctSess = { conversationId: 'c3', isWorking: false, progress: { percent: 0 } };
+  assert.equal(isSessionProgressPulsing(idleZeroPctSess), false);
+
+  // Completed session at 100%
+  const completedSess = { conversationId: 'c4', isWorking: false, progress: { percent: 100, status: 'COMPLETED' } };
+  assert.equal(isSessionProgressPulsing(completedSess), false);
+
+  // Blocked session
+  const blockedSess = { conversationId: 'c5', isWorking: true, progress: { status: 'BLOCKED' } };
+  assert.equal(isSessionProgressPulsing(blockedSess), false);
+
+  // Session with git error option
+  const gitErrSess = { conversationId: 'c6', isWorking: true, progress: { percent: 10 } };
+  assert.equal(isSessionProgressPulsing(gitErrSess, { errorMessage: 'Merge conflict' }), false);
+});
+
+test('isSessionProgressPulsing (#26) - Failure Path 1 & 2: throws TypeError when sess or options are invalid', () => {
+  assert.throws(() => isSessionProgressPulsing(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionProgressPulsing('invalid'), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionProgressPulsing([], {}), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionProgressPulsing({ conversationId: 'c1' }, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionProgressPulsing({ conversationId: 'c1' }, 'bad-opts'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('Active 0% worker progress bar & breathing percentage animation (#26) - Happy Path: renders translucent pulsing track and percentage breathing styles at 0% working state', async () => {
+  const { renderClusterCard } = globalThis.SolonyCards;
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+
+  // 1. Worker session actively working at 0% progress
+  const sess0pctWorking = {
+    conversationId: 'worker-0pct-active-1234',
+    title: 'Fix issue #26',
+    isWorking: true,
+    progress: { percent: 0, status: 'IN_PROGRESS', reason: 'Analyzing progress bar styles' },
+    git: { branch: 'feat/worker-fix-issue-26', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+  };
+
+  const html = renderSessionCard(sess0pctWorking, false);
+  // Must render is-pulsing on inline progress container
+  assert.match(html, /class="card-inline-progress tone-healthy is-pulsing"/);
+  // Must render 0% percentage text
+  assert.ok(html.includes('<span class="card-progress-pct">0%</span>'));
+  // Must render 0% width fill within progress track
+  assert.ok(html.includes('<div class="card-progress-track"><div class="card-progress-fill" style="width:0%"></div></div>'));
+
+  // 2. Cluster card with isWorking: true
+  const clusterWorking = {
+    clusterId: 'cluster-demo',
+    title: 'Cluster Active',
+    isWorking: true,
+    progress: { percent: 0 },
+    memberCount: 1,
+    members: []
+  };
+  const clusterHtml = renderClusterCard(clusterWorking);
+  assert.match(clusterHtml, /class="project-card cluster-card is-working"/);
+  assert.ok(clusterHtml.includes('<span class="inline-pill cluster-progress-pct">0%</span>'));
+  assert.ok(clusterHtml.includes('<div class="progress-track"><div class="progress-fill" style="width:0%"></div></div>'));
+
+  // 3. Verify CSS properties in styles.css
+  const stylesContent = fsMod.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+
+  // Verify track pulse keyframes and styling
+  assert.match(stylesContent, /@keyframes solony-track-pulse/);
+  assert.match(stylesContent, /rgba\(16,\s*185,\s*129/);
+  assert.match(stylesContent, /\.card-inline-progress\.is-pulsing \.card-progress-track/);
+  assert.match(stylesContent, /\.project-card\.cluster-card\.is-working \.progress-track/);
+  assert.match(stylesContent, /animation:\s*solony-track-pulse/);
+
+  // Verify percentage pulse keyframes and breathing opacity / text-shadow
+  assert.match(stylesContent, /@keyframes solony-percentage-pulse/);
+  assert.match(stylesContent, /text-shadow/);
+  assert.match(stylesContent, /\.card-inline-progress\.is-pulsing \.card-progress-pct/);
+  assert.match(stylesContent, /\.project-card\.cluster-card\.is-working \.cluster-progress-pct/);
+  assert.match(stylesContent, /animation:\s*solony-percentage-pulse/);
+
+  // Verify progress fill pulse
+  assert.match(stylesContent, /@keyframes solony-progress-bar-pulse/);
+  assert.match(stylesContent, /\.card-inline-progress\.is-pulsing \.card-progress-fill/);
 });

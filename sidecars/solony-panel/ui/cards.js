@@ -243,6 +243,25 @@
   }
 
   /**
+   * Determines whether a worker session's progress bar is actively pulsing.
+   * A session's progress bar pulses when actively executing (`isWorking: true`)
+   * and in a healthy `IN_PROGRESS` state.
+   * @param {object} sess
+   * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
+   * @returns {boolean}
+   */
+  function isSessionProgressPulsing(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const progressTone = resolveSessionProgressTone(sess, options);
+    return Boolean(sess.isWorking && progressTone === 'healthy');
+  }
+
+  /**
    * Resolves the 1-2 line status/checkpoint narrative for a worker card.
    * Prioritizes `progress.reason`, falling back to `lastPrompt` or `summary` when distinct from the card title.
    * @param {object} sess
@@ -766,7 +785,7 @@
         <div class="inline-controls-row">
           ${c.roadmapItemId ? `<span class="inline-pill${isMilestoneShipped(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []) ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []))}">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
           <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
-          <span class="inline-pill">${c.progress?.percent || 0}%</span>
+          <span class="inline-pill cluster-progress-pct">${c.progress?.percent || 0}%</span>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${c.progress?.percent || 0}%"></div></div>
         <div class="cluster-dropzone" data-cluster-dropzone="${escapeHtml(c.clusterId)}">${memberHtml}</div>
@@ -804,7 +823,7 @@
     const waitChatCls = isWaitingUser ? ' is-waiting-user' : '';
     const waitChatTitle = isWaitingUser ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const isStalled = progressTone === 'stalled';
-    const isPulsingProgress = Boolean(s.isWorking && progressTone === 'healthy');
+    const isPulsingProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
     const progressLabel = progressTone === 'completed' ? '✓ 100%' : `${progressPct}%`;
     const narrativeText = !isScratch ? resolveSessionNarrative(s) : '';
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
@@ -1186,6 +1205,7 @@
     isSessionStale,
     resolveSessionCheckpointStatus,
     resolveSessionProgressTone,
+    isSessionProgressPulsing,
     resolveSessionNarrative,
     formatNarrativeHtml,
     renderIssuePills,
