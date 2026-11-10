@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   categorizeIssue,
   clearGitHubIssuesCache,
+  closeGitHubIssue,
   refreshGitHubIssuesInBackground,
   enrichMilestonesWithIssues,
   extractIssueReferences,
@@ -347,4 +348,63 @@ test('getRepoRemoteInfo (R8.2) - negative results are cached so remote-less repo
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('closeGitHubIssue (R12 / #11) - Happy Path: executes gh issue close with optional comment and updates issues.json', async () => {
+  const { readFileSync } = await import('node:fs');
+  const dir = createTempDir('solony-close-issue-');
+  clearGitHubIssuesCache();
+  try {
+    const solonyDir = join(dir, '.solony');
+    mkdirSync(solonyDir, { recursive: true });
+    writeFileSync(
+      join(solonyDir, 'issues.json'),
+      JSON.stringify([
+        { number: 11, title: '[Feature] Archive worker session', state: 'OPEN', labels: ['enhancement'] }
+      ]),
+      'utf8'
+    );
+
+    const capturedCalls = [];
+    const res = closeGitHubIssue(dir, {
+      issueNumber: '#11',
+      comment: 'Completed and verified in R12.',
+      execFn: (cmd, args) => {
+        capturedCalls.push({ cmd, args });
+        return '';
+      }
+    });
+
+    assert.equal(res.number, 11);
+    assert.equal(res.state, 'CLOSED');
+    assert.equal(res.ghClosed, true);
+    assert.equal(capturedCalls.length, 1);
+    assert.equal(capturedCalls[0].cmd, 'gh');
+    assert.deepEqual(capturedCalls[0].args, ['issue', 'close', '11', '--comment', 'Completed and verified in R12.']);
+
+    const updatedLocal = JSON.parse(readFileSync(join(solonyDir, 'issues.json'), 'utf8'));
+    assert.equal(updatedLocal[0].state, 'CLOSED');
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('closeGitHubIssue (R12 / #11) - Failure Path 1 & 2: invalid arguments throw TypeError and missing root throws Error', () => {
+  assert.throws(() => closeGitHubIssue('', { issueNumber: 11 }), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => closeGitHubIssue('C:/tmp', null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null plain object\./
+  });
+  assert.throws(() => closeGitHubIssue('C:/tmp', { issueNumber: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.issueNumber must be a positive integer\./
+  });
+  assert.throws(() => closeGitHubIssue('C:/non_existent_solony_close_issue_999', { issueNumber: 11 }), {
+    name: 'Error',
+    message: /CRITICAL: canonicalRoot does not exist/
+  });
 });

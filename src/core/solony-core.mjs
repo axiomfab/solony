@@ -31,7 +31,8 @@ export {
   evaluateAutoElevation,
   elevateSession,
   demoteSessionToScratch,
-  updateSessionInline
+  updateSessionInline,
+  archiveSession
 } from './session-manager.mjs';
 
 export { clearBrainInspectorCache } from './brain-inspector.mjs';
@@ -66,7 +67,8 @@ export {
   linkIssueToMilestone,
   enrichMilestonesWithIssues,
   refreshGitHubIssuesInBackground,
-  clearGitHubIssuesCache
+  clearGitHubIssuesCache,
+  closeGitHubIssue
 } from './github-issues.mjs';
 
 export {

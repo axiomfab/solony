@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
+import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
@@ -417,4 +417,78 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
       subTasks: enrichedSubTasks
     };
   });
+}
+
+/**
+ * Closes a linked GitHub issue via `gh issue close <number>` (with optional `--comment`)
+ * and updates both the in-memory `issuesCache` and `.solony/issues.json` (when present).
+ * @param {string} canonicalRoot
+ * @param {{ issueNumber: number | string, comment?: string | null, execFn?: Function }} params
+ * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
+ */
+export function closeGitHubIssue(canonicalRoot, params) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new TypeError('CRITICAL: params must be a non-null plain object.');
+  }
+  const rawNum = params.issueNumber;
+  const parsedNum = typeof rawNum === 'string'
+    ? parseInt(rawNum.trim().replace(/^(?:#|GH-|issue-)/i, ''), 10)
+    : rawNum;
+  if (typeof parsedNum !== 'number' || !Number.isInteger(parsedNum) || parsedNum <= 0) {
+    throw new TypeError('CRITICAL: params.issueNumber must be a positive integer.');
+  }
+  if (params.comment !== undefined && params.comment !== null && typeof params.comment !== 'string') {
+    throw new TypeError('CRITICAL: params.comment must be a string or null when provided.');
+  }
+  if (params.execFn !== undefined && typeof params.execFn !== 'function') {
+    throw new TypeError('CRITICAL: params.execFn must be a function when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const cleanComment = typeof params.comment === 'string' ? params.comment.trim() : '';
+  const args = ['issue', 'close', String(parsedNum)];
+  if (cleanComment) {
+    args.push('--comment', cleanComment);
+  }
+
+  const exec = params.execFn || execFileSync;
+  let ghClosed = false;
+  try {
+    exec('gh', args, {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    ghClosed = true;
+  } catch {
+    ghClosed = false;
+  }
+
+  const cached = issuesCache.get(root);
+  if (cached && Array.isArray(cached.value)) {
+    cached.value = cached.value.map((iss) => (iss && iss.number === parsedNum ? { ...iss, state: 'CLOSED' } : iss));
+    cached.at = Date.now();
+  }
+
+  const localFile = join(root, '.solony', 'issues.json');
+  if (existsSync(localFile)) {
+    const localData = readJsonSafe(localFile, null);
+    if (Array.isArray(localData)) {
+      const updatedLocal = localData.map((iss) => {
+        const num = typeof iss?.number === 'string' ? parseInt(iss.number.replace(/\D/g, ''), 10) : iss?.number;
+        return num === parsedNum ? { ...iss, state: 'CLOSED' } : iss;
+      });
+      writeJsonAtomic(localFile, updatedLocal);
+    }
+  }
+
+  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
 }

@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import {
+  clearBrainInspectorCache,
   deriveSessionProgress,
   extractSessionSummaryFromBrain,
   isSessionWaitingForUser,
@@ -348,4 +350,99 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
 
   writeJsonAtomic(sessionFile, updated);
   return updated;
+}
+
+/**
+ * Archives a worker session both in Antigravity's `.pbtxt` annotation store and in
+ * `.solony/sessions/<conversationId>.json` so the conversation moves to Antigravity's
+ * Archived list and disappears from the Solony active board/scratch tray.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ annotationsDir?: string | null, epochSeconds?: number }} [options={}]
+ * @returns {{ session: object, pbtxtPath: string }}
+ */
+export function archiveSession(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.annotationsDir !== undefined && options.annotationsDir !== null && typeof options.annotationsDir !== 'string') {
+    throw new TypeError('CRITICAL: options.annotationsDir must be a string or null when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const convId = conversationId.trim();
+  const sessionsDir = join(root, '.solony', 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const sessionFile = join(sessionsDir, `${convId}.json`);
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const epochSec = (typeof options.epochSeconds === 'number' && Number.isFinite(options.epochSeconds) && options.epochSeconds > 0)
+    ? Math.floor(options.epochSeconds)
+    : Math.floor(nowMs / 1000);
+
+  const resolvedAnnotDir = (options.annotationsDir && options.annotationsDir.trim())
+    ? normalizePath(options.annotationsDir)
+    : normalizePath(join(homedir(), '.gemini', 'antigravity', 'annotations'));
+  mkdirSync(resolvedAnnotDir, { recursive: true });
+  const pbtxtPath = join(resolvedAnnotDir, `${convId}.pbtxt`);
+
+  const archivalBlock = `archived:true archival_status_timestamp:{seconds:${epochSec} nanos:0}`;
+  if (!existsSync(pbtxtPath)) {
+    writeFileAtomic(pbtxtPath, `${archivalBlock} last_user_view_time:{seconds:${epochSec} nanos:0}\n`);
+  } else {
+    let raw = readFileSync(pbtxtPath, 'utf8').replace(/\0/g, '').trim();
+    if (/\barchived:\s*(?:true|false)\b/.test(raw)) {
+      raw = raw.replace(/\barchived:\s*(?:true|false)\b/, 'archived:true');
+    } else {
+      raw = raw ? `${raw} archived:true` : 'archived:true';
+    }
+    if (/\barchival_status_timestamp:\s*\{[^}]*\}/.test(raw)) {
+      raw = raw.replace(/\barchival_status_timestamp:\s*\{[^}]*\}/, `archival_status_timestamp:{seconds:${epochSec} nanos:0}`);
+    } else {
+      raw = `${raw} archival_status_timestamp:{seconds:${epochSec} nanos:0}`;
+    }
+    writeFileAtomic(pbtxtPath, `${raw.trim()}\n`);
+  }
+  clearBrainInspectorCache();
+
+  const existing = (existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null) || {
+    schemaVersion: '0.2.0',
+    conversationId: convId,
+    workspaceRoot: root,
+    tier: 'ATOMIC',
+    git: { branch: 'main', uncommittedFiles: 0 }
+  };
+
+  const archivedRecord = {
+    ...existing,
+    conversationId: convId,
+    workspaceRoot: existing.workspaceRoot || root,
+    createdAt: existing.createdAt || existing.updatedAt || nowIso,
+    archived: true,
+    archivedAt: nowIso,
+    isWorking: false,
+    status: 'ARCHIVED',
+    updatedAt: nowIso
+  };
+  writeJsonAtomic(sessionFile, archivedRecord);
+
+  if (existing.clusterId && typeof existing.clusterId === 'string' && existing.clusterId.trim()) {
+    const clusterFile = join(root, '.solony', 'projects', `${existing.clusterId.trim()}.json`);
+    if (existsSync(clusterFile)) {
+      const cluster = readJsonSafe(clusterFile, null);
+      if (cluster && typeof cluster === 'object' && Array.isArray(cluster.bundledSessions)) {
+        cluster.bundledSessions = cluster.bundledSessions.filter((id) => id !== convId);
+        writeJsonAtomic(clusterFile, cluster);
+      }
+    }
+  }
+
+  return { session: archivedRecord, pbtxtPath };
 }
