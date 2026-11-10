@@ -199,3 +199,88 @@ test('getWorkspaceBoardState (R11 / #10) - Happy Path: exposes session artifacts
     fs.rmSync(tmpBrain, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState (R13 / #12) - Happy Path: ATOMIC session with null issue falls back to milestone linked issue', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r13-board-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'r13-ws',
+      name: 'R13 Workspace',
+      description: 'Testing milestone issue inheritance on read',
+      roadmap: [
+        {
+          id: 'R12',
+          title: 'Archive worker session from card close button [#11]',
+          status: 'SHIPPED',
+          horizon: 'NOW'
+        },
+        {
+          id: 'R13',
+          title: 'Inherit milestone linked issues on worker session launch [#12]',
+          status: 'IN_PROGRESS',
+          horizon: 'NOW'
+        }
+      ]
+    });
+
+    elevateSession(tmpDir, 'sess-r12-legacy', {
+      title: '[R12] Archive worker session',
+      roadmapItemId: 'R12',
+      issue: null,
+      progress: { percent: 100, source: 'DERIVED' }
+    });
+
+    elevateSession(tmpDir, 'sess-r13-explicit', {
+      title: '[R13][#99] Explicit override',
+      roadmapItemId: 'R13',
+      issue: '#99',
+      progress: { percent: 50, source: 'DERIVED' }
+    });
+
+    const board = getWorkspaceBoardState(tmpDir);
+    const r12Sess = board.atomicProjects.find((s) => s.conversationId === 'sess-r12-legacy');
+    const r13Sess = board.atomicProjects.find((s) => s.conversationId === 'sess-r13-explicit');
+    assert.ok(r12Sess);
+    assert.equal(r12Sess.issue, '#11');
+    assert.ok(r13Sess);
+    assert.equal(r13Sess.issue, '#99');
+
+    const r12Milestone = board.workspace.roadmap.find((m) => m.id === 'R12');
+    assert.equal(r12Milestone.activeAtomicProjects[0].issue, '#11');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getWorkspaceBoardState (R13 / #12) - Failure Paths 1 & 2: non-string canonicalRoot throws TypeError; unlinked milestone leaves issue null', () => {
+  assert.throws(() => getWorkspaceBoardState(null), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => getWorkspaceBoardState(12345), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r13-board-null-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'r13-null-ws',
+      name: 'R13 Null Workspace',
+      description: 'Milestone without issue tag test',
+      roadmap: [
+        { id: 'R1', title: 'Milestone without issue tag', status: 'IN_PROGRESS', horizon: 'NOW' }
+      ]
+    });
+    elevateSession(tmpDir, 'sess-no-issue', {
+      title: 'No issue session',
+      roadmapItemId: 'R1',
+      issue: null
+    });
+    const board = getWorkspaceBoardState(tmpDir);
+    assert.equal(board.atomicProjects.length, 1);
+    assert.equal(board.atomicProjects[0].issue, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

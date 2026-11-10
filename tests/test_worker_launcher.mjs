@@ -11,6 +11,7 @@ import {
   executeAgentApiNewConversation,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
+  resolveMilestoneLinkedIssue,
   syncAnnotationTitle
 } from '../src/core/worker-launcher.mjs';
 
@@ -385,5 +386,97 @@ test('syncAnnotationTitle (R8.3) - Happy Path: identical title is a no-op (no re
     assert.match(readFileSync(first.pbtxtPath, 'utf8'), /pinned:true/);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Happy Path: inherits milestone linked issue into formattedTitle, launchConfig, and pre-seeded session', () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r13-launch-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    writeFileSync(join(tmpRepo, 'README.md'), '# R13 Repo\n', 'utf8');
+    mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
+    writeFileSync(
+      join(tmpRepo, '.solony', 'workspace.json'),
+      JSON.stringify({ schemaVersion: '0.2.0', workspaceId: 'r13', name: 'R13', enabled: true }),
+      'utf8'
+    );
+    writeFileSync(
+      join(tmpRepo, '.solony', 'ROADMAP.md'),
+      [
+        '# R13 — Workspace Roadmap',
+        '',
+        '- [ ] **[R13]** Inherit milestone linked issues on worker session launch [#12]',
+        '  - [ ] **[R13.1]** Sub-item without direct tag',
+        '- [ ] **[R14]** Milestone with sub-item issue',
+        '  - [ ] **[R14.1]** Sub-item with direct tag [#99]',
+        ''
+      ].join('\n'),
+      'utf8'
+    );
+    execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Init R13'], { cwd: tmpRepo, stdio: 'ignore' });
+
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R13'), '#12');
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R13.1'), '#12');
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R14'), '#99');
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R14.1'), '#99');
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R999'), null);
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, null), null);
+
+    const prep = prepareWorkerLaunch(tmpRepo, {
+      milestoneId: 'R13',
+      title: 'Inherit milestone linked issues on worker session launch [#12]',
+      branchStrategy: 'current_branch'
+    });
+    assert.equal(prep.formattedTitle, '[R13][#12] Inherit milestone linked issues on worker session launch');
+    assert.equal(prep.launchConfig.milestoneId, 'R13');
+    assert.equal(prep.launchConfig.issue, '#12');
+    assert.doesNotMatch(prep.prompt, /\[#12\]\./);
+
+    const annotDir = join(tmpRepo, 'annotations');
+    executeAgentApiNewConversation({
+      message: prep.prompt,
+      model: 'gemini-4-argon-medium',
+      title: prep.formattedTitle,
+      annotationsDir: annotDir,
+      preparedLaunch: {
+        canonicalRoot: tmpRepo,
+        rawTitle: 'Inherit milestone linked issues on worker session launch',
+        worktree: prep.worktree,
+        launchConfig: prep.launchConfig
+      },
+      execFn: () => JSON.stringify({ conversationId: 'conv-r13-inherited' })
+    });
+
+    const sessRecord = JSON.parse(readFileSync(join(tmpRepo, '.solony', 'sessions', 'conv-r13-inherited.json'), 'utf8'));
+    assert.equal(sessRecord.roadmapItemId, 'R13');
+    assert.equal(sessRecord.issue, '#12');
+    assert.equal(sessRecord.annotationTitle, '[R13][#12] Inherit milestone linked issues on worker session launch');
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Failure Paths 1 & 2: invalid canonicalRoot, milestoneId, or issue types throw', () => {
+  assert.throws(() => resolveMilestoneLinkedIssue('', 'R13'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => resolveMilestoneLinkedIssue('C:/nonexistent_r13_root_99999', 'R13'), {
+    name: 'Error',
+    message: /CRITICAL: canonicalRoot does not exist/
+  });
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r13-fail-'));
+  try {
+    assert.throws(() => resolveMilestoneLinkedIssue(tmpRepo, 123), {
+      name: 'TypeError',
+      message: /CRITICAL: milestoneId must be a string or null when provided\./
+    });
+    assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test R13', issue: 42 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.issue must be a string or null when provided\./
+    });
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
   }
 });
