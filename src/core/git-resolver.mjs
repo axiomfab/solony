@@ -420,7 +420,10 @@ export function mergeSessionBranch(canonicalRoot, conversationId) {
     } catch {
       // ignore if no merge state to abort
     }
-    const detail = (err?.stderr || err?.stdout || err?.message || 'merge conflict').toString().trim().split(/\r?\n/)[0];
+    const rawOut = `${err?.stderr || ''}\n${err?.stdout || ''}\n${err?.message || ''}`.trim();
+    const lines = rawOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const conflictLines = lines.filter((l) => /CONFLICT/i.test(l));
+    const detail = conflictLines.length > 0 ? conflictLines.join('; ') : (lines[0] || 'merge conflict');
     throw new Error(`CRITICAL: Merge of '${branchName}' into '${baseBranch}' failed and was aborted: ${detail}`);
   }
 

@@ -158,6 +158,9 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
 
   const errorChipHtml = renderGitStatusChip(aheadCleanSession, { isScratch: false, isOpen: true, errorMessage: 'Merge of feat/r3 into main failed and was aborted' });
   assert.match(errorChipHtml, /class="git-dropdown-error"[^>]*>Merge of feat\/r3 into main failed and was aborted<\/div>/);
+  assert.match(errorChipHtml, /data-resolve-conflict="sess-r10-ahead"/);
+  assert.match(errorChipHtml, /Ask Worker to Resolve &amp; Merge/);
+  assert.doesNotMatch(aheadCleanChipHtml, /data-resolve-conflict=/);
 });
 
 test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {

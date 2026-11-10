@@ -561,3 +561,172 @@ export function executeAgentApiNewConversation(options) {
 
   return parsed;
 }
+
+
+/**
+ * Builds an actionable prompt instructing a worker session to merge the base branch into its
+ * feature branch, resolve all merge conflicts, run the test suite, and commit the merge resolution.
+ * @param {object} sessionData Session metadata record
+ * @param {string} errorMessage Merge error/conflict message
+ * @param {{ baseBranch?: string }} [options={}]
+ * @returns {string}
+ */
+export function buildConflictResolutionPrompt(sessionData, errorMessage, options = {}) {
+  if (!sessionData || typeof sessionData !== 'object' || Array.isArray(sessionData)) {
+    throw new TypeError('CRITICAL: sessionData must be a non-null plain object.');
+  }
+  if (typeof errorMessage !== 'string' || !errorMessage.trim()) {
+    throw new TypeError('CRITICAL: errorMessage must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const baseBranch = (typeof options.baseBranch === 'string' && options.baseBranch.trim())
+    ? options.baseBranch.trim()
+    : 'main';
+  const branchName = (typeof sessionData.git?.branch === 'string' && sessionData.git.branch.trim())
+    ? sessionData.git.branch.trim()
+    : 'feature branch';
+  const worktreePath = (typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
+    ? sessionData.worktreePath.trim()
+    : (typeof sessionData.workspaceRoot === 'string' && sessionData.workspaceRoot.trim() ? sessionData.workspaceRoot.trim() : '');
+
+  let cleanError = errorMessage.trim();
+  if (cleanError.startsWith('{') && cleanError.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(cleanError);
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        cleanError = parsed.error.trim();
+      }
+    } catch {
+      // Keep original string if not valid JSON
+    }
+  }
+
+  const locationClause = worktreePath
+    ? `in your checkout at '${worktreePath}' on branch '${branchName}'`
+    : `on branch '${branchName}'`;
+
+  return [
+    `Merging branch '${branchName}' into '${baseBranch}' failed in the Solony UI with a merge conflict:`,
+    cleanError,
+    '',
+    `Please resolve this merge conflict ${locationClause}:`,
+    `1. Run \`git merge ${baseBranch}\` in ${worktreePath ? `'${worktreePath}'` : 'your branch checkout'} to bring the latest '${baseBranch}' commits into '${branchName}'.`,
+    `2. Inspect and resolve all merge conflicts so both the upstream '${baseBranch}' changes and your '${branchName}' changes are preserved cleanly.`,
+    `3. Run \`npm test\` to verify all unit tests pass after the merge resolution.`,
+    `4. Stage and commit the merge resolution on '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave final merging to the user via the Solony UI.`
+  ].join('\n');
+}
+
+/**
+ * Sends a message to an existing Antigravity conversation via `agentapi send-message` with
+ * automatic project_id recovery and optional `.solony/sessions/<id>.json` state update.
+ * @param {{
+ *   conversationId: string,
+ *   message: string,
+ *   title?: string|null,
+ *   projectId?: string|null,
+ *   canonicalRoot?: string|null,
+ *   lastEvent?: string|null,
+ *   execFn?: Function
+ * }} options
+ * @returns {object}
+ */
+export function executeAgentApiSendMessage(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.conversationId !== 'string' || !options.conversationId.trim()) {
+    throw new TypeError('CRITICAL: options.conversationId must be a non-empty string.');
+  }
+  if (typeof options.message !== 'string' || !options.message.trim()) {
+    throw new TypeError('CRITICAL: options.message must be a non-empty string.');
+  }
+  if (options.title !== undefined && options.title !== null && typeof options.title !== 'string') {
+    throw new TypeError('CRITICAL: options.title must be a string or null.');
+  }
+  if (options.projectId !== undefined && options.projectId !== null && typeof options.projectId !== 'string') {
+    throw new TypeError('CRITICAL: options.projectId must be a string or null.');
+  }
+  if (options.canonicalRoot !== undefined && options.canonicalRoot !== null && typeof options.canonicalRoot !== 'string') {
+    throw new TypeError('CRITICAL: options.canonicalRoot must be a string or null.');
+  }
+  if (options.execFn !== undefined && typeof options.execFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
+  }
+
+  const convId = options.conversationId.trim();
+  const resolvedTitle = (options.title && options.title.trim()) ? options.title.trim() : '';
+  const execRunner = options.execFn || execFileSync;
+
+  const args = ['send-message'];
+  if (resolvedTitle) {
+    args.push('--title', resolvedTitle);
+  }
+  args.push(convId, options.message);
+
+  const env = { ...process.env };
+  const initialProjectId = (options.projectId && options.projectId.trim())
+    ? options.projectId.trim()
+    : (env.ANTIGRAVITY_PROJECT_ID || cachedResolvedProjectId || '');
+  if (initialProjectId) {
+    env.ANTIGRAVITY_PROJECT_ID = initialProjectId;
+  }
+
+  const exe = env.ANTIGRAVITY_AGENTAPI_EXE;
+  const file = exe || 'agentapi';
+  const execArgs = exe ? ['agentapi', ...args] : args;
+
+  const runOnce = (runEnv) => {
+    const out = execRunner(file, execArgs, { encoding: 'utf-8', env: runEnv });
+    return (typeof out === 'string' && out.trim()) ? JSON.parse(out) : {};
+  };
+
+  let parsed;
+  try {
+    parsed = runOnce(env);
+    if (parsed && typeof parsed.error === 'string' && parsed.error) {
+      const err = new Error(parsed.error);
+      err.stdout = JSON.stringify(parsed);
+      throw err;
+    }
+  } catch (err) {
+    const combined = `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`;
+    const match = combined.match(/source project_id\s+\\?"([^"\\]+)\\?"\s+does not match target project_id/i);
+    if (match && match[1]) {
+      cachedResolvedProjectId = match[1].trim();
+      env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
+      parsed = runOnce(env);
+      if (parsed && typeof parsed.error === 'string' && parsed.error) {
+        throw new Error(parsed.error);
+      }
+    } else {
+      throw err;
+    }
+  }
+
+  if (options.canonicalRoot && options.canonicalRoot.trim() && existsSync(options.canonicalRoot.trim())) {
+    try {
+      const root = normalizePath(options.canonicalRoot.trim());
+      const sessFile = join(root, '.solony', 'sessions', `${convId}.json`);
+      if (existsSync(sessFile)) {
+        const existing = readJsonSafe(sessFile, null);
+        if (existing && typeof existing === 'object') {
+          writeJsonAtomic(sessFile, {
+            ...existing,
+            isWorking: true,
+            lastEvent: (typeof options.lastEvent === 'string' && options.lastEvent.trim())
+              ? options.lastEvent.trim()
+              : 'Resolving merge conflict',
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+    } catch {
+      // Non-fatal session update error
+    }
+  }
+
+  return parsed;
+}

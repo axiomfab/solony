@@ -619,6 +619,17 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   color: var(--accent-green);
 }
 
+.git-dropdown-resolve-btn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+.git-dropdown-resolve-btn:hover:not(:disabled) {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.28);
+}
+
 .git-dropdown-error {
   padding: 6px 8px;
   border-radius: 5px;

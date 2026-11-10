@@ -281,6 +281,21 @@
       };
     });
 
+    function unwrapApiErrorMessage(err, fallback) {
+      let raw = String(err?.message || fallback || 'Operation failed').trim();
+      if (raw.startsWith('{') && raw.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+            raw = parsed.error.trim();
+          }
+        } catch {
+          // Keep raw message if not JSON
+        }
+      }
+      return raw.replace(/^CRITICAL:\s*/i, '');
+    }
+
     document.querySelectorAll('[data-merge-branch]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
@@ -295,7 +310,7 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Branch merge failed:', err);
-          gitActionErrors.set(convId, String(err?.message || 'Merge failed').replace(/^CRITICAL:\s*/i, ''));
+          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Merge failed'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
@@ -318,7 +333,34 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Worktree cleanup failed:', err);
-          gitActionErrors.set(convId, String(err?.message || 'Worktree cleanup failed').replace(/^CRITICAL:\s*/i, ''));
+          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Worktree cleanup failed'));
+          openGitDropdownId = convId;
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-resolve-conflict]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-resolve-conflict');
+        if (!convId || pendingGitIds.has(convId)) return;
+        const errorMessage = gitActionErrors.get(convId) || 'Merge conflict with main';
+        openGitDropdownId = null;
+        gitActionErrors.delete(convId);
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await apiCall('/api/resolve-merge-conflict', 'POST', { conversationId: convId, errorMessage });
+          applyNextState(nextState);
+          if (window.sidecar && typeof window.sidecar.openConversation === 'function') {
+            window.sidecar.openConversation(convId);
+          }
+        } catch (err) {
+          console.error('Resolve merge conflict dispatch failed:', err);
+          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Failed to message worker'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);

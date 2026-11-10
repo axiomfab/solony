@@ -33,6 +33,8 @@ import {
   syncAnnotationTitle,
   prepareWorkerLaunch,
   executeAgentApiNewConversation,
+  buildConflictResolutionPrompt,
+  executeAgentApiSendMessage,
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
@@ -353,6 +355,27 @@ app.api('/api/git-cleanup', (data) => {
     deleteBranch: data.deleteBranch !== false
   });
   clearSessionGitStateCache();
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/resolve-merge-conflict', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to send merge conflict instructions to a worker.');
+  }
+  const convId = data.conversationId.trim();
+  const errMsg = (typeof data.errorMessage === 'string' && data.errorMessage.trim())
+    ? data.errorMessage.trim()
+    : 'Merge conflict with main branch.';
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const sessFile = join(canonicalRoot, '.solony', 'sessions', `${convId}.json`);
+  const sessionData = existsSync(sessFile) ? (readJsonSafe(sessFile, null) || { conversationId: convId }) : { conversationId: convId };
+  const prompt = buildConflictResolutionPrompt(sessionData, errMsg);
+  executeAgentApiSendMessage({
+    conversationId: convId,
+    message: prompt,
+    canonicalRoot
+  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
