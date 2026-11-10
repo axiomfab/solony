@@ -5,7 +5,7 @@
   const GIT_BRANCH_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
   const DOC_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
   const MILESTONE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
-  const ISSUE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>`;
+  const ISSUE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
   const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
   const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
@@ -169,6 +169,81 @@
     const updatedMs = new Date(sess.updatedAt).getTime();
     if (Number.isNaN(updatedMs)) return false;
     return (nowMs - updatedMs) >= STALE_SESSION_THRESHOLD_MS;
+  }
+
+  /**
+   * Resolves the visual state tone for a worker session's inline progress bar and card accents:
+   * - `'stalled'`: crimson/red when blocked, stalled, or encountering a git/recovery error
+   * - `'working'`: warm amber when actively executing turns or awaiting user input
+   * - `'healthy'`: green for healthy progress
+   * @param {object} sess
+   * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
+   * @returns {'stalled' | 'working' | 'healthy'}
+   */
+  function resolveSessionProgressTone(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const statusStr = typeof sess.status === 'string' ? sess.status.trim().toUpperCase() : '';
+    const reasonStr = typeof sess.progress?.reason === 'string' ? sess.progress.reason : '';
+    const summaryStr = typeof sess.summary === 'string' ? sess.summary : '';
+    const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
+    const stalledRegex = /\b(stalled|blocked|failed|aborted|conflict)\b/i;
+
+    if (
+      statusStr === 'STALLED' ||
+      statusStr === 'BLOCKED' ||
+      statusStr === 'ERROR' ||
+      hasGitError ||
+      stalledRegex.test(reasonStr) ||
+      stalledRegex.test(summaryStr)
+    ) {
+      return 'stalled';
+    }
+    if (Boolean(sess.isWorking || sess.isWaitingForUser)) {
+      return 'working';
+    }
+    return 'healthy';
+  }
+
+  /**
+   * Resolves the 1-2 line status/checkpoint narrative for a worker card.
+   * Prioritizes `progress.reason`, falling back to `lastPrompt` or `summary` when distinct from the card title.
+   * @param {object} sess
+   * @returns {string}
+   */
+  function resolveSessionNarrative(sess) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    const label = String(sess.title || sess.annotationTitle || sess.summary || '').trim();
+    const reason = typeof sess.progress?.reason === 'string' ? sess.progress.reason.trim() : '';
+    if (reason) return reason;
+
+    const lastPrompt = typeof sess.lastPrompt === 'string' ? sess.lastPrompt.trim() : '';
+    if (lastPrompt && lastPrompt !== label) return lastPrompt;
+
+    const summary = typeof sess.summary === 'string' ? sess.summary.trim() : '';
+    if (summary && summary !== label) return summary;
+
+    return '';
+  }
+
+  /**
+   * Escapes narrative text and highlights inline artifact/code filenames (e.g. `08_youtube_manifest.md`).
+   * @param {string} narrative
+   * @returns {string}
+   */
+  function formatNarrativeHtml(narrative) {
+    if (typeof narrative !== 'string') {
+      throw new TypeError('CRITICAL: narrative must be a string.');
+    }
+    const escaped = escapeHtml(narrative);
+    if (!escaped) return '';
+    return escaped.replace(/\b([A-Za-z0-9_.-]+\.(?:md|json|mjs|js|ts|py))\b/g, '<span class="narrative-file">$1</span>');
   }
 
   function renderIssuePills(issues) {
@@ -410,37 +485,10 @@
     const branch = (worktreeCleaned && !BASE_BRANCHES.has(rawBranch)) ? 'main' : rawBranch;
     const cleanedWorktreePath = isSession && typeof target.cleanedWorktreePath === 'string' ? target.cleanedWorktreePath : '';
     const isOpen = Boolean(options.isOpen);
-    const isCompact = Boolean(options.compact);
     const isLoading = Boolean(options.isLoading);
     const errorMessage = typeof options.errorMessage === 'string' && options.errorMessage.trim()
       ? options.errorMessage.trim()
       : '';
-
-    const segments = [];
-    if (!isCompact) {
-      segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
-    } else if (!isMerged && aheadCount === 0 && uncommitted === 0 && !worktreeCleaned) {
-      segments.push(`<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>${escapeHtml(branch)}</span></span>`);
-    }
-
-    if (worktreeCleaned) {
-      const prunedTitle = cleanedBranch
-        ? `Pruned worktree branch: ${cleanedBranch}`
-        : 'Isolated worktree merged and pruned';
-      segments.push(`<span class="git-chip-seg pill-merged" title="${escapeHtml(prunedTitle)}">✓ Pruned</span>`);
-    } else if (isMerged) {
-      segments.push(`<span class="git-chip-seg pill-merged" title="Branch merged into base branch">✓ Merged</span>`);
-    } else if (aheadCount > 0) {
-      segments.push(`<span class="git-chip-seg pill-ahead" title="${aheadCount} commit(s) ahead of base branch">↑${aheadCount} ahead</span>`);
-    }
-
-    if (!worktreeCleaned) {
-      if (uncommitted > 0) {
-        segments.push(`<span class="git-chip-seg pill-dirty" title="${uncommitted} uncommitted file(s) in working tree">● ${uncommitted} uncommitted</span>`);
-      } else if (!isScratch) {
-        segments.push(`<span class="git-chip-seg pill-clean" title="Working tree clean (0 uncommitted files)">✓ Clean</span>`);
-      }
-    }
 
     const chipTone = uncommitted > 0
       ? 'tone-dirty'
@@ -450,15 +498,17 @@
       ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
       : (isLinkedWorktree && worktreePath ? `Isolated Git Worktree: ${worktreePath}` : `Git branch: ${branch}`);
 
+    const pillLabelHtml = `<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>Git</span></span>`;
+
     if (!convId) {
-      return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}" title="${escapeHtml(tooltip)}">${segments.join('<span class="git-chip-sep">•</span>')}</span></div>`;
+      return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}" title="${escapeHtml(tooltip)}">${pillLabelHtml}</span></div>`;
     }
 
     const isBaseBranch = BASE_BRANCHES.has(branch);
     const canMerge = !worktreeCleaned && !isMerged && !isBaseBranch && aheadCount > 0 && uncommitted === 0;
     const canCleanup = !worktreeCleaned && isMerged && uncommitted === 0 && (isLinkedWorktree || !isBaseBranch);
 
-    let locationLabel = 'Canonical Workspace';
+    let locationLabel = 'Canonical Root';
     if (worktreeCleaned) locationLabel = 'Worktree Pruned';
     else if (isLinkedWorktree) locationLabel = 'Isolated Worktree';
 
@@ -467,7 +517,8 @@
       actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
     } else if (!isMerged) {
       if (canMerge) {
-        actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (↑${aheadCount} commit(s))</button>`;
+        const commitWord = aheadCount === 1 ? 'commit' : 'commits';
+        actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (${aheadCount} ${commitWord})</button>`;
       } else if (uncommitted > 0) {
         actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`;
       } else {
@@ -481,20 +532,22 @@
     }
 
     const cleanedTargetLabel = cleanedBranch || cleanedWorktreePath || 'pruned';
+    const stateHead = isMerged ? '✓ Merged' : (aheadCount > 0 ? `↑${aheadCount} ahead` : 'Base');
+    const stateTail = uncommitted > 0 ? `● ${uncommitted} uncommitted` : '✓ Clean';
     const dropdownMetaHtml = worktreeCleaned
       ? `
             <div class="git-dropdown-row"><span>Active Checkout</span><code>${escapeHtml(branch)} (Canonical Root)</code></div>
             <div class="git-dropdown-row"><span>Cleaned Worktree</span><code>${escapeHtml(cleanedTargetLabel)}</code></div>
-            <div class="git-dropdown-row"><span>State</span><span>Merged &amp; Pruned • Clean</span></div>
+            <div class="git-dropdown-row"><span>State</span><span>Merged &amp; Pruned (✓ Pruned) • Clean</span></div>
       `
       : `
-            <div class="git-dropdown-row"><span>Branch</span><code>${escapeHtml(branch)}</code></div>
+            <div class="git-dropdown-row"><span>Branch</span><code class="git-branch-copy" data-copy-branch="${escapeHtml(branch)}" title="Click to copy branch: ${escapeHtml(branch)}">${escapeHtml(branch)}</code></div>
             <div class="git-dropdown-row"><span>Checkout</span><span>${escapeHtml(locationLabel)}</span></div>
-            <div class="git-dropdown-row"><span>State</span><span>${isMerged ? 'Merged' : (aheadCount > 0 ? `${aheadCount} ahead` : 'Base')} • ${uncommitted > 0 ? `${uncommitted} dirty` : 'Clean'}</span></div>
+            <div class="git-dropdown-row"><span>State</span><span>${stateHead} • ${stateTail}</span></div>
       `;
 
     const effectiveOpen = isOpen && !isLoading;
-    const rightIndicatorHtml = isLoading ? LOADER_HTML : `<span class="git-chip-caret">▾</span>`;
+    const rightIndicatorHtml = isLoading ? LOADER_HTML : '';
     const errorHtml = errorMessage
       ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
@@ -502,7 +555,7 @@
     return `
       <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
         <button type="button" class="git-status-chip ${chipTone}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
-          ${segments.join('<span class="git-chip-sep">•</span>')}
+          ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
         <div class="git-chip-dropdown${effectiveOpen ? '' : ' hidden'}" data-git-dropdown="${escapeHtml(convId)}">
@@ -657,17 +710,30 @@
     const resolvedArtifactCount = (typeof s.artifactCount === 'number' && s.artifactCount > 0)
       ? s.artifactCount
       : artifactList.length;
+    const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
+    const progressTone = resolveSessionProgressTone(s, { errorMessage: gitErr });
+    const isStalled = progressTone === 'stalled';
+    const narrativeText = !isScratch ? resolveSessionNarrative(s) : '';
+    const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
         <div class="card-header">
-          <div class="card-title-text" style="display:flex;align-items:center;gap:7px">
-            ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
+          <div class="card-header-left">
+            ${!isScratch ? `
+              <div class="card-inline-progress tone-${progressTone}" title="${escapeHtml(narrativeText || `${progressPct}% complete`)}">
+                <span class="card-progress-pct">${progressPct}%</span>
+                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div></div>
+              </div>
+            ` : ''}
+            <div class="card-title-text" title="${escapeHtml(label)}">
+              ${s.isWorking ? LOADER_HTML : ''}${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
+            </div>
           </div>
           <div class="card-top-actions">
-            <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
+            <button class="icon-btn${waitChatCls}${isStalled ? ' is-stalled-btn' : ''}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
             <div class="overflow-menu-wrap${isOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="sess:${escapeHtml(s.conversationId)}">
-              <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
+              <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}${isStalled ? ' is-stalled-btn' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
               <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
                 <button type="button" class="overflow-menu-item" role="menuitem" data-edit-session="${escapeHtml(s.conversationId)}">${EDIT_SVG}<span>Edit worker details</span></button>
                 <button type="button" class="overflow-menu-item" role="menuitem" data-archive-session="${escapeHtml(s.conversationId)}"><span>Archive / Close session</span></button>
@@ -676,17 +742,15 @@
             </div>
           </div>
         </div>
-        <div class="inline-controls-row">
-          ${s.roadmapItemId ? `<span class="inline-pill${isMilestoneDone ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
-          ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
-          ${gitChipHtml}
-          ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
-        </div>
-        ${!isScratch && s.progress?.reason ? `<div class="meta-row" style="font-size:11.5px;opacity:0.9">${escapeHtml(s.progress.reason)}</div>` : ''}
-        ${!isScratch ? `<div class="progress-track" title="${escapeHtml(s.progress?.reason || '')}"><div class="progress-fill" style="width:${s.progress?.percent || 0}%"></div></div>` : ''}
-        <div class="meta-row">
-          <span>${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
-          ${!isScratch ? `<span>${s.progress?.percent || 0}%</span>` : ''}
+        ${narrativeHtml ? `<div class="card-narrative${isStalled ? ' is-stalled' : ''}" title="${escapeHtml(narrativeText)}">${narrativeHtml}</div>` : ''}
+        <div class="meta-row card-footer">
+          <span class="card-meta-left">${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
+          <div class="card-meta-right inline-controls-row">
+            ${gitChipHtml}
+            ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
+            ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
+            ${s.roadmapItemId ? `<span class="inline-pill${isMilestoneDone ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
+          </div>
         </div>
       </div>
     `;
@@ -987,6 +1051,9 @@
     formatDisplayPath,
     formatWorkspaceWorkerBadge,
     isSessionStale,
+    resolveSessionProgressTone,
+    resolveSessionNarrative,
+    formatNarrativeHtml,
     renderIssuePills,
     renderSessionIssueLink,
     resolveMilestoneTooltip,
