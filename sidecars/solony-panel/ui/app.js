@@ -5,6 +5,7 @@
   let activeModalAction = null;
   let sortableInstances = [];
   let isDragging = false;
+  let isRefreshing = false;
   let lastStateSignature = '';
   const expandedMilestones = new Set();
   const pendingRoadmapIds = new Map();
@@ -39,6 +40,8 @@
   }
 
   async function refresh(silent) {
+    if (silent && isRefreshing) return;
+    isRefreshing = true;
     const main = document.getElementById('main-content');
     try {
       const nextState = await apiCall('/api/state', 'GET');
@@ -52,6 +55,8 @@
       render(Boolean(silent));
     } catch (err) {
       if (!silent) main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
+    } finally {
+      isRefreshing = false;
     }
   }
 
@@ -213,9 +218,24 @@
           escapeHtml,
           buildRoadmapOptions,
           apiCall,
+          onLaunchStart: (selectedRmId) => {
+            activeModalAction = null;
+            if (selectedRmId) {
+              pendingRoadmapIds.set(selectedRmId, countProjectsForMilestone(currentState, selectedRmId));
+              render();
+            }
+          },
           onCompleted: () => {
             activeModalAction = null;
-            setTimeout(() => refresh(false), 800);
+            for (const delay of [400, 1200, 2500]) setTimeout(() => refresh(false), delay);
+          },
+          onError: (err, selectedRmId) => {
+            activeModalAction = null;
+            if (selectedRmId && pendingRoadmapIds.has(selectedRmId)) {
+              pendingRoadmapIds.delete(selectedRmId);
+              render();
+            }
+            console.error('Worker launch failed:', err);
           }
         });
       };
@@ -312,16 +332,29 @@
           escapeHtml,
           buildRoadmapOptions,
           apiCall,
-          onCompleted: () => {
+          onLaunchStart: (selectedRmId) => {
             activeModalAction = null;
-            if (rmId) {
-              pendingRoadmapIds.set(rmId, countProjectsForMilestone(currentState, rmId));
+            const targetRm = selectedRmId || rmId;
+            if (targetRm) {
+              pendingRoadmapIds.set(targetRm, countProjectsForMilestone(currentState, targetRm));
               render();
             }
-            for (const delay of [600, 1400, 2500, 4000]) setTimeout(() => refresh(true), delay);
+          },
+          onCompleted: () => {
+            activeModalAction = null;
+            for (const delay of [400, 1200, 2500, 4000]) setTimeout(() => refresh(false), delay);
             setTimeout(() => {
               if (pendingRoadmapIds.has(rmId)) { pendingRoadmapIds.delete(rmId); render(); }
             }, 15000);
+          },
+          onError: (err, selectedRmId) => {
+            activeModalAction = null;
+            const targetRm = selectedRmId || rmId;
+            if (targetRm && pendingRoadmapIds.has(targetRm)) {
+              pendingRoadmapIds.delete(targetRm);
+              render();
+            }
+            console.error('Worker launch failed:', err);
           }
         });
       };

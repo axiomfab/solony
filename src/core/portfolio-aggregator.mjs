@@ -67,7 +67,10 @@ function readJsonDirectory(dirPath) {
  * @param {object} sess
  * @returns {object}
  */
-function enrichSessionForRead(sess) {
+const SESSION_GIT_CACHE_TTL_MS = 4000;
+const sessionGitStateCache = new Map();
+
+function enrichSessionForRead(sess, gitStateCache = null) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
   }
@@ -90,7 +93,22 @@ function enrichSessionForRead(sess) {
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
 
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
-  const liveGit = resolveSessionGitState(sess);
+  const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
+  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}`;
+  const nowMs = Date.now();
+  let liveGit;
+  if (gitStateCache instanceof Map && gitStateCache.has(gitKey)) {
+    liveGit = gitStateCache.get(gitKey);
+  } else {
+    const ttlEntry = sessionGitStateCache.get(gitKey);
+    if (ttlEntry && (nowMs - ttlEntry.ts < SESSION_GIT_CACHE_TTL_MS)) {
+      liveGit = ttlEntry.value;
+    } else {
+      liveGit = resolveSessionGitState(sess);
+      sessionGitStateCache.set(gitKey, { ts: nowMs, value: liveGit });
+    }
+    if (gitStateCache instanceof Map) gitStateCache.set(gitKey, liveGit);
+  }
   return {
     ...sess,
     git: liveGit,
@@ -128,7 +146,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const workspace = JSON.parse(readFileSync(workspaceFile, 'utf8'));
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
-  const enrichedAll = readJsonDirectory(sessionsDir).map(enrichSessionForRead);
+  const gitStateCache = new Map();
+  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache));
 
   // Filter out child subagents and archived conversations
   const rawSessions = [];

@@ -28,6 +28,8 @@ export const DEFAULT_AGY_MODELS = [
 ];
 
 let cachedBinaryModels = { key: '', models: [] };
+let cachedActiveBrainModel = { key: '', modelId: null };
+let cachedResolvedProjectId = '';
 
 function labelToModelId(label) {
   const clean = label.trim();
@@ -54,15 +56,24 @@ function detectActiveModelFromBrain(brainDir) {
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
       .slice(0, 5);
 
+    const cacheKey = entries.map((e) => `${e.logPath}:${e.mtimeMs}`).join('|');
+    if (cacheKey && cachedActiveBrainModel.key === cacheKey) {
+      return cachedActiveBrainModel.modelId;
+    }
+
     for (const entry of entries) {
       const content = readFileSync(entry.logPath, 'utf8');
       const matches = [...content.matchAll(/changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS)[^)\n]+\))/g)];
       if (matches.length > 0) {
         const latestLabel = matches[matches.length - 1][1].trim();
         const mappedId = labelToModelId(latestLabel);
-        if (mappedId) return mappedId;
+        if (mappedId) {
+          cachedActiveBrainModel = { key: cacheKey, modelId: mappedId };
+          return mappedId;
+        }
       }
     }
+    cachedActiveBrainModel = { key: cacheKey, modelId: null };
   } catch {
     return null;
   }
@@ -303,4 +314,148 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     worktree: worktreeInfo,
     launchConfig: { milestoneId, executionMode, model, branchStrategy, customBranch }
   };
+}
+
+/**
+ * Executes `agentapi new-conversation` with automatic project ID recovery (when the sidecar
+ * lacks ANTIGRAVITY_PROJECT_ID or receives a PermissionDenied project_id mismatch), syncs the
+ * sidebar `.pbtxt` title, and optionally pre-seeds the `.solony/sessions/<id>.json` record.
+ * @param {{
+ *   message: string,
+ *   model?: string|null,
+ *   title?: string|null,
+ *   projectId?: string|null,
+ *   annotationsDir?: string|null,
+ *   preparedLaunch?: object|null,
+ *   execFn?: Function
+ * }} options
+ * @returns {object}
+ */
+export function executeAgentApiNewConversation(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.message !== 'string' || !options.message.trim()) {
+    throw new TypeError('CRITICAL: options.message must be a non-empty string.');
+  }
+  if (options.model !== undefined && options.model !== null && typeof options.model !== 'string') {
+    throw new TypeError('CRITICAL: options.model must be a string or null.');
+  }
+  if (options.title !== undefined && options.title !== null && typeof options.title !== 'string') {
+    throw new TypeError('CRITICAL: options.title must be a string or null.');
+  }
+  if (options.projectId !== undefined && options.projectId !== null && typeof options.projectId !== 'string') {
+    throw new TypeError('CRITICAL: options.projectId must be a string or null.');
+  }
+  if (options.execFn !== undefined && typeof options.execFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
+  }
+
+  const resolvedModel = (options.model && options.model.trim()) ? options.model.trim() : 'default';
+  const resolvedTitle = (options.title && options.title.trim()) ? options.title.trim() : '';
+  const execRunner = options.execFn || execFileSync;
+
+  const args = ['new-conversation'];
+  if (resolvedModel && resolvedModel !== 'default') {
+    args.push('--model', resolvedModel);
+  }
+  if (resolvedTitle) {
+    args.push('--title', resolvedTitle);
+  }
+  args.push(options.message);
+
+  const env = { ...process.env };
+  const initialProjectId = (options.projectId && options.projectId.trim())
+    ? options.projectId.trim()
+    : (env.ANTIGRAVITY_PROJECT_ID || cachedResolvedProjectId || '');
+  if (initialProjectId) {
+    env.ANTIGRAVITY_PROJECT_ID = initialProjectId;
+  }
+
+  const exe = env.ANTIGRAVITY_AGENTAPI_EXE;
+  const file = exe || 'agentapi';
+  const execArgs = exe ? ['agentapi', ...args] : args;
+
+  const runOnce = (runEnv) => {
+    const out = execRunner(file, execArgs, { encoding: 'utf-8', env: runEnv });
+    return (typeof out === 'string' && out.trim()) ? JSON.parse(out) : {};
+  };
+
+  let parsed;
+  try {
+    parsed = runOnce(env);
+    if (parsed && typeof parsed.error === 'string' && parsed.error) {
+      const err = new Error(parsed.error);
+      err.stdout = JSON.stringify(parsed);
+      throw err;
+    }
+  } catch (err) {
+    const combined = `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`;
+    const match = combined.match(/source project_id\s+\\?"([^"\\]+)\\?"\s+does not match target project_id/i);
+    if (match && match[1]) {
+      cachedResolvedProjectId = match[1].trim();
+      env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
+      parsed = runOnce(env);
+      if (parsed && typeof parsed.error === 'string' && parsed.error) {
+        throw new Error(parsed.error);
+      }
+    } else {
+      throw err;
+    }
+  }
+
+  const newConvId =
+    parsed?.conversationId ||
+    parsed?.response?.newConversation?.conversationId ||
+    parsed?.response?.newConversation?.conversation_id ||
+    parsed?.response?.conversationId ||
+    parsed?.response?.conversation_id ||
+    null;
+
+  if (newConvId && resolvedTitle) {
+    try {
+      syncAnnotationTitle(newConvId, resolvedTitle, options.annotationsDir || null);
+    } catch {
+      // Non-fatal annotation write error
+    }
+  }
+
+  const prep = options.preparedLaunch;
+  if (newConvId && prep && typeof prep === 'object' && typeof prep.canonicalRoot === 'string' && existsSync(prep.canonicalRoot)) {
+    try {
+      const root = normalizePath(prep.canonicalRoot);
+      const sessionsDir = join(root, '.solony', 'sessions');
+      mkdirSync(sessionsDir, { recursive: true });
+      const sessFile = join(sessionsDir, `${newConvId}.json`);
+      if (!existsSync(sessFile)) {
+        const wtPath = prep.worktree?.worktreePath || root;
+        const git = existsSync(wtPath) ? getGitMetadata(wtPath) : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' };
+        const nowIso = new Date().toISOString();
+        const record = {
+          conversationId: newConvId,
+          tier: 'ATOMIC',
+          title: prep.rawTitle || resolvedTitle,
+          summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
+          annotationTitle: resolvedTitle,
+          roadmapItemId: prep.launchConfig?.milestoneId || null,
+          clusterId: null,
+          issue: null,
+          workspaceRoot: root,
+          worktreePath: wtPath,
+          isLinkedWorktree: Boolean(prep.worktree?.isLinkedWorktree),
+          git,
+          isWorking: true,
+          lastEvent: 'Launched',
+          progress: { percent: 0, source: 'DERIVED' },
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        writeFileSync(sessFile, JSON.stringify(record, null, 2) + '\n', 'utf8');
+      }
+    } catch {
+      // Non-fatal session pre-seed error
+    }
+  }
+
+  return parsed;
 }

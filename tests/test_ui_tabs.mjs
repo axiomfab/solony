@@ -246,6 +246,7 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   };
 
   let completedResult = null;
+  let launchStartedMilestone = null;
   const confirmAction = promptLaunchWorkerSession({
     doc: fakeDoc,
     roadmap: [{ id: 'R5.2', title: 'Configurable session launch' }],
@@ -263,6 +264,9 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
         worktree: { isLinkedWorktree: true }
       };
     },
+    onLaunchStart: (rmId) => {
+      launchStartedMilestone = rmId;
+    },
     onCompleted: (res) => {
       completedResult = res;
     }
@@ -274,10 +278,34 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   await confirmAction();
 
   assert.equal(classes.has('hidden'), true);
+  assert.equal(launchStartedMilestone, 'R5.2');
   assert.equal(requestedPayload.milestoneId, 'R5.2');
   assert.equal(requestedPayload.executionMode, 'plan');
   assert.equal(requestedPayload.model, 'gemini-4-argon-medium');
   assert.equal(completedResult.formattedTitle, '[R5.2] Configurable session launch');
+
+  let capturedError = null;
+  let capturedErrorRm = null;
+  const failingConfirm = promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [{ id: 'R7', title: 'Git management' }],
+    availableModels: [{ id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' }],
+    activeModelId: 'gemini-3.8-flash-medium',
+    preselectedMilestoneId: 'R7',
+    preselectedTitle: 'Git management',
+    escapeHtml: (s) => s,
+    buildRoadmapOptions: () => '<option value="R7">R7</option>',
+    apiCall: async () => {
+      throw new Error('Simulated launch error');
+    },
+    onError: (err, rmId) => {
+      capturedError = err;
+      capturedErrorRm = rmId;
+    }
+  });
+  await failingConfirm();
+  assert.ok(capturedError);
+  assert.equal(capturedErrorRm, 'R5.2');
 });
 
 test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFallback, promotes/demotes onAdd, and destroys cleanly', async () => {

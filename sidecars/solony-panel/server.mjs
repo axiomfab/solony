@@ -21,7 +21,8 @@ import {
   linkIssueToMilestone,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
-  prepareWorkerLaunch
+  prepareWorkerLaunch,
+  executeAgentApiNewConversation
 } from '../../src/core/solony-core.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -178,7 +179,11 @@ app.api('/api/prepare-launch', (data) => {
   const prep = prepareWorkerLaunch(canonicalRoot, data);
   lastPreparedLaunch = {
     model: prep.launchConfig.model,
-    title: prep.formattedTitle
+    title: prep.formattedTitle,
+    rawTitle: data.title.trim(),
+    canonicalRoot,
+    worktree: prep.worktree,
+    launchConfig: prep.launchConfig
   };
   return prep;
 }, 'POST');
@@ -303,29 +308,15 @@ app.run();
 
 // Override /_sidecar/new-conversation to pass both --model and --title to agentapi
 app.api('/_sidecar/new-conversation', (data) => {
-  const resolvedModel = (data && data.model) || lastPreparedLaunch?.model || 'default';
-  const resolvedTitle = (data && data.title) || lastPreparedLaunch?.title || '';
+  const prep = lastPreparedLaunch;
   lastPreparedLaunch = null;
-
-  const args = ['new-conversation'];
-  if (resolvedModel && resolvedModel !== 'default') {
-    args.push('--model', resolvedModel);
-  }
-  if (resolvedTitle) {
-    args.push('--title', resolvedTitle);
-  }
-  args.push(data.message);
-
-  const env = { ...process.env };
-  if (data && data.projectId) env.ANTIGRAVITY_PROJECT_ID = data.projectId;
-  const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
-  const file = exe || 'agentapi';
-  const execArgs = exe ? ['agentapi', ...args] : args;
-  const out = execFileSync(file, execArgs, { encoding: 'utf-8', env });
-  const parsed = out.trim() ? JSON.parse(out) : {};
-  const newConvId = parsed?.conversationId || parsed?.response?.conversationId || parsed?.response?.conversation_id;
-  if (newConvId && resolvedTitle) {
-    try { syncAnnotationTitle(newConvId, resolvedTitle); } catch { /* ignore */ }
-  }
-  return parsed;
+  const resolvedModel = (data && data.model) || prep?.model || 'default';
+  const resolvedTitle = (data && data.title) || prep?.title || '';
+  return executeAgentApiNewConversation({
+    message: data?.message || '',
+    model: resolvedModel,
+    title: resolvedTitle,
+    projectId: data?.projectId || null,
+    preparedLaunch: prep
+  });
 }, 'POST');

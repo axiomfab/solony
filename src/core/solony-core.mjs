@@ -57,7 +57,8 @@ export {
   discoverAvailableModels,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
-  prepareWorkerLaunch
+  prepareWorkerLaunch,
+  executeAgentApiNewConversation
 } from './worker-launcher.mjs';
 
 export {

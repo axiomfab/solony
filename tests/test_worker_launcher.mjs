@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   DEFAULT_AGY_MODELS,
   discoverAvailableModels,
+  executeAgentApiNewConversation,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   syncAnnotationTitle
@@ -244,4 +245,91 @@ test('prepareWorkerLaunch - Failure Path 2: invalid executionMode, model, or mis
   } finally {
     rmSync(tmpRepo, { recursive: true, force: true });
   }
+});
+
+test('executeAgentApiNewConversation - Happy Path: recovers missing project_id on PermissionDenied, syncs pbtxt, and pre-seeds session file', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-exec-conv-'));
+  try {
+    const annotDir = join(tmpDir, 'annotations');
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+
+    const calls = [];
+    const mockExec = (file, args, opts) => {
+      calls.push({ file, args, projectId: opts.env.ANTIGRAVITY_PROJECT_ID || '' });
+      if (calls.length === 1) {
+        const err = new Error('Command failed');
+        err.stdout = JSON.stringify({
+          response: {},
+          error: 'failed to start conversation: rpc error: code = PermissionDenied desc = permission_denied: source project_id "proj-recovered-999" does not match target project_id ""'
+        });
+        throw err;
+      }
+      return JSON.stringify({
+        response: {
+          newConversation: {
+            prompt: 'Start R7',
+            conversationId: 'conv-r7-new'
+          }
+        }
+      });
+    };
+
+    const res = executeAgentApiNewConversation({
+      message: 'Start R7',
+      model: 'gemini-3.8-flash-medium',
+      title: '[R7] Git management [#1] [#2]',
+      projectId: '',
+      annotationsDir: annotDir,
+      preparedLaunch: {
+        canonicalRoot: repoDir,
+        rawTitle: 'Git management [#1] [#2]',
+        worktree: { worktreePath: repoDir, branchName: 'feat/r7-git', isLinkedWorktree: true },
+        launchConfig: { milestoneId: 'R7' }
+      },
+      execFn: mockExec
+    });
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].projectId, 'proj-recovered-999');
+    assert.equal(res.response.newConversation.conversationId, 'conv-r7-new');
+    assert.ok(existsSync(join(annotDir, 'conv-r7-new.pbtxt')));
+    const sessPath = join(repoDir, '.solony', 'sessions', 'conv-r7-new.json');
+    assert.ok(existsSync(sessPath));
+    const sessRecord = JSON.parse(readFileSync(sessPath, 'utf8'));
+    assert.equal(sessRecord.tier, 'ATOMIC');
+    assert.equal(sessRecord.roadmapItemId, 'R7');
+    assert.equal(sessRecord.isWorking, true);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('executeAgentApiNewConversation - Failure Path 1: invalid options or empty message throws TypeError', () => {
+  assert.throws(() => executeAgentApiNewConversation(null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => executeAgentApiNewConversation({ message: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.message must be a non-empty string\./
+  });
+});
+
+test('executeAgentApiNewConversation - Failure Path 2: invalid field types or unrecoverable exec error throws', () => {
+  assert.throws(() => executeAgentApiNewConversation({ message: 'Hi', model: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.model must be a string or null\./
+  });
+  assert.throws(() => executeAgentApiNewConversation({ message: 'Hi', execFn: 'not-a-fn' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.execFn must be a function when provided\./
+  });
+  assert.throws(() => executeAgentApiNewConversation({
+    message: 'Hi',
+    execFn: () => { throw new Error('CRITICAL: agentapi binary crashed'); }
+  }), {
+    name: 'Error',
+    message: /CRITICAL: agentapi binary crashed/
+  });
 });

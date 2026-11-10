@@ -144,7 +144,7 @@
         <input id="inp-lw-title" value="${params.title}" placeholder="Worker session title" />
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        <div class="form-group">
+        <div class="form-group" style="min-width:0">
           <label>Execution Mode</label>
           <select id="inp-lw-mode">
             <option value="standard" selected>Standard Execution</option>
@@ -153,7 +153,7 @@
             <option value="boost">Deep Boost (/boost)</option>
           </select>
         </div>
-        <div class="form-group">
+        <div class="form-group" style="min-width:0">
           <label>Model</label>
           <select id="inp-lw-model">${modelOptionsHtml}</select>
         </div>
@@ -172,7 +172,7 @@
       </div>
       <div class="form-group">
         <label>Additional Instructions (Optional)</label>
-        <textarea id="inp-lw-instructions" rows="3" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:6px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
+        <textarea id="inp-lw-instructions" rows="3" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:7px 9px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
       </div>
     `;
   }
@@ -255,7 +255,7 @@
   }
 
   function promptLaunchWorkerSession(ctx) {
-    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onLaunchStart, onCompleted, onError } = ctx;
     const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
     const initialRmId = preselectedMilestoneId || '';
 
@@ -283,23 +283,34 @@
       const title = rawTitle || fallbackTitle;
 
       closeModal(doc);
-
-      const prep = await apiCall('/api/prepare-launch', 'POST', {
-        milestoneId,
-        title,
-        executionMode,
-        model,
-        branchStrategy,
-        customBranch,
-        customInstructions
-      });
-
-      if (typeof window !== 'undefined' && window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.startConversation === 'function') {
-        await window.sidecar.agent.startConversation(prep.prompt, prep.formattedTitle);
+      if (typeof onLaunchStart === 'function') {
+        onLaunchStart(milestoneId);
       }
 
-      if (typeof onCompleted === 'function') {
-        onCompleted(prep);
+      try {
+        const prep = await apiCall('/api/prepare-launch', 'POST', {
+          milestoneId,
+          title,
+          executionMode,
+          model,
+          branchStrategy,
+          customBranch,
+          customInstructions
+        });
+
+        if (typeof window !== 'undefined' && window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.startConversation === 'function') {
+          await window.sidecar.agent.startConversation(prep.prompt, prep.formattedTitle);
+        }
+
+        if (typeof onCompleted === 'function') {
+          onCompleted(prep);
+        }
+      } catch (err) {
+        if (typeof onError === 'function') {
+          onError(err, milestoneId);
+        } else {
+          throw err;
+        }
       }
     });
 
