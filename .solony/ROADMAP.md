@@ -38,3 +38,7 @@
   - [x] **[R9.1]** Remove nested background styling from Git status chip segments [#6]
   - [x] **[R9.2]** Render clickable GitHub issue links on worker cards with repository URL resolution [#7]
   - [x] **[R9.3]** Horizontally align milestone checkboxes and badges with chevron spacer [#8]
+- [ ] **[R10]** UI-driven branch merge & progressive Git chip workflow [#9]
+  - [ ] **[R10.1]** Core merge engine (mergeSessionBranch) and /api/git-merge endpoint with conflict rollback [#9]
+  - [ ] **[R10.2]** Progressive Merge-then-Prune button visibility (hide Prune until merged) [#9]
+  - [ ] **[R10.3]** Immediate popover dismissal and right-side Git chip loading spinner during merge/prune actions [#9]
