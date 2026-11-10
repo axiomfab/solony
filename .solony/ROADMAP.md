@@ -30,3 +30,6 @@
   - [x] **[R7.1]** Consolidated Git status chip for worker cards merging branch, merge/ahead state, and cleanliness [#1]
   - [x] **[R7.2]** Worktree cleanup action and `/api/git-cleanup` endpoint from Git status chip dropdown [#2]
 - [ ] **[R8]** Optimize worker/agent/session monitoring [#4]
+- [ ] **[R9]** Worker card UI polish: transparent Git status segments and clickable GitHub issue links [#6] [#7]
+  - [ ] **[R9.1]** Remove nested background styling from Git status chip segments [#6]
+  - [ ] **[R9.2]** Render clickable GitHub issue links on worker cards with repository URL resolution [#7]
