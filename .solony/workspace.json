@@ -59,6 +59,17 @@
       "lineIndex": 8,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R6",
+      "title": "Explore Configurable Sorting Options on Workers Board [#28]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 9,
+      "subTasks": [],
+      "subProgress": null
     }
   ]
 }
