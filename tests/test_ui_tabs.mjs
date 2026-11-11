@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/cards.js';
@@ -32,7 +35,8 @@ const {
   persistScratchExpanded,
   resolveInitialHideIdleWorkspaces,
   persistHideIdleWorkspaces,
-  dismissOverflowMenus
+  dismissOverflowMenus,
+  adjustGitDropdownPlacement
 } = globalThis.SolonyCards;
 const {
   openModal,
@@ -1398,6 +1402,7 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
 
   const sandboxWindow = {
     localStorage: null,
+    addEventListener: () => {},
     SolonyCards: {
       ...globalThis.SolonyCards,
       renderWorkspaceTabs: (activeTab, counts) => {
@@ -1933,6 +1938,147 @@ test('Overflow menu dismissal in openModal (#23) - Happy Path: openModal immedia
   assert.equal(menu.classList.contains('hidden'), true);
 });
 
+test('Git Popover Dynamic Flipping & Viewport Boundary Clamping (#24) - Happy Path: flips downward near top of viewport, stays upward when clearance ample, and clamps max-height', () => {
+  function createMockElement(initialClasses = [], rect = { top: 0, bottom: 0, left: 0, right: 0, height: 0, width: 0 }) {
+    const classList = new Set(initialClasses);
+    const styleObj = {};
+    return {
+      classList: {
+        has: (c) => classList.has(c),
+        contains: (c) => classList.has(c),
+        add: (c) => classList.add(c),
+        remove: (c) => classList.delete(c)
+      },
+      style: styleObj,
+      offsetHeight: rect.height || 0,
+      getBoundingClientRect: () => ({ ...rect }),
+      closest: (sel) => null,
+      parentElement: null,
+      querySelector: (sel) => null,
+      querySelectorAll: (sel) => []
+    };
+  }
+
+  // 1. Case: Popover near top of board (trigger rect.top = 120, spaceAbove = 120 < 360, spaceBelow = 768 - 150 = 618)
+  const trigger1 = createMockElement(['git-status-chip'], { top: 120, bottom: 150, left: 400, right: 460, height: 30, width: 60 });
+  const dd1 = createMockElement(['git-chip-dropdown'], { top: -200, bottom: 120, left: 200, right: 460, height: 320, width: 260 });
+  const wrap1 = createMockElement(['git-chip-wrap', 'is-open']);
+  dd1.parentElement = wrap1;
+  dd1.closest = (sel) => (sel === '.git-chip-wrap' ? wrap1 : null);
+  wrap1.querySelector = (sel) => (sel === '[data-git-chip-toggle]' ? trigger1 : null);
+
+  const mockDoc1 = {
+    querySelectorAll: (sel) => (sel === '.git-chip-dropdown:not(.hidden)' ? [dd1] : []),
+    ownerDocument: null
+  };
+
+  const results1 = adjustGitDropdownPlacement(mockDoc1, { viewportHeight: 768, minClearance: 360 });
+  assert.equal(results1.length, 1);
+  assert.equal(results1[0].opensDown, true);
+  assert.equal(dd1.classList.contains('opens-down'), true);
+  assert.equal(wrap1.classList.contains('opens-down'), true);
+  assert.equal(dd1.style.overflowY, 'auto');
+  assert.equal(results1[0].maxHeight, 480);
+  assert.equal(dd1.style.maxHeight, '480px');
+
+  // 2. Case: Popover in lower section of board (trigger rect.top = 580, spaceAbove = 580 >= 360, spaceBelow = 768 - 610 = 158)
+  const trigger2 = createMockElement(['git-status-chip'], { top: 580, bottom: 610, left: 400, right: 460, height: 30, width: 60 });
+  const dd2 = createMockElement(['git-chip-dropdown', 'opens-down'], { top: 260, bottom: 580, left: 200, right: 460, height: 320, width: 260 });
+  const wrap2 = createMockElement(['git-chip-wrap', 'is-open', 'opens-down']);
+  dd2.parentElement = wrap2;
+  dd2.closest = (sel) => (sel === '.git-chip-wrap' ? wrap2 : null);
+  wrap2.querySelector = (sel) => (sel === '[data-git-chip-toggle]' ? trigger2 : null);
+
+  const results2 = adjustGitDropdownPlacement(dd2, { viewportHeight: 768, minClearance: 360 });
+  assert.equal(results2.length, 1);
+  assert.equal(results2[0].opensDown, false);
+  assert.equal(dd2.classList.contains('opens-down'), false);
+  assert.equal(wrap2.classList.contains('opens-down'), false);
+  assert.equal(results2[0].maxHeight, 480);
+  assert.equal(dd2.style.maxHeight, '480px');
+
+  // 3. Case: Constrained viewport height (viewportHeight = 300, trigger top = 70, bottom = 95, spaceBelow = 205)
+  const trigger3 = createMockElement(['git-status-chip'], { top: 70, bottom: 95, left: 400, right: 460, height: 25, width: 60 });
+  const dd3 = createMockElement(['git-chip-dropdown'], { top: -200, bottom: 70, left: 200, right: 460, height: 270, width: 260 });
+  const wrap3 = createMockElement(['git-chip-wrap', 'is-open']);
+  dd3.parentElement = wrap3;
+  dd3.closest = (sel) => (sel === '.git-chip-wrap' ? wrap3 : null);
+  wrap3.querySelector = (sel) => (sel === '[data-git-chip-toggle]' ? trigger3 : null);
+
+  const results3 = adjustGitDropdownPlacement(dd3, { viewportHeight: 300 });
+  assert.equal(results3.length, 1);
+  assert.equal(results3[0].opensDown, true);
+  // Max available height = 300 - 95 - 16 = 189
+  assert.equal(results3[0].maxHeight, 189);
+  assert.equal(dd3.style.maxHeight, '189px');
+
+  // 4. Case: Horizontal boundary clamping when dropdown hangs off left edge (left = -10, width = 280)
+  const trigger4 = createMockElement(['git-status-chip'], { top: 120, bottom: 150, left: 50, right: 110, height: 30, width: 60 });
+  const dd4 = createMockElement(['git-chip-dropdown'], { top: 150, bottom: 450, left: -10, right: 270, height: 300, width: 280 });
+  const wrap4 = createMockElement(['git-chip-wrap', 'is-open']);
+  dd4.parentElement = wrap4;
+  dd4.closest = (sel) => (sel === '.git-chip-wrap' ? wrap4 : null);
+  wrap4.querySelector = (sel) => (sel === '[data-git-chip-toggle]' ? trigger4 : null);
+
+  adjustGitDropdownPlacement(dd4, { viewportHeight: 768 });
+  assert.equal(dd4.style.right, '-26px'); // 16 - (-10) = 26px shift
+
+  // 5. Case: renderGitStatusChip with options.opensDown = true
+  const chipHtml = renderGitStatusChip({ branch: 'feat/worker-fix-24', conversationId: 'c-fix-24' }, { isOpen: true, opensDown: true });
+  assert.match(chipHtml, /class="git-chip-wrap is-open opens-down"/);
+  assert.match(chipHtml, /class="git-chip-dropdown opens-down"/);
+
+  // 6. Case: verify styles.css contains downward flip and max-height constraints
+  const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui/styles.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*max-height:\s*min\(480px,\s*calc\(100vh - 32px\)\);/s);
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(css, /\.git-chip-dropdown\.opens-down,\s*\.git-chip-wrap\.opens-down\s+\.git-chip-dropdown\s*\{[^}]*top:\s*calc\(100% \+ 8px\);/s);
+  assert.match(css, /\.git-chip-dropdown\.opens-down::after,\s*\.git-chip-wrap\.opens-down\s+\.git-chip-dropdown::after\s*\{[^}]*top:\s*-8px;/s);
+});
+
+test('adjustGitDropdownPlacement (#24) - Failure Path 1 & 2: invalid target or options throw TypeError', () => {
+  // Failure Path 1: Invalid target
+  assert.throws(() => adjustGitDropdownPlacement(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null HTMLElement or Document./
+  });
+  assert.throws(() => adjustGitDropdownPlacement(undefined), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null HTMLElement or Document./
+  });
+  assert.throws(() => adjustGitDropdownPlacement('invalid-target'), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null HTMLElement or Document./
+  });
+
+  // Failure Path 2: Invalid options
+  const mockTarget = { querySelectorAll: () => [] };
+  assert.throws(() => adjustGitDropdownPlacement(mockTarget, 'invalid-options'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object./
+  });
+  assert.throws(() => adjustGitDropdownPlacement(mockTarget, { minClearance: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options.minClearance must be a non-negative number./
+  });
+  assert.throws(() => adjustGitDropdownPlacement(mockTarget, { minClearance: -10 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options.minClearance must be a non-negative number./
+  });
+  assert.throws(() => adjustGitDropdownPlacement(mockTarget, { viewportHeight: -50 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options.viewportHeight must be a positive number./
+  });
+  assert.throws(() => adjustGitDropdownPlacement(mockTarget, { viewportWidth: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options.viewportWidth must be a positive number./
+  });
+  assert.throws(() => renderGitStatusChip({ branch: 'main' }, { opensDown: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options.opensDown must be a boolean./
+  });
+});
 
 // --- Issue #25: Git Error Localization & Narrative Disambiguation ---
 
