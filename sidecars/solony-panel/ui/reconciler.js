@@ -138,6 +138,14 @@
       (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
     );
 
+    const activeTitleEl = doc.getElementById('active-workers-title');
+    if (activeTitleEl) {
+      const nextActiveTitle = `Active Workers (${activeItems.length})`;
+      if (activeTitleEl.textContent !== nextActiveTitle) {
+        activeTitleEl.textContent = nextActiveTitle;
+      }
+    }
+
     const scratchList = state.scratchSessions || [];
     const scratchTitleEl = doc.getElementById('scratch-tray-title');
     if (scratchTitleEl) {

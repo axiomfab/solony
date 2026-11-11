@@ -184,7 +184,7 @@
         topActions.innerHTML = `
           <button type="button" class="btn btn-ghost${hideIdleWorkspaces ? ' active' : ''}" id="btn-top-hide-idle" data-hide-idle="${hideIdleWorkspaces}" title="Toggle idle workspaces">${hideIdleWorkspaces ? `Show idle (${idleCount})` : 'Hide idle'}</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
-          <button type="button" class="btn btn-primary" id="btn-top-enroll-workspace">+ Add Workspace</button>
+          <button type="button" class="btn btn-primary" id="btn-top-enroll-workspace">+ Workspace</button>
         `;
         const syncBtn = document.getElementById('btn-refresh');
         if (syncBtn) syncBtn.onclick = () => refresh(false);

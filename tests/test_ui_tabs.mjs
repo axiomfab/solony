@@ -36,7 +36,9 @@ const {
   resolveInitialHideIdleWorkspaces,
   persistHideIdleWorkspaces,
   dismissOverflowMenus,
-  adjustGitDropdownPlacement
+  adjustGitDropdownPlacement,
+  formatCardDisplayTitle,
+  formatRelativeTime
 } = globalThis.SolonyCards;
 const {
   openModal,
@@ -2282,4 +2284,193 @@ test('Active 0% worker progress bar & breathing percentage animation (#26) - Hap
   assert.match(stylesContent, /@keyframes solony-progress-bar-pulse/);
   assert.match(stylesContent, /\.card-inline-progress\.is-pulsing \.card-progress-fill/);
 
+});
+
+test('formatCardDisplayTitle (#27 / R5) - Happy Path: strips redundant milestone and issue bracket prefixes when pills present, preserves user titles', () => {
+  // 1. Standard milestone + issue title with matching options
+  const title1 = '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
+  const clean1 = formatCardDisplayTitle(title1, {
+    stripMilestone: true,
+    roadmapItemId: 'R5',
+    stripIssue: true,
+    issue: '#27'
+  });
+  assert.equal(clean1, 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction');
+
+  // 2. Reversed order [#27][R5] and issue without hash
+  const title2 = '[#27][R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
+  const clean2 = formatCardDisplayTitle(title2, {
+    stripMilestone: true,
+    roadmapItemId: 'R5',
+    stripIssue: true,
+    issue: 27
+  });
+  assert.equal(clean2, 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction');
+
+  // 3. Milestone only with separator colon
+  const title3 = '[R8.1]: 1959: The Watershed Year of Jazz';
+  const clean3 = formatCardDisplayTitle(title3, {
+    stripMilestone: true,
+    roadmapItemId: 'R8.1'
+  });
+  assert.equal(clean3, '1959: The Watershed Year of Jazz');
+
+  // 4. Custom title without tags or non-matching tags remains untouched
+  const title4 = 'Custom User Title Without Tags';
+  assert.equal(formatCardDisplayTitle(title4, { stripMilestone: true, roadmapItemId: 'R5' }), 'Custom User Title Without Tags');
+  assert.equal(formatCardDisplayTitle(title1, {}), title1);
+  assert.equal(formatCardDisplayTitle('   '), '');
+});
+
+test('formatCardDisplayTitle (#27 / R5) - Failure Path 1 & 2: invalid rawTitle or options throws TypeError', () => {
+  // Failure Path 1: non-string rawTitle
+  assert.throws(() => formatCardDisplayTitle(null), {
+    name: 'TypeError',
+    message: /CRITICAL: rawTitle must be a string\./
+  });
+  assert.throws(() => formatCardDisplayTitle(12345), {
+    name: 'TypeError',
+    message: /CRITICAL: rawTitle must be a string\./
+  });
+
+  // Failure Path 2: invalid options (non-object or array)
+  assert.throws(() => formatCardDisplayTitle('Valid Title', 'invalid'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => formatCardDisplayTitle('Valid Title', ['invalid']), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('formatRelativeTime (#27 / R5) - Happy Path: formats standard and compact relative time with thresholds', () => {
+  const now = Date.now();
+  const tJustNow = new Date(now - 10 * 1000).toISOString();
+  const t15m = new Date(now - 15 * 60 * 1000).toISOString();
+  const t3h = new Date(now - 3 * 3600 * 1000).toISOString();
+  const t2d = new Date(now - 48 * 3600 * 1000).toISOString();
+
+  // Standard output
+  assert.equal(formatRelativeTime(tJustNow), 'just now');
+  assert.equal(formatRelativeTime(t15m), '15m ago');
+  assert.equal(formatRelativeTime(t3h), '3h ago');
+  assert.equal(formatRelativeTime(t2d), '2d ago');
+
+  // Compact output
+  assert.equal(formatRelativeTime(tJustNow, { compact: true }), 'now');
+  assert.equal(formatRelativeTime(t15m, { compact: true }), '15m');
+  assert.equal(formatRelativeTime(t3h, { compact: true }), '3h');
+  assert.equal(formatRelativeTime(t2d, { compact: true }), '2d');
+
+  // Edge cases
+  assert.equal(formatRelativeTime(''), '');
+  assert.equal(formatRelativeTime('invalid-date'), '');
+  assert.equal(formatRelativeTime(null), '');
+});
+
+test('formatRelativeTime (#27 / R5) - Failure Path 1 & 2: invalid options throw TypeError and invalid dates return empty string', () => {
+  // Failure Path 1: non-object options
+  assert.throws(() => formatRelativeTime(new Date().toISOString(), 'compact'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+
+  // Failure Path 2: array options
+  assert.throws(() => formatRelativeTime(new Date().toISOString(), [true]), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('Streamlined Narrative Prompt & Verbosity Reduction (#27 / R5) - Happy Path: suppresses redundant launcher prompts and worktree boilerplate matching title, extracts custom instructions', () => {
+  const sessionWithBoilerplatePrompt = {
+    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    lastPrompt: `Start an Atomic Project addressing Roadmap Milestone [R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction.
+[Execution Model Preference: gemini-3.8-flash-medium]
+[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r5-r5-27-explore-workspace-workers-b on branch feat/r5-r5-27-explore-workspace-workers-b — commit your changes to feat/r5-r5-27-explore-workspace-workers-b; leave merging into main to the user via the Solony UI]`
+  };
+
+  // Redundant launcher prompt matching title must be suppressed to empty string
+  const narrative1 = resolveSessionNarrative(sessionWithBoilerplatePrompt);
+  assert.equal(narrative1, '', 'Redundant launcher prompt duplicating card title must be suppressed');
+
+  // Prompt containing substantive instructions following launcher boilerplate must extract the instruction
+  const sessionWithInstructions = {
+    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    lastPrompt: `Start an Atomic Project addressing Roadmap Milestone [R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction. Focus on removing redundant subheadings and shortening button labels.
+[Execution Model Preference: gemini-3.8-flash-medium]`
+  };
+  const narrative2 = resolveSessionNarrative(sessionWithInstructions);
+  assert.equal(narrative2, 'Focus on removing redundant subheadings and shortening button labels.');
+
+  // Explicit progress checkpoint reason always takes priority
+  const sessionWithReason = {
+    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    lastPrompt: 'Some other text',
+    progress: { percent: 50, reason: 'Streamlined headers and verified DOM reconciliation.' }
+  };
+  const narrative3 = resolveSessionNarrative(sessionWithReason);
+  assert.equal(narrative3, 'Streamlined headers and verified DOM reconciliation.');
+});
+
+test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R5) - Happy Path: eliminates redundant subheadings, provides compact empty state messages and shortened button labels', () => {
+  const mockState = {
+    workspace: {
+      name: 'Solony',
+      roadmapFile: '.solony/ROADMAP.md',
+      roadmap: [
+        { id: 'R5', title: 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
+      ]
+    },
+    clusters: [
+      { clusterId: 'c1', title: 'UI Cluster', roadmapItemId: 'R5', progress: { percent: 40 }, sessions: [] }
+    ],
+    atomicProjects: [
+      {
+        conversationId: 'abcdef123456',
+        title: '[R5][#27] Tab Bar Implementation',
+        roadmapItemId: 'R5',
+        issue: '#27',
+        git: { branch: 'feat/r5-tabs', uncommittedFiles: 0, aheadCount: 1, isMerged: false },
+        progress: { percent: 60 }
+      }
+    ],
+    scratchSessions: [
+      { conversationId: '999999991111', summary: 'Quick check', git: { branch: 'main', uncommittedFiles: 0 } }
+    ]
+  };
+
+  const workersPanel = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true
+  });
+
+  // 1. Redundant instructional subtexts must be eliminated
+  assert.doesNotMatch(workersPanel, /Drag Scratch cards here to promote/);
+  assert.doesNotMatch(workersPanel, /Drag up to promote • Drag Active cards down here to demote/);
+
+  // 2. Active Workers section header must include dynamic count
+  assert.match(workersPanel, /<h4 id="active-workers-title" class="section-title">Active Workers \(2\)<\/h4>/);
+
+  // 3. Compact button labels
+  assert.ok(workersPanel.includes('<button class="btn btn-primary" id="btn-launch-worker">+ Worker</button>'));
+  assert.ok(workersPanel.includes('<button class="btn" id="btn-new-cluster">+ Cluster</button>'));
+
+  // 4. Compact empty states
+  assert.match(workersPanel, /data-empty-hint="No active workers"/);
+  assert.match(workersPanel, /data-empty-hint="No scratch sessions"/);
+
+  // 5. Worker card title displays cleaned title without redundant [R5][#27] in span
+  assert.ok(workersPanel.includes('<span>Tab Bar Implementation</span>'));
+  assert.ok(workersPanel.includes('title="[R5][#27] Tab Bar Implementation"'));
+
+  // 6. Roadmap panel clean header and empty state
+  const roadmapPanel = renderWorkspaceTabPanel(
+    { workspace: { name: 'Solony', roadmapFile: '.solony/ROADMAP.md', roadmap: [] }, clusters: [], atomicProjects: [], scratchSessions: [] },
+    { activeTab: 'roadmap', scratchExpanded: false }
+  );
+  assert.match(roadmapPanel, /<h4 class="section-title">Roadmap \(0\)<\/h4>/);
+  assert.doesNotMatch(roadmapPanel, /Click a milestone to expand sub-items/);
+  assert.match(roadmapPanel, /data-empty-hint="No roadmap milestones"/);
 });
