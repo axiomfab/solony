@@ -297,8 +297,50 @@
   }
 
   /**
+   * Cleans redundant milestone and issue bracket tags from worker card display titles
+   * when those entities are already surfaced via dedicated pills in the card footer.
+   * Preserves full titles without tags, custom user titles, and trims trailing hyphens/colons.
+   *
+   * @param {string} rawTitle - Raw session or card title string
+   * @param {{ stripMilestone?: boolean, roadmapItemId?: string|null, stripIssue?: boolean, issue?: string|number|null }} [options={}]
+   * @returns {string} Streamlined card display title
+   */
+  function formatCardDisplayTitle(rawTitle, options = {}) {
+    if (typeof rawTitle !== 'string') {
+      throw new TypeError('CRITICAL: rawTitle must be a string.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    let title = rawTitle.trim();
+    if (!title) return '';
+
+    const stripMilestone = Boolean(options.stripMilestone && options.roadmapItemId);
+    const stripIssue = Boolean(options.stripIssue && options.issue !== null && options.issue !== undefined);
+
+    if (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim()) {
+      const rmClean = options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      title = title.replace(new RegExp(`^\\[${rmClean}\\]\\s*`, 'i'), '');
+    }
+    if (stripIssue) {
+      const issueNum = String(options.issue).replace(/^#/, '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (issueNum) {
+        title = title.replace(new RegExp(`^\\[#?${issueNum}\\]\\s*`, 'i'), '');
+      }
+    }
+    if (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim()) {
+      const rmClean = options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      title = title.replace(new RegExp(`^\\[${rmClean}\\]\\s*`, 'i'), '');
+    }
+
+    title = title.replace(/^[\s:–—-]+/, '').trim();
+    return title || rawTitle.trim();
+  }
+
+  /**
    * Resolves the 1-2 line status/checkpoint narrative for a worker card.
    * Prioritizes `progress.reason`, falling back to `lastPrompt` or `summary` when distinct from the card title.
+   * Strips boilerplate launcher prompts, system metadata brackets, and duplicate title echoes to eliminate clutter.
    * @param {object} sess
    * @returns {string}
    */
@@ -310,11 +352,54 @@
     const reason = typeof sess.progress?.reason === 'string' ? sess.progress.reason.trim() : '';
     if (reason) return reason;
 
+    const sanitizePrompt = (raw) => {
+      if (!raw || typeof raw !== 'string') return '';
+      let clean = raw.replace(/\[(?:Execution Model Preference|Worktree Isolation|Solony|SessionStart|PreInvocation)[^\]]*\]/gi, '').trim();
+      clean = clean.replace(/^Start (?:an Atomic|a Cluster) Project addressing (?:Roadmap )?(?:Milestone )?(?:\[[^\]]+\]\s*)?/i, '').trim();
+      clean = clean.replace(/—\s*commit your changes to[^;]*; leave merging into main[^\n.]*[\n.]?/gi, '').trim();
+      return clean.replace(/\s+/g, ' ').trim();
+    };
+
+    const normalizeForCompare = (str) => {
+      return String(str || '')
+        .replace(/^\[[^\]]+\]\s*/g, '')
+        .replace(/^\[[^\]]+\]\s*/g, '')
+        .replace(/[^\w\s]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    };
+
     const lastPrompt = typeof sess.lastPrompt === 'string' ? sess.lastPrompt.trim() : '';
-    if (lastPrompt && lastPrompt !== label) return lastPrompt;
+    if (lastPrompt) {
+      let cleanedPrompt = sanitizePrompt(lastPrompt);
+      if (cleanedPrompt) {
+        const normPrompt = normalizeForCompare(cleanedPrompt);
+        const normLabel = normalizeForCompare(label);
+        if (normPrompt && normPrompt === normLabel) {
+          return '';
+        }
+        if (normLabel && normPrompt.startsWith(normLabel)) {
+          const rawTitleClean = label.replace(/^\[[^\]]+\]\s*/g, '').replace(/^\[[^\]]+\]\s*/g, '').trim();
+          if (rawTitleClean && cleanedPrompt.toLowerCase().startsWith(rawTitleClean.toLowerCase())) {
+            cleanedPrompt = cleanedPrompt.slice(rawTitleClean.length).replace(/^[\s.:–—-]+/, '').trim();
+          } else if (cleanedPrompt.toLowerCase().startsWith(label.toLowerCase())) {
+            cleanedPrompt = cleanedPrompt.slice(label.length).replace(/^[\s.:–—-]+/, '').trim();
+          }
+          return cleanedPrompt || '';
+        }
+        return cleanedPrompt;
+      }
+    }
 
     const summary = typeof sess.summary === 'string' ? sess.summary.trim() : '';
-    if (summary && summary !== label) return summary;
+    if (summary) {
+      const normSummary = normalizeForCompare(summary);
+      const normLabel = normalizeForCompare(label);
+      if (normSummary && normSummary !== normLabel) {
+        return summary;
+      }
+    }
 
     return '';
   }
@@ -497,16 +582,28 @@
     return `Artifacts (${effectiveCount}):\n${names.map((n) => `• ${n}`).join('\n')}`;
   }
 
-  function formatRelativeTime(isoStr) {
-    if (!isoStr) return '';
+  /**
+   * Formats an ISO date string into a compact or human-readable relative time string.
+   * @param {string} isoStr - ISO 8601 date string
+   * @param {{ compact?: boolean }} [options={}]
+   * @returns {string}
+   */
+  function formatRelativeTime(isoStr, options = {}) {
+    if (!isoStr || typeof isoStr !== 'string') return '';
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
     const date = new Date(isoStr);
     if (Number.isNaN(date.getTime())) return '';
     const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
-    if (diffSec < 60) return 'just now';
+    const compact = Boolean(options.compact);
+    if (diffSec < 60) return compact ? 'now' : 'just now';
     const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
+    if (diffMin < 60) return compact ? `${diffMin}m` : `${diffMin}m ago`;
     const diffHr = Math.floor(diffMin / 60);
-    return diffHr < 24 ? `${diffHr}h ago` : `${Math.floor(diffHr / 24)}d ago`;
+    if (diffHr < 24) return compact ? `${diffHr}h` : `${diffHr}h ago`;
+    const diffDays = Math.floor(diffHr / 24);
+    return compact ? `${diffDays}d` : `${diffDays}d ago`;
   }
 
   function buildRoadmapOptions(roadmap, selectedId) {
@@ -822,7 +919,7 @@
           <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
 
             <span class="badge badge-purple">CLUSTER</span>
-            <div class="card-title-text">${escapeHtml(c.title)}</div>
+            <div class="card-title-text" title="${escapeHtml(c.title)}">${escapeHtml(formatCardDisplayTitle(c.title, { stripMilestone: Boolean(c.roadmapItemId), roadmapItemId: c.roadmapItemId }))}</div>
           </div>
           <div class="card-top-actions">
             <button class="icon-btn" data-edit-cluster="${escapeHtml(c.clusterId)}" title="Edit Cluster details">${EDIT_SVG}</button>
@@ -885,7 +982,7 @@
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
-              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(label)}</span>
+              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(formatCardDisplayTitle(label, { stripMilestone: Boolean(s.roadmapItemId), roadmapItemId: s.roadmapItemId, stripIssue: Boolean(s.issue), issue: s.issue }))}</span>
             </div>
           </div>
           <div class="card-top-actions">
@@ -955,12 +1052,12 @@
           <div>
             <div class="section-header">
               <div>
-                <h4 class="section-title">Workspace Roadmap (${roadmap.length})</h4>
-                <span class="section-hint">${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')} • Click a milestone to expand sub-items</span>
+                <h4 class="section-title">Roadmap (${roadmap.length})</h4>
+                <span class="section-hint" title="Milestones defined in ${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')}">${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')}</span>
               </div>
               <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
             </div>
-            <div class="roadmap-list" data-empty-hint="No roadmap milestones yet. Click + Milestone to add one.">${roadmapHtml}</div>
+            <div class="roadmap-list" data-empty-hint="No roadmap milestones">${roadmapHtml}</div>
           </div>
         </div>
       `;
@@ -985,26 +1082,20 @@
       <div id="tab-panel-workers" class="tab-panel" role="tabpanel">
         <div>
           <div class="section-header">
-            <div>
-              <h4 class="section-title">Active Work Board</h4>
-              <span class="section-hint">Drag Scratch cards here to promote, or drop cards into a Cluster</span>
-            </div>
+            <h4 id="active-workers-title" class="section-title">Active Workers (${(state.clusters || []).length + (state.atomicProjects || []).length})</h4>
             <div style="display:flex;gap:8px">
-              <button class="btn btn-primary" id="btn-launch-worker">+ Launch Worker</button>
-              <button class="btn" id="btn-new-cluster">+ New Cluster</button>
+              <button class="btn btn-primary" id="btn-launch-worker">+ Worker</button>
+              <button class="btn" id="btn-new-cluster">+ Cluster</button>
             </div>
           </div>
-          <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${clustersHtml}${atomicsHtml}</div>
+          <div id="active-board-grid" class="card-grid" data-empty-hint="No active workers">${clustersHtml}${atomicsHtml}</div>
         </div>
         <div>
           <div class="section-header">
-            <div>
-              <h4 id="scratch-tray-title" class="section-title">Scratch Tray (${scratchList.length})</h4>
-              <span class="section-hint">Drag up to promote • Drag Active cards down here to demote</span>
-            </div>
+            <h4 id="scratch-tray-title" class="section-title">Scratch Tray (${scratchList.length})</h4>
             <button class="btn btn-ghost" id="btn-toggle-scratch">${scratchExpanded ? 'Hide' : 'Show'}</button>
           </div>
-          ${scratchExpanded ? `<div id="scratch-tray-grid" class="card-grid" data-empty-hint="No scratch sessions.">${scratchHtml}</div>` : ''}
+          ${scratchExpanded ? `<div id="scratch-tray-grid" class="card-grid" data-empty-hint="No scratch sessions">${scratchHtml}</div>` : ''}
         </div>
       </div>
     `;
@@ -1184,8 +1275,8 @@
     const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
     const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
     const emptyHint = hideIdle && workspaces.length > 0
-      ? `All ${workspaces.length} enrolled workspaces are currently idle.`
-      : 'No workspaces enrolled yet. Click + Add Workspace to enroll a Solony workspace.';
+      ? `All ${workspaces.length} workspaces are idle.`
+      : 'No workspaces enrolled';
 
     return `
       <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Program HQ Portfolio">
@@ -1392,6 +1483,8 @@
     resolveInitialHideIdleWorkspaces,
     persistHideIdleWorkspaces,
     dismissOverflowMenus,
-    adjustGitDropdownPlacement
+    adjustGitDropdownPlacement,
+    formatCardDisplayTitle,
+    formatRelativeTime
   };
 })();
