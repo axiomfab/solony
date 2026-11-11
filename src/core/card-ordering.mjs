@@ -1,8 +1,20 @@
 /**
  * @file card-ordering.mjs
  * Provides deterministic, stable ordering algorithms for Solony Board & Tray cards.
- * Prevents card jumping and leapfrogging caused by background live `updatedAt` updates.
+ * Supports configurable sorting modes (manual, recent, triage, progress, milestone)
+ * while preserving stability against background live `updatedAt` polling updates.
  */
+
+export const VALID_SORT_MODES = Object.freeze([
+  'manual',
+  'recent',
+  'triage',
+  'progress-desc',
+  'progress-asc',
+  'milestone'
+]);
+
+export const DEFAULT_SORT_MODE = 'manual';
 
 /**
  * Extracts a numeric custom order for an item if configured.
@@ -12,7 +24,7 @@
  * @returns {number}
  */
 function resolveOrderRank(item, customOrder, idKey) {
-  const id = item[idKey];
+  const id = item[idKey] || item.conversationId || item.clusterId || item.id;
   if (customOrder) {
     if (customOrder instanceof Map && id && customOrder.has(id)) {
       return customOrder.get(id);
@@ -27,7 +39,7 @@ function resolveOrderRank(item, customOrder, idKey) {
 }
 
 /**
- * Resolves a stable creation timestamp for a session.
+ * Resolves a stable creation timestamp for a session or cluster.
  * Defaults to `createdAt`, falls back to `updatedAt`, or an empty string.
  * @param {object} item
  * @returns {string}
@@ -40,6 +52,119 @@ function resolveCreationTimestamp(item) {
     return item.updatedAt.trim();
   }
   return '';
+}
+
+/**
+ * Resolves the most recent activity timestamp as numeric epoch milliseconds.
+ * Checks lastUserInputMs, updatedAt, and createdAt.
+ * @param {object} item
+ * @returns {number}
+ */
+function resolveActivityTimestamp(item) {
+  let latest = 0;
+  if (typeof item.lastUserInputMs === 'number' && Number.isFinite(item.lastUserInputMs)) {
+    latest = Math.max(latest, item.lastUserInputMs);
+  }
+  if (typeof item.updatedAt === 'string' && item.updatedAt.trim()) {
+    const parsed = Date.parse(item.updatedAt.trim());
+    if (Number.isFinite(parsed)) {
+      latest = Math.max(latest, parsed);
+    }
+  }
+  if (typeof item.createdAt === 'string' && item.createdAt.trim()) {
+    const parsed = Date.parse(item.createdAt.trim());
+    if (Number.isFinite(parsed)) {
+      latest = Math.max(latest, parsed);
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves an item's progress percentage between 0 and 100.
+ * @param {object} item
+ * @returns {number}
+ */
+function resolveProgressPercent(item) {
+  if (item && item.progress && typeof item.progress.percent === 'number' && Number.isFinite(item.progress.percent)) {
+    return item.progress.percent;
+  }
+  if (typeof item.percent === 'number' && Number.isFinite(item.percent)) {
+    return item.percent;
+  }
+  return 0;
+}
+
+/**
+ * Resolves a triage priority rank for health triage sorting.
+ * Lower rank means higher priority (attention needed first):
+ * 0: BLOCKED / Merge Conflict / Unresolved Error
+ * 1: WAITING_FOR_USER
+ * 2: Active Working IN_PROGRESS
+ * 3: Idle / Stalled IN_PROGRESS
+ * 4: COMPLETED / SHIPPED
+ * 5: Others
+ * @param {object} item
+ * @returns {number}
+ */
+function resolveTriageRank(item) {
+  const status = String(item.status || item.progress?.status || '').toUpperCase();
+  const hasConflict = Boolean(item.git?.hasConflict || item.git?.conflict);
+  const isWorking = Boolean(item.isWorking);
+
+  if (hasConflict || status === 'BLOCKED') {
+    return 0;
+  }
+  if (status === 'WAITING_FOR_USER') {
+    return 1;
+  }
+  if (status === 'IN_PROGRESS' || isWorking) {
+    return isWorking ? 2 : 3;
+  }
+  if (status === 'COMPLETED' || status === 'SHIPPED') {
+    return 4;
+  }
+  return 5;
+}
+
+/**
+ * Parses and extracts roadmap milestone metadata for chronological sorting.
+ * @param {object} item
+ * @returns {{ hasMilestone: boolean, major: number, minor: number, raw: string }}
+ */
+function resolveMilestoneSortKey(item) {
+  let raw = '';
+  if (typeof item.roadmapItemId === 'string' && item.roadmapItemId.trim()) {
+    raw = item.roadmapItemId.trim();
+  } else {
+    const text = String(item.title || item.annotationTitle || item.summary || '');
+    const match = text.match(/\[(R\d+(?:\.\d+)?)\]/i);
+    if (match) {
+      raw = match[1];
+    }
+  }
+
+  if (!raw) {
+    return { hasMilestone: false, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: '' };
+  }
+
+  const numMatch = raw.match(/^R?(\d+)(?:\.(\d+))?$/i);
+  if (numMatch) {
+    const major = parseInt(numMatch[1], 10);
+    const minor = numMatch[2] ? parseInt(numMatch[2], 10) : 0;
+    return { hasMilestone: true, major, minor, raw: raw.toUpperCase() };
+  }
+
+  return { hasMilestone: true, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: raw.toUpperCase() };
+}
+
+/**
+ * Resolves a primary identifier for tie-breaking.
+ * @param {object} item
+ * @returns {string}
+ */
+function resolveItemId(item) {
+  return String(item.conversationId || item.clusterId || item.id || '');
 }
 
 /**
@@ -63,13 +188,147 @@ export function buildCustomOrderMap(orderedIds) {
 }
 
 /**
- * Sorts sessions stably:
- * 1. Pinned sessions always come first (`pinned: true`).
- * 2. Custom manual ordering rank (if specified).
- * 3. Stable creation timestamp descending (newest sessions first, invariant to live updates).
- * 4. Deterministic conversationId tie-breaker.
+ * Sorts any list of board cards (sessions, clusters, or mixed) stably according to configurable modes:
+ * - 'manual': Pinned first, custom rank, creation timestamp descending, ID tie-breaker.
+ * - 'recent': Pinned first, live working items, latest activity timestamp descending, tie-breaker.
+ * - 'triage': Pinned first, health triage rank (blocked -> waiting -> active in-progress -> idle in-progress -> completed), latest activity, tie-breaker.
+ * - 'progress-desc': Pinned first, completion percent descending (100% -> 0%), latest activity, tie-breaker.
+ * - 'progress-asc': Pinned first, completion percent ascending (0% -> 100%), latest activity, tie-breaker.
+ * - 'milestone': Pinned first, roadmap milestone chronological (R1, R2, R10...), creation timestamp, tie-breaker.
+ *
+ * @param {Array<object>} cards
+ * @param {object} [options={}]
+ * @param {string} [options.sortMode='manual']
+ * @param {Map<string, number> | Record<string, number>} [options.customOrderMap]
+ * @returns {Array<object>}
+ */
+export function sortBoardCards(cards, options = {}) {
+  if (!Array.isArray(cards)) {
+    throw new TypeError('CRITICAL: cards must be an Array.');
+  }
+  if (options !== null && typeof options !== 'object') {
+    throw new TypeError('CRITICAL: options must be an object or undefined.');
+  }
+
+  const sortMode = options.sortMode !== undefined && options.sortMode !== null ? options.sortMode : DEFAULT_SORT_MODE;
+  if (typeof sortMode !== 'string' || !VALID_SORT_MODES.includes(sortMode)) {
+    throw new TypeError(`CRITICAL: sortMode must be one of: ${VALID_SORT_MODES.join(', ')}.`);
+  }
+
+  const customOrder = options.customOrderMap || null;
+
+  return [...cards].sort((a, b) => {
+    if (!a && !b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+
+    // 1. Pinned items always take precedence across all sorting modes
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+
+    if (sortMode === 'recent') {
+      const aWorking = Boolean(a.isWorking);
+      const bWorking = Boolean(b.isWorking);
+      if (aWorking !== bWorking) {
+        return aWorking ? -1 : 1;
+      }
+      const aTime = resolveActivityTimestamp(a);
+      const bTime = resolveActivityTimestamp(b);
+      if (aTime !== bTime) {
+        return bTime - aTime;
+      }
+    } else if (sortMode === 'triage') {
+      const aRank = resolveTriageRank(a);
+      const bRank = resolveTriageRank(b);
+      if (aRank !== bRank) {
+        return aRank - bRank;
+      }
+      const aTime = resolveActivityTimestamp(a);
+      const bTime = resolveActivityTimestamp(b);
+      if (aTime !== bTime) {
+        return bTime - aTime;
+      }
+    } else if (sortMode === 'progress-desc') {
+      const aPct = resolveProgressPercent(a);
+      const bPct = resolveProgressPercent(b);
+      if (aPct !== bPct) {
+        return bPct - aPct;
+      }
+      const aTime = resolveActivityTimestamp(a);
+      const bTime = resolveActivityTimestamp(b);
+      if (aTime !== bTime) {
+        return bTime - aTime;
+      }
+    } else if (sortMode === 'progress-asc') {
+      const aPct = resolveProgressPercent(a);
+      const bPct = resolveProgressPercent(b);
+      if (aPct !== bPct) {
+        return aPct - bPct;
+      }
+      const aTime = resolveActivityTimestamp(a);
+      const bTime = resolveActivityTimestamp(b);
+      if (aTime !== bTime) {
+        return bTime - aTime;
+      }
+    } else if (sortMode === 'milestone') {
+      const aMs = resolveMilestoneSortKey(a);
+      const bMs = resolveMilestoneSortKey(b);
+      if (aMs.hasMilestone !== bMs.hasMilestone) {
+        return aMs.hasMilestone ? -1 : 1;
+      }
+      if (aMs.hasMilestone && bMs.hasMilestone) {
+        if (aMs.major !== bMs.major) {
+          return aMs.major - bMs.major;
+        }
+        if (aMs.minor !== bMs.minor) {
+          return aMs.minor - bMs.minor;
+        }
+        if (aMs.raw !== bMs.raw) {
+          return aMs.raw.localeCompare(bMs.raw, undefined, { numeric: true, sensitivity: 'base' });
+        }
+      }
+      const aCreated = resolveCreationTimestamp(a);
+      const bCreated = resolveCreationTimestamp(b);
+      if (aCreated !== bCreated) {
+        return bCreated.localeCompare(aCreated);
+      }
+    } else {
+      // Manual / Custom
+      const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
+      const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+      if (aRank !== bRank) {
+        return aRank - bRank;
+      }
+
+      const aCreated = resolveCreationTimestamp(a);
+      const bCreated = resolveCreationTimestamp(b);
+      if (aCreated !== bCreated) {
+        return bCreated.localeCompare(aCreated);
+      }
+
+      // Title stability fallback when items have titles
+      const aTitle = String(a.title || '');
+      const bTitle = String(b.title || '');
+      if (aTitle && bTitle && aTitle !== bTitle) {
+        return aTitle.localeCompare(bTitle);
+      }
+    }
+
+    // Deterministic tie-breaker
+    const aId = resolveItemId(a);
+    const bId = resolveItemId(b);
+    return aId.localeCompare(bId);
+  });
+}
+
+/**
+ * Sorts sessions stably (delegates to sortBoardCards).
  * @param {Array<object>} sessions
  * @param {object} [options]
+ * @param {string} [options.sortMode='manual']
  * @param {Map<string, number> | Record<string, number>} [options.customOrderMap]
  * @returns {Array<object>}
  */
@@ -77,47 +336,14 @@ export function sortSessionsStably(sessions, options = {}) {
   if (!Array.isArray(sessions)) {
     throw new TypeError('CRITICAL: sessions must be an Array.');
   }
-  if (options !== null && typeof options !== 'object') {
-    throw new TypeError('CRITICAL: options must be an object or undefined.');
-  }
-
-  const customOrder = options.customOrderMap || null;
-
-  return [...sessions].sort((a, b) => {
-    if (!a || !b) return 0;
-
-    // 1. Pinned items always take precedence
-    const aPinned = Boolean(a.pinned);
-    const bPinned = Boolean(b.pinned);
-    if (aPinned !== bPinned) {
-      return aPinned ? -1 : 1;
-    }
-
-    // 2. Custom manual order rank if user rearranged cards
-    const aRank = resolveOrderRank(a, customOrder, 'conversationId');
-    const bRank = resolveOrderRank(b, customOrder, 'conversationId');
-    if (aRank !== bRank) {
-      return aRank - bRank;
-    }
-
-    // 3. Stable creation timestamp descending (invariable during live agent work)
-    const aCreated = resolveCreationTimestamp(a);
-    const bCreated = resolveCreationTimestamp(b);
-    if (aCreated !== bCreated) {
-      return bCreated.localeCompare(aCreated);
-    }
-
-    // 4. Deterministic tie-breaker on conversationId
-    return String(a.conversationId || '').localeCompare(String(b.conversationId || ''));
-  });
+  return sortBoardCards(sessions, options);
 }
 
 /**
- * Sorts clusters stably:
- * 1. Custom manual order rank (if specified).
- * 2. Deterministic title or clusterId comparison.
+ * Sorts clusters stably (delegates to sortBoardCards).
  * @param {Array<object>} clusters
  * @param {object} [options]
+ * @param {string} [options.sortMode='manual']
  * @param {Map<string, number> | Record<string, number>} [options.customOrderMap]
  * @returns {Array<object>}
  */
@@ -125,32 +351,5 @@ export function sortClustersStably(clusters, options = {}) {
   if (!Array.isArray(clusters)) {
     throw new TypeError('CRITICAL: clusters must be an Array.');
   }
-  if (options !== null && typeof options !== 'object') {
-    throw new TypeError('CRITICAL: options must be an object or undefined.');
-  }
-
-  const customOrder = options.customOrderMap || null;
-
-  return [...clusters].sort((a, b) => {
-    if (!a || !b) return 0;
-
-    // 1. Custom manual order rank
-    const aRank = resolveOrderRank(a, customOrder, 'clusterId');
-    const bRank = resolveOrderRank(b, customOrder, 'clusterId');
-    if (aRank !== bRank) {
-      return aRank - bRank;
-    }
-
-    // 2. Creation time if available
-    const aCreated = resolveCreationTimestamp(a);
-    const bCreated = resolveCreationTimestamp(b);
-    if (aCreated && bCreated && aCreated !== bCreated) {
-      return bCreated.localeCompare(aCreated);
-    }
-
-    // 3. Title / clusterId alphabetical stability
-    const aLabel = String(a.title || a.clusterId || '');
-    const bLabel = String(b.title || b.clusterId || '');
-    return aLabel.localeCompare(bLabel);
-  });
+  return sortBoardCards(clusters, options);
 }

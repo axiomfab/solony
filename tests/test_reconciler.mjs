@@ -1,3 +1,4 @@
+import '../sidecars/solony-panel/ui/cards.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/reconciler.js';
@@ -174,6 +175,59 @@ test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing rendere
   assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, null), {
     name: 'TypeError',
     message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
+  });
+});
+
+test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scratch cards according to sortMode', () => {
+  const activeGrid = createMockElement('div', { id: 'active-board-grid' });
+  const scratchGrid = createMockElement('div', { id: 'scratch-tray-grid' });
+  const scratchTitle = { textContent: 'Scratch Tray (0)' };
+  const mockDoc = {
+    getElementById: (id) => {
+      if (id === 'active-board-grid') return activeGrid;
+      if (id === 'scratch-tray-grid') return scratchGrid;
+      if (id === 'scratch-tray-title') return scratchTitle;
+      return null;
+    }
+  };
+
+  const state = {
+    clusters: [{ clusterId: 'c1', title: 'Low Progress Cluster', progress: { percent: 10 } }],
+    atomicProjects: [{ conversationId: 'a1', title: 'High Progress Atomic', progress: { percent: 95 } }],
+    scratchSessions: [
+      { conversationId: 's1', title: 'Scratch 20%', progress: { percent: 20 } },
+      { conversationId: 's2', title: 'Scratch 70%', progress: { percent: 70 } }
+    ]
+  };
+
+  const renderers = {
+    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
+    renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
+  };
+
+  // Reconcile with progress-desc
+  const ok = reconcileWorkersBoard(mockDoc, state, renderers, { sortMode: 'progress-desc' });
+  assert.equal(ok, true);
+
+  // High progress atomic (95%) must precede low progress cluster (10%)
+  assert.equal(activeGrid.children.length, 2);
+  assert.equal(activeGrid.children[0].getAttribute('data-session-id'), 'a1');
+  assert.equal(activeGrid.children[1].getAttribute('data-cluster-card'), 'c1');
+
+  // Scratch cards must also sort: s2 (70%) before s1 (20%)
+  assert.equal(scratchGrid.children.length, 2);
+  assert.equal(scratchGrid.children[0].getAttribute('data-session-id'), 's2');
+  assert.equal(scratchGrid.children[1].getAttribute('data-session-id'), 's1');
+});
+
+test('reconcileWorkersBoard (R6 / #28) - Failure Path 1 & 2: invalid cardOpts throws TypeError', () => {
+  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderClusterCard: () => '', renderSessionCard: () => '' }, 'not_an_object'), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts must be an object or undefined./
+  });
+  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderClusterCard: () => '', renderSessionCard: () => '' }, 12345), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts must be an object or undefined./
   });
 });
 

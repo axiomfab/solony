@@ -90,7 +90,10 @@ export {
 } from './worker-launcher.mjs';
 
 export {
+  VALID_SORT_MODES,
+  DEFAULT_SORT_MODE,
   buildCustomOrderMap,
+  sortBoardCards,
   sortSessionsStably,
   sortClustersStably
 } from './card-ordering.mjs';

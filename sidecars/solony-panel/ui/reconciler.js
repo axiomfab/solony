@@ -113,6 +113,12 @@
     if (!renderers || typeof renderers.renderClusterCard !== 'function' || typeof renderers.renderSessionCard !== 'function') {
       throw new TypeError('CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions.');
     }
+    if (cardOpts !== null && typeof cardOpts !== 'object') {
+      throw new TypeError('CRITICAL: cardOpts must be an object or undefined.');
+    }
+    const sortMode = (cardOpts && typeof cardOpts.sortMode === 'string')
+      ? cardOpts.sortMode
+      : 'manual';
 
     const activeGrid = doc.getElementById('active-board-grid');
     if (!activeGrid) return false;
@@ -124,12 +130,19 @@
         : (Array.isArray(state.workspace?.roadmap) ? state.workspace.roadmap : [])
     };
 
-    const clusters = state.clusters || [];
-    const atomics = state.atomicProjects || [];
-    const activeItems = [
+    const sortFn = (renderers && typeof renderers.sortBoardCards === 'function')
+      ? renderers.sortBoardCards
+      : (root.SolonyCards && typeof root.SolonyCards.sortBoardCards === 'function' ? root.SolonyCards.sortBoardCards : null);
+
+    const clusters = Array.isArray(state.clusters) ? state.clusters : [];
+    const atomics = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
+    const rawActiveItems = [
       ...clusters.map((c) => ({ ...c, __kind: 'cluster' })),
       ...atomics.map((a) => ({ ...a, __kind: 'atomic' }))
     ];
+    const activeItems = (sortMode !== 'manual' && sortFn)
+      ? sortFn(rawActiveItems, { sortMode })
+      : rawActiveItems;
 
     reconcileCardGrid(
       activeGrid,
@@ -138,7 +151,10 @@
       (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
     );
 
-    const scratchList = state.scratchSessions || [];
+    const rawScratch = Array.isArray(state.scratchSessions) ? state.scratchSessions : [];
+    const scratchList = (sortMode !== 'manual' && sortFn)
+      ? sortFn(rawScratch, { sortMode })
+      : rawScratch;
     const scratchTitleEl = doc.getElementById('scratch-tray-title');
     if (scratchTitleEl) {
       const nextScratchTitle = `Scratch Tray (${scratchList.length})`;

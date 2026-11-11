@@ -79,6 +79,281 @@
     return hideIdle;
   }
 
+  const WORKERS_SORT_STORAGE_KEY = 'solony.workersSortMode';
+  const VALID_SORT_MODES = new Set(['manual', 'recent', 'triage', 'progress-desc', 'progress-asc', 'milestone']);
+  const DEFAULT_SORT_MODE = 'manual';
+
+  /**
+   * Resolves the initial Workers Board sorting mode preference from localStorage,
+   * defaulting to 'manual'. Supports per-workspace scoping when workspaceId is provided.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function resolveInitialWorkersSortMode(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (!storage) return DEFAULT_SORT_MODE;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    if (trimmedWsId) {
+      const scopedVal = storage.getItem(`${WORKERS_SORT_STORAGE_KEY}:${trimmedWsId}`);
+      if (scopedVal && VALID_SORT_MODES.has(scopedVal)) return scopedVal;
+    }
+
+    const val = storage.getItem(WORKERS_SORT_STORAGE_KEY);
+    if (val && VALID_SORT_MODES.has(val)) return val;
+    return DEFAULT_SORT_MODE;
+  }
+
+  /**
+   * Persists the Workers Board sorting mode preference into localStorage and returns the saved mode.
+   * Supports per-workspace scoping when workspaceId is provided.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {string} sortMode
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function persistWorkersSortMode(storage, sortMode, workspaceId = null) {
+    if (typeof sortMode !== 'string' || !VALID_SORT_MODES.has(sortMode)) {
+      throw new TypeError(`CRITICAL: sortMode must be one of: ${Array.from(VALID_SORT_MODES).join(', ')}.`);
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (storage) {
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${WORKERS_SORT_STORAGE_KEY}:${trimmedWsId}`, sortMode);
+      }
+      storage.setItem(WORKERS_SORT_STORAGE_KEY, sortMode);
+    }
+    return sortMode;
+  }
+
+  function formatSortLabel(sortMode) {
+    switch (sortMode) {
+      case 'recent': return 'Recently Active';
+      case 'triage': return 'Health & Triage';
+      case 'progress-desc': return 'Progress (High → Low)';
+      case 'progress-asc': return 'Progress (Low → High)';
+      case 'milestone': return 'Roadmap Milestone';
+      case 'manual':
+      default:
+        return 'Manual / Custom';
+    }
+  }
+
+  /**
+   * Renders the Workers Board sort dropdown control.
+   * @param {string} [currentSortMode='manual']
+   * @returns {string}
+   */
+  function renderWorkersSortSelect(currentSortMode = DEFAULT_SORT_MODE) {
+    const selectedMode = (typeof currentSortMode === 'string' && VALID_SORT_MODES.has(currentSortMode))
+      ? currentSortMode
+      : DEFAULT_SORT_MODE;
+
+    const opt = (val, label) =>
+      `<option value="${val}"${selectedMode === val ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+
+    return `
+      <div class="sort-control-group">
+        <label for="select-workers-sort" class="sort-label">Sort:</label>
+        <select id="select-workers-sort" class="sort-select" aria-label="Sort cards">
+          ${opt('manual', 'Manual / Custom')}
+          ${opt('recent', 'Recently Active')}
+          ${opt('triage', 'Health & Triage')}
+          ${opt('progress-desc', 'Progress (High → Low)')}
+          ${opt('progress-asc', 'Progress (Low → High)')}
+          ${opt('milestone', 'Roadmap Milestone')}
+        </select>
+      </div>
+    `.trim();
+  }
+
+  function resolveActivityTimestamp(item) {
+    let latest = 0;
+    if (typeof item.lastUserInputMs === 'number' && Number.isFinite(item.lastUserInputMs)) {
+      latest = Math.max(latest, item.lastUserInputMs);
+    }
+    if (typeof item.updatedAt === 'string' && item.updatedAt.trim()) {
+      const parsed = Date.parse(item.updatedAt.trim());
+      if (Number.isFinite(parsed)) latest = Math.max(latest, parsed);
+    }
+    if (typeof item.createdAt === 'string' && item.createdAt.trim()) {
+      const parsed = Date.parse(item.createdAt.trim());
+      if (Number.isFinite(parsed)) latest = Math.max(latest, parsed);
+    }
+    return latest;
+  }
+
+  function resolveProgressPercent(item) {
+    if (item && item.progress && typeof item.progress.percent === 'number' && Number.isFinite(item.progress.percent)) {
+      return item.progress.percent;
+    }
+    if (typeof item.percent === 'number' && Number.isFinite(item.percent)) {
+      return item.percent;
+    }
+    return 0;
+  }
+
+  function resolveTriageRank(item) {
+    const status = String(item.status || item.progress?.status || '').toUpperCase();
+    const hasConflict = Boolean(item.git?.hasConflict || item.git?.conflict);
+    const isWorking = Boolean(item.isWorking);
+
+    if (hasConflict || status === 'BLOCKED') return 0;
+    if (status === 'WAITING_FOR_USER') return 1;
+    if (status === 'IN_PROGRESS' || isWorking) return isWorking ? 2 : 3;
+    if (status === 'COMPLETED' || status === 'SHIPPED') return 4;
+    return 5;
+  }
+
+  function resolveMilestoneSortKey(item) {
+    let raw = '';
+    if (typeof item.roadmapItemId === 'string' && item.roadmapItemId.trim()) {
+      raw = item.roadmapItemId.trim();
+    } else {
+      const text = String(item.title || item.annotationTitle || item.summary || '');
+      const match = text.match(/\[(R\d+(?:\.\d+)?)\]/i);
+      if (match) raw = match[1];
+    }
+
+    if (!raw) {
+      return { hasMilestone: false, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: '' };
+    }
+
+    const numMatch = raw.match(/^R?(\d+)(?:\.(\d+))?$/i);
+    if (numMatch) {
+      const major = parseInt(numMatch[1], 10);
+      const minor = numMatch[2] ? parseInt(numMatch[2], 10) : 0;
+      return { hasMilestone: true, major, minor, raw: raw.toUpperCase() };
+    }
+
+    return { hasMilestone: true, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: raw.toUpperCase() };
+  }
+
+  function resolveCreationTimestamp(item) {
+    if (typeof item.createdAt === 'string' && item.createdAt.trim()) return item.createdAt.trim();
+    if (typeof item.updatedAt === 'string' && item.updatedAt.trim()) return item.updatedAt.trim();
+    return '';
+  }
+
+  function resolveOrderRank(item, customOrder, idKey) {
+    const id = item[idKey] || item.conversationId || item.clusterId || item.id;
+    if (customOrder) {
+      if (customOrder instanceof Map && id && customOrder.has(id)) return customOrder.get(id);
+      if (typeof customOrder === 'object' && id && typeof customOrder[id] === 'number') return customOrder[id];
+    }
+    if (typeof item.position === 'number') return item.position;
+    if (typeof item.order === 'number') return item.order;
+    return Number.POSITIVE_INFINITY;
+  }
+
+  function resolveItemId(item) {
+    return String(item.conversationId || item.clusterId || item.id || '');
+  }
+
+  /**
+   * Stably sorts board cards (sessions, clusters, or mixed) by the chosen mode.
+   * @param {Array<object>} cards
+   * @param {object} [options={}]
+   * @returns {Array<object>}
+   */
+  function sortBoardCards(cards, options = {}) {
+    if (!Array.isArray(cards)) {
+      throw new TypeError('CRITICAL: cards must be an Array.');
+    }
+    if (options !== null && typeof options !== 'object') {
+      throw new TypeError('CRITICAL: options must be an object or undefined.');
+    }
+
+    const sortMode = options.sortMode !== undefined && options.sortMode !== null ? options.sortMode : DEFAULT_SORT_MODE;
+    if (typeof sortMode !== 'string' || !VALID_SORT_MODES.has(sortMode)) {
+      throw new TypeError(`CRITICAL: sortMode must be one of: ${Array.from(VALID_SORT_MODES).join(', ')}.`);
+    }
+
+    const customOrder = options.customOrderMap || null;
+
+    return [...cards].sort((a, b) => {
+      if (!a && !b) return 0;
+      if (!a) return 1;
+      if (!b) return -1;
+
+      // Pinned items always take precedence
+      const aPinned = Boolean(a.pinned);
+      const bPinned = Boolean(b.pinned);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+
+      if (sortMode === 'recent') {
+        const aWorking = Boolean(a.isWorking);
+        const bWorking = Boolean(b.isWorking);
+        if (aWorking !== bWorking) return aWorking ? -1 : 1;
+        const aTime = resolveActivityTimestamp(a);
+        const bTime = resolveActivityTimestamp(b);
+        if (aTime !== bTime) return bTime - aTime;
+      } else if (sortMode === 'triage') {
+        const aRank = resolveTriageRank(a);
+        const bRank = resolveTriageRank(b);
+        if (aRank !== bRank) return aRank - bRank;
+        const aTime = resolveActivityTimestamp(a);
+        const bTime = resolveActivityTimestamp(b);
+        if (aTime !== bTime) return bTime - aTime;
+      } else if (sortMode === 'progress-desc') {
+        const aPct = resolveProgressPercent(a);
+        const bPct = resolveProgressPercent(b);
+        if (aPct !== bPct) return bPct - aPct;
+        const aTime = resolveActivityTimestamp(a);
+        const bTime = resolveActivityTimestamp(b);
+        if (aTime !== bTime) return bTime - aTime;
+      } else if (sortMode === 'progress-asc') {
+        const aPct = resolveProgressPercent(a);
+        const bPct = resolveProgressPercent(b);
+        if (aPct !== bPct) return aPct - bPct;
+        const aTime = resolveActivityTimestamp(a);
+        const bTime = resolveActivityTimestamp(b);
+        if (aTime !== bTime) return bTime - aTime;
+      } else if (sortMode === 'milestone') {
+        const aMs = resolveMilestoneSortKey(a);
+        const bMs = resolveMilestoneSortKey(b);
+        if (aMs.hasMilestone !== bMs.hasMilestone) return aMs.hasMilestone ? -1 : 1;
+        if (aMs.hasMilestone && bMs.hasMilestone) {
+          if (aMs.major !== bMs.major) return aMs.major - bMs.major;
+          if (aMs.minor !== bMs.minor) return aMs.minor - bMs.minor;
+          if (aMs.raw !== bMs.raw) return aMs.raw.localeCompare(bMs.raw, undefined, { numeric: true, sensitivity: 'base' });
+        }
+        const aCreated = resolveCreationTimestamp(a);
+        const bCreated = resolveCreationTimestamp(b);
+        if (aCreated !== bCreated) return bCreated.localeCompare(aCreated);
+      } else {
+        // Manual
+        const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
+        const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+        if (aRank !== bRank) return aRank - bRank;
+
+        const aCreated = resolveCreationTimestamp(a);
+        const bCreated = resolveCreationTimestamp(b);
+        if (aCreated !== bCreated) return bCreated.localeCompare(aCreated);
+
+        const aTitle = String(a.title || '');
+        const bTitle = String(b.title || '');
+        if (aTitle && bTitle && aTitle !== bTitle) return aTitle.localeCompare(bTitle);
+      }
+
+      const aId = resolveItemId(a);
+      const bId = resolveItemId(b);
+      return aId.localeCompare(bId);
+    });
+  }
+
   function escapeHtml(str) {
     return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -966,6 +1241,13 @@
       `;
     }
 
+    const sortMode = (viewOpts.sortMode !== undefined && viewOpts.sortMode !== null)
+      ? viewOpts.sortMode
+      : DEFAULT_SORT_MODE;
+    if (typeof sortMode !== 'string' || !VALID_SORT_MODES.has(sortMode)) {
+      throw new TypeError(`CRITICAL: viewOpts.sortMode must be one of: ${Array.from(VALID_SORT_MODES).join(', ')}.`);
+    }
+
     const cardOpts = {
       openGitDropdownId: openGitDropdownId || null,
       openOverflowMenuId: openOverflowMenuId || null,
@@ -976,9 +1258,28 @@
       issues: ws.issues || [],
       roadmap
     };
-    const clustersHtml = (state.clusters || []).map((c) => renderClusterCard(c, cardOpts)).join('');
-    const atomicsHtml = (state.atomicProjects || []).map((a) => renderSessionCard(a, false, cardOpts)).join('');
-    const scratchList = state.scratchSessions || [];
+
+    const rawClusters = Array.isArray(state.clusters) ? state.clusters : [];
+    const rawAtomics = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
+    const rawScratch = Array.isArray(state.scratchSessions) ? state.scratchSessions : [];
+
+    const rawActiveCards = [
+      ...rawClusters.map((c) => ({ ...c, __kind: 'cluster' })),
+      ...rawAtomics.map((a) => ({ ...a, __kind: 'atomic' }))
+    ];
+    const activeCards = (sortMode !== 'manual')
+      ? sortBoardCards(rawActiveCards, { sortMode })
+      : rawActiveCards;
+
+    const activeHtml = activeCards.map((item) =>
+      item.__kind === 'cluster'
+        ? renderClusterCard(item, cardOpts)
+        : renderSessionCard(item, false, cardOpts)
+    ).join('');
+
+    const scratchList = (sortMode !== 'manual')
+      ? sortBoardCards(rawScratch, { sortMode })
+      : rawScratch;
     const scratchHtml = scratchList.map((s) => renderSessionCard(s, true, cardOpts)).join('');
 
     return `
@@ -987,14 +1288,15 @@
           <div class="section-header">
             <div>
               <h4 class="section-title">Active Work Board</h4>
-              <span class="section-hint">Drag Scratch cards here to promote, or drop cards into a Cluster</span>
+              <span class="section-hint">${sortMode === 'manual' ? 'Drag Scratch cards here to promote, or drop cards into a Cluster' : `Sorted by: ${escapeHtml(formatSortLabel(sortMode))} • Switch to Manual to rearrange`}</span>
             </div>
-            <div style="display:flex;gap:8px">
+            <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
+              ${renderWorkersSortSelect(sortMode)}
               <button class="btn btn-primary" id="btn-launch-worker">+ Launch Worker</button>
               <button class="btn" id="btn-new-cluster">+ New Cluster</button>
             </div>
           </div>
-          <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${clustersHtml}${atomicsHtml}</div>
+          <div id="active-board-grid" class="card-grid" data-empty-hint="Drag any Scratch card up here to promote it to an Active Project.">${activeHtml}</div>
         </div>
         <div>
           <div class="section-header">
@@ -1392,6 +1694,12 @@
     resolveInitialHideIdleWorkspaces,
     persistHideIdleWorkspaces,
     dismissOverflowMenus,
-    adjustGitDropdownPlacement
+    adjustGitDropdownPlacement,
+    VALID_SORT_MODES,
+    DEFAULT_SORT_MODE,
+    resolveInitialWorkersSortMode,
+    persistWorkersSortMode,
+    renderWorkersSortSelect,
+    sortBoardCards
   };
 })();

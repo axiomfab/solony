@@ -36,7 +36,13 @@ const {
   resolveInitialHideIdleWorkspaces,
   persistHideIdleWorkspaces,
   dismissOverflowMenus,
-  adjustGitDropdownPlacement
+  adjustGitDropdownPlacement,
+  VALID_SORT_MODES,
+  DEFAULT_SORT_MODE,
+  resolveInitialWorkersSortMode,
+  persistWorkersSortMode,
+  renderWorkersSortSelect,
+  sortBoardCards
 } = globalThis.SolonyCards;
 const {
   openModal,
@@ -2282,4 +2288,148 @@ test('Active 0% worker progress bar & breathing percentage animation (#26) - Hap
   assert.match(stylesContent, /@keyframes solony-progress-bar-pulse/);
   assert.match(stylesContent, /\.card-inline-progress\.is-pulsing \.card-progress-fill/);
 
+});
+
+test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Happy Path: persists and reads workspace-scoped and global sort mode', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (key) => store.get(key) || null,
+    setItem: (key, val) => store.set(key, String(val))
+  };
+
+  // 1. Initial resolution without stored value returns default 'manual'
+  assert.equal(resolveInitialWorkersSortMode(null), 'manual');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage), 'manual');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-abc'), 'manual');
+
+  // 2. Persist global sort mode
+  const saved1 = persistWorkersSortMode(mockStorage, 'recent');
+  assert.equal(saved1, 'recent');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage), 'recent');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-unscoped'), 'recent');
+
+  // 3. Persist workspace-scoped sort mode
+  const saved2 = persistWorkersSortMode(mockStorage, 'triage', 'ws-special');
+  assert.equal(saved2, 'triage');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-special'), 'triage');
+  // Global / other workspace still reflects 'triage' as fallback or recent
+  assert.equal(resolveInitialWorkersSortMode(mockStorage), 'triage');
+
+  // 4. Progress and milestone modes
+  persistWorkersSortMode(mockStorage, 'progress-desc', 'ws-prog');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-prog'), 'progress-desc');
+
+  persistWorkersSortMode(mockStorage, 'milestone', 'ws-ms');
+  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-ms'), 'milestone');
+});
+
+test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Failure Path 1 & 2: invalid storage, workspaceId, or sortMode throws TypeError', () => {
+  // Failure Path 1: invalid storage
+  assert.throws(() => resolveInitialWorkersSortMode('invalid_storage'), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with getItem\(key\)\./
+  });
+  assert.throws(() => persistWorkersSortMode('invalid_storage', 'recent'), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with setItem\(key, value\)\./
+  });
+
+  // Failure Path 2: invalid sortMode or workspaceId
+  assert.throws(() => persistWorkersSortMode(null, 'invalid_mode'), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+  });
+  assert.throws(() => persistWorkersSortMode(null, 12345), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+  });
+  assert.throws(() => resolveInitialWorkersSortMode(null, 12345), {
+    name: 'TypeError',
+    message: /CRITICAL: workspaceId must be null, undefined, or a string./
+  });
+});
+
+test('renderWorkersSortSelect (R6 / #28) - Happy Path: renders select dropdown with all candidate options', () => {
+  const htmlManual = renderWorkersSortSelect('manual');
+  assert.match(htmlManual, /<select id="select-workers-sort" class="sort-select"/);
+  assert.match(htmlManual, /<option value="manual" selected>/);
+  assert.match(htmlManual, /<option value="recent">/);
+  assert.match(htmlManual, /<option value="triage">/);
+  assert.match(htmlManual, /<option value="progress-desc">/);
+  assert.match(htmlManual, /<option value="progress-asc">/);
+  assert.match(htmlManual, /<option value="milestone">/);
+
+  const htmlTriage = renderWorkersSortSelect('triage');
+  assert.match(htmlTriage, /<option value="triage" selected>/);
+
+  // Invalid value gracefully defaults to manual
+  const htmlFallback = renderWorkersSortSelect('unknown_mode');
+  assert.match(htmlFallback, /<option value="manual" selected>/);
+});
+
+test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path & Failure Paths', () => {
+  const mockState = {
+    workspace: { name: 'Solony', roadmap: [{ id: 'R1', title: 'Roadmap 1', status: 'SHIPPED' }] },
+    clusters: [
+      { clusterId: 'c1', title: 'Cluster Beta', roadmapItemId: 'R2', progress: { percent: 20 }, updatedAt: '2026-11-10T08:00:00Z' }
+    ],
+    atomicProjects: [
+      { conversationId: 'a1', title: 'Atomic Alpha', roadmapItemId: 'R1', progress: { percent: 80 }, updatedAt: '2026-11-10T12:00:00Z', isWorking: true },
+      { conversationId: 'a2', title: 'Atomic Gamma', roadmapItemId: 'R3', progress: { percent: 10 }, status: 'BLOCKED' }
+    ],
+    scratchSessions: [
+      { conversationId: 's1', title: 'Scratch 1', progress: { percent: 0 } },
+      { conversationId: 's2', title: 'Scratch 2', progress: { percent: 90 } }
+    ]
+  };
+
+  // 1. Happy Path: renders sort dropdown in section header
+  const htmlDefault = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    sortMode: 'manual'
+  });
+  assert.match(htmlDefault, /id="select-workers-sort"/);
+  assert.match(htmlDefault, /<option value="manual" selected>/);
+
+  // 2. Happy Path: sorting by triage puts BLOCKED (a2) first, then active working (a1), then c1
+  const htmlTriage = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    sortMode: 'triage'
+  });
+  assert.match(htmlTriage, /Sorted by: Health &amp; Triage/);
+  const a2Index = htmlTriage.indexOf('data-session-id="a2"');
+  const a1Index = htmlTriage.indexOf('data-session-id="a1"');
+  assert.ok(a2Index < a1Index, 'BLOCKED card a2 must appear before IN_PROGRESS card a1 in triage mode');
+
+  // 3. Happy Path: sorting by progress-desc puts highest progress first (a1 at 80% before c1 at 20%)
+  const htmlProgress = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    sortMode: 'progress-desc'
+  });
+  assert.match(htmlProgress, /Sorted by: Progress \(High → Low\)/);
+  const a1ProgIndex = htmlProgress.indexOf('data-session-id="a1"');
+  const c1ProgIndex = htmlProgress.indexOf('data-cluster-card="c1"');
+  assert.ok(a1ProgIndex < c1ProgIndex, '80% atomic project must appear before 20% cluster in progress-desc mode');
+
+  // 4. Failure Paths: invalid sortMode throws TypeError
+  assert.throws(() => renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    sortMode: 'not_a_valid_mode'
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+  });
+
+  assert.throws(() => renderWorkspaceTabPanel(mockState, {
+    activeTab: 'workers',
+    scratchExpanded: true,
+    sortMode: 999
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+  });
 });
