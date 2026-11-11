@@ -27,7 +27,7 @@
     if (!opts || typeof opts !== 'object') {
       throw new TypeError('CRITICAL: opts must be a non-null object.');
     }
-    const { doc, Sortable, state, apiCall, onStateChange, onDragStateChange } = opts;
+    const { doc, Sortable, state, apiCall, onStateChange, onDragStateChange, onManualReorder } = opts;
     if (!doc || typeof doc.getElementById !== 'function' || typeof doc.querySelectorAll !== 'function') {
       throw new TypeError('CRITICAL: opts.doc must be a valid DOM document object.');
     }
@@ -36,6 +36,9 @@
     }
     if (typeof apiCall !== 'function' || typeof onStateChange !== 'function' || typeof onDragStateChange !== 'function') {
       throw new TypeError('CRITICAL: apiCall, onStateChange, and onDragStateChange must be functions.');
+    }
+    if (onManualReorder !== undefined && onManualReorder !== null && typeof onManualReorder !== 'function') {
+      throw new TypeError('CRITICAL: opts.onManualReorder must be a function or undefined.');
     }
     if (!Sortable || typeof Sortable.create !== 'function') {
       return [];
@@ -76,6 +79,7 @@
           if (orderedIds.length > 0) {
             nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
           }
+          if (typeof onManualReorder === 'function') onManualReorder();
           onStateChange(nextState);
         },
         onUpdate: async () => {
@@ -84,6 +88,7 @@
             .filter(Boolean);
           if (orderedIds.length > 0) {
             const nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
+            if (typeof onManualReorder === 'function') onManualReorder();
             onStateChange(nextState);
           }
         }
@@ -105,6 +110,7 @@
           if (orderedIds.length > 0) {
             nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
           }
+          if (typeof onManualReorder === 'function') onManualReorder();
           onStateChange(nextState);
         },
         onUpdate: async () => {
@@ -113,6 +119,7 @@
             .filter(Boolean);
           if (orderedIds.length > 0) {
             const nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
+            if (typeof onManualReorder === 'function') onManualReorder();
             onStateChange(nextState);
           }
         }

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  VALID_SORT_MODES,
+  DEFAULT_SORT_MODE,
   buildCustomOrderMap,
+  sortBoardCards,
   sortSessionsStably,
   sortClustersStably
 } from '../src/core/card-ordering.mjs';
@@ -31,11 +34,11 @@ test('sortSessionsStably - Happy Path: preserves stable order during live update
 test('sortSessionsStably - Failure Path 1 & 2: invalid sessions or options throw TypeError', () => {
   assert.throws(() => sortSessionsStably(null), {
     name: 'TypeError',
-    message: /CRITICAL: sessions must be an Array\./
+    message: /CRITICAL: (?:sessions|cards) must be an Array\./
   });
   assert.throws(() => sortSessionsStably('invalid'), {
     name: 'TypeError',
-    message: /CRITICAL: sessions must be an Array\./
+    message: /CRITICAL: (?:sessions|cards) must be an Array\./
   });
   assert.throws(() => sortSessionsStably([], 'not_an_object'), {
     name: 'TypeError',
@@ -60,11 +63,11 @@ test('sortClustersStably - Happy Path: sorts clusters by custom rank, creation t
 test('sortClustersStably - Failure Path 1 & 2: invalid clusters or options throw TypeError', () => {
   assert.throws(() => sortClustersStably(null), {
     name: 'TypeError',
-    message: /CRITICAL: clusters must be an Array\./
+    message: /CRITICAL: (?:clusters|cards) must be an Array\./
   });
   assert.throws(() => sortClustersStably({}), {
     name: 'TypeError',
-    message: /CRITICAL: clusters must be an Array\./
+    message: /CRITICAL: (?:clusters|cards) must be an Array\./
   });
   assert.throws(() => sortClustersStably([], 12345), {
     name: 'TypeError',
@@ -92,5 +95,82 @@ test('buildCustomOrderMap - Failure Path 1 & 2: non-array or invalid id element 
   assert.throws(() => buildCustomOrderMap(['valid', 42]), {
     name: 'TypeError',
     message: /CRITICAL: ID at index 1 must be a non-empty string\./
+  });
+});
+
+test('sortBoardCards - Happy Path: sorts correctly across all candidate sorting modes', () => {
+  assert.equal(DEFAULT_SORT_MODE, 'manual');
+  assert.deepEqual(VALID_SORT_MODES, ['manual', 'recent', 'triage', 'progress-desc', 'progress-asc', 'milestone']);
+
+  // Mode: recent
+  const sRecent1 = { conversationId: 's1', updatedAt: '2026-11-10T09:00:00Z', isWorking: false };
+  const sRecent2 = { conversationId: 's2', updatedAt: '2026-11-10T12:00:00Z', isWorking: false };
+  const sRecent3 = { conversationId: 's3', updatedAt: '2026-11-10T08:00:00Z', isWorking: true }; // actively working takes precedence
+  const sRecentPinned = { conversationId: 's4', updatedAt: '2026-11-10T01:00:00Z', pinned: true }; // pinned always first
+  const sortedRecent = sortBoardCards([sRecent1, sRecent2, sRecent3, sRecentPinned], { sortMode: 'recent' });
+  assert.deepEqual(sortedRecent.map((s) => s.conversationId), ['s4', 's3', 's2', 's1']);
+
+  // Mode: triage
+  const tBlocked = { conversationId: 't1', status: 'BLOCKED' };
+  const tWaiting = { conversationId: 't2', status: 'WAITING_FOR_USER' };
+  const tWorking = { conversationId: 't3', status: 'IN_PROGRESS', isWorking: true };
+  const tIdle = { conversationId: 't4', status: 'IN_PROGRESS', isWorking: false };
+  const tCompleted = { conversationId: 't5', status: 'COMPLETED' };
+  const tConflict = { conversationId: 't6', status: 'IN_PROGRESS', git: { hasConflict: true } }; // conflict treated as priority tier 0
+  const sortedTriage = sortBoardCards([tCompleted, tIdle, tWorking, tWaiting, tBlocked, tConflict], { sortMode: 'triage' });
+  // Conflict and Blocked come first, then Waiting, then Working, then Idle, then Completed
+  assert.deepEqual(sortedTriage.map((s) => s.conversationId), ['t1', 't6', 't2', 't3', 't4', 't5']);
+
+  // Mode: progress-desc & progress-asc
+  const p0 = { conversationId: 'p0', progress: { percent: 0 } };
+  const p50 = { conversationId: 'p50', progress: { percent: 50 } };
+  const p100 = { conversationId: 'p100', progress: { percent: 100 } };
+  const pPinned = { conversationId: 'pP', progress: { percent: 10 }, pinned: true };
+
+  const sortedDesc = sortBoardCards([p0, p100, p50, pPinned], { sortMode: 'progress-desc' });
+  assert.deepEqual(sortedDesc.map((s) => s.conversationId), ['pP', 'p100', 'p50', 'p0']);
+
+  const sortedAsc = sortBoardCards([p100, p0, p50, pPinned], { sortMode: 'progress-asc' });
+  assert.deepEqual(sortedAsc.map((s) => s.conversationId), ['pP', 'p0', 'p50', 'p100']);
+
+  // Mode: milestone
+  const m1 = { conversationId: 'm1', roadmapItemId: 'R1' };
+  const m2 = { conversationId: 'm2', roadmapItemId: 'R2' };
+  const m10 = { conversationId: 'm10', roadmapItemId: 'R10' };
+  const m1_1 = { conversationId: 'm1.1', roadmapItemId: 'R1.1' };
+  const mNone = { conversationId: 'mNone', title: 'Exploration session without milestone' };
+  const mPinned = { conversationId: 'mPinned', roadmapItemId: 'R5', pinned: true };
+
+  const sortedMilestone = sortBoardCards([m10, m2, mNone, m1, m1_1, mPinned], { sortMode: 'milestone' });
+  // Pinned first, then R1, then R1.1, then R2, then R10, then items with no milestone
+  assert.deepEqual(sortedMilestone.map((s) => s.conversationId), ['mPinned', 'm1', 'm1.1', 'm2', 'm10', 'mNone']);
+
+  // Mixed list: clusters and sessions together
+  const mixedCluster = { clusterId: 'c1', title: 'Cluster R1', roadmapItemId: 'R1', progress: { percent: 90 } };
+  const mixedSession = { conversationId: 's1', title: 'Session R2', roadmapItemId: 'R2', progress: { percent: 40 } };
+  const sortedMixed = sortBoardCards([mixedSession, mixedCluster], { sortMode: 'progress-desc' });
+  assert.deepEqual(sortedMixed.map((item) => item.clusterId || item.conversationId), ['c1', 's1']);
+});
+
+test('sortBoardCards - Failure Path 1 & 2: invalid cards, options, or sortMode throw TypeError', () => {
+  assert.throws(() => sortBoardCards(null), {
+    name: 'TypeError',
+    message: /CRITICAL: cards must be an Array\./
+  });
+  assert.throws(() => sortBoardCards('not_an_array'), {
+    name: 'TypeError',
+    message: /CRITICAL: cards must be an Array\./
+  });
+  assert.throws(() => sortBoardCards([], 'not_an_object'), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be an object or undefined\./
+  });
+  assert.throws(() => sortBoardCards([], { sortMode: 'invalid_mode' }), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone\./
+  });
+  assert.throws(() => sortBoardCards([], { sortMode: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone\./
   });
 });
