@@ -41,11 +41,22 @@
     {
       "id": "R4",
       "title": "Add High-Level Checkpoint Status Enum & Animated Progress Bar States [#20]",
-      "status": "PLANNED",
+      "status": "SHIPPED",
       "targetDate": null,
       "timeframe": null,
       "horizon": "NOW",
       "lineIndex": 7,
+      "subTasks": [],
+      "subProgress": null
+    },
+    {
+      "id": "R5",
+      "title": "Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction [#27]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 8,
       "subTasks": [],
       "subProgress": null
     }

@@ -5,4 +5,5 @@
 - [x] **[R1]** Implement Portfolio prototype [#15]
 - [x] **[R2]** Improve Program Portfolio View Visualization & Ergonomics [#17]
 - [x] **[R3]** Improve Worker Card Visualization & Compact Git Popover Interaction [#19]
-- [ ] **[R4]** Add High-Level Checkpoint Status Enum & Animated Progress Bar States [#20]
+- [x] **[R4]** Add High-Level Checkpoint Status Enum & Animated Progress Bar States [#20]
+- [ ] **[R5]** Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction [#27]
