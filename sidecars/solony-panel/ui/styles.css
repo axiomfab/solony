@@ -1480,6 +1480,13 @@ body.is-program-mode .program-portfolio-bar {
   color: var(--text-muted);
 }
 
+.sort-control-group .sort-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
 .sort-label {
   font-size: 11px;
   font-weight: 600;

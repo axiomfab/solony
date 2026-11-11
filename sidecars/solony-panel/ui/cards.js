@@ -8,6 +8,7 @@
   const ISSUE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
   const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
   const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+  const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
   const SCRATCH_EXPANDED_STORAGE_KEY = 'solony.scratchExpanded';
@@ -166,7 +167,7 @@
 
     return `
       <div class="sort-control-group">
-        <label for="select-workers-sort" class="sort-label">Sort:</label>
+        ${SORT_SVG}
         <select id="select-workers-sort" class="sort-select" aria-label="Sort cards">
           ${opt('manual', 'Manual / Custom')}
           ${opt('recent', 'Recently Active')}
@@ -1385,7 +1386,6 @@
           <div class="section-header">
             <div>
               <h4 id="active-workers-title" class="section-title">Active Workers (${activeCards.length})</h4>
-              ${sortMode !== 'manual' ? `<span class="section-hint">Sorted by: ${escapeHtml(formatSortLabel(sortMode))} • Switch to Manual to rearrange</span>` : ''}
             </div>
             <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
               ${renderWorkersSortSelect(sortMode)}

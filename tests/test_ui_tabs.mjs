@@ -2353,6 +2353,8 @@ test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Failur
 
 test('renderWorkersSortSelect (R6 / #28) - Happy Path: renders select dropdown with all candidate options', () => {
   const htmlManual = renderWorkersSortSelect('manual');
+  assert.match(htmlManual, /class="meta-icon sort-icon"/);
+  assert.doesNotMatch(htmlManual, /class="sort-label"/);
   assert.match(htmlManual, /<select id="select-workers-sort" class="sort-select"/);
   assert.match(htmlManual, /<option value="manual" selected>/);
   assert.match(htmlManual, /<option value="recent">/);
@@ -2400,7 +2402,8 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
     scratchExpanded: true,
     sortMode: 'triage'
   });
-  assert.match(htmlTriage, /Sorted by: Health &amp; Triage/);
+  assert.doesNotMatch(htmlTriage, /Sorted by:/);
+  assert.match(htmlTriage, /<option value="triage" selected>/);
   const a2Index = htmlTriage.indexOf('data-session-id="a2"');
   const a1Index = htmlTriage.indexOf('data-session-id="a1"');
   assert.ok(a2Index < a1Index, 'BLOCKED card a2 must appear before IN_PROGRESS card a1 in triage mode');
@@ -2411,7 +2414,8 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
     scratchExpanded: true,
     sortMode: 'progress-desc'
   });
-  assert.match(htmlProgress, /Sorted by: Progress \(High → Low\)/);
+  assert.doesNotMatch(htmlProgress, /Sorted by:/);
+  assert.match(htmlProgress, /<option value="progress-desc" selected>/);
   const a1ProgIndex = htmlProgress.indexOf('data-session-id="a1"');
   const c1ProgIndex = htmlProgress.indexOf('data-cluster-card="c1"');
   assert.ok(a1ProgIndex < c1ProgIndex, '80% atomic project must appear before 20% cluster in progress-desc mode');
