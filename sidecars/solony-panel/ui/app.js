@@ -913,11 +913,13 @@
     window.sidecar.onWorkspaceChange(() => refresh(false));
   }
 
-  window.addEventListener('resize', () => {
-    if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
-      adjustGitDropdownPlacement(document);
-    }
-  });
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', () => {
+      if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
+        adjustGitDropdownPlacement(document);
+      }
+    });
+  }
 
   // Poll every 3s only while the panel is visible; catch up immediately when it becomes visible again.
   setInterval(() => {

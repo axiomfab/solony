@@ -172,11 +172,40 @@
   }
 
   /**
+   * Evaluates whether a narrative string indicates an active stalled or blocked state.
+   * Prevents false-positive matches on positive resolution phrases (e.g., "Resolved merge conflict").
+   * @param {string} text
+   * @returns {boolean}
+   */
+  function isNarrativeStalled(text) {
+    if (typeof text !== 'string') {
+      throw new TypeError('CRITICAL: text must be a string.');
+    }
+    const clean = text.trim();
+    if (!clean) {
+      return false;
+    }
+    // Check for hard stall indicators
+    if (/\b(stalled|blocked|failed|aborted)\b/i.test(clean)) {
+      return true;
+    }
+    // Check for conflict: only stalled if not marked as resolved, fixing, or without conflict
+    if (/\bconflict\b/i.test(clean)) {
+      const isResolved =
+        /\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?|without|no)\b[\w\s-]*\bconflict\b/i.test(clean) ||
+        /\bconflict\b[\w\s-]*\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?)\b/i.test(clean);
+      return !isResolved;
+    }
+    return false;
+  }
+
+  /**
    * Resolves the canonical high-level checkpoint status enum for a worker session:
-   * - `'BLOCKED'`: halted by an error, stalled subagent, or git/merge conflict
-   * - `'WAITING_FOR_USER'`: paused awaiting user decision, clarification, or approval
-   * - `'COMPLETED'`: all deliverables finished (`100%` or explicit `COMPLETED` status)
-   * - `'IN_PROGRESS'`: actively executing or mid-milestone progress (`< 100%`)
+   * - 'BLOCKED': halted by an internal error, stalled subagent, or unresolved obstacle
+   * - 'WAITING_FOR_USER': paused awaiting user decision, clarification, or approval
+   * - 'COMPLETED': all deliverables finished ('100%' or explicit 'COMPLETED' status)
+   * - 'IN_PROGRESS': actively executing or mid-milestone progress ('< 100%')
+   * Note: Git merge/action errors are localized to the Git status button and do not paint the session BLOCKED.
    * @param {object} sess
    * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
    * @returns {'IN_PROGRESS' | 'WAITING_FOR_USER' | 'BLOCKED' | 'COMPLETED'}
@@ -192,42 +221,44 @@
     const progStatusStr = typeof sess.progress?.status === 'string' ? sess.progress.status.trim().toUpperCase() : '';
     const reasonStr = typeof sess.progress?.reason === 'string' ? sess.progress.reason : '';
     const summaryStr = typeof sess.summary === 'string' ? sess.summary : '';
-    const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
-    const stalledRegex = /\b(stalled|blocked|failed|aborted|conflict)\b/i;
     const progressPct = Math.max(0, Math.min(100, Number(sess.progress?.percent) || 0));
 
-    if (
+    const isExplicitlyBlocked =
       statusStr === 'STALLED' ||
       statusStr === 'BLOCKED' ||
       statusStr === 'ERROR' ||
       progStatusStr === 'STALLED' ||
       progStatusStr === 'BLOCKED' ||
-      progStatusStr === 'ERROR' ||
-      hasGitError ||
-      stalledRegex.test(reasonStr) ||
-      stalledRegex.test(summaryStr)
-    ) {
+      progStatusStr === 'ERROR';
+
+    if (isExplicitlyBlocked) {
       return 'BLOCKED';
     }
-    if (!sess.isWorking && (sess.isWaitingForUser || statusStr === 'WAITING_FOR_USER' || progStatusStr === 'WAITING_FOR_USER')) {
-      return 'WAITING_FOR_USER';
-    }
-    if (statusStr === 'COMPLETED' || progStatusStr === 'COMPLETED' || (progressPct === 100 && !sess.isWorking)) {
+
+    const isCompleted =
+      statusStr === 'COMPLETED' ||
+      progStatusStr === 'COMPLETED' ||
+      (progressPct === 100 && !sess.isWorking);
+
+    if (isCompleted) {
       return 'COMPLETED';
     }
+
+    const isExplicitlyWaiting =
+      !sess.isWorking &&
+      (sess.isWaitingForUser || statusStr === 'WAITING_FOR_USER' || progStatusStr === 'WAITING_FOR_USER');
+
+    if (isExplicitlyWaiting) {
+      return 'WAITING_FOR_USER';
+    }
+
+    if (isNarrativeStalled(reasonStr) || isNarrativeStalled(summaryStr)) {
+      return 'BLOCKED';
+    }
+
     return 'IN_PROGRESS';
   }
 
-  /**
-   * Resolves the visual state tone for a worker session's inline progress bar and card accents:
-   * - `'stalled'`: crimson/red when `BLOCKED`, stalled, or encountering a git/recovery error
-   * - `'waiting'`: warm amber/yellow when `WAITING_FOR_USER` (paused awaiting user input)
-   * - `'completed'`: static solid green when `COMPLETED` (`100%` finished)
-   * - `'healthy'`: emerald green for `IN_PROGRESS` (pulses gently while `isWorking: true`)
-   * @param {object} sess
-   * @param {{ hasGitError?: boolean, errorMessage?: string }} [options={}]
-   * @returns {'stalled' | 'waiting' | 'completed' | 'healthy'}
-   */
   function resolveSessionProgressTone(sess, options = {}) {
     const checkpointStatus = resolveSessionCheckpointStatus(sess, options);
     if (checkpointStatus === 'BLOCKED') {
@@ -256,6 +287,10 @@
     }
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
       throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
+    if (hasGitError) {
+      return false;
     }
     const progressTone = resolveSessionProgressTone(sess, options);
     return Boolean(sess.isWorking && progressTone === 'healthy');
@@ -569,18 +604,22 @@
       ? options.errorMessage.trim()
       : '';
 
-    const chipTone = uncommitted > 0
-      ? 'tone-dirty'
-      : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'));
+    const hasError = Boolean(errorMessage);
+    const chipTone = hasError
+      ? 'tone-error'
+      : (uncommitted > 0
+        ? 'tone-dirty'
+        : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean')));
 
-    const tooltip = worktreeCleaned
+    const baseTooltip = worktreeCleaned
       ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
       : (isLinkedWorktree && worktreePath ? `Isolated Git Worktree: ${worktreePath}` : `Git branch: ${branch}`);
+    const tooltip = hasError ? `Git error: ${errorMessage}` : baseTooltip;
 
     const pillLabelHtml = `<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>Git</span></span>`;
 
     if (!convId) {
-      return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}" title="${escapeHtml(tooltip)}">${pillLabelHtml}</span></div>`;
+      return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}" title="${escapeHtml(tooltip)}">${pillLabelHtml}</span></div>`;
     }
 
     const isBaseBranch = BASE_BRANCHES.has(branch);
@@ -657,15 +696,17 @@
       `;
 
     const effectiveOpen = isOpen && !isLoading;
-    const rightIndicatorHtml = isLoading ? LOADER_HTML : '';
+    const rightIndicatorHtml = isLoading
+      ? LOADER_HTML
+      : (hasError ? `<span class="git-chip-error-dot" aria-label="Git error"></span>` : '');
     const errorHtml = errorMessage
       ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
     const opensDownCls = opensDown ? ' opens-down' : '';
 
     return `
-      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
-        <button type="button" class="git-status-chip ${chipTone}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
+      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
+        <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
           ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
@@ -756,7 +797,7 @@
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const isGitLoading = pendingGitIds.has(s.conversationId);
       const gitErr = gitActionErrors.get(s.conversationId) || '';
-      const memberStatus = resolveSessionCheckpointStatus(s, { errorMessage: gitErr });
+      const memberStatus = resolveSessionCheckpointStatus(s);
       const isMemberWaiting = !s.isWorking && (s.isWaitingForUser || memberStatus === 'WAITING_FOR_USER');
       const waitChatCls = isMemberWaiting ? ' is-waiting-user' : '';
       const waitChatTitle = isMemberWaiting ? 'Waiting for your input in chat — click to open' : 'Open conversation';
@@ -822,8 +863,8 @@
       ? s.artifactCount
       : artifactList.length;
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
-    const checkpointStatus = resolveSessionCheckpointStatus(s, { errorMessage: gitErr });
-    const progressTone = resolveSessionProgressTone(s, { errorMessage: gitErr });
+    const checkpointStatus = resolveSessionCheckpointStatus(s);
+    const progressTone = resolveSessionProgressTone(s);
     const isWaitingUser = !s.isWorking && (s.isWaitingForUser || checkpointStatus === 'WAITING_FOR_USER');
     const waitChatCls = isWaitingUser ? ' is-waiting-user' : '';
     const waitChatTitle = isWaitingUser ? 'Waiting for your input in chat — click to open' : 'Open conversation';
@@ -1323,6 +1364,7 @@
     formatDisplayPath,
     formatWorkspaceWorkerBadge,
     isSessionStale,
+    isNarrativeStalled,
     resolveSessionCheckpointStatus,
     resolveSessionProgressTone,
     isSessionProgressPulsing,
