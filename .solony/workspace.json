@@ -70,6 +70,39 @@
       "lineIndex": 9,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R7",
+      "title": "Explore Switchable Status vs. `plan.md` Todo List View in Worker Cards [#29]",
+      "status": "SHIPPED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 10,
+      "subTasks": [],
+      "subProgress": null
+    },
+    {
+      "id": "R8",
+      "title": "Explore Silencing / Snoozing Waiting-for-User Alerts on Worker Cards [#30]",
+      "status": "SHIPPED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 11,
+      "subTasks": [],
+      "subProgress": null
+    },
+    {
+      "id": "R9",
+      "title": "Make Worktree & Branch Merging Resilient to Dirty Base Checkout & Non-Conflict Errors [#32]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 12,
+      "subTasks": [],
+      "subProgress": null
     }
   ]
 }
