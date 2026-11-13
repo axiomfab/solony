@@ -9,6 +9,7 @@ import {
   clearModelCatalogCache,
   discoverAvailableModels,
   buildConflictResolutionPrompt,
+  buildDirtyWorktreeCommitPrompt,
   executeAgentApiNewConversation,
   executeAgentApiSendMessage,
   formatWorkerSessionTitle,
@@ -635,4 +636,26 @@ test('discoverAvailableModels & prepareWorkerLaunch - Happy Path: resolves Orche
     clearModelCatalogCache();
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('buildDirtyWorktreeCommitPrompt - Happy Path & Failure Paths', () => {
+  const prompt = buildDirtyWorktreeCommitPrompt({
+    conversationId: 'conv-dirty-1',
+    title: 'Fix dirty worktree',
+    worktreePath: 'C:/repo/.solony/worktrees/r9-fix',
+    git: { branch: 'feat/r9-fix', modifiedCount: 2, untrackedCount: 1 }
+  }, 'Branch feat/r9-fix has 3 uncommitted file(s)');
+  assert.match(prompt, /feat\/r9-fix/);
+  assert.match(prompt, /C:\/repo\/\.solony\/worktrees\/r9-fix/);
+  assert.match(prompt, /Do NOT merge into 'main' directly/i);
+  assert.match(prompt, /Stage and commit your completed changes onto 'feat\/r9-fix'/);
+
+  assert.throws(() => buildDirtyWorktreeCommitPrompt(null, 'err'), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a non-null plain object\./
+  });
+  assert.throws(() => buildDirtyWorktreeCommitPrompt({ git: { branch: 'feat/x' } }, '   '), {
+    name: 'TypeError',
+    message: /CRITICAL: errorMessage must be a non-empty string\./
+  });
 });

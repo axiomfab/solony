@@ -14,7 +14,16 @@ import {
   ensureRoadmapWorktree,
   commitSessionChanges,
   mergeSessionBranch,
-  cleanupSessionWorktree
+  cleanupSessionWorktree,
+  findBaseBranch,
+  detectBranchMergeConflict,
+  GIT_ERROR_CODES,
+  createGitActionError,
+  classifyGitActionError,
+  isSolonyMetadataPath,
+  listDirtyRepoPaths,
+  listBranchModifiedPaths,
+  reconcileSolonyRoadmapMergeConflict
 } from '../src/core/git-resolver.mjs';
 import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
 
@@ -571,6 +580,299 @@ test('commitSessionChanges (#21) - Failure Path 1 & 2: validates input types and
       name: 'Error',
       message: /0 uncommitted files/
     });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function initTempGitRepo(prefix = 'solony-r9-git-') {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+  return tmpDir;
+}
+
+test('findBaseBranch & detectBranchMergeConflict - Happy Path & Failure Paths', () => {
+  assert.throws(() => findBaseBranch(''), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => findBaseBranch(path.join(os.tmpdir(), 'does-not-exist-solony-999')), { name: 'Error', message: /CRITICAL:/ });
+  assert.throws(() => detectBranchMergeConflict('', 'main', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => detectBranchMergeConflict(os.tmpdir(), '', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
+
+  const tmpDir = initTempGitRepo('solony-conflict-probe-');
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'shared.txt'), 'line 1\n', 'utf8');
+    execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'base'], { cwd: tmpDir, stdio: 'ignore' });
+
+    assert.equal(findBaseBranch(tmpDir), 'main');
+
+    execFileSync('git', ['checkout', '-b', 'feat/clean'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'clean.txt'), 'clean file\n', 'utf8');
+    execFileSync('git', ['add', 'clean.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'clean change'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const cleanProbe = detectBranchMergeConflict(tmpDir, 'main', 'feat/clean');
+    assert.equal(cleanProbe.supported, true);
+    assert.equal(cleanProbe.hasConflict, false);
+    assert.deepEqual(cleanProbe.conflictFiles, []);
+
+    execFileSync('git', ['checkout', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['checkout', '-b', 'feat/conflict'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'shared.txt'), 'from branch\n', 'utf8');
+    execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'branch edit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'shared.txt'), 'from main\n', 'utf8');
+    execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'main edit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const conflictProbe = detectBranchMergeConflict(tmpDir, 'main', 'feat/conflict');
+    assert.equal(conflictProbe.supported, true);
+    assert.equal(conflictProbe.hasConflict, true);
+    assert.deepEqual(conflictProbe.conflictFiles, ['shared.txt']);
+
+    // Verify getGitMetadata surfaces pre-flight conflict in linked worktree without touching main
+    const wtPath = path.join(tmpDir, '.solony', 'worktrees', 'conflict-wt');
+    execFileSync('git', ['worktree', 'add', wtPath, 'feat/conflict'], { cwd: tmpDir, stdio: 'ignore' });
+    const meta = getGitMetadata(wtPath);
+    assert.equal(meta.hasMergeConflict, true);
+    assert.deepEqual(meta.conflictFiles, ['shared.txt']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('createGitActionError & classifyGitActionError - Happy Path & Failure Paths', () => {
+  const created = createGitActionError(GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT, 'CRITICAL: dirty root', {
+    overlappingFiles: ['src/app.js'],
+    baseBranch: 'main'
+  });
+  assert.equal(created.code, GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT);
+  assert.deepEqual(created.details.overlappingFiles, ['src/app.js']);
+
+  assert.throws(() => createGitActionError('NOT_A_CODE', 'msg'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => createGitActionError(GIT_ERROR_CODES.GIT_ERROR, ''), { name: 'TypeError', message: /CRITICAL:/ });
+
+  const classifiedObj = classifyGitActionError(created);
+  assert.equal(classifiedObj.code, GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT);
+  assert.deepEqual(classifiedObj.overlappingFiles, ['src/app.js']);
+
+  const classifiedJson = classifyGitActionError(JSON.stringify({
+    error: 'CRITICAL: Merge conflict in src/x.mjs',
+    errorCode: 'MERGE_CONFLICT'
+  }));
+  assert.equal(classifiedJson.code, GIT_ERROR_CODES.MERGE_CONFLICT);
+  assert.equal(classifiedJson.message, 'Merge conflict in src/x.mjs');
+
+  assert.throws(() => classifyGitActionError('   '), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => classifyGitActionError({}), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+test('isSolonyMetadataPath, listDirtyRepoPaths, listBranchModifiedPaths & reconcileSolonyRoadmapMergeConflict - Happy & Failure Paths', () => {
+  assert.equal(isSolonyMetadataPath('.solony/ROADMAP.md'), true);
+  assert.equal(isSolonyMetadataPath('.solony\\workspace.json'), true);
+  assert.equal(isSolonyMetadataPath('.solony/worktrees/r9/file.js'), false);
+  assert.equal(isSolonyMetadataPath('.solony/sessions/abc.json'), false);
+  assert.equal(isSolonyMetadataPath('src/core/index.mjs'), false);
+  assert.throws(() => isSolonyMetadataPath(''), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => isSolonyMetadataPath(null), { name: 'TypeError', message: /CRITICAL:/ });
+
+  assert.throws(() => listDirtyRepoPaths(''), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => listDirtyRepoPaths(path.join(os.tmpdir(), 'missing-dir-999')), { name: 'Error', message: /CRITICAL:/ });
+  assert.throws(() => listBranchModifiedPaths('', 'main', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => listBranchModifiedPaths(os.tmpdir(), '', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => reconcileSolonyRoadmapMergeConflict('', ['.solony/ROADMAP.md']), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => reconcileSolonyRoadmapMergeConflict(os.tmpdir(), []), { name: 'TypeError', message: /CRITICAL:/ });
+
+  const tmpDir = initTempGitRepo('solony-helpers-');
+  try {
+    fs.mkdirSync(path.join(tmpDir, '.solony'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'base.txt'), 'a\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
+
+    execFileSync('git', ['checkout', '-b', 'feat/r2'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [x] **[R2]** Second [#2]\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'feature.txt'), 'feat\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'complete r2'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const modified = listBranchModifiedPaths(tmpDir, 'main', 'feat/r2');
+    assert.deepEqual(modified.sort(), ['.solony/ROADMAP.md', 'feature.txt']);
+
+    execFileSync('git', ['checkout', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [x] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    execFileSync('git', ['add', '.solony/ROADMAP.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'complete r1'], { cwd: tmpDir, stdio: 'ignore' });
+
+    fs.writeFileSync(path.join(tmpDir, 'untracked-note.txt'), 'temp', 'utf8');
+    assert.deepEqual(listDirtyRepoPaths(tmpDir), ['untracked-note.txt']);
+    fs.rmSync(path.join(tmpDir, 'untracked-note.txt'));
+
+    // Trigger conflict only on .solony/ROADMAP.md and reconcile semantically
+    assert.throws(() => execFileSync('git', ['merge', '--no-ff', 'feat/r2'], { cwd: tmpDir, stdio: 'ignore' }));
+    const resolved = reconcileSolonyRoadmapMergeConflict(tmpDir, ['.solony/ROADMAP.md']);
+    assert.equal(resolved, true);
+    const mergedRoadmap = fs.readFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), 'utf8');
+    assert.match(mergedRoadmap, /- \[x\] \*\*\[R1\]\*\*/);
+    assert.match(mergedRoadmap, /- \[x\] \*\*\[R2\]\*\*/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureGitExclude ignores .solony/board-order.json and .solony/issues.json; ensureRoadmapWorktree strips tags', () => {
+  const tmpDir = initTempGitRepo('solony-exclude-wt-');
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
+
+    ensureGitExclude(tmpDir);
+    const excludeContent = fs.readFileSync(path.join(tmpDir, '.git', 'info', 'exclude'), 'utf8');
+    assert.ok(excludeContent.includes('.solony/board-order.json'));
+    assert.ok(excludeContent.includes('.solony/issues.json'));
+
+    const res = ensureRoadmapWorktree(tmpDir, 'R9', '[R9][#32] Make Worktree Merging Resilient');
+    assert.ok(res.worktreePath.endsWith('/.solony/worktrees/r9-make-worktree-merging-resilient'));
+    assert.equal(res.branchName, 'feat/r9-make-worktree-merging-resilient');
+    assert.ok(!res.branchName.includes('r9-r9'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, overlapping solony reconciliation, overlapping user file rejection & stashDirtyRoot, WRONG_BASE_BRANCH & checkoutBaseBranch, and MERGE_CONFLICT restore', () => {
+  const tmpDir = initTempGitRepo('solony-merge-resilience-');
+  try {
+    fs.mkdirSync(path.join(tmpDir, '.solony', 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src-main.txt'), 'v1\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src-other.txt'), 'other v1\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir, stdio: 'ignore' });
+
+    // 1) Non-overlapping dirty modified + untracked files on main auto-stash and re-apply
+    const wt1 = ensureRoadmapWorktree(tmpDir, 'R1', 'First');
+    fs.writeFileSync(path.join(wt1.worktreePath, 'src-main.txt'), 'v2 from r1\n', 'utf8');
+    fs.writeFileSync(path.join(wt1.worktreePath, '.solony', 'ROADMAP.md'), '# Roadmap\n- [x] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: wt1.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'r1 work'], { cwd: wt1.worktreePath, stdio: 'ignore' });
+
+    const conv1 = 'conv-r1';
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'sessions', `${conv1}.json`), JSON.stringify({
+      conversationId: conv1,
+      tier: 'ATOMIC',
+      workspaceRoot: wt1.worktreePath,
+      worktreePath: wt1.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt1.worktreePath)
+    }, null, 2), 'utf8');
+
+    // Dirty non-overlapping file + untracked file + overlapping .solony/ROADMAP.md change on main!
+    fs.writeFileSync(path.join(tmpDir, 'src-other.txt'), 'dirty unrelated edit\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'scratch-note.txt'), 'untracked scratch\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [x] **[R2]** Second [#2]\n', 'utf8');
+
+    clearSessionGitStateCache();
+    const merge1 = mergeSessionBranch(tmpDir, conv1);
+    assert.equal(merge1.merged, true);
+    assert.equal(merge1.autoStashed, true);
+    assert.equal(merge1.autoCommittedSolony, true);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'src-main.txt'), 'utf8').replace(/\r\n/g, '\n'), 'v2 from r1\n');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'src-other.txt'), 'utf8').replace(/\r\n/g, '\n'), 'dirty unrelated edit\n');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'scratch-note.txt'), 'utf8').replace(/\r\n/g, '\n'), 'untracked scratch\n');
+    const rmAfter1 = fs.readFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), 'utf8');
+    assert.match(rmAfter1, /- \[x\] \*\*\[R1\]\*\*/);
+    assert.match(rmAfter1, /- \[x\] \*\*\[R2\]\*\*/);
+    fs.rmSync(path.join(tmpDir, 'scratch-note.txt'));
+    execFileSync('git', ['checkout', '--', 'src-other.txt'], { cwd: tmpDir, stdio: 'ignore' });
+
+    // 2) Overlapping dirty user file throws DIRTY_CANONICAL_ROOT; stashDirtyRoot recovers
+    const wt2 = ensureRoadmapWorktree(tmpDir, 'R3', 'Overlap');
+    fs.writeFileSync(path.join(wt2.worktreePath, 'src-other.txt'), 'from r3\n', 'utf8');
+    execFileSync('git', ['add', 'src-other.txt'], { cwd: wt2.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'r3 edit'], { cwd: wt2.worktreePath, stdio: 'ignore' });
+    const conv2 = 'conv-r3';
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'sessions', `${conv2}.json`), JSON.stringify({
+      conversationId: conv2,
+      tier: 'ATOMIC',
+      workspaceRoot: wt2.worktreePath,
+      worktreePath: wt2.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt2.worktreePath)
+    }, null, 2), 'utf8');
+
+    fs.writeFileSync(path.join(tmpDir, 'src-other.txt'), 'local conflict dirty\n', 'utf8');
+    clearSessionGitStateCache();
+    assert.throws(() => mergeSessionBranch(tmpDir, conv2), (err) => {
+      assert.equal(err.code, GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT);
+      assert.deepEqual(err.details.overlappingFiles, ['src-other.txt']);
+      return true;
+    });
+
+    const merge2 = mergeSessionBranch(tmpDir, conv2, { stashDirtyRoot: true });
+    assert.equal(merge2.merged, true);
+    assert.equal(merge2.stashPreserved, true);
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'src-other.txt'), 'utf8').replace(/\r\n/g, '\n'), 'from r3\n');
+
+    // 3) WRONG_BASE_BRANCH & checkoutBaseBranch
+    const wt3 = ensureRoadmapWorktree(tmpDir, 'R4', 'WrongBase');
+    fs.writeFileSync(path.join(wt3.worktreePath, 'r4.txt'), 'r4 content\n', 'utf8');
+    execFileSync('git', ['add', 'r4.txt'], { cwd: wt3.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'r4 commit'], { cwd: wt3.worktreePath, stdio: 'ignore' });
+    const conv3 = 'conv-r4';
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'sessions', `${conv3}.json`), JSON.stringify({
+      conversationId: conv3,
+      tier: 'ATOMIC',
+      workspaceRoot: wt3.worktreePath,
+      worktreePath: wt3.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt3.worktreePath)
+    }, null, 2), 'utf8');
+
+    execFileSync('git', ['checkout', '-b', 'side-branch'], { cwd: tmpDir, stdio: 'ignore' });
+    clearSessionGitStateCache();
+    assert.throws(() => mergeSessionBranch(tmpDir, conv3), (err) => {
+      assert.equal(err.code, GIT_ERROR_CODES.WRONG_BASE_BRANCH);
+      assert.equal(err.details.baseBranch, 'main');
+      assert.equal(err.details.currentBranch, 'side-branch');
+      return true;
+    });
+
+    const merge3 = mergeSessionBranch(tmpDir, conv3, { checkoutBaseBranch: true });
+    assert.equal(merge3.merged, true);
+    assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: tmpDir, encoding: 'utf8' }).trim(), 'main');
+
+    // 4) MERGE_CONFLICT restores auto-stashed non-overlapping dirty files on main
+    const wt4 = ensureRoadmapWorktree(tmpDir, 'R5', 'TrueConflict');
+    fs.writeFileSync(path.join(wt4.worktreePath, 'src-main.txt'), 'conflicting branch edit\n', 'utf8');
+    execFileSync('git', ['add', 'src-main.txt'], { cwd: wt4.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'r5 conflict'], { cwd: wt4.worktreePath, stdio: 'ignore' });
+    const conv4 = 'conv-r5';
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'sessions', `${conv4}.json`), JSON.stringify({
+      conversationId: conv4,
+      tier: 'ATOMIC',
+      workspaceRoot: wt4.worktreePath,
+      worktreePath: wt4.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt4.worktreePath)
+    }, null, 2), 'utf8');
+
+    fs.writeFileSync(path.join(tmpDir, 'src-main.txt'), 'conflicting main edit\n', 'utf8');
+    execFileSync('git', ['add', 'src-main.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'main conflict edit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    fs.writeFileSync(path.join(tmpDir, 'r4.txt'), 'kept across failed merge\n', 'utf8');
+    clearSessionGitStateCache();
+    assert.throws(() => mergeSessionBranch(tmpDir, conv4), (err) => {
+      assert.equal(err.code, GIT_ERROR_CODES.MERGE_CONFLICT);
+      return true;
+    });
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'r4.txt'), 'utf8').replace(/\r\n/g, '\n'), 'kept across failed merge\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

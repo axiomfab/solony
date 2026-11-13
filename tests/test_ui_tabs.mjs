@@ -44,7 +44,8 @@ const {
   resolveInitialWorkersSortMode,
   persistWorkersSortMode,
   renderWorkersSortSelect,
-  sortBoardCards
+  sortBoardCards,
+  classifyGitErrorForUi
 } = globalThis.SolonyCards;
 const {
   openModal,
@@ -2691,4 +2692,125 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   assert.match(roadmapPanel, /<h4 class="section-title">Roadmap \(0\)<\/h4>/);
   assert.doesNotMatch(roadmapPanel, /Click a milestone to expand sub-items/);
   assert.match(roadmapPanel, /data-empty-hint="No roadmap milestones"/);
+});
+
+test('classifyGitErrorForUi - Happy Path & Failure Paths', () => {
+  const dirtyRoot = classifyGitErrorForUi({
+    errorCode: 'DIRTY_CANONICAL_ROOT',
+    message: 'Uncommitted changes in main overlap incoming files',
+    overlappingFiles: ['src/core/a.mjs'],
+    baseBranch: 'main'
+  });
+  assert.equal(dirtyRoot.code, 'DIRTY_CANONICAL_ROOT');
+  assert.deepEqual(dirtyRoot.overlappingFiles, ['src/core/a.mjs']);
+  assert.equal(dirtyRoot.baseBranch, 'main');
+
+  const conflictStr = classifyGitErrorForUi('Merge of feat/r3 into main failed and was aborted');
+  assert.equal(conflictStr.code, 'MERGE_CONFLICT');
+
+  assert.throws(() => classifyGitErrorForUi('   '), {
+    name: 'TypeError',
+    message: /CRITICAL: errorInput string must be non-empty\./
+  });
+  assert.throws(() => classifyGitErrorForUi(null), {
+    name: 'TypeError',
+    message: /CRITICAL: errorInput must be a non-empty string or plain object\./
+  });
+});
+
+test('renderGitStatusChip & renderSessionCard - R9 context-specific recovery actions and pre-flight conflict warning', () => {
+  const baseGit = { branch: 'feat/r9', uncommittedFiles: 0, aheadCount: 1, isMerged: false };
+
+  // 1) MERGE_CONFLICT -> Ask Worker to Resolve & Merge
+  const conflictChip = renderGitStatusChip(
+    { conversationId: 'conv-c1', git: baseGit },
+    {
+      isOpen: true,
+      errorCode: 'MERGE_CONFLICT',
+      errorMessage: 'Merge conflict in src/core/index.mjs: Automatic merge failed'
+    }
+  );
+  assert.match(conflictChip, /tone-error/);
+  assert.match(conflictChip, /data-resolve-conflict="conv-c1"/);
+  assert.match(conflictChip, /Ask Worker to Resolve &amp; Merge/);
+
+  // 2) DIRTY_CANONICAL_ROOT -> Stash main changes & Merge (NO Ask Worker to Resolve & Merge)
+  const dirtyRootChip = renderGitStatusChip(
+    { conversationId: 'conv-c2', git: baseGit },
+    {
+      isOpen: true,
+      errorCode: 'DIRTY_CANONICAL_ROOT',
+      errorMessage: 'Main checkout has uncommitted changes overlapping incoming files.',
+      errorDetails: { overlappingFiles: ['src/app.js'], baseBranch: 'main' }
+    }
+  );
+  assert.match(dirtyRootChip, /data-merge-stash-root="conv-c2"/);
+  assert.match(dirtyRootChip, /Stash main changes &amp; Merge/);
+  assert.doesNotMatch(dirtyRootChip, /data-resolve-conflict/);
+
+  // 3) DIRTY_WORKER_WORKTREE -> Ask Worker to Commit Changes (mode="commit_dirty")
+  const dirtyWorkerChip = renderGitStatusChip(
+    { conversationId: 'conv-c3', git: baseGit },
+    {
+      isOpen: true,
+      errorCode: 'DIRTY_WORKER_WORKTREE',
+      errorMessage: 'Cannot merge branch feat/r9 because it has 2 uncommitted file(s).'
+    }
+  );
+  assert.match(dirtyWorkerChip, /data-resolve-conflict="conv-c3"/);
+  assert.match(dirtyWorkerChip, /data-resolve-mode="commit_dirty"/);
+  assert.match(dirtyWorkerChip, /Ask Worker to Commit Changes/);
+
+  // 4) WRONG_BASE_BRANCH -> Switch root to main & Merge
+  const wrongBaseChip = renderGitStatusChip(
+    { conversationId: 'conv-c4', git: baseGit },
+    {
+      isOpen: true,
+      errorCode: 'WRONG_BASE_BRANCH',
+      errorMessage: "Canonical root is currently checked out on 'other'.",
+      errorDetails: { baseBranch: 'main', currentBranch: 'other' }
+    }
+  );
+  assert.match(wrongBaseChip, /data-merge-checkout-base="conv-c4"/);
+  assert.match(wrongBaseChip, /Switch root to main &amp; Merge/);
+  assert.doesNotMatch(wrongBaseChip, /data-resolve-conflict/);
+
+  // 5) NO_AHEAD_COMMITS -> Alert only (no worker dispatch button)
+  const noAheadChip = renderGitStatusChip(
+    { conversationId: 'conv-c5', git: { branch: 'feat/r9', uncommittedFiles: 0, aheadCount: 0, isMerged: false } },
+    {
+      isOpen: true,
+      errorCode: 'NO_AHEAD_COMMITS',
+      errorMessage: "Branch 'feat/r9' has no new commits ahead of 'main'."
+    }
+  );
+  assert.match(noAheadChip, /git-dropdown-error/);
+  assert.doesNotMatch(noAheadChip, /data-resolve-conflict/);
+  assert.doesNotMatch(noAheadChip, /data-merge-stash-root/);
+
+  // 6) Pre-flight hasMergeConflict surface on card chip & dropdown warning
+  const preFlightChip = renderGitStatusChip(
+    { conversationId: 'conv-c6', git: { branch: 'feat/r9', uncommittedFiles: 0, aheadCount: 2, isMerged: false, hasMergeConflict: true, conflictFiles: ['src/core/git-resolver.mjs'] } },
+    { isOpen: true }
+  );
+  assert.match(preFlightChip, /tone-conflict/);
+  assert.match(preFlightChip, /git-dropdown-warning/);
+  assert.match(preFlightChip, /src\/core\/git-resolver\.mjs/);
+  assert.match(preFlightChip, /data-resolve-conflict="conv-c6"/);
+});
+
+test('R9 sidecar server.mjs & app.js wiring: structured Git errors, recovery params, and shipMilestone metadata commit', () => {
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+
+  assert.match(serverSrc, /function runGitApiWithStructuredErrors\(/);
+  assert.match(serverSrc, /stashDirtyRoot:\s*Boolean\(data\.stashDirtyRoot\)/);
+  assert.match(serverSrc, /checkoutBaseBranch:\s*Boolean\(data\.checkoutBaseBranch\)/);
+  assert.match(serverSrc, /buildDirtyWorktreeCommitPrompt/);
+  assert.match(serverSrc, /chore\(solony\): ship milestone/);
+
+  assert.match(appSrc, /parsed\.errorCode/);
+  assert.match(appSrc, /data-merge-stash-root/);
+  assert.match(appSrc, /data-merge-checkout-base/);
+  assert.match(appSrc, /data-resolve-mode/);
 });

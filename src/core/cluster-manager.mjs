@@ -230,14 +230,18 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   }
 
   const folderName = basename(root) || 'Workspace';
-  const workspace = readJsonSafe(workspaceFile, {
-    schemaVersion: '0.2.0',
-    workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
-    name: folderName,
-    enabled: true,
-    description: '',
-    roadmap: []
-  });
+  const rawWorkspace = readJsonSafe(workspaceFile, null);
+  const needsWorkspaceRepair = !rawWorkspace || typeof rawWorkspace !== 'object' || Array.isArray(rawWorkspace);
+  const workspace = needsWorkspaceRepair
+    ? {
+        schemaVersion: '0.2.0',
+        workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
+        name: folderName,
+        enabled: true,
+        description: '',
+        roadmap: []
+      }
+    : rawWorkspace;
   const cleanItem = {
     id: item.id.trim(),
     title: item.title.trim(),
@@ -250,7 +254,12 @@ export function upsertRoadmapItem(canonicalRoot, item) {
   const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
   const updatedRoadmap = updateRoadmapMarkdownInPlace(roadmapMdPath, cleanItem, workspace.name || 'Workspace');
 
-  workspace.roadmap = updatedRoadmap;
-  writeJsonAtomic(workspaceFile, workspace);
-  return workspace;
+  const updatedWorkspace = {
+    ...workspace,
+    roadmap: updatedRoadmap
+  };
+  if (needsWorkspaceRepair) {
+    writeJsonAtomic(workspaceFile, updatedWorkspace);
+  }
+  return updatedWorkspace;
 }
