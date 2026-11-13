@@ -8,5 +8,5 @@
 - [x] **[R4]** Add High-Level Checkpoint Status Enum & Animated Progress Bar States [#20]
 - [x] **[R5]** Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction [#27]
 - [x] **[R6]** Explore Configurable Sorting Options on Workers Board [#28]
-- [ ] **[R7]** Explore Switchable Status vs. `plan.md` Todo List View in Worker Cards [#29]
+- [x] **[R7]** Explore Switchable Status vs. `plan.md` Todo List View in Worker Cards [#29]
 - [ ] **[R8]** Explore Silencing / Snoozing Waiting-for-User Alerts on Worker Cards [#30]
