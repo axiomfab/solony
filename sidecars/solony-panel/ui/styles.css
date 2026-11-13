@@ -520,6 +520,14 @@ body {
   background: var(--accent-amber);
 }
 
+.card-inline-progress.tone-waiting-silenced .card-progress-pct {
+  color: #94a3b8;
+}
+
+.card-inline-progress.tone-waiting-silenced .card-progress-fill {
+  background: rgba(245, 158, 11, 0.38);
+}
+
 .project-card.session-card.is-stalled {
   border-color: rgba(239, 68, 68, 0.36);
 }
@@ -740,6 +748,97 @@ body {
 
 .icon-btn.is-waiting-user {
   animation: solony-chat-blink 0.95s infinite;
+}
+
+.chat-alert-split-wrap {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  position: relative;
+}
+
+.chat-alert-split-wrap > .icon-btn[data-open-chat] {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.chat-alert-chevron-btn {
+  width: 15px;
+  height: 26px;
+  padding: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+}
+
+.chat-alert-chevron-btn .silence-chevron-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.chat-alert-split-wrap.is-waiting-user .chat-alert-chevron-btn {
+  color: var(--accent-amber);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.chat-alert-split-wrap.is-waiting-user .chat-alert-chevron-btn:hover,
+.chat-alert-split-wrap.is-waiting-user .chat-alert-chevron-btn.active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: #fbbf24;
+  color: #fbbf24;
+}
+
+.icon-btn.is-waiting-silenced,
+.chat-alert-chevron-btn.is-waiting-silenced {
+  animation: none;
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.icon-btn.is-waiting-silenced:hover,
+.chat-alert-chevron-btn.is-waiting-silenced:hover,
+.chat-alert-chevron-btn.is-waiting-silenced.active {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+
+.silence-menu-dropdown {
+  min-width: 168px;
+  z-index: 48;
+}
+
+.silence-menu-header {
+  padding: 4px 9px 3px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.silence-menu-header.is-silenced {
+  color: #fbbf24;
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: 11px;
+}
+
+.silence-menu-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.16);
+  margin: 2px 4px;
+}
+
+.silence-unsilence-item {
+  color: #fcd34d;
+}
+
+.silence-unsilence-item:hover {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
 }
 
 .icon-btn svg {

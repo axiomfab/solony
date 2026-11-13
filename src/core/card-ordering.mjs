@@ -5,6 +5,8 @@
  * while preserving stability against background live `updatedAt` polling updates.
  */
 
+import { isSessionAlertSilenced } from './session-manager.mjs';
+
 export const VALID_SORT_MODES = Object.freeze([
   'manual',
   'recent',
@@ -99,11 +101,12 @@ function resolveProgressPercent(item) {
  * Resolves a triage priority rank for health triage sorting.
  * Lower rank means higher priority (attention needed first):
  * 0: BLOCKED / Merge Conflict / Unresolved Error
- * 1: WAITING_FOR_USER
+ * 1: Unsilenced WAITING_FOR_USER
  * 2: Active Working IN_PROGRESS
  * 3: Idle / Stalled IN_PROGRESS
- * 4: COMPLETED / SHIPPED
- * 5: Others
+ * 4: Silenced WAITING_FOR_USER
+ * 5: COMPLETED / SHIPPED
+ * 6: Others
  * @param {object} item
  * @returns {number}
  */
@@ -111,20 +114,21 @@ function resolveTriageRank(item) {
   const status = String(item.status || item.progress?.status || '').toUpperCase();
   const hasConflict = Boolean(item.git?.hasConflict || item.git?.conflict);
   const isWorking = Boolean(item.isWorking);
+  const isWaiting = !isWorking && (Boolean(item.isWaitingForUser) || status === 'WAITING_FOR_USER');
 
   if (hasConflict || status === 'BLOCKED') {
     return 0;
   }
-  if (status === 'WAITING_FOR_USER') {
-    return 1;
+  if (isWaiting) {
+    return isSessionAlertSilenced(item) ? 4 : 1;
   }
   if (status === 'IN_PROGRESS' || isWorking) {
     return isWorking ? 2 : 3;
   }
   if (status === 'COMPLETED' || status === 'SHIPPED') {
-    return 4;
+    return 5;
   }
-  return 5;
+  return 6;
 }
 
 /**

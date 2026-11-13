@@ -270,6 +270,11 @@ export function processHookEvent(eventName, payload) {
         existing.worktreePrunedNoticePending = false;
       }
       const contextChanged = assignmentChanged || prunedNoticeDue;
+      const hadSilence = Boolean(existing.silencedUntil || existing.silencedAt);
+      if (hadSilence) {
+        existing.silencedUntil = null;
+        existing.silencedAt = null;
+      }
       const lastUpdateMs = Date.parse(existing.updatedAt || '');
       const heartbeatDue = existing.isWorking !== true ||
         existing.lastEvent !== 'PreInvocation' ||
@@ -279,7 +284,7 @@ export function processHookEvent(eventName, payload) {
       if (contextChanged && existing.tier === 'ATOMIC') {
         syncSidebarTitle(rawConvId, existing);
       }
-      if (contextChanged || heartbeatDue) {
+      if (contextChanged || heartbeatDue || hadSilence) {
         existing.isWorking = true;
         existing.lastEvent = 'PreInvocation';
         existing.updatedAt = new Date(nowMs).toISOString();
@@ -420,6 +425,7 @@ export function processHookEvent(eventName, payload) {
       isWorking: false,
       lastEvent: 'Stop',
       git,
+      ...(existing.silencedUntil || existing.silencedAt ? { silencedUntil: null, silencedAt: null } : {}),
       ...(payload.artifactDirectoryPath ? { artifactDirectoryPath: normalizePath(payload.artifactDirectoryPath) } : {}),
       ...(payload.transcriptPath ? { transcriptPath: normalizePath(payload.transcriptPath) } : {}),
       ...(Object.keys(harvested.artifacts).length > 0 ? { artifacts: harvested.artifacts } : {}),
