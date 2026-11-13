@@ -1074,11 +1074,127 @@
     return `${scope}: update deliverables`;
   }
 
+  const VALID_UI_GIT_ERROR_CODES = new Set([
+    'MERGE_CONFLICT',
+    'DIRTY_CANONICAL_ROOT',
+    'DIRTY_WORKER_WORKTREE',
+    'WRONG_BASE_BRANCH',
+    'ALREADY_MERGED',
+    'NO_AHEAD_COMMITS',
+    'NOT_FEATURE_BRANCH',
+    'NO_BASE_BRANCH',
+    'GIT_ERROR'
+  ]);
+
+  /**
+   * Classifies a Git error string or structured error payload into an actionable UI error category.
+   * @param {string | object} errorInput
+   * @returns {{ code: string, message: string, overlappingFiles: string[], baseBranch: string | null, currentBranch: string | null }}
+   */
+  function classifyGitErrorForUi(errorInput) {
+    if (
+      errorInput === null ||
+      errorInput === undefined ||
+      Array.isArray(errorInput) ||
+      (typeof errorInput !== 'string' && typeof errorInput !== 'object')
+    ) {
+      throw new TypeError('CRITICAL: errorInput must be a non-empty string or plain object.');
+    }
+    if (typeof errorInput === 'string' && !errorInput.trim()) {
+      throw new TypeError('CRITICAL: errorInput string must be non-empty.');
+    }
+
+    let rawMessage = '';
+    let explicitCode = '';
+    let overlappingFiles = [];
+    let baseBranch = null;
+    let currentBranch = null;
+
+    if (typeof errorInput === 'string') {
+      const trimmed = errorInput.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            rawMessage = String(parsed.error || parsed.message || trimmed).trim();
+            explicitCode = typeof parsed.errorCode === 'string' ? parsed.errorCode.trim() : (typeof parsed.code === 'string' ? parsed.code.trim() : '');
+            if (Array.isArray(parsed.overlappingFiles)) overlappingFiles = parsed.overlappingFiles.filter((f) => typeof f === 'string');
+            if (typeof parsed.baseBranch === 'string' && parsed.baseBranch.trim()) baseBranch = parsed.baseBranch.trim();
+            if (typeof parsed.currentBranch === 'string' && parsed.currentBranch.trim()) currentBranch = parsed.currentBranch.trim();
+          } else {
+            rawMessage = trimmed;
+          }
+        } catch {
+          rawMessage = trimmed;
+        }
+      } else {
+        rawMessage = trimmed;
+      }
+    } else {
+      const details = errorInput.details && typeof errorInput.details === 'object' ? errorInput.details : {};
+      rawMessage = String(errorInput.error || errorInput.message || '').trim();
+      if (!rawMessage) {
+        throw new TypeError('CRITICAL: errorInput object must include a non-empty error or message.');
+      }
+      explicitCode = typeof errorInput.errorCode === 'string'
+        ? errorInput.errorCode.trim()
+        : (typeof errorInput.code === 'string' ? errorInput.code.trim() : '');
+      const rawOverlap = Array.isArray(errorInput.overlappingFiles) ? errorInput.overlappingFiles : details.overlappingFiles;
+      if (Array.isArray(rawOverlap)) overlappingFiles = rawOverlap.filter((f) => typeof f === 'string');
+      const rawBase = errorInput.baseBranch || details.baseBranch;
+      if (typeof rawBase === 'string' && rawBase.trim()) baseBranch = rawBase.trim();
+      const rawCurrent = errorInput.currentBranch || details.currentBranch;
+      if (typeof rawCurrent === 'string' && rawCurrent.trim()) currentBranch = rawCurrent.trim();
+    }
+
+    const message = rawMessage.replace(/^CRITICAL:\s*/i, '').trim();
+    let code = VALID_UI_GIT_ERROR_CODES.has(explicitCode) ? explicitCode : '';
+
+    if (!code) {
+      if (/CONFLICT|merge conflict|Automatic merge failed|Merge of .* failed and was aborted/i.test(message)) {
+        code = 'MERGE_CONFLICT';
+      } else if (/canonical root .* has (?:\d+ )?uncommitted|overlapping incoming branch file|stashed canonical root changes/i.test(message)) {
+        code = 'DIRTY_CANONICAL_ROOT';
+      } else if (/Cannot merge branch .* because it has \d+ uncommitted file|Commit working tree changes first/i.test(message)) {
+        code = 'DIRTY_WORKER_WORKTREE';
+      } else if (/canonical root .* is currently checked out on/i.test(message)) {
+        code = 'WRONG_BASE_BRANCH';
+      } else if (/already merged/i.test(message)) {
+        code = 'ALREADY_MERGED';
+      } else if (/no new commits ahead/i.test(message)) {
+        code = 'NO_AHEAD_COMMITS';
+      } else if (/is not a feature branch/i.test(message)) {
+        code = 'NOT_FEATURE_BRANCH';
+      } else if (/Could not locate a base branch/i.test(message)) {
+        code = 'NO_BASE_BRANCH';
+      } else {
+        code = 'GIT_ERROR';
+      }
+    }
+
+    if (!baseBranch) {
+      const baseMatch = message.match(/Cannot merge into '([^']+)'/i);
+      if (baseMatch) baseBranch = baseMatch[1];
+    }
+    if (!currentBranch) {
+      const curMatch = message.match(/currently checked out on '([^']+)'/i);
+      if (curMatch) currentBranch = curMatch[1];
+    }
+
+    return {
+      code,
+      message,
+      overlappingFiles,
+      baseBranch,
+      currentBranch
+    };
+  }
+
   /**
    * Renders a single consolidated Git status chip combining branch name, merge/ahead state,
    * cleanliness, and an interactive dropdown for committing, merging, and worktree/branch cleanup.
    * @param {object} target Session object or Git metadata object
-   * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean }} [options={}]
+   * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean, errorMessage?: string, errorCode?: string, errorDetails?: object | null }} [options={}]
    * @returns {string}
    */
   function renderGitStatusChip(target, options = {}) {
@@ -1095,6 +1211,9 @@
     const opensDown = options.opensDown !== undefined ? options.opensDown : false;
     if (typeof opensDown !== 'boolean') {
       throw new TypeError('CRITICAL: options.opensDown must be a boolean.');
+    }
+    if (options.errorCode !== undefined && typeof options.errorCode !== 'string') {
+      throw new TypeError('CRITICAL: options.errorCode must be a string when provided.');
     }
 
     const isSession = Boolean(target.conversationId || target.git);
@@ -1119,18 +1238,37 @@
     const errorMessage = typeof options.errorMessage === 'string' && options.errorMessage.trim()
       ? options.errorMessage.trim()
       : '';
+    const explicitErrorCode = typeof options.errorCode === 'string' && options.errorCode.trim()
+      ? options.errorCode.trim()
+      : '';
+    const classifiedError = errorMessage
+      ? classifyGitErrorForUi(
+          options.errorDetails && typeof options.errorDetails === 'object'
+            ? { ...options.errorDetails, message: errorMessage, ...(explicitErrorCode ? { errorCode: explicitErrorCode } : {}) }
+            : (explicitErrorCode ? { message: errorMessage, errorCode: explicitErrorCode } : errorMessage)
+        )
+      : null;
+
+    const isBaseBranch = BASE_BRANCHES.has(branch);
+    const hasPreflightConflict = Boolean(!classifiedError && !worktreeCleaned && !isMerged && !isBaseBranch && aheadCount > 0 && git.hasMergeConflict);
+    const conflictFiles = Array.isArray(git.conflictFiles) ? git.conflictFiles : [];
 
     const hasError = Boolean(errorMessage);
     const chipTone = hasError
       ? 'tone-error'
       : (uncommitted > 0
         ? 'tone-dirty'
-        : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean')));
+        : (hasPreflightConflict
+          ? 'tone-conflict'
+          : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'))));
 
     const baseTooltip = worktreeCleaned
       ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
       : (isLinkedWorktree && worktreePath ? `Isolated Git Worktree: ${worktreePath}` : `Git branch: ${branch}`);
-    const tooltip = hasError ? `Git error: ${errorMessage}` : baseTooltip;
+    const conflictTooltip = hasPreflightConflict
+      ? `Merge conflict detected with main${conflictFiles.length > 0 ? `: ${conflictFiles.join(', ')}` : ''}`
+      : '';
+    const tooltip = hasError ? `Git error: ${errorMessage}` : (conflictTooltip || baseTooltip);
 
     const pillLabelHtml = `<span class="git-chip-branch">${GIT_BRANCH_SVG}<span>Git</span></span>`;
 
@@ -1138,7 +1276,6 @@
       return `<div class="git-chip-wrap"><span class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}" title="${escapeHtml(tooltip)}">${pillLabelHtml}</span></div>`;
     }
 
-    const isBaseBranch = BASE_BRANCHES.has(branch);
     const canMerge = !worktreeCleaned && !isMerged && !isBaseBranch && aheadCount > 0 && uncommitted === 0;
     const canCleanup = !worktreeCleaned && isMerged && uncommitted === 0 && (isLinkedWorktree || !isBaseBranch);
 
@@ -1215,9 +1352,28 @@
     const rightIndicatorHtml = isLoading
       ? LOADER_HTML
       : (hasError ? `<span class="git-chip-error-dot" aria-label="Git error"></span>` : '');
-    const errorHtml = errorMessage
-      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
+
+    let recoveryActionHtml = '';
+    if (classifiedError) {
+      if (classifiedError.code === 'MERGE_CONFLICT') {
+        recoveryActionHtml = `<button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`;
+      } else if (classifiedError.code === 'DIRTY_WORKER_WORKTREE') {
+        recoveryActionHtml = `<button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}" data-resolve-mode="commit_dirty">Ask Worker to Commit Changes</button>`;
+      } else if (classifiedError.code === 'DIRTY_CANONICAL_ROOT') {
+        recoveryActionHtml = `<button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-merge-stash-root="${escapeHtml(convId)}">Stash main changes &amp; Merge</button>`;
+      } else if (classifiedError.code === 'WRONG_BASE_BRANCH') {
+        const targetBase = classifiedError.baseBranch || 'main';
+        recoveryActionHtml = `<button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-merge-checkout-base="${escapeHtml(convId)}">Switch root to ${escapeHtml(targetBase)} &amp; Merge</button>`;
+      }
+    }
+
+    const preflightWarningHtml = hasPreflightConflict
+      ? `<div class="git-dropdown-warning" role="status">Pre-flight: 3-way conflict with main${conflictFiles.length > 0 ? ` in ${escapeHtml(conflictFiles.slice(0, 3).join(', '))}${conflictFiles.length > 3 ? ` (+${conflictFiles.length - 3} more)` : ''}` : ''}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
+
+    const errorHtml = errorMessage
+      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>${recoveryActionHtml}`
+      : preflightWarningHtml;
     const opensDownCls = opensDown ? ' opens-down' : '';
 
     return `
@@ -1313,9 +1469,12 @@
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const isGitLoading = pendingGitIds.has(s.conversationId);
-      const gitErr = gitActionErrors.get(s.conversationId) || '';
+      const rawGitErr = gitActionErrors.get(s.conversationId) || '';
+      const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
+      const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
+      const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
       const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId });
-      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr }) : '';
+      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails }) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
@@ -1365,8 +1524,11 @@
     const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
     const isArchiving = pendingArchiveIds.has(s.conversationId);
-    const gitErr = gitActionErrors.get(s.conversationId) || '';
-    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr });
+    const rawGitErr = gitActionErrors.get(s.conversationId) || '';
+    const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
+    const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
+    const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
+    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails });
     const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
     const isMilestoneDone = s.roadmapItemId ? isMilestoneShipped(s.roadmapItemId, roadmapList) : false;
     const isStale = isSessionStale(s);
@@ -1915,6 +2077,7 @@
     buildRoadmapOptions,
     renderGitStatusPills,
     resolveDefaultCommitMessage,
+    classifyGitErrorForUi,
     renderGitStatusChip,
     renderRoadmapRow,
     renderClusterCard,

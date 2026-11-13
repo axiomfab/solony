@@ -8,11 +8,20 @@ export {
   normalizePath,
   resolveCanonicalRoot,
   resolveCanonicalRootFast,
+  findBaseBranch,
+  detectBranchMergeConflict,
   getGitMetadata,
   resolveSessionGitState,
   ensureGitExclude,
   ensureRoadmapWorktree,
   commitSessionChanges,
+  GIT_ERROR_CODES,
+  createGitActionError,
+  classifyGitActionError,
+  isSolonyMetadataPath,
+  listDirtyRepoPaths,
+  listBranchModifiedPaths,
+  reconcileSolonyRoadmapMergeConflict,
   mergeSessionBranch,
   cleanupSessionWorktree
 } from './git-resolver.mjs';
@@ -89,6 +98,7 @@ export {
   prepareWorkerLaunch,
   executeAgentApiNewConversation,
   buildConflictResolutionPrompt,
+  buildDirtyWorktreeCommitPrompt,
   executeAgentApiSendMessage,
   clearModelCatalogCache
 } from './worker-launcher.mjs';

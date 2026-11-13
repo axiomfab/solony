@@ -38,6 +38,7 @@ import {
   prepareWorkerLaunch,
   executeAgentApiNewConversation,
   buildConflictResolutionPrompt,
+  buildDirtyWorktreeCommitPrompt,
   executeAgentApiSendMessage,
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
@@ -227,6 +228,32 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       title: targetMilestoneId,
       status: 'SHIPPED'
     });
+    if (existsSync(join(root, '.git'))) {
+      try {
+        const wsFile = join(root, '.solony', 'workspace.json');
+        const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+        const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
+          ? wsConfig.roadmapFile.trim()
+          : '.solony/ROADMAP.md';
+        const dirtyTracked = [];
+        for (const rel of [roadmapRel, '.solony/workspace.json']) {
+          const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+          if (!tracked) continue;
+          const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+          if (dirty) dirtyTracked.push(rel);
+        }
+        if (dirtyTracked.length > 0) {
+          exec('git', ['-C', root, 'add', '--', ...dirtyTracked], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          clearSessionGitStateCache();
+          if (data.pushRemote) {
+            exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          }
+        }
+      } catch {
+        // Ignore auto-commit issues in non-standard repos or test stubs
+      }
+    }
   }
 
   // Step 7: Archive Session
@@ -381,18 +408,40 @@ app.api('/api/silence-session', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
+function runGitApiWithStructuredErrors(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    if (err && typeof err.code === 'string' && err.code.trim()) {
+      const payload = {
+        error: err.message || 'Git operation failed',
+        errorCode: err.code.trim(),
+        ...(err.details && typeof err.details === 'object' ? err.details : {})
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 409,
+        contentType: 'application/json; charset=utf-8',
+        headers: NO_CACHE_HEADERS
+      });
+    }
+    throw err;
+  }
+}
+
 app.api('/api/git-commit', (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to commit session changes.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  commitSessionChanges(canonicalRoot, data.conversationId.trim(), {
-    commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
-    pushRemote: Boolean(data.pushRemote)
+  return runGitApiWithStructuredErrors(() => {
+    commitSessionChanges(canonicalRoot, data.conversationId.trim(), {
+      commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
+      pushRemote: Boolean(data.pushRemote)
+    });
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
   });
-  clearSessionGitStateCache();
-  return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
 app.api('/api/git-merge', (data) => {
@@ -401,9 +450,14 @@ app.api('/api/git-merge', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  mergeSessionBranch(canonicalRoot, data.conversationId.trim());
-  clearSessionGitStateCache();
-  return getWorkspaceBoardState(canonicalRoot);
+  return runGitApiWithStructuredErrors(() => {
+    mergeSessionBranch(canonicalRoot, data.conversationId.trim(), {
+      stashDirtyRoot: Boolean(data.stashDirtyRoot),
+      checkoutBaseBranch: Boolean(data.checkoutBaseBranch)
+    });
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
+  });
 }, 'POST');
 
 app.api('/api/git-cleanup', (data) => {
@@ -412,11 +466,13 @@ app.api('/api/git-cleanup', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  cleanupSessionWorktree(canonicalRoot, data.conversationId.trim(), {
-    deleteBranch: data.deleteBranch !== false
+  return runGitApiWithStructuredErrors(() => {
+    cleanupSessionWorktree(canonicalRoot, data.conversationId.trim(), {
+      deleteBranch: data.deleteBranch !== false
+    });
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
   });
-  clearSessionGitStateCache();
-  return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
 app.api('/api/resolve-merge-conflict', (data) => {
@@ -424,19 +480,24 @@ app.api('/api/resolve-merge-conflict', (data) => {
     throw new TypeError('CRITICAL: conversationId is required to send merge conflict instructions to a worker.');
   }
   const convId = data.conversationId.trim();
+  const mode = data.mode === 'commit_dirty' ? 'commit_dirty' : 'resolve_conflict';
   const errMsg = (typeof data.errorMessage === 'string' && data.errorMessage.trim())
     ? data.errorMessage.trim()
-    : 'Merge conflict with main branch.';
+    : (mode === 'commit_dirty' ? 'Uncommitted changes in worker worktree.' : 'Merge conflict with main branch.');
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const sessFile = join(canonicalRoot, '.solony', 'sessions', `${convId}.json`);
   const sessionData = existsSync(sessFile) ? (readJsonSafe(sessFile, null) || { conversationId: convId }) : { conversationId: convId };
-  const prompt = buildConflictResolutionPrompt(sessionData, errMsg);
+  const prompt = mode === 'commit_dirty'
+    ? buildDirtyWorktreeCommitPrompt(sessionData, errMsg)
+    : buildConflictResolutionPrompt(sessionData, errMsg);
   executeAgentApiSendMessage({
     conversationId: convId,
     message: prompt,
-    canonicalRoot
+    canonicalRoot,
+    lastEvent: mode === 'commit_dirty' ? 'Dirty Worktree Commit Requested' : 'Merge Conflict Resolution Requested'
   });
+  clearSessionGitStateCache();
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

@@ -47,7 +47,11 @@
     if (body) opts.body = JSON.stringify(body);
     const res = await fetchFn(path + query, opts);
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
-    return res.json();
+    const parsed = await res.json();
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.error === 'string' && typeof parsed.errorCode === 'string') {
+      throw new Error(JSON.stringify(parsed));
+    }
+    return parsed;
   }
 
   function countProjectsForMilestone(state, rmId) {
@@ -599,19 +603,38 @@
       };
     });
 
-    function unwrapApiErrorMessage(err, fallback) {
+    function parseApiGitError(err, fallback) {
       let raw = String(err?.message || fallback || 'Operation failed').trim();
+      let errorCode = '';
+      let overlappingFiles = [];
+      let baseBranch = 'main';
+      let currentBranch = '';
       if (raw.startsWith('{') && raw.endsWith('}')) {
         try {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
             raw = parsed.error.trim();
           }
+          if (parsed && typeof parsed.errorCode === 'string' && parsed.errorCode.trim()) {
+            errorCode = parsed.errorCode.trim();
+          }
+          if (parsed && Array.isArray(parsed.overlappingFiles)) {
+            overlappingFiles = parsed.overlappingFiles.filter((f) => typeof f === 'string' && f.trim());
+          }
+          if (parsed && typeof parsed.baseBranch === 'string' && parsed.baseBranch.trim()) {
+            baseBranch = parsed.baseBranch.trim();
+          }
+          if (parsed && typeof parsed.currentBranch === 'string' && parsed.currentBranch.trim()) {
+            currentBranch = parsed.currentBranch.trim();
+          }
         } catch {
           // Keep raw message if not JSON
         }
       }
-      return raw.replace(/^CRITICAL:\s*/i, '');
+      const message = raw.replace(/^CRITICAL:\s*/i, '');
+      return errorCode
+        ? { message, errorCode, overlappingFiles, baseBranch, currentBranch }
+        : { message };
     }
 
     document.querySelectorAll('[data-commit-msg-input]').forEach((inp) => {
@@ -664,7 +687,7 @@
           openGitDropdownId = convId;
         } catch (err) {
           console.error('Commit changes failed:', err);
-          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Commit failed'));
+          gitActionErrors.set(convId, parseApiGitError(err, 'Commit failed'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
@@ -688,7 +711,55 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Branch merge failed:', err);
-          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Merge failed'));
+          gitActionErrors.set(convId, parseApiGitError(err, 'Merge failed'));
+          openGitDropdownId = convId;
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-merge-stash-root]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-merge-stash-root');
+        if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        openGitDropdownId = null;
+        gitActionErrors.delete(convId);
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId, stashDirtyRoot: true });
+          applyNextState(nextState);
+        } catch (err) {
+          console.error('Stash & merge failed:', err);
+          gitActionErrors.set(convId, parseApiGitError(err, 'Stash & merge failed'));
+          openGitDropdownId = convId;
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-merge-checkout-base]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-merge-checkout-base');
+        if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        openGitDropdownId = null;
+        gitActionErrors.delete(convId);
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId, checkoutBaseBranch: true });
+          applyNextState(nextState);
+        } catch (err) {
+          console.error('Switch base & merge failed:', err);
+          gitActionErrors.set(convId, parseApiGitError(err, 'Switch base & merge failed'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
@@ -712,7 +783,7 @@
           applyNextState(nextState);
         } catch (err) {
           console.error('Worktree cleanup failed:', err);
-          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Worktree cleanup failed'));
+          gitActionErrors.set(convId, parseApiGitError(err, 'Worktree cleanup failed'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);
@@ -727,20 +798,35 @@
         const convId = btn.getAttribute('data-resolve-conflict');
         if (!convId || pendingGitIds.has(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
-        const errorMessage = gitActionErrors.get(convId) || 'Merge conflict with main';
+        const mode = btn.getAttribute('data-resolve-mode') === 'commit_dirty' ? 'commit_dirty' : 'resolve_conflict';
+        const storedErr = gitActionErrors.get(convId);
+        let errorMessage = typeof storedErr === 'string'
+          ? storedErr
+          : (storedErr && typeof storedErr.message === 'string' ? storedErr.message : '');
+        if (!errorMessage) {
+          const sess = findSessionById(convId);
+          const preConflictFiles = Array.isArray(sess?.git?.conflictFiles) ? sess.git.conflictFiles : [];
+          if (mode === 'commit_dirty') {
+            errorMessage = 'Uncommitted changes in worker worktree.';
+          } else if (preConflictFiles.length > 0) {
+            errorMessage = `Merge conflict detected in: ${preConflictFiles.join(', ')}`;
+          } else {
+            errorMessage = 'Merge conflict with main';
+          }
+        }
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
         pendingGitIds.add(convId);
         render(true);
         try {
-          const nextState = await wsCtx.scopedApiCall('/api/resolve-merge-conflict', 'POST', { conversationId: convId, errorMessage });
+          const nextState = await wsCtx.scopedApiCall('/api/resolve-merge-conflict', 'POST', { conversationId: convId, errorMessage, mode });
           applyNextState(nextState);
           if (window.sidecar && typeof window.sidecar.openConversation === 'function') {
             window.sidecar.openConversation(convId);
           }
         } catch (err) {
           console.error('Resolve merge conflict dispatch failed:', err);
-          gitActionErrors.set(convId, unwrapApiErrorMessage(err, 'Failed to message worker'));
+          gitActionErrors.set(convId, parseApiGitError(err, 'Failed to message worker'));
           openGitDropdownId = convId;
         } finally {
           pendingGitIds.delete(convId);

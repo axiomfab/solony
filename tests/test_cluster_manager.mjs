@@ -102,6 +102,9 @@ test('upsertClusterDeliverable & upsertRoadmapItem - Happy Path & Failure Paths'
     const updatedCluster = upsertClusterDeliverable(tmpDir, 'c1', { id: 'D1', done: true });
     assert.equal(updatedCluster.progress.percent, 100);
 
+    const wsPath = path.join(tmpDir, '.solony', 'workspace.json');
+    const beforeWsRaw = fs.readFileSync(wsPath, 'utf8');
+
     const updatedWs = upsertRoadmapItem(tmpDir, {
       id: 'R2',
       title: 'WebGPU Pipeline',
@@ -112,6 +115,7 @@ test('upsertClusterDeliverable & upsertRoadmapItem - Happy Path & Failure Paths'
     });
     assert.equal(updatedWs.roadmap.length, 1);
     assert.equal(updatedWs.roadmap[0].targetDate, '2026-12-31');
+    assert.equal(fs.readFileSync(wsPath, 'utf8'), beforeWsRaw);
 
     assert.throws(() => upsertClusterDeliverable(tmpDir, 'c1', null), {
       name: 'TypeError',

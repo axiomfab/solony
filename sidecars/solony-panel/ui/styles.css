@@ -926,6 +926,16 @@ button.git-status-chip:disabled {
   border-color: rgba(56, 189, 248, 0.4);
 }
 
+.git-status-chip.tone-conflict {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+}
+
+.git-status-chip.tone-conflict .git-chip-branch {
+  color: #fcd34d;
+}
+
 .git-status-chip.tone-error {
   border-color: rgba(239, 68, 68, 0.6);
   background: rgba(239, 68, 68, 0.12);
@@ -1125,6 +1135,17 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   border: 1px solid rgba(239, 68, 68, 0.45);
   background: rgba(239, 68, 68, 0.14);
   color: #fca5a5;
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.git-dropdown-warning {
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
   font-size: 11px;
   line-height: 1.35;
   word-break: break-word;

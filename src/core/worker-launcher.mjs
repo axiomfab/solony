@@ -639,6 +639,61 @@ export function buildConflictResolutionPrompt(sessionData, errorMessage, options
 }
 
 /**
+ * Builds an actionable prompt instructing a worker session to review, test, and commit
+ * uncommitted changes in its own worktree before merging.
+ * @param {object} sessionData Session metadata record
+ * @param {string} errorMessage Error message explaining the dirty worktree state
+ * @param {{ baseBranch?: string }} [options={}]
+ * @returns {string}
+ */
+export function buildDirtyWorktreeCommitPrompt(sessionData, errorMessage, options = {}) {
+  if (!sessionData || typeof sessionData !== 'object' || Array.isArray(sessionData)) {
+    throw new TypeError('CRITICAL: sessionData must be a non-null plain object.');
+  }
+  if (typeof errorMessage !== 'string' || !errorMessage.trim()) {
+    throw new TypeError('CRITICAL: errorMessage must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const baseBranch = (typeof options.baseBranch === 'string' && options.baseBranch.trim())
+    ? options.baseBranch.trim()
+    : 'main';
+  const branchName = (typeof sessionData.git?.branch === 'string' && sessionData.git.branch.trim())
+    ? sessionData.git.branch.trim()
+    : 'feature branch';
+  const worktreePath = (typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
+    ? sessionData.worktreePath.trim()
+    : (typeof sessionData.workspaceRoot === 'string' && sessionData.workspaceRoot.trim() ? sessionData.workspaceRoot.trim() : '');
+
+  let cleanError = errorMessage.trim();
+  if (cleanError.startsWith('{') && cleanError.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(cleanError);
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        cleanError = parsed.error.trim();
+      }
+    } catch {
+      // Keep original string if not valid JSON
+    }
+  }
+
+  const locationClause = worktreePath
+    ? `in your checkout at '${worktreePath}' on branch '${branchName}'`
+    : `on branch '${branchName}'`;
+
+  return [
+    `Merging branch '${branchName}' into '${baseBranch}' could not proceed because your worker worktree has uncommitted changes:`,
+    cleanError,
+    '',
+    `Please commit your worktree changes ${locationClause}:`,
+    `1. Inspect uncommitted files with \`git status\` in ${worktreePath ? `'${worktreePath}'` : 'your branch checkout'}.`,
+    `2. Run \`npm test\` to verify all tests pass.`,
+    `3. Stage and commit your completed changes onto '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave merging to the user via the Solony UI.`
+  ].join('\n');
+}
+
+/**
  * Sends a message to an existing Antigravity conversation via `agentapi send-message` with
  * automatic project_id recovery and optional `.solony/sessions/<id>.json` state update.
  * @param {{
