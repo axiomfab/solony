@@ -18,6 +18,7 @@ import {
 } from '../src/core/worker-launcher.mjs';
 
 test('discoverAvailableModels - Happy Path: discovers models from binary and detects active model from brain logs', () => {
+  clearModelCatalogCache();
   const tmpDir = mkdtempSync(join(tmpdir(), 'solony-models-test-'));
   try {
     const fakeBin = join(tmpDir, 'fake_ls.exe');
@@ -36,6 +37,9 @@ test('discoverAvailableModels - Happy Path: discovers models from binary and det
     assert.ok(res.models.length >= DEFAULT_AGY_MODELS.length);
     assert.ok(res.models.some((m) => m.id === 'gemini-4-argon-medium' && m.label === 'Gemini 4 Argon (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'openai/gpt-oss-120b-maas' && m.label === 'GPT-OSS 120B (Medium)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-pro-orchestrator' && m.label === 'Orchestrator (Carbon)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-pro-orchestrator-argon' && m.label === 'Orchestrator (Argon)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-4-hydrogen-xhigh' && m.label === 'Gemini 4 Hydrogen (XHigh)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-4-hydrogen-medium' && m.label === 'Gemini 4 Hydrogen (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-4-carbon-medium' && m.label === 'Gemini 4 Carbon (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-5.2-ultra-high' && m.label === 'Gemini 5.2 Ultra (High)'));
@@ -583,4 +587,52 @@ test('executeAgentApiSendMessage - Failure Path 1 & 2: invalid options, conversa
     name: 'TypeError',
     message: /CRITICAL: options\.message must be a non-empty string\./
   });
+});
+
+test('discoverAvailableModels & prepareWorkerLaunch - Happy Path: resolves Orchestrator (Carbon/Argon) brain logs and prepares launch', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-orch-models-'));
+  clearModelCatalogCache();
+  try {
+    const logDir = join(tmpDir, 'brain', 'conv-1', '.system_generated', 'logs');
+    mkdirSync(logDir, { recursive: true });
+    const writeModel = (label) => writeFileSync(
+      join(logDir, 'transcript.jsonl'),
+      JSON.stringify({ content: `The user changed setting \`Model Selection\` from Gemini 4 Hydrogen (Medium) to ${label}.\n` }) + '\n',
+      'utf8'
+    );
+    const opts = { binaryPath: null, brainDir: join(tmpDir, 'brain') };
+
+    writeModel('Orchestrator (Carbon)');
+    assert.equal(discoverAvailableModels(opts).activeModelId, 'gemini-pro-orchestrator');
+
+    clearModelCatalogCache();
+    writeModel('Orchestrator (Argon)');
+    assert.equal(discoverAvailableModels(opts).activeModelId, 'gemini-pro-orchestrator-argon');
+
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+    writeFileSync(join(repoDir, 'README.md'), 'init\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+    const prepCarbon = prepareWorkerLaunch(repoDir, {
+      title: 'Test Orchestrator Carbon',
+      model: 'gemini-pro-orchestrator',
+      branchStrategy: 'current_branch'
+    });
+    assert.equal(prepCarbon.launchConfig.model, 'gemini-pro-orchestrator');
+
+    const prepArgon = prepareWorkerLaunch(repoDir, {
+      title: 'Test Orchestrator Argon',
+      model: 'gemini-pro-orchestrator-argon',
+      branchStrategy: 'current_branch'
+    });
+    assert.equal(prepArgon.launchConfig.model, 'gemini-pro-orchestrator-argon');
+  } finally {
+    clearModelCatalogCache();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

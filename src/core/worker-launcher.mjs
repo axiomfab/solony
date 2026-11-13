@@ -13,8 +13,11 @@ const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
 export const DEFAULT_AGY_MODELS = [
+  { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', badge: 'New' },
+  { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)', badge: 'New' },
   { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', badge: 'New' },
   { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', badge: 'New' },
+  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', badge: 'New' },
   { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', badge: 'New' },
   { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', badge: 'New' },
   { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', badge: 'New' },
@@ -53,7 +56,12 @@ export function clearModelCatalogCache() {
 function labelToModelId(label) {
   const clean = label.trim();
   if (/^GPT-OSS\s+120B/i.test(clean)) return 'openai/gpt-oss-120b-maas';
-  const m = clean.match(/^(Gemini|Claude)\s+([0-9A-Za-z. ]+?)\s*\((Low|Medium|High|Max)\)$/i);
+  const orchMatch = clean.match(/^Orchestrator\s*\(([A-Za-z0-9._ -]+)\)$/i);
+  if (orchMatch) {
+    const variant = orchMatch[1].trim().toLowerCase().replace(/\s+/g, '-');
+    return variant === 'carbon' ? 'gemini-pro-orchestrator' : `gemini-pro-orchestrator-${variant}`;
+  }
+  const m = clean.match(/^(Gemini|Claude)\s+([0-9A-Za-z. ]+?)\s*\((Low|Medium|High|XHigh|Max)\)$/i);
   if (!m) return null;
   const family = m[1].toLowerCase();
   const variant = m[2].trim().toLowerCase().replace(/\s+/g, '-');
@@ -84,7 +92,7 @@ function detectActiveModelFromBrain(brainDir) {
 
     for (const entry of entries) {
       const content = readFileSync(entry.logPath, 'utf8');
-      const matches = [...content.matchAll(/changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS)[^)\n]+\))/g)];
+      const matches = [...content.matchAll(/changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS|Orchestrator)[^)\n]+\))/g)];
       if (matches.length > 0) {
         const latestLabel = matches[matches.length - 1][1].trim();
         const mappedId = labelToModelId(latestLabel);
@@ -143,7 +151,7 @@ export function discoverAvailableModels(options = {}) {
       const cacheKey = `${binPath}:${st.mtimeMs}:${st.size}`;
       if (cachedBinaryModels.key !== cacheKey) {
         const raw = readFileSync(binPath, 'latin1');
-        const labelRegex = /(?:Gemini\s+(?:3\.8\s+Flash|[4-9](?:\.[0-9]+)?\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|Max)\)/g;
+        const labelRegex = /(?:(?:Gemini\s+(?:3\.8\s+Flash|[4-9](?:\.[0-9]+)?\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|XHigh|Max)\)|Orchestrator\s+\((?:Carbon|Argon|Hydrogen)\))/g;
         const found = [];
         for (const match of raw.matchAll(labelRegex)) {
           const label = match[0].trim();
