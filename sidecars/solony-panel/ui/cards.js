@@ -1,6 +1,9 @@
 (function () {
   const EDIT_SVG = `<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`;
   const CHAT_SVG = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+  const CHAT_SILENCED_SVG = `<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
+  const BELL_SVG = `<svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`;
+  const CHEVRON_DOWN_SVG = `<svg class="silence-chevron-icon" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>`;
   const PIN_SVG = `<svg class="pin-icon" viewBox="0 0 24 24" title="Pinned"><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3-1-7z"/><path d="M12 15v6"/></svg>`;
   const GIT_BRANCH_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`;
   const DOC_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
@@ -210,12 +213,13 @@
     const status = String(item.status || item.progress?.status || '').toUpperCase();
     const hasConflict = Boolean(item.git?.hasConflict || item.git?.conflict);
     const isWorking = Boolean(item.isWorking);
+    const isWaiting = !isWorking && (Boolean(item.isWaitingForUser) || status === 'WAITING_FOR_USER');
 
     if (hasConflict || status === 'BLOCKED') return 0;
-    if (status === 'WAITING_FOR_USER') return 1;
+    if (isWaiting) return isSessionSilenced(item) ? 4 : 1;
     if (status === 'IN_PROGRESS' || isWorking) return isWorking ? 2 : 3;
-    if (status === 'COMPLETED' || status === 'SHIPPED') return 4;
-    return 5;
+    if (status === 'COMPLETED' || status === 'SHIPPED') return 5;
+    return 6;
   }
 
   function resolveMilestoneSortKey(item) {
@@ -535,13 +539,144 @@
     return 'IN_PROGRESS';
   }
 
+  /**
+   * Determines whether a session's waiting-for-user alert is currently silenced.
+   * Mirrors backend auto-reset semantics (resuming work, newer user input, or expired timer).
+   * @param {object} sess
+   * @param {number} [nowMs=Date.now()]
+   * @returns {boolean}
+   */
+  function isSessionSilenced(sess, nowMs = Date.now()) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+      throw new TypeError('CRITICAL: nowMs must be a positive finite number.');
+    }
+    if (Boolean(sess.isWorking)) return false;
+
+    const rawUntil = sess.silencedUntil;
+    if (rawUntil === undefined) {
+      return Boolean(sess.isSilenced);
+    }
+    if (rawUntil === null || typeof rawUntil !== 'string' || !rawUntil.trim()) {
+      return false;
+    }
+
+    if (typeof sess.silencedAt === 'string' && sess.silencedAt.trim() && typeof sess.lastUserInputMs === 'number' && Number.isFinite(sess.lastUserInputMs)) {
+      const silencedAtMs = Date.parse(sess.silencedAt.trim());
+      if (Number.isFinite(silencedAtMs) && sess.lastUserInputMs > silencedAtMs) {
+        return false;
+      }
+    }
+
+    const cleanUntil = rawUntil.trim();
+    if (cleanUntil === 'indefinite') return true;
+    const untilMs = Date.parse(cleanUntil);
+    return Number.isFinite(untilMs) && nowMs < untilMs;
+  }
+
+  /**
+   * Formats the remaining silence duration for tooltips and dropdown headers.
+   * @param {string|null|undefined} silencedUntil
+   * @param {number} [nowMs=Date.now()]
+   * @returns {string}
+   */
+  function formatSilenceRemaining(silencedUntil, nowMs = Date.now()) {
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+      throw new TypeError('CRITICAL: nowMs must be a positive finite number.');
+    }
+    if (silencedUntil !== null && silencedUntil !== undefined && typeof silencedUntil !== 'string') {
+      throw new TypeError('CRITICAL: silencedUntil must be a string, null, or undefined.');
+    }
+    if (!silencedUntil || !silencedUntil.trim() || silencedUntil.trim() === 'off') {
+      return '';
+    }
+    const clean = silencedUntil.trim();
+    if (clean === 'indefinite') return 'indefinitely';
+
+    const untilMs = Date.parse(clean);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return '';
+
+    const diffMs = untilMs - nowMs;
+    if (diffMs < 60_000) return '<1m left';
+    if (diffMs < 3_600_000) return `${Math.ceil(diffMs / 60_000)}m left`;
+    if (diffMs < 86_400_000) return `${Math.ceil(diffMs / 3_600_000)}h left`;
+    return `${Math.ceil(diffMs / 86_400_000)}d left`;
+  }
+
+  /**
+   * Renders the session chat action button, adding a contextual split chevron `[ 💬 | ▾ ]`
+   * with Silence options (`For 1 day`, `For 1 week`, `Indefinitely`, `Unsilence alert`)
+   * whenever the session is waiting for user input.
+   * @param {object} sess
+   * @param {{ openOverflowMenuId?: string|null, isStalled?: boolean, nowMs?: number }} [options={}]
+   * @returns {string}
+   */
+  function renderSessionChatControl(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess) || typeof sess.conversationId !== 'string' || !sess.conversationId.trim()) {
+      throw new TypeError('CRITICAL: sess with a non-empty conversationId string is required.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+      throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+    }
+
+    const convId = sess.conversationId.trim();
+    const stalledCls = options.isStalled ? ' is-stalled-btn' : '';
+    const checkpointStatus = resolveSessionCheckpointStatus(sess);
+    const isWaitingRaw = !sess.isWorking && (Boolean(sess.isWaitingForUser) || checkpointStatus === 'WAITING_FOR_USER');
+
+    if (!isWaitingRaw) {
+      return `<button class="icon-btn${stalledCls}" data-open-chat="${escapeHtml(convId)}" title="Open conversation">${CHAT_SVG}</button>`;
+    }
+
+    const silenced = isSessionSilenced(sess, nowMs);
+    const menuId = `silence:${convId}`;
+    const isMenuOpen = Boolean(options.openOverflowMenuId && options.openOverflowMenuId === menuId);
+    const rem = silenced ? (formatSilenceRemaining(sess.silencedUntil, nowMs) || 'indefinitely') : '';
+    const statusCaption = rem === 'indefinitely' ? 'Silenced indefinitely' : `Silenced • ${rem}`;
+    const chatTitle = silenced
+      ? (rem === 'indefinitely'
+          ? 'Waiting for your input (silenced indefinitely) — click to open'
+          : `Waiting for your input (silenced — ${rem}) — click to open`)
+      : 'Waiting for your input in chat — click to open';
+    const chatBtnCls = silenced ? `icon-btn is-waiting-silenced${stalledCls}` : `icon-btn is-waiting-user${stalledCls}`;
+    const chatIconHtml = silenced ? CHAT_SILENCED_SVG : CHAT_SVG;
+
+    const headerAndUnsilenceHtml = silenced
+      ? `
+          <div class="silence-menu-header is-silenced">${escapeHtml(statusCaption)}</div>
+          <button type="button" class="overflow-menu-item silence-unsilence-item" role="menuitem" data-silence-session="${escapeHtml(convId)}" data-silence-duration="off">${BELL_SVG}<span>Unsilence alert</span></button>
+          <div class="silence-menu-divider" role="separator"></div>
+        `
+      : `<div class="silence-menu-header">Silence alert</div>`;
+
+    return `
+      <div class="overflow-menu-wrap chat-alert-split-wrap${silenced ? ' is-waiting-silenced' : ' is-waiting-user'}${isMenuOpen ? ' is-open' : ''}" data-overflow-wrap="${escapeHtml(menuId)}">
+        <button class="${chatBtnCls}" data-open-chat="${escapeHtml(convId)}" title="${escapeHtml(chatTitle)}">${chatIconHtml}</button>
+        <button type="button" class="icon-btn overflow-btn chat-alert-chevron-btn${silenced ? ' is-waiting-silenced' : ''}${isMenuOpen ? ' active' : ''}" data-overflow-toggle="${escapeHtml(menuId)}" aria-label="Silence waiting alert" title="${silenced ? escapeHtml(statusCaption) : 'Silence alert'}">${CHEVRON_DOWN_SVG}</button>
+        <div class="overflow-menu-dropdown silence-menu-dropdown${isMenuOpen ? '' : ' hidden'}" data-overflow-menu="${escapeHtml(menuId)}" role="menu">
+          ${headerAndUnsilenceHtml}
+          <button type="button" class="overflow-menu-item" role="menuitem" data-silence-session="${escapeHtml(convId)}" data-silence-duration="1d"><span>For 1 day</span></button>
+          <button type="button" class="overflow-menu-item" role="menuitem" data-silence-session="${escapeHtml(convId)}" data-silence-duration="1w"><span>For 1 week</span></button>
+          <button type="button" class="overflow-menu-item" role="menuitem" data-silence-session="${escapeHtml(convId)}" data-silence-duration="indefinite"><span>Indefinitely</span></button>
+        </div>
+      </div>
+    `.trim();
+  }
+
   function resolveSessionProgressTone(sess, options = {}) {
     const checkpointStatus = resolveSessionCheckpointStatus(sess, options);
     if (checkpointStatus === 'BLOCKED') {
       return 'stalled';
     }
     if (checkpointStatus === 'WAITING_FOR_USER') {
-      return 'waiting';
+      const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+      return isSessionSilenced(sess, nowMs) ? 'waiting-silenced' : 'waiting';
     }
     if (checkpointStatus === 'COMPLETED') {
       return 'completed';
@@ -1164,16 +1299,14 @@
 
   function renderClusterCard(c, cardOpts = {}) {
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
+    const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const isGitLoading = pendingGitIds.has(s.conversationId);
       const gitErr = gitActionErrors.get(s.conversationId) || '';
-      const memberStatus = resolveSessionCheckpointStatus(s);
-      const isMemberWaiting = !s.isWorking && (s.isWaitingForUser || memberStatus === 'WAITING_FOR_USER');
-      const waitChatCls = isMemberWaiting ? ' is-waiting-user' : '';
-      const waitChatTitle = isMemberWaiting ? 'Waiting for your input in chat — click to open' : 'Open conversation';
+      const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId });
       const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr }) : '';
       return `
         <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
@@ -1182,7 +1315,7 @@
           </span>
           <div class="card-top-actions">
             ${miniGit}
-            <button class="icon-btn${waitChatCls}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
+            ${chatControlHtml}
             <button class="icon-btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}" title="Unbundle from Cluster">✕</button>
           </div>
         </div>
@@ -1238,10 +1371,8 @@
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
     const checkpointStatus = resolveSessionCheckpointStatus(s);
     const progressTone = resolveSessionProgressTone(s);
-    const isWaitingUser = !s.isWorking && (s.isWaitingForUser || checkpointStatus === 'WAITING_FOR_USER');
-    const waitChatCls = isWaitingUser ? ' is-waiting-user' : '';
-    const waitChatTitle = isWaitingUser ? 'Waiting for your input in chat — click to open' : 'Open conversation';
     const isStalled = progressTone === 'stalled';
+    const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId, isStalled });
     const isPulsingProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
     const progressLabel = progressTone === 'completed' ? '✓ 100%' : `${progressPct}%`;
     const narrativeText = !isScratch ? resolveSessionNarrative(s) : '';
@@ -1262,7 +1393,7 @@
             </div>
           </div>
           <div class="card-top-actions">
-            <button class="icon-btn${waitChatCls}${isStalled ? ' is-stalled-btn' : ''}" data-open-chat="${escapeHtml(s.conversationId)}" title="${waitChatTitle}">${CHAT_SVG}</button>
+            ${chatControlHtml}
             <div class="overflow-menu-wrap${isOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="sess:${escapeHtml(s.conversationId)}">
               <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}${isStalled ? ' is-stalled-btn' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
               <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
@@ -1761,6 +1892,9 @@
     formatWorkspaceWorkerBadge,
     isSessionStale,
     isNarrativeStalled,
+    isSessionSilenced,
+    formatSilenceRemaining,
+    renderSessionChatControl,
     resolveSessionCheckpointStatus,
     resolveSessionProgressTone,
     isSessionProgressPulsing,

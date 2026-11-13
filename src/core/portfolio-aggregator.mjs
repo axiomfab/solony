@@ -4,7 +4,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
-import { extractSessionSummaryFromBrain, normalizeCheckpointStatus } from './session-manager.mjs';
+import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 
@@ -111,8 +111,11 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     status: resolvedCheckpointStatus
   };
 
+  const nowMs = Date.now();
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
   const isWaitingForUser = Boolean(!isWorking && (brainInfo.isWaitingForUser || resolvedCheckpointStatus === 'WAITING_FOR_USER'));
+  const lastUserInputMs = brainInfo.lastUserInputMs || sess.lastUserInputMs || 0;
+  const isSilenced = isSessionAlertSilenced({ ...sess, isWorking }, { nowMs, lastUserInputMs });
   const resolvedSessionStatus = (sess.archived || sess.status === 'ARCHIVED' || sess.tier === 'ARCHIVED')
     ? 'ARCHIVED'
     : (sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED'
@@ -121,7 +124,6 @@ function enrichSessionForRead(sess, gitStateCache = null) {
 
   const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
   const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}|${sess.cleanedBranch || sess.git?.cleanedBranch || ''}`;
-  const nowMs = Date.now();
   let liveGit;
   if (gitStateCache instanceof Map && gitStateCache.has(gitKey)) {
     liveGit = gitStateCache.get(gitKey);
@@ -156,7 +158,11 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     status: resolvedSessionStatus,
     progress: resolvedProgress,
     isWorking,
-    isWaitingForUser
+    isWaitingForUser,
+    lastUserInputMs,
+    silencedUntil: sess.silencedUntil || null,
+    silencedAt: sess.silencedAt || null,
+    isSilenced
   };
 }
 
@@ -413,6 +419,7 @@ export function getProgramPortfolioState(programRoot) {
         path: wsPath || entry.path || '',
         reachable: false,
         activeWorkersCount: 0,
+        waitingForUserCount: 0,
         isWorking: false,
         board: null
       };
@@ -421,6 +428,13 @@ export function getProgramPortfolioState(programRoot) {
     const clustersCount = Array.isArray(board.clusters) ? board.clusters.length : 0;
     const atomicsCount = Array.isArray(board.atomicProjects) ? board.atomicProjects.length : 0;
     const activeWorkersCount = clustersCount + atomicsCount;
+    const allActiveSessions = [
+      ...(Array.isArray(board.atomicProjects) ? board.atomicProjects : []),
+      ...((Array.isArray(board.clusters) ? board.clusters : []).flatMap((c) => Array.isArray(c.sessions) ? c.sessions : []))
+    ];
+    const waitingForUserCount = allActiveSessions.filter(
+      (s) => s && !s.isWorking && Boolean(s.isWaitingForUser) && !Boolean(s.isSilenced)
+    ).length;
     const isWorking = (Array.isArray(board.clusters) && board.clusters.some((c) => Boolean(c.isWorking))) ||
       (Array.isArray(board.atomicProjects) && board.atomicProjects.some((a) => Boolean(a.isWorking)));
     return {
@@ -430,6 +444,7 @@ export function getProgramPortfolioState(programRoot) {
       path: wsPath,
       reachable: true,
       activeWorkersCount,
+      waitingForUserCount,
       isWorking,
       board
     };

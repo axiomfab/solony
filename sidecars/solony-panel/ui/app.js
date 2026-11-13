@@ -794,6 +794,47 @@
       };
     });
 
+    document.querySelectorAll('[data-silence-session]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
+        const convId = btn.getAttribute('data-silence-session');
+        const duration = btn.getAttribute('data-silence-duration') || 'off';
+        if (!convId) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        const targetSess = findSessionById(convId);
+        if (targetSess) {
+          const nowMs = Date.now();
+          if (duration === 'off') {
+            targetSess.silencedUntil = null;
+            targetSess.silencedAt = null;
+            targetSess.isSilenced = false;
+          } else if (duration === 'indefinite') {
+            targetSess.silencedUntil = 'indefinite';
+            targetSess.silencedAt = new Date(nowMs).toISOString();
+            targetSess.isSilenced = true;
+          } else if (duration === '1d' || duration === '1w') {
+            const offsetMs = duration === '1d' ? 86400000 : 7 * 86400000;
+            targetSess.silencedUntil = new Date(nowMs + offsetMs).toISOString();
+            targetSess.silencedAt = new Date(nowMs).toISOString();
+            targetSess.isSilenced = true;
+          }
+          render(true);
+        }
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/silence-session', 'POST', { conversationId: convId, duration });
+          applyNextState(nextState);
+          render(true);
+        } catch (err) {
+          console.error('Silence session alert failed:', err);
+          await refresh(true);
+        }
+      };
+    });
+
     document.querySelectorAll('[data-archive-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();

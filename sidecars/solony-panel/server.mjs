@@ -28,6 +28,7 @@ import {
   removeWorkspaceFromProgram,
   unbundleSession,
   updateSessionInline,
+  setSessionAlertSilence,
   upsertClusterDeliverable,
   upsertRoadmapItem,
   fetchGitHubIssues,
@@ -353,7 +354,8 @@ app.api('/api/session-update', (data) => {
     title: data.title,
     issue: data.issue,
     roadmapItemId: data.roadmapItemId,
-    progress: data.progress
+    progress: data.progress,
+    ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {})
   });
   if (data.title || data.roadmapItemId || data.issue) {
     const formatted = formatWorkerSessionTitle({
@@ -363,6 +365,19 @@ app.api('/api/session-update', (data) => {
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/silence-session', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to silence or unsilence a session alert.');
+  }
+  const duration = data.duration !== undefined
+    ? data.duration
+    : (data.silencedUntil !== undefined ? data.silencedUntil : null);
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  setSessionAlertSilence(canonicalRoot, data.conversationId.trim(), duration);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

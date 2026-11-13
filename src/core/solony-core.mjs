@@ -36,7 +36,11 @@ export {
   elevateSession,
   demoteSessionToScratch,
   updateSessionInline,
-  archiveSession
+  archiveSession,
+  SILENCE_DURATION_PRESETS,
+  resolveSilenceUntilValue,
+  isSessionAlertSilenced,
+  setSessionAlertSilence
 } from './session-manager.mjs';
 
 export { clearBrainInspectorCache } from './brain-inspector.mjs';

@@ -594,6 +594,6 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   return {
     summary, annotationTitle, lastPrompt: latestPrompt || firstPrompt || summary,
     isSubagent, parentConversationId, pinned, archived, artifactCount, artifacts,
-    derivedProgress: bestProgress, isWorking, isWaitingForUser
+    derivedProgress: bestProgress, isWorking, isWaitingForUser, lastUserInputMs
   };
 }

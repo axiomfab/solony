@@ -126,6 +126,10 @@ export function writeScratchSession(canonicalRoot, payload) {
   if (existing && typeof existing === 'object') {
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
     existing.isWorking = isWorking;
+    if (isWorking) {
+      existing.silencedUntil = null;
+      existing.silencedAt = null;
+    }
     existing.summary = brainInfo.summary || existing.summary;
     existing.firstPrompt = brainInfo.firstPrompt || existing.firstPrompt;
     existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
@@ -333,6 +337,156 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
   return demoted;
 }
 
+export const SILENCE_DURATION_PRESETS = Object.freeze({
+  '1d': 24 * 60 * 60 * 1000,
+  '1w': 7 * 24 * 60 * 60 * 1000,
+  indefinite: 'indefinite',
+  off: null
+});
+
+/**
+ * Resolves a silence preset (`'1d'`, `'1w'`, `'indefinite'`, `'off'`, `null`) or ISO timestamp
+ * into `{ silencedUntil, silencedAt }` fields for session persistence.
+ * @param {string|null} durationOrUntil
+ * @param {number} [nowMs=Date.now()]
+ * @returns {{ silencedUntil: string|null, silencedAt: string|null }}
+ */
+export function resolveSilenceUntilValue(durationOrUntil, nowMs = Date.now()) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: nowMs must be a positive finite number.');
+  }
+  if (durationOrUntil !== null && typeof durationOrUntil !== 'string') {
+    throw new TypeError('CRITICAL: durationOrUntil must be a string or null.');
+  }
+  if (durationOrUntil === null) {
+    return { silencedUntil: null, silencedAt: null };
+  }
+  const clean = durationOrUntil.trim();
+  if (!clean) {
+    throw new TypeError('CRITICAL: durationOrUntil cannot be an empty string; pass null or "off" to unsilence.');
+  }
+  if (clean === 'off') {
+    return { silencedUntil: null, silencedAt: null };
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  if (clean === 'indefinite') {
+    return { silencedUntil: 'indefinite', silencedAt: nowIso };
+  }
+  if (clean === '1d' || clean === '1w') {
+    return {
+      silencedUntil: new Date(nowMs + SILENCE_DURATION_PRESETS[clean]).toISOString(),
+      silencedAt: nowIso
+    };
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(clean)) {
+    const parsedMs = Date.parse(clean);
+    if (Number.isFinite(parsedMs)) {
+      return { silencedUntil: new Date(parsedMs).toISOString(), silencedAt: nowIso };
+    }
+  }
+  throw new TypeError(`CRITICAL: Unsupported silence duration or timestamp: '${clean}'.`);
+}
+
+/**
+ * Evaluates whether a worker session's waiting-for-user alert is currently silenced.
+ * Automatically resets to false when the session resumes working, the user sends a newer
+ * prompt (`lastUserInputMs > silencedAt`), or a timed silence expires.
+ * @param {object} session
+ * @param {{ nowMs?: number, lastUserInputMs?: number }} [options={}]
+ * @returns {boolean}
+ */
+export function isSessionAlertSilenced(session, options = {}) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null plain object.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+  }
+  if (options.lastUserInputMs !== undefined && (typeof options.lastUserInputMs !== 'number' || !Number.isFinite(options.lastUserInputMs) || options.lastUserInputMs < 0)) {
+    throw new TypeError('CRITICAL: options.lastUserInputMs must be a non-negative finite number.');
+  }
+
+  if (Boolean(session.isWorking)) {
+    return false;
+  }
+
+  const rawUntil = session.silencedUntil;
+  if (rawUntil === undefined) {
+    return Boolean(session.isSilenced);
+  }
+  if (rawUntil === null || typeof rawUntil !== 'string' || !rawUntil.trim()) {
+    return false;
+  }
+
+  const effectiveLastUserMs = options.lastUserInputMs !== undefined
+    ? options.lastUserInputMs
+    : (typeof session.lastUserInputMs === 'number' && Number.isFinite(session.lastUserInputMs) ? session.lastUserInputMs : 0);
+  const silencedAtMs = typeof session.silencedAt === 'string' && session.silencedAt.trim()
+    ? Date.parse(session.silencedAt.trim())
+    : NaN;
+  if (Number.isFinite(silencedAtMs) && effectiveLastUserMs > silencedAtMs) {
+    return false;
+  }
+
+  const cleanUntil = rawUntil.trim();
+  if (cleanUntil === 'indefinite') {
+    return true;
+  }
+  const untilMs = Date.parse(cleanUntil);
+  if (!Number.isFinite(untilMs)) {
+    return false;
+  }
+  return nowMs < untilMs;
+}
+
+/**
+ * Persists or clears the waiting-for-user alert silence window in `.solony/sessions/<conversationId>.json`
+ * without altering `updatedAt` so card age and `recent` sort stability are preserved.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {string|null} durationOrUntil
+ * @param {{ nowMs?: number }} [options={}]
+ * @returns {object}
+ */
+export function setSessionAlertSilence(canonicalRoot, conversationId, durationOrUntil, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  const { silencedUntil, silencedAt } = resolveSilenceUntilValue(durationOrUntil, nowMs);
+
+  const root = normalizePath(canonicalRoot);
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    throw new Error(`CRITICAL: Session file not found: '${sessionFile}'.`);
+  }
+
+  const existing = readJsonSafe(sessionFile, null);
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+    throw new Error(`CRITICAL: Corrupted session file: '${sessionFile}'.`);
+  }
+
+  const updated = {
+    ...existing,
+    silencedUntil,
+    silencedAt
+  };
+  writeJsonAtomic(sessionFile, updated);
+  return updated;
+}
+
 export function updateSessionInline(canonicalRoot, conversationId, patch) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -364,6 +518,9 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     : (patch.progress && typeof patch.progress === 'object' && typeof patch.progress.percent === 'number'
         ? normalizeCheckpointStatus(patch.progress.status || null, Math.max(0, Math.min(100, patch.progress.percent)))
         : existing.status);
+  const silencePatch = patch.silencedUntil !== undefined
+    ? resolveSilenceUntilValue(patch.silencedUntil)
+    : null;
 
   const updated = {
     ...existing,
@@ -373,6 +530,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+    ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),
     ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
     ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
     updatedAt: new Date().toISOString()
