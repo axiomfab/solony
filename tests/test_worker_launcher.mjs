@@ -21,7 +21,7 @@ test('discoverAvailableModels - Happy Path: discovers models from binary and det
   const tmpDir = mkdtempSync(join(tmpdir(), 'solony-models-test-'));
   try {
     const fakeBin = join(tmpDir, 'fake_ls.exe');
-    writeFileSync(fakeBin, 'prefix Gemini 5.2 Ultra (High) suffix Claude Opus 5.5 (Medium)', 'latin1');
+    writeFileSync(fakeBin, 'prefix Gemini 4 Carbon (Medium) mid Gemini 5.2 Ultra (High) mid Gemini 6 Nova (Low) suffix Claude Opus 5.5 (Medium)', 'latin1');
 
     const convLogDir = join(tmpDir, 'brain', 'conv-1', '.system_generated', 'logs');
     mkdirSync(convLogDir, { recursive: true });
@@ -36,7 +36,10 @@ test('discoverAvailableModels - Happy Path: discovers models from binary and det
     assert.ok(res.models.length >= DEFAULT_AGY_MODELS.length);
     assert.ok(res.models.some((m) => m.id === 'gemini-4-argon-medium' && m.label === 'Gemini 4 Argon (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'openai/gpt-oss-120b-maas' && m.label === 'GPT-OSS 120B (Medium)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-4-hydrogen-medium' && m.label === 'Gemini 4 Hydrogen (Medium)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-4-carbon-medium' && m.label === 'Gemini 4 Carbon (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-5.2-ultra-high' && m.label === 'Gemini 5.2 Ultra (High)'));
+    assert.ok(res.models.some((m) => m.id === 'gemini-6-nova-low' && m.label === 'Gemini 6 Nova (Low)'));
     assert.equal(res.activeModelId, 'claude-opus-5-5-medium');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

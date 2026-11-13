@@ -13,6 +13,12 @@ const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
 export const DEFAULT_AGY_MODELS = [
+  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', badge: 'New' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', badge: 'New' },
+  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', badge: 'New' },
+  { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', badge: 'New' },
+  { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', badge: 'New' },
+  { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', badge: 'New' },
   { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)', badge: 'New' },
   { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', badge: 'New' },
   { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)', badge: 'New' },
@@ -31,7 +37,7 @@ export const DEFAULT_AGY_MODELS = [
 ];
 
 let cachedBinaryModels = { key: '', models: [] };
-let cachedActiveBrainModel = { key: '', modelId: null };
+let cachedActiveBrainModel = { key: '', model: null };
 let cachedResolvedProjectId = '';
 const MODEL_CATALOG_TTL_MS = 30_000;
 const modelCatalogCache = new Map();
@@ -41,7 +47,7 @@ const modelCatalogCache = new Map();
  */
 export function clearModelCatalogCache() {
   modelCatalogCache.clear();
-  cachedActiveBrainModel = { key: '', modelId: null };
+  cachedActiveBrainModel = { key: '', model: null };
 }
 
 function labelToModelId(label) {
@@ -73,7 +79,7 @@ function detectActiveModelFromBrain(brainDir) {
 
     const cacheKey = entries.map((e) => `${e.logPath}:${e.mtimeMs}:${e.size}`).join('|');
     if (cacheKey && cachedActiveBrainModel.key === cacheKey) {
-      return cachedActiveBrainModel.modelId;
+      return cachedActiveBrainModel.model;
     }
 
     for (const entry of entries) {
@@ -83,12 +89,13 @@ function detectActiveModelFromBrain(brainDir) {
         const latestLabel = matches[matches.length - 1][1].trim();
         const mappedId = labelToModelId(latestLabel);
         if (mappedId) {
-          cachedActiveBrainModel = { key: cacheKey, modelId: mappedId };
-          return mappedId;
+          const model = { id: mappedId, label: latestLabel };
+          cachedActiveBrainModel = { key: cacheKey, model };
+          return model;
         }
       }
     }
-    cachedActiveBrainModel = { key: cacheKey, modelId: null };
+    cachedActiveBrainModel = { key: cacheKey, model: null };
   } catch {
     return null;
   }
@@ -136,7 +143,7 @@ export function discoverAvailableModels(options = {}) {
       const cacheKey = `${binPath}:${st.mtimeMs}:${st.size}`;
       if (cachedBinaryModels.key !== cacheKey) {
         const raw = readFileSync(binPath, 'latin1');
-        const labelRegex = /(?:Gemini\s+(?:4\s+Argon|3\.8\s+Flash|[4-9]\.[0-9]+\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|Max)\)/g;
+        const labelRegex = /(?:Gemini\s+(?:3\.8\s+Flash|[4-9](?:\.[0-9]+)?\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|Max)\)/g;
         const found = [];
         for (const match of raw.matchAll(labelRegex)) {
           const label = match[0].trim();
@@ -153,7 +160,11 @@ export function discoverAvailableModels(options = {}) {
     }
   }
 
-  const activeModelId = detectActiveModelFromBrain(resolvedBrainDir) || 'gemini-4-argon-medium';
+  const detectedActive = detectActiveModelFromBrain(resolvedBrainDir);
+  if (detectedActive && !modelMap.has(detectedActive.id)) {
+    modelMap.set(detectedActive.id, { id: detectedActive.id, label: detectedActive.label });
+  }
+  const activeModelId = (detectedActive && detectedActive.id) || 'gemini-4-hydrogen-medium';
 
   const catalog = { models: [...modelMap.values()], activeModelId };
   modelCatalogCache.set(catalogKey, { at: Date.now(), value: catalog });
