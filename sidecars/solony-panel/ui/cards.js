@@ -469,11 +469,11 @@
     if (/\b(stalled|blocked|failed|aborted)\b/i.test(clean)) {
       return true;
     }
-    // Check for conflict: only stalled if not marked as resolved, fixing, or without conflict
-    if (/\bconflict\b/i.test(clean)) {
+    // Check for genuine git/merge/unresolved conflict indicators (avoid false positives on domain nouns like "conflict banners")
+    if (/\b(merge|unresolved|git|rebase|cherry-pick)\s+conflicts?\b/i.test(clean)) {
       const isResolved =
-        /\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?|without|no)\b[\w\s-]*\bconflict\b/i.test(clean) ||
-        /\bconflict\b[\w\s-]*\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?)\b/i.test(clean);
+        /\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?|without|no)\b[\w\s-]*\bconflicts?\b/i.test(clean) ||
+        /\bconflicts?\b[\w\s-]*\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?)\b/i.test(clean);
       return !isResolved;
     }
     return false;
@@ -515,21 +515,29 @@
       return 'BLOCKED';
     }
 
-    const isCompleted =
+    const isExplicitlyCompleted =
       statusStr === 'COMPLETED' ||
-      progStatusStr === 'COMPLETED' ||
-      (progressPct === 100 && !sess.isWorking);
+      progStatusStr === 'COMPLETED';
 
-    if (isCompleted) {
+    if (isExplicitlyCompleted) {
       return 'COMPLETED';
     }
 
+    if (sess.isWorking) {
+      return 'IN_PROGRESS';
+    }
+
     const isExplicitlyWaiting =
-      !sess.isWorking &&
-      (sess.isWaitingForUser || statusStr === 'WAITING_FOR_USER' || progStatusStr === 'WAITING_FOR_USER');
+      sess.isWaitingForUser ||
+      statusStr === 'WAITING_FOR_USER' ||
+      progStatusStr === 'WAITING_FOR_USER';
 
     if (isExplicitlyWaiting) {
       return 'WAITING_FOR_USER';
+    }
+
+    if (progressPct === 100) {
+      return 'COMPLETED';
     }
 
     if (isNarrativeStalled(reasonStr) || isNarrativeStalled(summaryStr)) {

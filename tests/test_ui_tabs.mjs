@@ -2184,6 +2184,70 @@ test('Positive narrative phrases with conflict do not trigger BLOCKED (#25) - Ha
   assert.equal(resolveSessionProgressTone(stalledSessionWithConflict), 'stalled');
 });
 
+// --- Issue #31: False-positive BLOCKED on domain "conflict" text & 100% WAITING_FOR_USER ---
+
+test('isNarrativeStalled (#31) - Happy Path: ignores domain "conflict" nouns while catching genuine git/merge conflicts', () => {
+  assert.equal(
+    isNarrativeStalled('Proposed AST-based human-readable constraint formatting for conflict banners and hover cards.'),
+    false
+  );
+  assert.equal(isNarrativeStalled('Added conflict detection and scheduling conflict UI'), false);
+  assert.equal(isNarrativeStalled('Git conflict in sidecars/solony-panel/ui/cards.js'), true);
+  assert.equal(isNarrativeStalled('Rebase conflict on feat/worker-fix-31'), true);
+});
+
+test('resolveSessionCheckpointStatus (#31) - Happy Path: active isWorking stays IN_PROGRESS and 100% WAITING_FOR_USER stays WAITING_FOR_USER', () => {
+  const workingWithDomainConflict = {
+    conversationId: 'sess-31-working',
+    isWorking: true,
+    progress: {
+      percent: 100,
+      status: 'WAITING_FOR_USER',
+      reason: 'Proposed AST-based human-readable constraint formatting for conflict banners and hover cards.'
+    }
+  };
+  assert.equal(resolveSessionCheckpointStatus(workingWithDomainConflict), 'IN_PROGRESS');
+  assert.equal(resolveSessionProgressTone(workingWithDomainConflict), 'healthy');
+
+  const workingWithStaleConflict = {
+    conversationId: 'sess-31-working-stale',
+    isWorking: true,
+    progress: {
+      percent: 40,
+      reason: 'Merge conflict in sidecars/cards.js'
+    }
+  };
+  assert.equal(resolveSessionCheckpointStatus(workingWithStaleConflict), 'IN_PROGRESS');
+
+  const idleWaitingAt100 = {
+    conversationId: 'sess-31-waiting-100',
+    isWorking: false,
+    progress: {
+      percent: 100,
+      status: 'WAITING_FOR_USER',
+      reason: 'Proposed AST-based human-readable constraint formatting for conflict banners and hover cards.'
+    }
+  };
+  assert.equal(resolveSessionCheckpointStatus(idleWaitingAt100), 'WAITING_FOR_USER');
+  assert.equal(resolveSessionProgressTone(idleWaitingAt100), 'waiting');
+
+  const cardHtml = renderSessionCard(idleWaitingAt100, false);
+  assert.match(cardHtml, /class="card-inline-progress tone-waiting"/);
+  assert.match(cardHtml, /data-checkpoint-status="WAITING_FOR_USER"/);
+  assert.doesNotMatch(cardHtml, /is-stalled/);
+});
+
+test('resolveSessionCheckpointStatus (#31) - Failure Path 1 & 2: rejects array sess and array options with TypeError', () => {
+  assert.throws(() => resolveSessionCheckpointStatus([]), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionCheckpointStatus({}, []), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
 test('isSessionProgressPulsing (#26) - Happy Path: correctly identifies pulsing progress states for active working sessions, zero-progress sessions, and rejects idle/blocked states', () => {
   // Active session at 0%
   const activeZeroPctSess = { conversationId: 'c1', isWorking: true, progress: { percent: 0 } };
