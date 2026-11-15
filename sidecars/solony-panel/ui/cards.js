@@ -897,11 +897,57 @@
     return title || rawTitle.trim();
   }
 
+  const KNOWN_LAUNCHER_BRACKET_PREFIXES = [
+    'execution model preference',
+    'worktree isolation',
+    'solony',
+    'sessionstart',
+    'preinvocation'
+  ];
+
+  /**
+   * Strips internal Solony/launcher scaffolding tags (`[Execution Model Preference: ...]`,
+   * `[Worktree Isolation: ...]`, `[Solony ...]`, `[SessionStart ...]`, `[PreInvocation ...]`),
+   * orphaned worktree commit/merge instructions, and trailing truncated/unclosed metadata prefixes.
+   * @param {string} rawText
+   * @returns {string}
+   */
+  function stripLauncherMetadata(rawText) {
+    if (typeof rawText !== 'string') {
+      throw new TypeError('CRITICAL: rawText must be a string.');
+    }
+    let clean = rawText.replace(
+      /\[(?:Execution Model Preference|Worktree Isolation|Solony|SessionStart|PreInvocation)[^\]]*\]/gi,
+      ' '
+    );
+    clean = clean.replace(
+      /—\s*commit your changes to[^;\r\n]*(?:;\s*leave merging into main[^\r\n.\]]*\.?)?/gi,
+      ' '
+    );
+
+    while (true) {
+      const tailMatch = clean.match(/\s*\[([^\[\]]*)$/);
+      if (!tailMatch) break;
+      const rawInner = tailMatch[1];
+      const hasEllipsis = /(?:…|\.{2,})\s*$/.test(rawInner);
+      const probe = rawInner.replace(/(?:…|\.{2,})\s*$/, '').trim().toLowerCase();
+      const matchesFullPrefix = probe.length > 0 && KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => probe.startsWith(prefix));
+      const matchesPartialPrefix = (
+        (hasEllipsis && (probe === '' || KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => prefix.startsWith(probe)))) ||
+        (!hasEllipsis && probe.length >= 4 && KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => prefix.startsWith(probe)))
+      );
+      if (!matchesFullPrefix && !matchesPartialPrefix) break;
+      clean = clean.slice(0, tailMatch.index);
+    }
+
+    return clean.replace(/\s+/g, ' ').trim();
+  }
+
   /**
    * Resolves the 1-2 line status/checkpoint narrative for a worker card.
    * Prioritizes `progress.fullReason` / `progress.reason`, falling back to `fullLastPrompt` / `lastPrompt`
    * or `fullSummary` / `summary` when distinct from the card title without truncating text.
-   * Strips boilerplate launcher prompts, system metadata brackets, and duplicate title echoes to eliminate clutter.
+   * Strips boilerplate launcher prompts, complete or truncated system metadata brackets, and duplicate title echoes.
    * @param {object} sess
    * @returns {string}
    */
@@ -913,26 +959,37 @@
     const rawReason = (typeof sess.progress?.fullReason === 'string' && sess.progress.fullReason.trim())
       ? sess.progress.fullReason
       : sess.progress?.reason;
-    const reason = typeof rawReason === 'string' ? rawReason.trim() : '';
+    const reason = typeof rawReason === 'string' ? stripLauncherMetadata(rawReason) : '';
     if (reason) return reason;
+
+    const launcherPrefixRe = /^(?:\/(?:plan|goal|boost)\s+)?Start (?:an Atomic|a Cluster) Project addressing (?:Roadmap )?(?:Milestone )?(?:\[[^\]]+\]\s*)?/i;
 
     const sanitizePrompt = (raw) => {
       if (!raw || typeof raw !== 'string') return '';
-      let clean = raw.replace(/\[(?:Execution Model Preference|Worktree Isolation|Solony|SessionStart|PreInvocation)[^\]]*\]/gi, '').trim();
-      clean = clean.replace(/^Start (?:an Atomic|a Cluster) Project addressing (?:Roadmap )?(?:Milestone )?(?:\[[^\]]+\]\s*)?/i, '').trim();
-      clean = clean.replace(/—\s*commit your changes to[^;]*; leave merging into main[^\n.]*[\n.]?/gi, '').trim();
+      let clean = stripLauncherMetadata(raw);
+      if (!clean) return '';
+      if (launcherPrefixRe.test(clean)) {
+        const addlMatch = clean.match(/\bAdditional Instructions:\s*([\s\S]+)$/i);
+        if (addlMatch) {
+          return addlMatch[1].replace(/\s+/g, ' ').trim();
+        }
+        clean = clean.replace(launcherPrefixRe, '').trim();
+      }
+      clean = clean.replace(/^Additional Instructions:\s*/i, '').trim();
       return clean.replace(/\s+/g, ' ').trim();
     };
 
     const normalizeForCompare = (str) => {
       return String(str || '')
-        .replace(/^\[[^\]]+\]\s*/g, '')
-        .replace(/^\[[^\]]+\]\s*/g, '')
+        .replace(/^(?:\[[^\]]+\]\s*|(?:#|GH-|issue-)?\d+\]\s*)+/gi, '')
+        .replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/gi, '')
         .replace(/[^\w\s]/g, '')
         .replace(/\s+/g, ' ')
         .trim()
         .toLowerCase();
     };
+
+    const normLabel = normalizeForCompare(label);
 
     const rawLastPrompt = (typeof sess.fullLastPrompt === 'string' && sess.fullLastPrompt.trim())
       ? sess.fullLastPrompt
@@ -942,33 +999,41 @@
       let cleanedPrompt = sanitizePrompt(lastPrompt);
       if (cleanedPrompt) {
         const normPrompt = normalizeForCompare(cleanedPrompt);
-        const normLabel = normalizeForCompare(label);
         if (normPrompt && normPrompt === normLabel) {
-          return '';
-        }
-        if (normLabel && normPrompt.startsWith(normLabel)) {
-          const rawTitleClean = label.replace(/^\[[^\]]+\]\s*/g, '').replace(/^\[[^\]]+\]\s*/g, '').trim();
+          cleanedPrompt = '';
+        } else if (normLabel && normPrompt.startsWith(normLabel)) {
+          const rawTitleClean = label
+            .replace(/^(?:\[[^\]]+\]\s*|(?:#|GH-|issue-)?\d+\]\s*)+/gi, '')
+            .replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/gi, '')
+            .trim();
           if (rawTitleClean && cleanedPrompt.toLowerCase().startsWith(rawTitleClean.toLowerCase())) {
             cleanedPrompt = cleanedPrompt.slice(rawTitleClean.length).replace(/^[\s.:–—-]+/, '').trim();
           } else if (cleanedPrompt.toLowerCase().startsWith(label.toLowerCase())) {
             cleanedPrompt = cleanedPrompt.slice(label.length).replace(/^[\s.:–—-]+/, '').trim();
+          } else {
+            cleanedPrompt = '';
           }
-          return cleanedPrompt || '';
+          cleanedPrompt = cleanedPrompt.replace(/^Additional Instructions:\s*/i, '').trim();
         }
-        return cleanedPrompt;
+        if (cleanedPrompt) {
+          return cleanedPrompt;
+        }
       }
     }
 
     const rawSummary = (typeof sess.fullSummary === 'string' && sess.fullSummary.trim())
       ? sess.fullSummary
       : sess.summary;
-    const summary = typeof rawSummary === 'string' ? rawSummary.trim() : '';
+    const summary = typeof rawSummary === 'string' ? sanitizePrompt(rawSummary) : '';
     if (summary) {
       const normSummary = normalizeForCompare(summary);
-      const normLabel = normalizeForCompare(label);
       if (normSummary && normSummary !== normLabel) {
         return summary;
       }
+    }
+
+    if (sess.isWorking === true && sess.lastEvent === 'Launched') {
+      return 'Starting worker session…';
     }
 
     return '';
@@ -2381,6 +2446,7 @@
     resolveCardStatusTone,
     hasCardOpenPopover,
     isSessionProgressPulsing,
+    stripLauncherMetadata,
     resolveSessionNarrative,
     resolveArchiveProgressNarrative,
     resolveSessionNarrativeTooltip,
