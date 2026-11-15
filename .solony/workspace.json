@@ -96,13 +96,65 @@
     {
       "id": "R9",
       "title": "Make Worktree & Branch Merging Resilient to Dirty Base Checkout & Non-Conflict Errors [#32]",
-      "status": "PLANNED",
+      "status": "SHIPPED",
       "targetDate": null,
       "timeframe": null,
       "horizon": "NOW",
       "lineIndex": 12,
       "subTasks": [],
       "subProgress": null
+    },
+    {
+      "id": "R10",
+      "title": "Polish Worker Card UI Visuals & Popover Layering [#33] [#34] [#35] [#36]",
+      "status": "PLANNED",
+      "targetDate": null,
+      "timeframe": null,
+      "horizon": "NOW",
+      "lineIndex": 13,
+      "subTasks": [
+        {
+          "id": "R10.1",
+          "parentId": "R10",
+          "title": "Fix semi-transparent card dropdowns and stacking bleed on stale cards [#33]",
+          "description": "",
+          "status": "PLANNED",
+          "done": false,
+          "lineIndex": 14
+        },
+        {
+          "id": "R10.2",
+          "parentId": "R10",
+          "title": "Hide card footer pill borders/backgrounds by default; reveal on hover [#34]",
+          "description": "",
+          "status": "PLANNED",
+          "done": false,
+          "lineIndex": 15
+        },
+        {
+          "id": "R10.3",
+          "parentId": "R10",
+          "title": "Make active session blinking/pulsing animation clearly visible [#35]",
+          "description": "",
+          "status": "PLANNED",
+          "done": false,
+          "lineIndex": 16
+        },
+        {
+          "id": "R10.4",
+          "parentId": "R10",
+          "title": "Match worker card border color to session status color [#36]",
+          "description": "",
+          "status": "PLANNED",
+          "done": false,
+          "lineIndex": 17
+        }
+      ],
+      "subProgress": {
+        "percent": 0,
+        "done": 0,
+        "total": 4
+      }
     }
   ]
 }
