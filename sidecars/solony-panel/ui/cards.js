@@ -902,7 +902,8 @@
 
   /**
    * Resolves the 1-2 line status/checkpoint narrative for a worker card.
-   * Prioritizes `progress.reason`, falling back to `lastPrompt` or `summary` when distinct from the card title.
+   * Prioritizes `progress.fullReason` / `progress.reason`, falling back to `fullLastPrompt` / `lastPrompt`
+   * or `fullSummary` / `summary` when distinct from the card title without truncating text.
    * Strips boilerplate launcher prompts, system metadata brackets, and duplicate title echoes to eliminate clutter.
    * @param {object} sess
    * @returns {string}
@@ -911,8 +912,11 @@
     if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
       throw new TypeError('CRITICAL: sess must be a non-null plain object.');
     }
-    const label = String(sess.title || sess.annotationTitle || sess.summary || '').trim();
-    const reason = typeof sess.progress?.reason === 'string' ? sess.progress.reason.trim() : '';
+    const label = String(sess.title || sess.annotationTitle || sess.fullSummary || sess.summary || '').trim();
+    const rawReason = (typeof sess.progress?.fullReason === 'string' && sess.progress.fullReason.trim())
+      ? sess.progress.fullReason
+      : sess.progress?.reason;
+    const reason = typeof rawReason === 'string' ? rawReason.trim() : '';
     if (reason) return reason;
 
     const sanitizePrompt = (raw) => {
@@ -933,7 +937,10 @@
         .toLowerCase();
     };
 
-    const lastPrompt = typeof sess.lastPrompt === 'string' ? sess.lastPrompt.trim() : '';
+    const rawLastPrompt = (typeof sess.fullLastPrompt === 'string' && sess.fullLastPrompt.trim())
+      ? sess.fullLastPrompt
+      : sess.lastPrompt;
+    const lastPrompt = typeof rawLastPrompt === 'string' ? rawLastPrompt.trim() : '';
     if (lastPrompt) {
       let cleanedPrompt = sanitizePrompt(lastPrompt);
       if (cleanedPrompt) {
@@ -955,7 +962,10 @@
       }
     }
 
-    const summary = typeof sess.summary === 'string' ? sess.summary.trim() : '';
+    const rawSummary = (typeof sess.fullSummary === 'string' && sess.fullSummary.trim())
+      ? sess.fullSummary
+      : sess.summary;
+    const summary = typeof rawSummary === 'string' ? rawSummary.trim() : '';
     if (summary) {
       const normSummary = normalizeForCompare(summary);
       const normLabel = normalizeForCompare(label);
@@ -965,6 +975,120 @@
     }
 
     return '';
+  }
+
+  /**
+   * Resolves live background archive & wrap-up step progress or failure feedback for `.card-narrative`.
+   * Checks client-side live progress/error maps first, falling back to backend-persisted `sess.archiveWrapUp`.
+   * @param {object} sess
+   * @param {{
+   *   isArchiving?: boolean,
+   *   archiveProgressMap?: Map<string, object>|null,
+   *   archiveActionErrors?: Map<string, string>|null
+   * }} [options={}]
+   * @returns {{ text: string, tooltipText: string, tone: 'archiving'|'error' } | null}
+   */
+  function resolveArchiveProgressNarrative(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    if (options.isArchiving !== undefined && typeof options.isArchiving !== 'boolean') {
+      throw new TypeError('CRITICAL: options.isArchiving must be a boolean when provided.');
+    }
+    if (options.archiveProgressMap !== undefined && options.archiveProgressMap !== null && !(options.archiveProgressMap instanceof Map)) {
+      throw new TypeError('CRITICAL: options.archiveProgressMap must be a Map when provided.');
+    }
+    if (options.archiveActionErrors !== undefined && options.archiveActionErrors !== null && !(options.archiveActionErrors instanceof Map)) {
+      throw new TypeError('CRITICAL: options.archiveActionErrors must be a Map when provided.');
+    }
+
+    const convId = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
+    const progressMap = options.archiveProgressMap instanceof Map ? options.archiveProgressMap : null;
+    const errorsMap = options.archiveActionErrors instanceof Map ? options.archiveActionErrors : null;
+    const backendWrapUp = (sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
+      ? sess.archiveWrapUp
+      : null;
+
+    const formatWrapUpState = (raw) => {
+      if (typeof raw === 'string') return raw.trim();
+      if (!raw || typeof raw !== 'object') return '';
+      if (typeof raw.message === 'string' && raw.message.trim()) return raw.message.trim();
+      const completedList = Array.isArray(raw.completedSteps)
+        ? raw.completedSteps.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())
+        : [];
+      const idx = Number(raw.currentStepIndex) > 0 ? Math.floor(Number(raw.currentStepIndex)) : 1;
+      const total = Number(raw.totalSteps) > 0 ? Math.floor(Number(raw.totalSteps)) : 1;
+      if (typeof raw.error === 'string' && raw.error.trim()) {
+        const cleanErr = raw.error.replace(/^CRITICAL:\s*/i, '').trim();
+        const stepName = typeof raw.currentLabel === 'string'
+          ? raw.currentLabel.replace(/…+$/, '').replace(/\.+$/, '').trim()
+          : '';
+        const scope = stepName ? ` (${idx}/${total} — ${stepName})` : '';
+        const doneSuffix = completedList.length > 0 ? ` • Completed: ${completedList.join(', ')}` : '';
+        return `⚠️ Wrap-up failed${scope}: ${cleanErr}${doneSuffix}`;
+      }
+      const label = (typeof raw.currentLabel === 'string' && raw.currentLabel.trim())
+        ? raw.currentLabel.trim()
+        : 'Archiving worker session…';
+      const doneSuffix = completedList.length > 0 ? ` • ✓ ${completedList.join(' · ✓ ')}` : '';
+      return `⏳ Wrap-up (${idx}/${total}): ${label}${doneSuffix}`;
+    };
+
+    const clientProgress = (convId && progressMap) ? progressMap.get(convId) : null;
+    const effectiveIsArchiving = Boolean(options.isArchiving || backendWrapUp?.active === true);
+    if (effectiveIsArchiving) {
+      const msg = (clientProgress && formatWrapUpState(clientProgress))
+        || (backendWrapUp && backendWrapUp.active === true && formatWrapUpState(backendWrapUp))
+        || '⏳ Wrap-up: Archiving worker session…';
+      return { text: msg, tooltipText: msg, tone: 'archiving' };
+    }
+
+    const clientErr = (convId && errorsMap) ? errorsMap.get(convId) : '';
+    if (typeof clientErr === 'string' && clientErr.trim()) {
+      const cleanClientErr = clientErr.trim();
+      return { text: cleanClientErr, tooltipText: cleanClientErr, tone: 'error' };
+    }
+
+    if (backendWrapUp && backendWrapUp.active !== true && typeof backendWrapUp.error === 'string' && backendWrapUp.error.trim()) {
+      const errMsg = formatWrapUpState(backendWrapUp);
+      return { text: errMsg, tooltipText: errMsg, tone: 'error' };
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves the full untruncated hover tooltip text for `.card-narrative` and `.card-inline-progress`.
+   * @param {object} sess
+   * @param {{
+   *   isScratch?: boolean,
+   *   isArchiving?: boolean,
+   *   archiveProgressMap?: Map<string, object>|null,
+   *   archiveActionErrors?: Map<string, string>|null
+   * }} [options={}]
+   * @returns {string}
+   */
+  function resolveSessionNarrativeTooltip(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    if (options.isScratch !== undefined && typeof options.isScratch !== 'boolean') {
+      throw new TypeError('CRITICAL: options.isScratch must be a boolean when provided.');
+    }
+    const archiveNarrative = resolveArchiveProgressNarrative(sess, options);
+    if (archiveNarrative) {
+      return archiveNarrative.tooltipText || archiveNarrative.text;
+    }
+    if (options.isScratch === true) {
+      return '';
+    }
+    return resolveSessionNarrative(sess);
   }
 
   /**
@@ -1671,10 +1795,13 @@
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
     const pendingArchiveIds = cardOpts && cardOpts.pendingArchiveIds instanceof Set ? cardOpts.pendingArchiveIds : new Set();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
+    const archiveProgressMap = cardOpts && cardOpts.archiveProgressMap instanceof Map ? cardOpts.archiveProgressMap : new Map();
+    const archiveActionErrors = cardOpts && cardOpts.archiveActionErrors instanceof Map ? cardOpts.archiveActionErrors : new Map();
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
-    const isArchiving = pendingArchiveIds.has(s.conversationId);
+    const isBackendArchiving = Boolean(s.archiveWrapUp && s.archiveWrapUp.active === true);
+    const isArchiving = Boolean(pendingArchiveIds.has(s.conversationId) || isBackendArchiving);
     const rawGitErr = gitActionErrors.get(s.conversationId) || '';
     const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
     const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
@@ -1692,13 +1819,31 @@
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
     const checkpointStatus = resolveSessionCheckpointStatus(s);
     const progressTone = resolveSessionProgressTone(s);
-    const cardTone = resolveCardStatusTone(s, { isScratch: Boolean(isScratch) });
+    const archiveNarrative = resolveArchiveProgressNarrative(s, {
+      isArchiving,
+      archiveProgressMap,
+      archiveActionErrors
+    });
+    const hasArchiveError = Boolean(archiveNarrative && archiveNarrative.tone === 'error');
+    const baseCardTone = resolveCardStatusTone(s, { isScratch: Boolean(isScratch) });
+    const cardTone = hasArchiveError ? 'stalled' : baseCardTone;
     const cardHasPopover = hasCardOpenPopover(s, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
-    const isStalled = progressTone === 'stalled';
+    const isStalled = progressTone === 'stalled' || hasArchiveError;
     const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId, isStalled });
     const isPulsingProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
     const progressLabel = progressTone === 'completed' ? '✓ 100%' : `${progressPct}%`;
-    const narrativeText = !isScratch ? resolveSessionNarrative(s) : '';
+    const narrativeText = archiveNarrative
+      ? archiveNarrative.text
+      : (!isScratch ? resolveSessionNarrative(s) : '');
+    const narrativeTooltip = resolveSessionNarrativeTooltip(s, {
+      isScratch: Boolean(isScratch),
+      isArchiving,
+      archiveProgressMap,
+      archiveActionErrors
+    });
+    const narrativeCls = archiveNarrative
+      ? (archiveNarrative.tone === 'archiving' ? ' is-archiving-progress' : ' is-stalled is-archive-error')
+      : (isStalled ? ' is-stalled' : '');
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
 
     return `
@@ -1706,7 +1851,7 @@
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
-              <div class="card-inline-progress tone-${progressTone}${isPulsingProgress ? ' is-pulsing' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeText || `${progressPct}% complete`)}">
+              <div class="card-inline-progress tone-${progressTone}${isPulsingProgress ? ' is-pulsing' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeTooltip || `${progressPct}% complete`)}">
                 <span class="card-progress-pct">${progressLabel}</span>
                 <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div></div>
               </div>
@@ -1727,7 +1872,7 @@
             </div>
           </div>
         </div>
-        ${narrativeHtml ? `<div class="card-narrative${isStalled ? ' is-stalled' : ''}" title="${escapeHtml(narrativeText)}">${narrativeHtml}</div>` : ''}
+        ${narrativeHtml ? `<div class="card-narrative${narrativeCls}" title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>` : ''}
         <div class="meta-row card-footer">
           <span class="card-meta-left">${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
           <div class="card-meta-right inline-controls-row">
@@ -1767,7 +1912,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -1806,6 +1951,8 @@
       pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
       pendingArchiveIds: pendingArchiveIds instanceof Set ? pendingArchiveIds : new Set(),
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
+      archiveProgressMap: archiveProgressMap instanceof Map ? archiveProgressMap : new Map(),
+      archiveActionErrors: archiveActionErrors instanceof Map ? archiveActionErrors : new Map(),
       repoWebUrl: ws.repoWebUrl || null,
       issues: ws.issues || [],
       roadmap
@@ -1965,6 +2112,8 @@
       pendingGitIds: viewOpts.pendingGitIds instanceof Set ? viewOpts.pendingGitIds : new Set(),
       pendingArchiveIds: viewOpts.pendingArchiveIds instanceof Set ? viewOpts.pendingArchiveIds : new Set(),
       gitActionErrors: viewOpts.gitActionErrors instanceof Map ? viewOpts.gitActionErrors : new Map(),
+      archiveProgressMap: viewOpts.archiveProgressMap instanceof Map ? viewOpts.archiveProgressMap : new Map(),
+      archiveActionErrors: viewOpts.archiveActionErrors instanceof Map ? viewOpts.archiveActionErrors : new Map(),
       repoWebUrl: ws.repoWebUrl || null,
       issues: Array.isArray(ws.issues) ? ws.issues : [],
       roadmap
@@ -2234,6 +2383,8 @@
     hasCardOpenPopover,
     isSessionProgressPulsing,
     resolveSessionNarrative,
+    resolveArchiveProgressNarrative,
+    resolveSessionNarrativeTooltip,
     formatNarrativeHtml,
     renderIssuePills,
     renderSessionIssueLink,

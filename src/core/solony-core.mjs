@@ -52,7 +52,14 @@ export {
   setSessionAlertSilence
 } from './session-manager.mjs';
 
-export { clearBrainInspectorCache } from './brain-inspector.mjs';
+export { cleanPromptText, clearBrainInspectorCache } from './brain-inspector.mjs';
+export {
+  ARCHIVE_WRAP_UP_STEP_IDS,
+  buildArchiveWrapUpPlan,
+  formatArchiveWrapUpProgressMessage,
+  writeSessionArchiveProgress,
+  executeArchiveWrapUpPipeline
+} from './archive-pipeline.mjs';
 export { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
 
 export {

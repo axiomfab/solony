@@ -1,27 +1,22 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
-  archiveSession,
   bundleSessionsToCluster,
   cleanupSessionWorktree,
   clearSessionGitStateCache,
-  closeGitHubIssue,
   commitSessionChanges,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
   elevateSession,
   enrollWorkspaceInProgram,
-  extractIssueReferences,
-  getGitMetadata,
+  executeArchiveWrapUpPipeline,
   getProgramPortfolioState,
   getWorkspaceBoardState,
   initProgram,
   initWorkspace,
-  loadWorkspaceRoadmap,
   mergeSessionBranch,
   normalizePath,
   readJsonSafe,
@@ -42,6 +37,8 @@ import {
   executeAgentApiSendMessage,
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
+
+export { executeArchiveWrapUpPipeline };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
@@ -78,186 +75,6 @@ function resolveTargetWorkspace(data) {
     }
   }
   return DEFAULT_WORKSPACE;
-}
-
-/**
- * Executes the end-to-end Git lifecycle and wrap-up pipeline in strict sequence:
- * 1. Commit in worktree -> 2. mergeSessionBranch -> 3. cleanupSessionWorktree ->
- * 4. git push origin main -> 5. closeGitHubIssue -> 6. upsertRoadmapItem -> 7. archiveSession.
- * Aborts immediately without archiving if any Git command fails.
- * @param {string} canonicalRoot
- * @param {object} data
- * @param {{
- *   execFn?: Function,
- *   mergeFn?: Function,
- *   cleanupFn?: Function,
- *   closeIssueFn?: Function,
- *   upsertRoadmapFn?: Function,
- *   archiveFn?: Function
- * }} [deps={}]
- * @returns {object}
- */
-export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
-  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
-    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
-    throw new TypeError('CRITICAL: conversationId is required to archive a session.');
-  }
-  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
-    throw new TypeError('CRITICAL: deps must be a non-null plain object.');
-  }
-
-  const root = normalizePath(canonicalRoot);
-  const convId = data.conversationId.trim();
-  const exec = deps.execFn || execFileSync;
-  const mergeFn = deps.mergeFn || mergeSessionBranch;
-  const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
-  const closeIssueFn = deps.closeIssueFn || closeGitHubIssue;
-  const upsertRoadmapFn = deps.upsertRoadmapFn || upsertRoadmapItem;
-  const archiveFn = deps.archiveFn || archiveSession;
-
-  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
-  const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
-
-  // Step 1: Commit uncommitted changes in worktree (or canonical checkout)
-  if (data.commitChanges) {
-    const rawTargetDir = (existingSession && existingSession.isLinkedWorktree && typeof existingSession.worktreePath === 'string' && existingSession.worktreePath.trim())
-      ? existingSession.worktreePath.trim()
-      : root;
-    const targetDir = normalizePath(rawTargetDir);
-    if (!existsSync(targetDir)) {
-      throw new Error(`CRITICAL: Cannot commit changes because target directory does not exist: '${targetDir}'.`);
-    }
-    const rawMsg = typeof data.commitMessage === 'string' && data.commitMessage.trim()
-      ? data.commitMessage.trim()
-      : `feat: wrap up ${existingSession?.title || convId.slice(0, 8)}`;
-    try {
-      exec('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      exec('git', ['-C', targetDir, 'commit', '-m', rawMsg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (err) {
-      const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
-      throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
-    }
-    if (existingSession && existsSync(sessionFile)) {
-      try {
-        const refreshedGit = getGitMetadata(targetDir);
-        writeJsonAtomic(sessionFile, {
-          ...existingSession,
-          git: refreshedGit,
-          updatedAt: new Date().toISOString()
-        });
-      } catch {
-        // ignore optional metadata refresh if mocked in tests
-      }
-    }
-    clearSessionGitStateCache();
-  }
-
-  // Step 2: Merge worktree branch into main
-  if (data.mergeWorktree) {
-    mergeFn(root, convId);
-    clearSessionGitStateCache();
-  }
-
-  // Step 3: Prune worktree & delete branch
-  if (data.pruneWorktree) {
-    cleanupFn(root, convId, { deleteBranch: true });
-    clearSessionGitStateCache();
-  }
-
-  // Step 4: Push main to origin
-  if (data.pushRemote) {
-    try {
-      exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (err) {
-      const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
-      throw new Error(`CRITICAL: Failed to push 'main' to 'origin': ${detail}`);
-    }
-  }
-
-  const targetMilestoneId = (typeof data.milestoneId === 'string' && data.milestoneId.trim())
-    ? data.milestoneId.trim()
-    : (typeof existingSession?.roadmapItemId === 'string' && existingSession.roadmapItemId.trim() ? existingSession.roadmapItemId.trim() : '');
-
-  // Step 5: Close linked GitHub Issue(s)
-  if (data.closeIssue) {
-    const issueNums = new Set();
-    if (Array.isArray(data.issueNumbers)) {
-      for (const n of data.issueNumbers) {
-        const parsed = typeof n === 'string' ? parseInt(n.replace(/\D/g, ''), 10) : Number(n);
-        if (Number.isInteger(parsed) && parsed > 0) issueNums.add(parsed);
-      }
-    }
-    if (data.issueNumber !== undefined && data.issueNumber !== null) {
-      const parsed = typeof data.issueNumber === 'string' ? parseInt(data.issueNumber.replace(/\D/g, ''), 10) : Number(data.issueNumber);
-      if (Number.isInteger(parsed) && parsed > 0) issueNums.add(parsed);
-    }
-    if (issueNums.size === 0) {
-      for (const n of extractIssueReferences(`${existingSession?.issue || ''} ${existingSession?.title || ''}`)) {
-        issueNums.add(n);
-      }
-      if (targetMilestoneId) {
-        const wsFile = join(root, '.solony', 'workspace.json');
-        const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-        const roadmapItems = loadWorkspaceRoadmap(root, wsConfig || {});
-        for (const rm of roadmapItems) {
-          if (rm.id === targetMilestoneId) {
-            for (const n of extractIssueReferences(rm.title || '')) issueNums.add(n);
-          }
-          for (const st of rm.subTasks || []) {
-            if (st.id === targetMilestoneId) {
-              for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) issueNums.add(n);
-            }
-          }
-        }
-      }
-    }
-    const comment = typeof data.issueComment === 'string' && data.issueComment.trim()
-      ? data.issueComment.trim()
-      : '';
-    for (const num of issueNums) {
-      closeIssueFn(root, { issueNumber: num, comment });
-    }
-  }
-
-  // Step 6: Ship Milestone
-  if (data.shipMilestone && targetMilestoneId) {
-    upsertRoadmapFn(root, {
-      id: targetMilestoneId,
-      title: targetMilestoneId,
-      status: 'SHIPPED'
-    });
-    if (existsSync(join(root, '.git'))) {
-      try {
-        const wsFile = join(root, '.solony', 'workspace.json');
-        const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-        const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
-          ? wsConfig.roadmapFile.trim()
-          : '.solony/ROADMAP.md';
-        const dirtyTracked = [];
-        for (const rel of [roadmapRel, '.solony/workspace.json']) {
-          const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
-          if (!tracked) continue;
-          const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
-          if (dirty) dirtyTracked.push(rel);
-        }
-        if (dirtyTracked.length > 0) {
-          exec('git', ['-C', root, 'add', '--', ...dirtyTracked], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-          exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-          clearSessionGitStateCache();
-          if (data.pushRemote) {
-            exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-          }
-        }
-      } catch {
-        // Ignore auto-commit issues in non-standard repos or test stubs
-      }
-    }
-  }
-
-  // Step 7: Archive Session
-  return archiveFn(root, convId);
 }
 
 app.api('/api/models', () => discoverAvailableModels(), 'GET');
@@ -606,8 +423,24 @@ app.api('/api/archive-session', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  executeArchiveWrapUpPipeline(canonicalRoot, data);
-  return getWorkspaceBoardState(canonicalRoot);
+  try {
+    executeArchiveWrapUpPipeline(canonicalRoot, data);
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
+  } catch (err) {
+    const payload = {
+      error: err?.message || 'Archive wrap-up failed',
+      errorCode: (err && typeof err.code === 'string' && err.code.trim()) ? err.code.trim() : 'ARCHIVE_WRAP_UP_FAILED',
+      ...(err && typeof err.failedStepId === 'string' ? { failedStepId: err.failedStepId } : {}),
+      ...(err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object' ? { archiveWrapUp: err.archiveWrapUp } : {}),
+      ...(err && err.details && typeof err.details === 'object' ? err.details : {})
+    };
+    return new Response(JSON.stringify(payload), {
+      status: 409,
+      contentType: 'application/json; charset=utf-8',
+      headers: NO_CACHE_HEADERS
+    });
+  }
 }, 'POST');
 
 app.api('/api/reorder-cards', (data) => {

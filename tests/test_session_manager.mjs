@@ -22,7 +22,8 @@ import {
   updateSessionInline,
   archiveSession
 } from '../src/core/session-manager.mjs';
-import { clearBrainInspectorCache } from '../src/core/brain-inspector.mjs';
+import { clearBrainInspectorCache, cleanPromptText } from '../src/core/brain-inspector.mjs';
+import { initWorkspace, getWorkspaceBoardState } from '../src/core/solony-core.mjs';
 
 test('readAnnotationMetadata - Happy Path: parses title and pinned flag from pbtxt', () => {
   const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-annot-'));
@@ -720,6 +721,112 @@ test('extractSessionSummaryFromBrain (R4 / #20) - Happy Path: explicit WAITING_F
     assert.equal(summary.derivedProgress.status, 'WAITING_FOR_USER');
   } finally {
     clearBrainInspectorCache();
+    fs.rmSync(tmpBrain, { recursive: true, force: true });
+    fs.rmSync(tmpAnnot, { recursive: true, force: true });
+  }
+});
+
+test('cleanPromptText (#41) - Happy Path: preserves full untruncated messages by default and truncates only when explicit maxLen is requested', () => {
+  const longPrompt = 'Design and implement a completely untruncated worker card narrative tooltip system so long instructions, architecture notes, and artifact references remain 100% readable when hovered in the Solony board even beyond 220 characters total.';
+  assert.ok(longPrompt.length > 220);
+
+  assert.equal(
+    cleanPromptText(`<USER_REQUEST>\n  ${longPrompt}\n</USER_REQUEST>`),
+    longPrompt
+  );
+  assert.equal(cleanPromptText(longPrompt, 50).length, 50);
+  assert.ok(cleanPromptText(longPrompt, 50).endsWith('…'));
+  assert.equal(cleanPromptText(null), '');
+});
+
+test('cleanPromptText (#41) - Failure Path 1 & 2: invalid maxLen throws TypeError', () => {
+  assert.throws(() => cleanPromptText('hello world', 1), {
+    name: 'TypeError',
+    message: /CRITICAL: maxLen must be a finite number greater than 1, null, or undefined\./
+  });
+  assert.throws(() => cleanPromptText('hello world', '100'), {
+    name: 'TypeError',
+    message: /CRITICAL: maxLen must be a finite number greater than 1, null, or undefined\./
+  });
+  assert.throws(() => cleanPromptText('hello world', Number.POSITIVE_INFINITY), {
+    name: 'TypeError',
+    message: /CRITICAL: maxLen must be a finite number greater than 1, null, or undefined\./
+  });
+});
+
+test('extractSessionSummaryFromBrain & getWorkspaceBoardState (#41) - Happy Path & Edge Case: preserves full >200-char prompts and heals legacy truncated session fields', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r12-untrunc-'));
+  const tmpBrain = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r12-brain-'));
+  const tmpAnnot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r12-annot-'));
+  clearBrainInspectorCache();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-r12', name: 'Untruncated Test', description: '' });
+    const logsDir = path.join(tmpBrain, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const fullPrompt = 'Ensure every single word in the user request survives transcript folding, artifact metadata inspection, and portfolio aggregation so hovering a clamped card narrative displays the complete message rather than a cut-off ellipsis string.';
+    assert.ok(fullPrompt.length > 220);
+
+    fs.writeFileSync(
+      path.join(logsDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: new Date().toISOString(),
+        content: `<USER_REQUEST>${fullPrompt}</USER_REQUEST>`
+      }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpBrain, '01_architecture.md.metadata.json'),
+      JSON.stringify({
+        summary: 'Stage 1 architectural blueprint covering pipeline decomposition, strict input validation, and live UI DOM reconciliation without truncation.',
+        requestFeedback: false,
+        updatedAt: new Date().toISOString()
+      }),
+      'utf8'
+    );
+
+    const extracted = extractSessionSummaryFromBrain('conv-untrunc-1', tmpBrain, fullPrompt, tmpAnnot);
+    assert.equal(extracted.firstPrompt, fullPrompt);
+    assert.equal(extracted.latestPrompt, fullPrompt);
+    assert.equal(extracted.lastPrompt, fullPrompt);
+    assert.equal(extracted.summary, fullPrompt);
+
+    // Simulate legacy session file persisted with an older 110-char ellipsis truncation
+    const truncatedPrefix = `${fullPrompt.slice(0, 109)}…`;
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', 'conv-untrunc-1.json');
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'conv-untrunc-1',
+        workspaceRoot: tmpDir,
+        artifactDirectoryPath: tmpBrain,
+        tier: 'ATOMIC',
+        title: '[R12] Tooltip Fidelity',
+        summary: truncatedPrefix,
+        lastPrompt: truncatedPrefix,
+        archiveWrapUp: {
+          active: true,
+          currentStepId: 'push',
+          currentStepIndex: 4,
+          totalSteps: 5,
+          message: '⏳ Wrap-up (4/5): Pushing main to origin…'
+        },
+        git: { branch: 'feat/r12-tooltip', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    const board = getWorkspaceBoardState(tmpDir);
+    assert.equal(board.atomicProjects.length, 1);
+    const enriched = board.atomicProjects[0];
+    assert.equal(enriched.lastPrompt, fullPrompt);
+    assert.equal(enriched.summary, fullPrompt);
+    assert.equal(enriched.archiveWrapUp.currentStepId, 'push');
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.rmSync(tmpBrain, { recursive: true, force: true });
     fs.rmSync(tmpAnnot, { recursive: true, force: true });
   }

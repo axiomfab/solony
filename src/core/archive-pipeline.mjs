@@ -1,0 +1,502 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
+import { cleanupSessionWorktree, getGitMetadata, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
+import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
+import { loadWorkspaceRoadmap } from './roadmap-markdown.mjs';
+import { clearSessionGitStateCache } from './portfolio-aggregator.mjs';
+import { archiveSession } from './session-manager.mjs';
+import { upsertRoadmapItem } from './cluster-manager.mjs';
+
+export const ARCHIVE_WRAP_UP_STEP_IDS = Object.freeze([
+  'commit',
+  'merge',
+  'prune',
+  'push',
+  'close_issue',
+  'ship_milestone',
+  'archive'
+]);
+
+const VALID_STEP_SET = new Set(ARCHIVE_WRAP_UP_STEP_IDS);
+
+function parsePositiveIssueNumber(raw) {
+  const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function resolveTargetMilestoneId(data, existingSession) {
+  if (typeof data.milestoneId === 'string' && data.milestoneId.trim()) {
+    return data.milestoneId.trim();
+  }
+  if (typeof existingSession?.roadmapItemId === 'string' && existingSession.roadmapItemId.trim()) {
+    return existingSession.roadmapItemId.trim();
+  }
+  return '';
+}
+
+function collectIssueNumbersForClose(root, data, existingSession, targetMilestoneId) {
+  const issueNums = new Set();
+  if (Array.isArray(data.issueNumbers)) {
+    for (const n of data.issueNumbers) {
+      const parsed = parsePositiveIssueNumber(n);
+      if (parsed !== null) issueNums.add(parsed);
+    }
+  }
+  if (data.issueNumber !== undefined && data.issueNumber !== null) {
+    const parsed = parsePositiveIssueNumber(data.issueNumber);
+    if (parsed !== null) issueNums.add(parsed);
+  }
+  if (issueNums.size === 0) {
+    for (const n of extractIssueReferences(`${existingSession?.issue || ''} ${existingSession?.title || ''}`)) {
+      issueNums.add(n);
+    }
+    if (targetMilestoneId && root) {
+      const wsFile = join(root, '.solony', 'workspace.json');
+      const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+      const roadmapItems = loadWorkspaceRoadmap(root, wsConfig || {});
+      for (const rm of roadmapItems) {
+        if (rm.id === targetMilestoneId) {
+          for (const n of extractIssueReferences(rm.title || '')) issueNums.add(n);
+        }
+        for (const st of rm.subTasks || []) {
+          if (st.id === targetMilestoneId) {
+            for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) issueNums.add(n);
+          }
+        }
+      }
+    }
+  }
+  return [...issueNums];
+}
+
+function stripCriticalPrefix(rawMessage) {
+  return String(rawMessage || 'Wrap-up failed')
+    .replace(/^CRITICAL:\s*/i, '')
+    .trim();
+}
+
+/**
+ * Builds the ordered list of active archive & wrap-up pipeline steps based on selected flags.
+ * Always ends with `archive` as the final step.
+ * @param {object} data
+ * @param {object|null} [existingSession=null]
+ * @returns {Array<{ id: string, index: number, total: number, activeLabel: string, doneLabel: string }>}
+ */
+export function buildArchiveWrapUpPlan(data, existingSession = null) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: data must be a non-null plain object with a non-empty conversationId.');
+  }
+  if (existingSession !== undefined && existingSession !== null && (typeof existingSession !== 'object' || Array.isArray(existingSession))) {
+    throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
+  }
+
+  const targetMilestoneId = resolveTargetMilestoneId(data, existingSession);
+  const previewIssues = collectIssueNumbersForClose(null, data, existingSession, targetMilestoneId);
+  const issueTag = previewIssues.length > 0 ? previewIssues.map((n) => `#${n}`).join(', ') : '';
+
+  const steps = [];
+  if (data.commitChanges) {
+    steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
+  }
+  if (data.mergeWorktree) {
+    steps.push({ id: 'merge', activeLabel: 'Merging branch into main…', doneLabel: 'Merged into main' });
+  }
+  if (data.pruneWorktree) {
+    steps.push({ id: 'prune', activeLabel: 'Pruning worktree & feature branch…', doneLabel: 'Pruned worktree' });
+  }
+  if (data.pushRemote) {
+    steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
+  }
+  if (data.closeIssue) {
+    steps.push({
+      id: 'close_issue',
+      activeLabel: issueTag ? `Closing GitHub issue ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+      doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
+    });
+  }
+  if (data.shipMilestone && targetMilestoneId) {
+    steps.push({
+      id: 'ship_milestone',
+      activeLabel: `Shipping milestone ${targetMilestoneId}…`,
+      doneLabel: `Shipped ${targetMilestoneId}`
+    });
+  }
+  steps.push({ id: 'archive', activeLabel: 'Archiving worker session…', doneLabel: 'Archived session' });
+
+  const total = steps.length;
+  return steps.map((step, idx) => ({
+    ...step,
+    index: idx + 1,
+    total
+  }));
+}
+
+/**
+ * Formats a concise human-readable wrap-up progress or error message for display inside `.card-narrative`.
+ * @param {object} progressState
+ * @returns {string}
+ */
+export function formatArchiveWrapUpProgressMessage(progressState) {
+  if (!progressState || typeof progressState !== 'object' || Array.isArray(progressState)) {
+    throw new TypeError('CRITICAL: progressState must be a non-null plain object.');
+  }
+  if (progressState.active !== undefined && typeof progressState.active !== 'boolean') {
+    throw new TypeError('CRITICAL: progressState.active must be a boolean when provided.');
+  }
+
+  const completedList = Array.isArray(progressState.completedSteps)
+    ? progressState.completedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+
+  const rawError = typeof progressState.error === 'string' ? progressState.error.trim() : '';
+  if (rawError) {
+    const cleanErr = stripCriticalPrefix(rawError);
+    const stepIdx = Number(progressState.currentStepIndex);
+    const total = Number(progressState.totalSteps);
+    const rawStepLabel = typeof progressState.currentLabel === 'string'
+      ? progressState.currentLabel.replace(/…+$/, '').replace(/\.+$/, '').trim()
+      : '';
+    const hasFraction = Number.isInteger(stepIdx) && stepIdx > 0 && Number.isInteger(total) && total > 0;
+    const stepScope = hasFraction && rawStepLabel
+      ? ` (${stepIdx}/${total} — ${rawStepLabel})`
+      : (rawStepLabel ? ` (${rawStepLabel})` : (hasFraction ? ` (${stepIdx}/${total})` : ''));
+    const doneSuffix = completedList.length > 0 ? ` • Completed: ${completedList.join(', ')}` : '';
+    return `⚠️ Wrap-up failed${stepScope}: ${cleanErr}${doneSuffix}`;
+  }
+
+  if (progressState.active === true) {
+    const stepIdx = Number(progressState.currentStepIndex) > 0 ? Math.floor(Number(progressState.currentStepIndex)) : 1;
+    const total = Number(progressState.totalSteps) > 0 ? Math.floor(Number(progressState.totalSteps)) : 1;
+    const label = (typeof progressState.currentLabel === 'string' && progressState.currentLabel.trim())
+      ? progressState.currentLabel.trim()
+      : 'Archiving worker session…';
+    const doneSuffix = completedList.length > 0 ? ` • ✓ ${completedList.join(' · ✓ ')}` : '';
+    return `⏳ Wrap-up (${stepIdx}/${total}): ${label}${doneSuffix}`;
+  }
+
+  return '';
+}
+
+/**
+ * Atomically persists or clears `archiveWrapUp` state on `.solony/sessions/<conversationId>.json`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {object|null} archiveWrapUp
+ * @returns {object}
+ */
+export function writeSessionArchiveProgress(canonicalRoot, conversationId, archiveWrapUp) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (archiveWrapUp !== null && (typeof archiveWrapUp !== 'object' || Array.isArray(archiveWrapUp))) {
+    throw new TypeError('CRITICAL: archiveWrapUp must be a plain object or null.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  const existing = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+  const baseRecord = (existing && typeof existing === 'object' && !Array.isArray(existing))
+    ? existing
+    : {
+        schemaVersion: '0.2.0',
+        conversationId: convId,
+        workspaceRoot: root,
+        tier: 'ATOMIC',
+        git: { branch: 'main', uncommittedFiles: 0 }
+      };
+
+  const nextWrapUp = archiveWrapUp ? { ...archiveWrapUp } : null;
+  const updated = {
+    ...baseRecord,
+    archiveWrapUp: nextWrapUp,
+    updatedAt: new Date().toISOString()
+  };
+  writeJsonAtomic(sessionFile, updated);
+  return updated;
+}
+
+function runCommitStep(root, convId, data, exec) {
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+  const rawTargetDir = (latestSession && latestSession.isLinkedWorktree && typeof latestSession.worktreePath === 'string' && latestSession.worktreePath.trim())
+    ? latestSession.worktreePath.trim()
+    : root;
+  const targetDir = normalizePath(rawTargetDir);
+  if (!existsSync(targetDir)) {
+    throw new Error(`CRITICAL: Cannot commit changes because target directory does not exist: '${targetDir}'.`);
+  }
+  const rawMsg = typeof data.commitMessage === 'string' && data.commitMessage.trim()
+    ? data.commitMessage.trim()
+    : `feat: wrap up ${latestSession?.title || convId.slice(0, 8)}`;
+  try {
+    exec('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    exec('git', ['-C', targetDir, 'commit', '-m', rawMsg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
+    throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
+  }
+  if (existsSync(sessionFile)) {
+    try {
+      const fresh = readJsonSafe(sessionFile, null);
+      if (fresh && typeof fresh === 'object') {
+        const refreshedGit = getGitMetadata(targetDir);
+        writeJsonAtomic(sessionFile, {
+          ...fresh,
+          git: refreshedGit,
+          updatedAt: new Date().toISOString()
+        });
+      }
+    } catch {
+      // ignore optional metadata refresh if mocked in tests
+    }
+  }
+  clearSessionGitStateCache();
+}
+
+function runPushStep(root, exec) {
+  try {
+    exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
+    throw new Error(`CRITICAL: Failed to push 'main' to 'origin': ${detail}`);
+  }
+}
+
+function runCloseIssueStep(root, data, existingSession, targetMilestoneId, closeIssueFn) {
+  const issueNums = collectIssueNumbersForClose(root, data, existingSession, targetMilestoneId);
+  const comment = typeof data.issueComment === 'string' && data.issueComment.trim()
+    ? data.issueComment.trim()
+    : '';
+  for (const num of issueNums) {
+    closeIssueFn(root, { issueNumber: num, comment });
+  }
+}
+
+function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec) {
+  upsertRoadmapFn(root, {
+    id: targetMilestoneId,
+    title: targetMilestoneId,
+    status: 'SHIPPED'
+  });
+  if (existsSync(join(root, '.git'))) {
+    try {
+      const wsFile = join(root, '.solony', 'workspace.json');
+      const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+      const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
+        ? wsConfig.roadmapFile.trim()
+        : '.solony/ROADMAP.md';
+      const dirtyTracked = [];
+      for (const rel of [roadmapRel, '.solony/workspace.json']) {
+        const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+        if (!tracked) continue;
+        const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+        if (dirty) dirtyTracked.push(rel);
+      }
+      if (dirtyTracked.length > 0) {
+        exec('git', ['-C', root, 'add', '--', ...dirtyTracked], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        clearSessionGitStateCache();
+        if (data.pushRemote) {
+          exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        }
+      }
+    } catch {
+      // Ignore auto-commit issues in non-standard repos or test stubs
+    }
+  }
+}
+
+/**
+ * Executes the end-to-end Git lifecycle and wrap-up pipeline in strict sequence:
+ * 1. Commit in worktree -> 2. mergeSessionBranch -> 3. cleanupSessionWorktree ->
+ * 4. git push origin main -> 5. closeGitHubIssue -> 6. upsertRoadmapItem -> 7. archiveSession.
+ * Supports either full-pipeline execution or single-step (`data.onlyStep`) orchestration,
+ * persisting live step progress and error status to `.solony/sessions/<conversationId>.json`
+ * and aborting immediately without archiving if any step fails.
+ *
+ * @param {string} canonicalRoot
+ * @param {object} data
+ * @param {{
+ *   execFn?: Function,
+ *   mergeFn?: Function,
+ *   cleanupFn?: Function,
+ *   closeIssueFn?: Function,
+ *   upsertRoadmapFn?: Function,
+ *   archiveFn?: Function,
+ *   onStepProgress?: Function
+ * }} [deps={}]
+ * @returns {object}
+ */
+export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to archive a session.');
+  }
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+    throw new TypeError('CRITICAL: deps must be a non-null plain object.');
+  }
+  const onlyStep = data.onlyStep !== undefined && data.onlyStep !== null ? String(data.onlyStep).trim() : '';
+  if (data.onlyStep !== undefined && data.onlyStep !== null && !VALID_STEP_SET.has(onlyStep)) {
+    throw new TypeError(`CRITICAL: data.onlyStep must be one of: ${ARCHIVE_WRAP_UP_STEP_IDS.join(', ')}.`);
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const convId = data.conversationId.trim();
+  const exec = deps.execFn || execFileSync;
+  const mergeFn = deps.mergeFn || mergeSessionBranch;
+  const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
+  const closeIssueFn = deps.closeIssueFn || closeGitHubIssue;
+  const upsertRoadmapFn = deps.upsertRoadmapFn || upsertRoadmapItem;
+  const archiveFn = deps.archiveFn || archiveSession;
+  const onStepProgress = typeof deps.onStepProgress === 'function' ? deps.onStepProgress : null;
+
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+  const targetMilestoneId = resolveTargetMilestoneId(data, existingSession);
+  const shouldPersistProgress = () => existsSync(sessionFile) || existsSync(join(root, '.solony', 'sessions'));
+
+  const plan = buildArchiveWrapUpPlan(data, existingSession);
+  const planById = new Map(plan.map((s) => [s.id, s]));
+  const totalSteps = (typeof data.totalSteps === 'number' && Number.isFinite(data.totalSteps) && data.totalSteps > 0)
+    ? Math.floor(data.totalSteps)
+    : plan.length;
+  const completedSteps = Array.isArray(data.completedSteps)
+    ? data.completedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+
+  const emitAndPersist = (progressState) => {
+    const withMsg = {
+      ...progressState,
+      message: formatArchiveWrapUpProgressMessage(progressState),
+      updatedAt: new Date().toISOString()
+    };
+    if (shouldPersistProgress()) {
+      try {
+        writeSessionArchiveProgress(root, convId, withMsg);
+      } catch {
+        // ignore optional persistence when canonicalRoot is a virtual/temp stub
+      }
+    }
+    if (onStepProgress) {
+      onStepProgress(withMsg);
+    }
+    return withMsg;
+  };
+
+  const runTrackedStep = (stepMeta, fn) => {
+    const stepIndex = (onlyStep && typeof data.stepIndex === 'number' && Number.isFinite(data.stepIndex) && data.stepIndex > 0)
+      ? Math.floor(data.stepIndex)
+      : stepMeta.index;
+    emitAndPersist({
+      active: true,
+      currentStepId: stepMeta.id,
+      currentStepIndex: stepIndex,
+      totalSteps,
+      completedSteps: [...completedSteps],
+      currentLabel: stepMeta.activeLabel,
+      error: null
+    });
+    try {
+      const result = fn();
+      completedSteps.push(stepMeta.doneLabel);
+      return result;
+    } catch (err) {
+      const failedState = emitAndPersist({
+        active: false,
+        failedStepId: stepMeta.id,
+        currentStepIndex: stepIndex,
+        totalSteps,
+        completedSteps: [...completedSteps],
+        currentLabel: stepMeta.activeLabel,
+        error: stripCriticalPrefix(err?.message || String(err || 'Wrap-up step failed'))
+      });
+      if (err && typeof err === 'object' && Object.isExtensible(err)) {
+        err.failedStepId = stepMeta.id;
+        err.archiveWrapUp = failedState;
+      }
+      throw err;
+    }
+  };
+
+  const shouldRun = (stepId, condition) => {
+    if (onlyStep) return onlyStep === stepId;
+    return Boolean(condition);
+  };
+
+  const stepMetaFor = (stepId, fallbackActive, fallbackDone) => (
+    planById.get(stepId) || { id: stepId, index: 1, total: totalSteps, activeLabel: fallbackActive, doneLabel: fallbackDone }
+  );
+
+  // Step 1: Commit uncommitted changes in worktree (or canonical checkout)
+  if (shouldRun('commit', data.commitChanges)) {
+    const meta = stepMetaFor('commit', 'Committing uncommitted changes…', 'Committed changes');
+    runTrackedStep(meta, () => runCommitStep(root, convId, data, exec));
+    if (onlyStep === 'commit') return { ok: true, step: 'commit', completedSteps: [...completedSteps] };
+  }
+
+  // Step 2: Merge worktree branch into main
+  if (shouldRun('merge', data.mergeWorktree)) {
+    const meta = stepMetaFor('merge', 'Merging branch into main…', 'Merged into main');
+    runTrackedStep(meta, () => {
+      mergeFn(root, convId);
+      clearSessionGitStateCache();
+    });
+    if (onlyStep === 'merge') return { ok: true, step: 'merge', completedSteps: [...completedSteps] };
+  }
+
+  // Step 3: Prune worktree & delete branch
+  if (shouldRun('prune', data.pruneWorktree)) {
+    const meta = stepMetaFor('prune', 'Pruning worktree & feature branch…', 'Pruned worktree');
+    runTrackedStep(meta, () => {
+      cleanupFn(root, convId, { deleteBranch: true });
+      clearSessionGitStateCache();
+    });
+    if (onlyStep === 'prune') return { ok: true, step: 'prune', completedSteps: [...completedSteps] };
+  }
+
+  // Step 4: Push main to origin
+  if (shouldRun('push', data.pushRemote)) {
+    const meta = stepMetaFor('push', 'Pushing main to origin…', 'Pushed main');
+    runTrackedStep(meta, () => runPushStep(root, exec));
+    if (onlyStep === 'push') return { ok: true, step: 'push', completedSteps: [...completedSteps] };
+  }
+
+  // Step 5: Close linked GitHub Issue(s)
+  if (shouldRun('close_issue', data.closeIssue)) {
+    const meta = stepMetaFor('close_issue', 'Closing linked GitHub issue(s)…', 'Closed issue(s)');
+    runTrackedStep(meta, () => {
+      const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+      runCloseIssueStep(root, data, latestSession, targetMilestoneId, closeIssueFn);
+    });
+    if (onlyStep === 'close_issue') return { ok: true, step: 'close_issue', completedSteps: [...completedSteps] };
+  }
+
+  // Step 6: Ship Milestone
+  if (shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)) {
+    if (!targetMilestoneId) {
+      return { ok: true, step: 'ship_milestone', skipped: true, completedSteps: [...completedSteps] };
+    }
+    const meta = stepMetaFor('ship_milestone', `Shipping milestone ${targetMilestoneId}…`, `Shipped ${targetMilestoneId}`);
+    runTrackedStep(meta, () => runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec));
+    if (onlyStep === 'ship_milestone') return { ok: true, step: 'ship_milestone', completedSteps: [...completedSteps] };
+  }
+
+  // Step 7: Archive Session
+  if (!onlyStep || onlyStep === 'archive') {
+    const meta = stepMetaFor('archive', 'Archiving worker session…', 'Archived session');
+    return runTrackedStep(meta, () => archiveFn(root, convId));
+  }
+
+  return { ok: true, step: onlyStep, completedSteps: [...completedSteps] };
+}
