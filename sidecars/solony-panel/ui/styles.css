@@ -1187,6 +1187,10 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   max-width: min(420px, calc(100vw - 32px));
   max-height: min(480px, calc(100vh - 32px));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
   box-sizing: border-box;
   background: #0f172a;
   opacity: 1;
@@ -1200,13 +1204,15 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   gap: 8px;
 }
 
-.git-chip-dropdown::after {
+/* Hover bridge lives on the overflow:visible wrapper so .git-chip-dropdown never incurs 8px scroll overflow */
+.git-chip-wrap.is-open::after {
   content: "";
   position: absolute;
-  left: 0;
   right: 0;
-  bottom: -8px;
+  width: max(100%, 140px);
+  bottom: 100%;
   height: 8px;
+  z-index: 74;
 }
 
 /* Dynamic downward flipping when vertical clearance above button is constrained */
@@ -1216,11 +1222,32 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   top: calc(100% + 8px);
 }
 
-.git-chip-dropdown.opens-down::after,
-.git-chip-wrap.opens-down .git-chip-dropdown::after {
+.git-chip-wrap.is-open.opens-down::after {
   bottom: auto;
-  top: -8px;
-  height: 8px;
+  top: 100%;
+  height: 10px;
+}
+
+.git-chip-dropdown::-webkit-scrollbar,
+.git-dirty-files-list::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.git-chip-dropdown::-webkit-scrollbar-track,
+.git-dirty-files-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.git-chip-dropdown::-webkit-scrollbar-thumb,
+.git-dirty-files-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.git-chip-dropdown::-webkit-scrollbar-thumb:hover,
+.git-dirty-files-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
 }
 
 .git-dropdown-meta {
@@ -1383,6 +1410,8 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   padding: 0;
   max-height: 110px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.32) transparent;
   display: flex;
   flex-direction: column;
   gap: 3px;

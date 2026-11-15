@@ -27,6 +27,7 @@ const {
   renderProgramPortfolioPanel,
   renderGitStatusPills,
   resolveDefaultCommitMessage,
+  renderGitChipIcon,
   renderGitStatusChip,
   renderSessionIssueLink,
   resolveMilestoneTooltip,
@@ -571,15 +572,15 @@ test('renderSessionIssueLink (R9.2 / #7) - Happy Path: renders clickable GitHub 
   assert.match(htmlFromIssue, /href="https:\/\/github\.com\/axiomfab\/solony\/issues\/7"/);
   assert.match(htmlFromIssue, /target="_blank"/);
   assert.match(htmlFromIssue, /title="Open GitHub issue #7: \[Feature\] Make GitHub issue pill clickable"/);
-  assert.match(htmlFromIssue, />.* #7<\/a>/);
+  assert.match(htmlFromIssue, />#7<\/a>/);
 
   const htmlFromRepo = renderSessionIssueLink('GH-42', { repoWebUrl: 'https://github.com/axiomfab/solony/' });
   assert.match(htmlFromRepo, /href="https:\/\/github\.com\/axiomfab\/solony\/issues\/42"/);
-  assert.match(htmlFromRepo, />.* GH-42<\/a>/);
+  assert.match(htmlFromRepo, />GH-42<\/a>/);
 
   const htmlFromUrl = renderSessionIssueLink('https://github.com/owner/repo/issues/99');
   assert.match(htmlFromUrl, /href="https:\/\/github\.com\/owner\/repo\/issues\/99"/);
-  assert.match(htmlFromUrl, />.* #99<\/a>/);
+  assert.match(htmlFromUrl, />#99<\/a>/);
 
   const sessionHtml = renderSessionCard(
     { conversationId: 'sess-r9-7', title: 'Clickable issue test', issue: '#7', git: { branch: 'feat/r9', uncommittedFiles: 0 } },
@@ -2054,7 +2055,7 @@ test('Git Popover Dynamic Flipping & Viewport Boundary Clamping (#24) - Happy Pa
   assert.match(css, /\.git-chip-dropdown\s*\{[^}]*max-height:\s*min\(480px,\s*calc\(100vh - 32px\)\);/s);
   assert.match(css, /\.git-chip-dropdown\s*\{[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /\.git-chip-dropdown\.opens-down,\s*\.git-chip-wrap\.opens-down\s+\.git-chip-dropdown\s*\{[^}]*top:\s*calc\(100% \+ 8px\);/s);
-  assert.match(css, /\.git-chip-dropdown\.opens-down::after,\s*\.git-chip-wrap\.opens-down\s+\.git-chip-dropdown::after\s*\{[^}]*top:\s*-8px;/s);
+  assert.match(css, /\.git-chip-wrap\.is-open\.opens-down::after\s*\{[^}]*top:\s*100%;/s);
 });
 
 test('adjustGitDropdownPlacement (#24) - Failure Path 1 & 2: invalid target or options throw TypeError', () => {
@@ -3373,4 +3374,141 @@ test('R11 (#18) Sidecar app.js, server.mjs & styles.css wiring keeps Retry bound
   assert.match(serverMjs, /if \(lastPreparedLaunch === null && prep\)\s*\{\s*lastPreparedLaunch = prep;/);
   assert.match(stylesCss, /\.btn:disabled\s*\{/);
   assert.match(stylesCss, /\.modal-card\.is-launching\s+\.form-group/);
+});
+
+test('R15.1 (#43) renderSessionIssueLink omits redundant info-circle SVG icon across all pill variants', () => {
+  const knownIssues = [
+    { number: 38, title: 'Declutter headers', url: 'https://github.com/axiomfab/solony/issues/38', state: 'CLOSED', type: 'feature' },
+    { number: 43, title: 'Remove info icon', url: 'https://github.com/axiomfab/solony/issues/43', state: 'OPEN', type: 'bug' }
+  ];
+
+  const hashPill = renderSessionIssueLink('#43', { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues });
+  assert.match(hashPill, />#43<\/a>/);
+  assert.doesNotMatch(hashPill, /<svg|circle cx="12"/);
+
+  const numericPill = renderSessionIssueLink(38, { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues });
+  assert.match(numericPill, /class="inline-pill inline-pill-link is-closed"/);
+  assert.match(numericPill, />#38<\/a>/);
+  assert.doesNotMatch(numericPill, /<svg|circle cx="12"/);
+
+  const numericStrPill = renderSessionIssueLink('38', { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues });
+  assert.match(numericStrPill, />#38<\/a>/);
+  assert.doesNotMatch(numericStrPill, /<svg/);
+
+  const ghPrefixPill = renderSessionIssueLink('GH-42', { repoWebUrl: 'https://github.com/axiomfab/solony' });
+  assert.match(ghPrefixPill, />GH-42<\/a>/);
+  assert.doesNotMatch(ghPrefixPill, /<svg/);
+
+  const githubUrlPill = renderSessionIssueLink('https://github.com/axiomfab/solony/issues/43');
+  assert.match(githubUrlPill, />#43<\/a>/);
+  assert.doesNotMatch(githubUrlPill, /<svg/);
+
+  const genericUrlPill = renderSessionIssueLink('https://linear.app/issue/abc');
+  assert.match(genericUrlPill, /href="https:\/\/linear\.app\/issue\/abc"[^>]*>https:\/\/linear\.app\/issue\/abc<\/a>/);
+  assert.doesNotMatch(genericUrlPill, /<svg/);
+
+  const plainPill = renderSessionIssueLink('JIRA-9');
+  assert.match(plainPill, /^<span class="inline-pill">JIRA-9<\/span>$/);
+  assert.doesNotMatch(plainPill, /<svg/);
+
+  const cardHtml = renderSessionCard(
+    { conversationId: 'sess-r15-43', title: '[R15][#43] Polish footer pills', roadmapItemId: 'R15', issue: '#43', git: { branch: 'feat/r15', uncommittedFiles: 0 } },
+    false,
+    { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues }
+  );
+  assert.match(cardHtml, /<a class="inline-pill inline-pill-link"[^>]*>#43<\/a>/);
+  assert.doesNotMatch(cardHtml, /circle cx="12"/);
+});
+
+test('R15.2 (#44) renderGitChipIcon & renderGitStatusChip - Happy Path: differentiates isolated worktrees from canonical repository checkouts across tones', () => {
+  const worktreeSess = {
+    conversationId: 'sess-r15-wt',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r15',
+    git: { branch: 'feat/r15', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  const canonicalSess = {
+    conversationId: 'sess-r15-main',
+    isLinkedWorktree: false,
+    git: { branch: 'main', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+  };
+  const prunedSess = {
+    conversationId: 'sess-r15-pruned',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r15',
+    git: { branch: 'main', cleanedBranch: 'feat/r15', uncommittedFiles: 0, aheadCount: 0, isMerged: true, worktreeCleaned: true }
+  };
+
+  const wtIcon = renderGitChipIcon(worktreeSess);
+  assert.match(wtIcon, /git-icon-worktree/);
+  assert.match(wtIcon, /data-git-icon="worktree"/);
+
+  const wtStandaloneIcon = renderGitChipIcon({ branch: 'feat/r15', isLinkedWorktree: true, worktreeCleaned: false });
+  assert.match(wtStandaloneIcon, /data-git-icon="worktree"/);
+
+  const canonicalIcon = renderGitChipIcon(canonicalSess);
+  assert.match(canonicalIcon, /git-icon-repo/);
+  assert.match(canonicalIcon, /data-git-icon="canonical"/);
+
+  const omittedFlagIcon = renderGitChipIcon({ conversationId: 'sess-r15-omit', git: { branch: 'main' } });
+  assert.match(omittedFlagIcon, /data-git-icon="canonical"/);
+
+  const prunedIcon = renderGitChipIcon(prunedSess);
+  assert.match(prunedIcon, /git-icon-repo/);
+  assert.match(prunedIcon, /data-git-icon="canonical"/);
+
+  // Preserve status tones & tooltips on renderGitStatusChip and renderSessionCard
+  const wtAheadCard = renderSessionCard(worktreeSess, false, {});
+  assert.match(wtAheadCard, /class="git-status-chip tone-ahead"[^>]*title="Isolated Git Worktree: C:\/repo\/\.solony\/worktrees\/r15"/);
+  assert.match(wtAheadCard, /<span class="git-chip-branch"><svg[^>]*data-git-icon="worktree"[^>]*>.*<\/svg><span>Git<\/span><\/span>/);
+
+  const canonicalCleanCard = renderSessionCard(canonicalSess, false, {});
+  assert.match(canonicalCleanCard, /class="git-status-chip tone-clean"[^>]*title="Git branch: main"/);
+  assert.match(canonicalCleanCard, /<span class="git-chip-branch"><svg[^>]*data-git-icon="canonical"[^>]*>.*<\/svg><span>Git<\/span><\/span>/);
+
+  const toneVariants = [
+    { tone: 'tone-dirty', sess: { ...worktreeSess, git: { branch: 'feat/r15', uncommittedFiles: 2, aheadCount: 0 } }, opts: {}, expectedIcon: 'worktree' },
+    { tone: 'tone-merged', sess: { ...worktreeSess, git: { branch: 'feat/r15', uncommittedFiles: 0, aheadCount: 0, isMerged: true } }, opts: {}, expectedIcon: 'worktree' },
+    { tone: 'tone-merged', sess: prunedSess, opts: {}, expectedIcon: 'canonical' },
+    { tone: 'tone-conflict', sess: { ...worktreeSess, git: { branch: 'feat/r15', uncommittedFiles: 0, aheadCount: 1, hasMergeConflict: true, conflictFiles: ['a.js'] } }, opts: {}, expectedIcon: 'worktree' },
+    { tone: 'tone-error', sess: worktreeSess, opts: { errorMessage: 'Merge conflict' }, expectedIcon: 'worktree' }
+  ];
+  for (const variant of toneVariants) {
+    const html = renderGitStatusChip(variant.sess, variant.opts);
+    assert.match(html, new RegExp(`class="git-status-chip ${variant.tone}`));
+    assert.match(html, new RegExp(`data-git-icon="${variant.expectedIcon}"`));
+  }
+});
+
+test('R15.2 (#44) renderGitChipIcon - Failure Paths 1 & 2: invalid target throws TypeError', () => {
+  assert.throws(() => renderGitChipIcon(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => renderGitChipIcon(['not-plain-object']), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => renderGitChipIcon('string'), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+});
+
+test('R15.3 (#45) Git popover CSS eliminates spurious 8px ::after overflow and styles dark-theme scrollbars', () => {
+  const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui/styles.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+
+  // No ::after or ::before pseudo-element inside the overflow-y:auto .git-chip-dropdown container
+  assert.doesNotMatch(css, /\.git-chip-dropdown[^\n{]*::(?:after|before)/);
+
+  // Hover bridge is attached to the overflow:visible .git-chip-wrap host instead
+  assert.match(css, /\.git-chip-wrap\.is-open::after\s*\{[^}]*bottom:\s*100%;[^}]*height:\s*8px;/s);
+  assert.match(css, /\.git-chip-wrap\.is-open\.opens-down::after\s*\{[^}]*top:\s*100%;[^}]*height:\s*10px;/s);
+
+  // Dark-theme scrollbar styling for genuine overflow inside .git-chip-dropdown & .git-dirty-files-list
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*color-scheme:\s*dark;[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:/s);
+  assert.match(css, /\.git-dirty-files-list\s*\{[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:/s);
+  assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar/);
+  assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar-thumb[^{]*\{[^}]*background:\s*rgba\(148,\s*163,\s*184,/s);
 });
