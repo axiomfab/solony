@@ -163,17 +163,19 @@ app.api('/api/elevate', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  elevateSession(canonicalRoot, data.conversationId, {
+  const updated = elevateSession(canonicalRoot, data.conversationId, {
     title: data.title,
     issue: data.issue,
+    issues: data.issues,
     roadmapItemId: data.roadmapItemId,
     clusterId: data.clusterId
   });
-  if (data.title || data.roadmapItemId) {
+  if (updated.title || updated.roadmapItemId) {
     const formatted = formatWorkerSessionTitle({
-      title: data.title || `Session ${data.conversationId.slice(0, 8)}`,
-      roadmapItemId: data.roadmapItemId,
-      issue: data.issue
+      title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
+      roadmapItemId: updated.roadmapItemId,
+      issue: updated.issue,
+      issues: updated.issues
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }
@@ -199,18 +201,20 @@ app.api('/api/session-update', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  updateSessionInline(canonicalRoot, data.conversationId, {
+  const updated = updateSessionInline(canonicalRoot, data.conversationId, {
     title: data.title,
     issue: data.issue,
+    issues: data.issues,
     roadmapItemId: data.roadmapItemId,
     progress: data.progress,
     ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {})
   });
-  if (data.title || data.roadmapItemId || data.issue) {
+  if (updated.title || updated.roadmapItemId || data.issue !== undefined || data.issues !== undefined) {
     const formatted = formatWorkerSessionTitle({
-      title: data.title || `Session ${data.conversationId.slice(0, 8)}`,
-      roadmapItemId: data.roadmapItemId,
-      issue: data.issue
+      title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
+      roadmapItemId: updated.roadmapItemId,
+      issue: updated.issue,
+      issues: updated.issues
     });
     syncAnnotationTitle(data.conversationId, formatted);
   }

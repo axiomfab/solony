@@ -88,6 +88,7 @@ export {
   parseGitHubRemote,
   getRepoRemoteInfo,
   extractIssueReferences,
+  normalizeSessionIssues,
   categorizeIssue,
   fetchGitHubIssues,
   linkIssueToMilestone,
@@ -100,6 +101,8 @@ export {
 export {
   DEFAULT_AGY_MODELS,
   discoverAvailableModels,
+  resolveMilestoneLinkedIssue,
+  resolveMilestoneLinkedIssues,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch,

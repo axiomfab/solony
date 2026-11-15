@@ -313,3 +313,107 @@ test('executeArchiveWrapUpPipeline (#40) - Failure Path 1 & 2: validates invalid
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('buildArchiveWrapUpPlan & executeArchiveWrapUpPipeline (R13) - Happy Path & Failure Paths: collects and closes all multi-issue references in ascending order', async () => {
+  const planSingle = buildArchiveWrapUpPlan(
+    { conversationId: 'conv-single', closeIssue: true },
+    { conversationId: 'conv-single', issues: ['#33'], issue: '#33' }
+  );
+  assert.equal(planSingle[0].activeLabel, 'Closing GitHub issue #33…');
+
+  const planMulti = buildArchiveWrapUpPlan(
+    { conversationId: 'conv-multi', closeIssue: true },
+    { conversationId: 'conv-multi', issues: ['#35', '#33'], issue: '#33', annotationTitle: '[R10][#33][#35][#36] Task' }
+  );
+  assert.equal(planMulti[0].activeLabel, 'Closing GitHub issues #33, #35, #36…');
+  assert.equal(planMulti[0].doneLabel, 'Closed #33, #35, #36');
+
+  // Failure paths on plan builder
+  assert.throws(() => buildArchiveWrapUpPlan(null, {}), {
+    name: 'TypeError',
+    message: /CRITICAL: data must be a non-null plain object/
+  });
+  assert.throws(() => buildArchiveWrapUpPlan({ conversationId: 'conv-multi' }, []), {
+    name: 'TypeError',
+    message: /CRITICAL: existingSession must be a plain object, null, or undefined\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-arch-multi-'));
+  const pbtxtPaths = [];
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'arch-multi', name: 'Arch Multi', description: 'Archive multi-issue test workspace', type: 'web' });
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '- [ ] [R10] Parent Multi Milestone [#39]',
+        '  - [ ] [R10.1] Child inherits parent when child has none'
+      ].join('\n'),
+      'utf8'
+    );
+
+    elevateSession(tmpDir, 'conv-arch-multi', {
+      title: '[R10.1][#36][#34] Archive Multi',
+      roadmapItemId: 'R10.1',
+      issues: ['#36', '#34']
+    });
+
+    const closedNumbers = [];
+    const result = await executeArchiveWrapUpPipeline(
+      tmpDir,
+      {
+        conversationId: 'conv-arch-multi',
+        closeIssue: true,
+        shipMilestone: false,
+        commitChanges: false,
+        mergeWorktree: false,
+        pruneWorktree: false,
+        pushRemote: false
+      },
+      {
+        closeIssueFn: (_root, { issueNumber }) => {
+          closedNumbers.push(issueNumber);
+          return { closed: true, issueNumber };
+        }
+      }
+    );
+    if (result?.pbtxtPath) pbtxtPaths.push(result.pbtxtPath);
+
+    assert.equal(result.session.archived, true);
+    assert.deepEqual(closedNumbers, [34, 36]);
+
+    // Sub-task inheriting parent roadmap milestone issue when session itself has none
+    elevateSession(tmpDir, 'conv-arch-parent-inherit', {
+      title: 'Child without direct issue',
+      roadmapItemId: 'R10.1',
+      issue: null
+    });
+    const inheritedClosed = [];
+    const result2 = await executeArchiveWrapUpPipeline(
+      tmpDir,
+      {
+        conversationId: 'conv-arch-parent-inherit',
+        closeIssue: true,
+        shipMilestone: false,
+        commitChanges: false,
+        mergeWorktree: false,
+        pruneWorktree: false,
+        pushRemote: false
+      },
+      {
+        closeIssueFn: (_root, { issueNumber }) => {
+          inheritedClosed.push(issueNumber);
+          return { closed: true, issueNumber };
+        }
+      }
+    );
+    if (result2?.pbtxtPath) pbtxtPaths.push(result2.pbtxtPath);
+    assert.equal(result2.session.archived, true);
+    assert.deepEqual(inheritedClosed, [39]);
+  } finally {
+    for (const p of pbtxtPaths) {
+      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

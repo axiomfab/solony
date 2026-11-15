@@ -14,6 +14,7 @@ import {
   fetchGitHubIssues,
   getRepoRemoteInfo,
   linkIssueToMilestone,
+  normalizeSessionIssues,
   parseGitHubRemote
 } from '../src/core/github-issues.mjs';
 
@@ -406,5 +407,86 @@ test('closeGitHubIssue (R12 / #11) - Failure Path 1 & 2: invalid arguments throw
   assert.throws(() => closeGitHubIssue('C:/non_existent_solony_close_issue_999', { issueNumber: 11 }), {
     name: 'Error',
     message: /CRITICAL: canonicalRoot does not exist/
+  });
+});
+
+test('normalizeSessionIssues (R13) - Happy Path: normalizes strings, arrays, numbers, URLs, and brackets into sorted #N list', () => {
+  assert.deepEqual(normalizeSessionIssues(null), []);
+  assert.deepEqual(normalizeSessionIssues(undefined), []);
+  assert.deepEqual(normalizeSessionIssues('   '), []);
+  assert.deepEqual(normalizeSessionIssues(39), ['#39']);
+  assert.deepEqual(normalizeSessionIssues('#35, #33, 34, #33'), ['#33', '#34', '#35']);
+  assert.deepEqual(normalizeSessionIssues('[#36][GH-33][issue-34]'), ['#33', '#34', '#36']);
+  assert.deepEqual(
+    normalizeSessionIssues(['https://github.com/lukas/solony/issues/39', 12, 'GH-15']),
+    ['#12', '#15', '#39']
+  );
+});
+
+test('normalizeSessionIssues (R13) - Failure Path 1 & 2: invalid container/element types and unparseable strings throw', () => {
+  assert.throws(() => normalizeSessionIssues({}), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be a string, positive integer, Array, or null\./
+  });
+  assert.throws(() => normalizeSessionIssues(['#33', null]), {
+    name: 'TypeError',
+    message: /CRITICAL: Issue list element at index 1 must be a string or positive integer\./
+  });
+  assert.throws(() => normalizeSessionIssues(0), {
+    name: 'RangeError',
+    message: /CRITICAL: Issue number must be a positive integer/
+  });
+  assert.throws(() => normalizeSessionIssues('#12, not-an-issue'), {
+    name: 'Error',
+    message: /CRITICAL: Invalid GitHub issue reference 'not-an-issue'/
+  });
+  assert.throws(() => normalizeSessionIssues(['#12', '']), {
+    name: 'Error',
+    message: /CRITICAL: Issue list element at index 1 must not be empty\./
+  });
+});
+
+test('enrichMilestonesWithIssues (R13) - Happy Path & Failure Paths: flattens multi-issue activeAtomicProjects arrays on milestones and sub-tasks', () => {
+  const enriched = enrichMilestonesWithIssues(
+    [
+      {
+        id: 'R10',
+        title: 'UI Polish',
+        status: 'IN_PROGRESS',
+        activeAtomicProjects: [
+          { conversationId: 'c1', title: 'Task A', issue: '#33', issues: ['#33', '#34'] },
+          { conversationId: 'c2', title: 'Task B', issue: '#35' }
+        ],
+        subTasks: [
+          {
+            id: 'R10.1',
+            title: 'Popovers',
+            done: true,
+            activeAtomicProjects: [
+              { conversationId: 'c3', title: 'Popover fix', issues: ['#36', '#37'] }
+            ]
+          }
+        ]
+      }
+    ],
+    [
+      { number: 33, title: 'Z-index fix', state: 'OPEN', type: 'bug', url: 'https://github.com/o/r/issues/33', labels: ['bug'] },
+      { number: 34, title: 'Quiet footer', state: 'CLOSED', type: 'feature', url: 'https://github.com/o/r/issues/34', labels: ['enhancement'] },
+      { number: 35, title: 'Border tones', state: 'OPEN', type: 'feature', url: 'https://github.com/o/r/issues/35', labels: [] },
+      { number: 36, title: 'Pulse ring', state: 'OPEN', type: 'bug', url: 'https://github.com/o/r/issues/36', labels: ['bug'] }
+    ],
+    { webUrl: 'https://github.com/o/r' }
+  );
+
+  assert.deepEqual(enriched[0].linkedIssues.map((i) => i.number), [33, 34, 35, 36, 37]);
+  assert.deepEqual(enriched[0].subTasks[0].linkedIssues.map((i) => i.number), [36, 37]);
+
+  assert.throws(() => enrichMilestonesWithIssues(null, []), {
+    name: 'TypeError',
+    message: /CRITICAL:/
+  });
+  assert.throws(() => enrichMilestonesWithIssues([], null), {
+    name: 'TypeError',
+    message: /CRITICAL:/
   });
 });

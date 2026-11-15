@@ -5,7 +5,7 @@ import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from 
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
-import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo } from './github-issues.mjs';
+import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 
 /**
@@ -217,24 +217,44 @@ export function getWorkspaceBoardState(canonicalRoot) {
 
   const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
-  const milestoneIssueMap = new Map();
+  const milestoneIssuesMap = new Map();
   for (const item of rawRoadmap) {
-    const itemRefs = extractIssueReferences(item.title || '');
-    if (itemRefs.length > 0) {
-      milestoneIssueMap.set(item.id, `#${itemRefs[0]}`);
+    const itemIssues = extractIssueReferences(item.title || '').map((n) => `#${n}`);
+    if (itemIssues.length > 0) {
+      milestoneIssuesMap.set(item.id, itemIssues);
     }
     for (const st of item.subTasks || []) {
-      const subRefs = extractIssueReferences(`${st.title || ''} ${st.description || ''}`);
-      if (subRefs.length > 0) {
-        milestoneIssueMap.set(st.id, `#${subRefs[0]}`);
-        if (!milestoneIssueMap.has(item.id)) {
-          milestoneIssueMap.set(item.id, `#${subRefs[0]}`);
+      const subIssues = extractIssueReferences(`${st.title || ''} ${st.description || ''}`).map((n) => `#${n}`);
+      if (subIssues.length > 0) {
+        milestoneIssuesMap.set(st.id, subIssues);
+        if (itemIssues.length === 0) {
+          const combinedParent = normalizeSessionIssues([...(milestoneIssuesMap.get(item.id) || []), ...subIssues]);
+          milestoneIssuesMap.set(item.id, combinedParent);
         }
-      } else if (itemRefs.length > 0) {
-        milestoneIssueMap.set(st.id, `#${itemRefs[0]}`);
+      } else if (itemIssues.length > 0) {
+        milestoneIssuesMap.set(st.id, itemIssues);
       }
     }
   }
+
+  const collectSafeIssues = (values) => {
+    const nums = new Set();
+    for (const val of values) {
+      if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
+        nums.add(val);
+      } else if (typeof val === 'string' && val.trim()) {
+        const trimmed = val.trim();
+        if (/^[1-9]\d*$/.test(trimmed)) {
+          nums.add(Number.parseInt(trimmed, 10));
+        } else {
+          for (const n of extractIssueReferences(trimmed)) {
+            nums.add(n);
+          }
+        }
+      }
+    }
+    return Array.from(nums).sort((a, b) => a - b).map((n) => `#${n}`);
+  };
 
   // Filter out child subagents and archived conversations
   const rawSessions = [];
@@ -253,10 +273,24 @@ export function getWorkspaceBoardState(canonicalRoot) {
     if (sess.archived) {
       continue;
     }
-    const inheritedIssue = (sess.tier === 'ATOMIC' && !sess.issue && sess.roadmapItemId && milestoneIssueMap.has(sess.roadmapItemId))
-      ? milestoneIssueMap.get(sess.roadmapItemId)
-      : (sess.issue || null);
-    rawSessions.push(inheritedIssue && !sess.issue ? { ...sess, issue: inheritedIssue } : sess);
+    if (sess.issuesExplicit) {
+      rawSessions.push({ ...sess, issue: null, issues: [] });
+      continue;
+    }
+
+    const storedIssues = collectSafeIssues([
+      ...(Array.isArray(sess.issues) ? sess.issues : []),
+      ...(sess.issue ? [sess.issue] : [])
+    ]);
+    const legacyTitleIssues = !Array.isArray(sess.issues)
+      ? collectSafeIssues([sess.annotationTitle || '', sess.title || ''])
+      : [];
+    let finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
+    if (finalIssues.length === 0 && sess.tier === 'ATOMIC' && sess.roadmapItemId && milestoneIssuesMap.has(sess.roadmapItemId)) {
+      finalIssues = milestoneIssuesMap.get(sess.roadmapItemId) || [];
+    }
+    const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
+    rawSessions.push({ ...sess, issue: finalPrimaryIssue, issues: finalIssues });
   }
 
   const orderFile = join(root, '.solony', 'board-order.json');
@@ -326,7 +360,10 @@ export function getWorkspaceBoardState(canonicalRoot) {
       }
       return {
         ...st,
-        issues: subLinked.map((p) => p.issue).filter(Boolean),
+        issues: collectSafeIssues(subLinked.flatMap((p) => [
+          ...(Array.isArray(p.issues) ? p.issues : []),
+          ...(p.issue ? [p.issue] : [])
+        ])),
         progressPercent: subPct,
         linkedCount: subLinked.length
       };
@@ -366,6 +403,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
         conversationId: a.conversationId,
         title: a.title,
         issue: a.issue,
+        issues: Array.isArray(a.issues) ? a.issues : (a.issue ? [a.issue] : []),
         progress: a.progress
       }))
     };

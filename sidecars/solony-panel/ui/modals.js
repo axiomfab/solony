@@ -196,8 +196,38 @@
     }
     return `<div class="form-group"><label>Project Title</label><input id="inp-ed-title" value="${params.title}" /></div>
             <div class="form-group"><label>Roadmap Milestone</label><select id="inp-ed-rm">${params.roadmapOptionsHtml}</select></div>
-            <div class="form-group"><label>Issue / Ticket ID</label><input id="inp-ed-issue" value="${params.issue}" placeholder="#42" /></div>
+            <div class="form-group"><label>Issue / Ticket IDs</label><input id="inp-ed-issue" value="${params.issue}" placeholder="#12, #13" /></div>
             <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" /></div>`;
+  }
+
+  /**
+   * Parses comma/space/bracket-separated GitHub issue inputs into canonical `#N` strings.
+   *
+   * @param {string} rawInput
+   * @returns {string[]}
+   */
+  function parseEditSessionIssuesInput(rawInput) {
+    if (typeof rawInput !== 'string') {
+      throw new TypeError('CRITICAL: rawInput must be a string.');
+    }
+    const trimmed = rawInput.trim();
+    if (!trimmed) return [];
+    const tokens = trimmed.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error(`CRITICAL: Invalid GitHub issue reference '${rawInput}'.`);
+    }
+    const nums = new Set();
+    for (const rawToken of tokens) {
+      const token = rawToken.replace(/^\[+|\]+$/g, '').trim();
+      const urlMatch = token.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
+      const refMatch = token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+      const numStr = urlMatch ? urlMatch[1] : (refMatch ? refMatch[1] : null);
+      if (!numStr) {
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${token}'. Expected '#N' values.`);
+      }
+      nums.add(parseInt(numStr, 10));
+    }
+    return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
   }
 
   function buildModelOptionsHtml(availableModels, activeModelId) {
@@ -331,24 +361,29 @@
     const convId = sess.conversationId;
     const currentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
     const currentPct = sess.progress?.percent ?? 0;
+    const prefillIssue = (Array.isArray(sess.issues) && sess.issues.length > 0)
+      ? sess.issues.join(', ')
+      : (sess.issue || '');
     return openModal(
       doc,
       'Edit Project Details',
       buildEditSessionForm({
         title: escapeHtml(currentTitle),
         roadmapOptionsHtml: buildRoadmapOptions(roadmap, sess.roadmapItemId),
-        issue: escapeHtml(sess.issue || ''),
+        issue: escapeHtml(prefillIssue),
         progressPercent: currentPct
       }),
       async () => {
         const title = doc.getElementById('inp-ed-title').value.trim();
         const roadmapItemId = doc.getElementById('inp-ed-rm').value || null;
-        const issue = doc.getElementById('inp-ed-issue').value.trim() || null;
+        const rawIssueText = doc.getElementById('inp-ed-issue').value.trim();
+        const issues = parseEditSessionIssuesInput(rawIssueText);
+        const issue = issues.length > 0 ? issues[0] : null;
         const rawPct = Number(doc.getElementById('inp-ed-prog').value);
         const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
           ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
           : undefined;
-        const nextState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, ...(progress ? { progress } : {}) });
+        const nextState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, issues, ...(progress ? { progress } : {}) });
         closeModal(doc);
         onCompleted(nextState);
       }
@@ -529,16 +564,31 @@
 
     const extractNums = (text) => {
       if (typeof text !== 'string' || !text.trim()) return;
-      const re = /(?:^|[^\w])(?:#|GH-|issue-)(\d+)\b/gi;
+      const trimmed = text.trim();
+      if (/^[1-9]\d*$/.test(trimmed)) {
+        issueNums.add(parseInt(trimmed, 10));
+        return;
+      }
+      const re = /(?:https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/|(?:^|[^\w])(?:#|GH-|issue-))([1-9]\d*)\b/gi;
       let m;
-      while ((m = re.exec(text)) !== null) {
+      while ((m = re.exec(trimmed)) !== null) {
         const n = parseInt(m[1], 10);
         if (Number.isInteger(n) && n > 0) issueNums.add(n);
       }
     };
 
+    if (Array.isArray(sess.issues)) {
+      for (const entry of sess.issues) {
+        if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) {
+          issueNums.add(entry);
+        } else if (typeof entry === 'string') {
+          extractNums(entry);
+        }
+      }
+    }
     extractNums(sess.issue || '');
     extractNums(sess.title || '');
+    extractNums(sess.annotationTitle || '');
 
     if (milestoneId && Array.isArray(roadmap)) {
       for (const item of roadmap) {
@@ -549,6 +599,15 @@
           for (const li of item.linkedIssues || []) {
             if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
           }
+          if (issueNums.size === 0) {
+            for (const st of item.subTasks || []) {
+              if (!st) continue;
+              extractNums(`${st.title || ''} ${st.description || ''}`);
+              for (const li of st.linkedIssues || []) {
+                if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+              }
+            }
+          }
           break;
         }
         for (const st of item?.subTasks || []) {
@@ -558,6 +617,12 @@
             extractNums(`${st.title || ''} ${st.description || ''}`);
             for (const li of st.linkedIssues || []) {
               if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+            }
+            if (issueNums.size === 0) {
+              extractNums(item.title || '');
+              for (const li of item.linkedIssues || []) {
+                if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+              }
             }
             break;
           }
@@ -790,9 +855,10 @@
       steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
     }
     if (payload.closeIssue) {
+      const noun = issueNums.length > 1 ? 'issues' : 'issue';
       steps.push({
         id: 'close_issue',
-        activeLabel: issueTag ? `Closing GitHub issue ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+        activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
         doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
       });
     }

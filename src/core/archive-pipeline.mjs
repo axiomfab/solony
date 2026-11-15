@@ -49,7 +49,18 @@ function collectIssueNumbersForClose(root, data, existingSession, targetMileston
     if (parsed !== null) issueNums.add(parsed);
   }
   if (issueNums.size === 0) {
-    for (const n of extractIssueReferences(`${existingSession?.issue || ''} ${existingSession?.title || ''}`)) {
+    if (Array.isArray(existingSession?.issues)) {
+      for (const entry of existingSession.issues) {
+        const direct = parsePositiveIssueNumber(entry);
+        if (direct !== null) {
+          issueNums.add(direct);
+        } else if (typeof entry === 'string') {
+          for (const n of extractIssueReferences(entry)) issueNums.add(n);
+        }
+      }
+    }
+    const textSources = `${existingSession?.issue || ''} ${existingSession?.title || ''} ${existingSession?.annotationTitle || ''}`;
+    for (const n of extractIssueReferences(textSources)) {
       issueNums.add(n);
     }
     if (targetMilestoneId && root) {
@@ -58,17 +69,31 @@ function collectIssueNumbersForClose(root, data, existingSession, targetMileston
       const roadmapItems = loadWorkspaceRoadmap(root, wsConfig || {});
       for (const rm of roadmapItems) {
         if (rm.id === targetMilestoneId) {
-          for (const n of extractIssueReferences(rm.title || '')) issueNums.add(n);
+          const rmRefs = extractIssueReferences(rm.title || '');
+          for (const n of rmRefs) issueNums.add(n);
+          if (issueNums.size === 0) {
+            for (const st of rm.subTasks || []) {
+              for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) {
+                issueNums.add(n);
+              }
+            }
+          }
         }
         for (const st of rm.subTasks || []) {
           if (st.id === targetMilestoneId) {
-            for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) issueNums.add(n);
+            const subRefs = extractIssueReferences(`${st.title || ''} ${st.description || ''}`);
+            for (const n of subRefs) issueNums.add(n);
+            if (issueNums.size === 0) {
+              for (const n of extractIssueReferences(rm.title || '')) {
+                issueNums.add(n);
+              }
+            }
           }
         }
       }
     }
   }
-  return [...issueNums];
+  return [...issueNums].sort((a, b) => a - b);
 }
 
 function stripCriticalPrefix(rawMessage) {
@@ -110,9 +135,10 @@ export function buildArchiveWrapUpPlan(data, existingSession = null) {
     steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
   }
   if (data.closeIssue) {
+    const noun = previewIssues.length > 1 ? 'issues' : 'issue';
     steps.push({
       id: 'close_issue',
-      activeLabel: issueTag ? `Closing GitHub issue ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+      activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
       doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
     });
   }

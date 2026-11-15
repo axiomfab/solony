@@ -16,6 +16,7 @@ import {
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   resolveMilestoneLinkedIssue,
+  resolveMilestoneLinkedIssues,
   syncAnnotationTitle
 } from '../src/core/worker-launcher.mjs';
 
@@ -760,5 +761,115 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
     });
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveMilestoneLinkedIssues (R13) - Happy Path: collects parent, multiple sub-task, and inherited issue refs ascending', () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-multi-rm-'));
+  try {
+    mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
+    writeFileSync(
+      join(tmpRepo, '.solony', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '- [ ] [R10] Multi-issue Milestone [#35][#33][#34]',
+        '  - [ ] [R10.1] Child inherits parent refs',
+        '  - [ ] [R10.2] Child with own refs [#36][#34]',
+        '- [ ] [R11] Parent without header refs',
+        '  - [ ] [R11.1] Sub one [#20]',
+        '  - [ ] [R11.2] Sub two [#10]'
+      ].join('\n'),
+      'utf8'
+    );
+
+    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10'), ['#33', '#34', '#35']);
+    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10.1'), ['#33', '#34', '#35']);
+    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10.2'), ['#34', '#36']);
+    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R11'), ['#10', '#20']);
+    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R10'), '#33');
+    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, null), []);
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('resolveMilestoneLinkedIssues (R13) - Failure Path 1 & 2: invalid canonicalRoot, milestoneId type, or missing root throw', () => {
+  assert.throws(() => resolveMilestoneLinkedIssues('', 'R10'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => resolveMilestoneLinkedIssues('C:/tmp', 123), {
+    name: 'TypeError',
+    message: /CRITICAL: milestoneId must be a string or null when provided\./
+  });
+  assert.throws(() => resolveMilestoneLinkedIssues('C:/non_existent_solony_rm_issues_999', 'R10'), {
+    name: 'Error',
+    message: /CRITICAL: canonicalRoot does not exist/
+  });
+});
+
+test('formatWorkerSessionTitle & prepareWorkerLaunch (R13) - Happy Path: formats multi-issue brackets without re-sync duplication and preserves issues in launchConfig', () => {
+  const formatted = formatWorkerSessionTitle({
+    title: '[R10][#33][#34] [webgpu] Polish Panel',
+    roadmapItemId: 'R10',
+    issue: '#33',
+    issues: ['#33', '#34', '#35', '#36']
+  });
+  assert.equal(formatted, '[R10][#33][#34][#35][#36] [webgpu] Polish Panel');
+
+  // Re-sync idempotency check
+  const reSynced = formatWorkerSessionTitle({
+    title: formatted,
+    roadmapItemId: 'R10',
+    issues: ['#33', '#34', '#35', '#36']
+  });
+  assert.equal(reSynced, '[R10][#33][#34][#35][#36] [webgpu] Polish Panel');
+
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-launch-multi-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    writeFileSync(join(tmpRepo, 'README.md'), '# Test\n', 'utf8');
+    mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
+    writeFileSync(
+      join(tmpRepo, '.solony', 'ROADMAP.md'),
+      '- [ ] [R10] Card & Footer Polish [#33][#34][#35][#36]\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Init'], { cwd: tmpRepo, stdio: 'ignore' });
+
+    const prep = prepareWorkerLaunch(tmpRepo, {
+      milestoneId: 'R10',
+      title: 'Card & Footer Polish',
+      executionMode: 'plan',
+      model: 'gemini-4-argon-medium',
+      branchStrategy: 'current_branch'
+    });
+    assert.equal(prep.formattedTitle, '[R10][#33][#34][#35][#36] Card & Footer Polish');
+    assert.equal(prep.launchConfig.issue, '#33');
+    assert.deepEqual(prep.launchConfig.issues, ['#33', '#34', '#35', '#36']);
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('formatWorkerSessionTitle & prepareWorkerLaunch (R13) - Failure Path 1 & 2: invalid issues array or tokens throw TypeError/Error', () => {
+  assert.throws(() => formatWorkerSessionTitle({ title: 'Valid Title', issues: {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be a string, positive integer, Array, or null\./
+  });
+  assert.throws(() => formatWorkerSessionTitle({ title: 'Valid Title', issues: ['#0'] }), {
+    name: 'Error',
+    message: /CRITICAL: Invalid GitHub issue reference/
+  });
+
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-launch-multi-fail-'));
+  try {
+    assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test', issues: 'not-valid' }), {
+      name: 'Error',
+      message: /CRITICAL: Invalid GitHub issue reference/
+    });
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
   }
 });
