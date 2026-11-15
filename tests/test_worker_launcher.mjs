@@ -759,6 +759,32 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
       name: 'Error',
       message: /^Model gemini-4-argon-medium not found in available models$/
     });
+
+    // Multi-tag [R16][#42] rawTitle does not leave orphaned '#42]' fragment, and pre-seeded session strips launcher tags
+    const cleanMultiTag = formatWorkerSessionTitle({
+      title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+      roadmapItemId: 'R16',
+      issue: '#42'
+    });
+    assert.equal(cleanMultiTag, '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives');
+
+    const launchRes = executeAgentApiNewConversation({
+      message: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata.\n[Execution Model Preference: gemini-4-carbon-medium]\n[Worktree Isolation: C:/tmp/wt on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]\n\nAdditional Instructions:\nVerify truncated tags.',
+      model: 'gemini-4-carbon-medium',
+      title: '[R16][#42] Strip Launcher Metadata',
+      projectId: 'proj-r16',
+      preparedLaunch: {
+        canonicalRoot: repoDir,
+        rawTitle: 'Strip Launcher Metadata',
+        worktree: { worktreePath: repoDir, branchName: 'feat/r16', isLinkedWorktree: false },
+        launchConfig: { milestoneId: 'R16', issue: '#42' }
+      },
+      execFn: () => JSON.stringify({ response: { newConversation: { conversationId: 'conv-r16-preseed' } } })
+    });
+    assert.equal(launchRes.response.newConversation.conversationId, 'conv-r16-preseed');
+    const preseeded = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r16-preseed.json'), 'utf8'));
+    assert.doesNotMatch(preseeded.lastPrompt, /Execution Model Preference|Worktree Isolation/);
+    assert.match(preseeded.lastPrompt, /Additional Instructions: Verify truncated tags\./);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

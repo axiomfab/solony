@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { cleanPromptText } from './brain-inspector.mjs';
 import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
 import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
 import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
@@ -181,8 +182,8 @@ export function discoverAvailableModels(options = {}) {
 
 function cleanRawTitle(rawTitle, roadmapItemId = null) {
   let clean = rawTitle
-    .replace(/^Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
-    .replace(/^Start an Atomic Project addressing\s*/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
     .replace(/^Atomic Project:?\s*/i, '')
     .trim();
 
@@ -196,14 +197,6 @@ function cleanRawTitle(rawTitle, roadmapItemId = null) {
   return clean.replace(/^\s*(?:\[\s*\]\s*)+/, '').trim() || rawTitle.trim();
 }
 
-/**
- * Resolves the first linked GitHub issue reference (`#N`) for a milestone or sub-milestone ID
- * by inspecting the workspace's `ROADMAP.md` (with sub-tasks inheriting from their parent milestone
- * when the sub-task itself has no direct issue tag).
- * @param {string} canonicalRoot
- * @param {string|null|undefined} milestoneId
- * @returns {string|null}
- */
 /**
  * Resolves all GitHub issue references linked to a roadmap milestone or sub-task
  * in `.solony/ROADMAP.md` as deduplicated ascending `#N` strings.
@@ -673,12 +666,14 @@ export function executeAgentApiNewConversation(options) {
         const wtPath = prep.worktree?.worktreePath || root;
         const git = existsSync(wtPath) ? getGitMetadata(wtPath) : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' };
         const nowIso = new Date().toISOString();
+        const initialLastPrompt = cleanPromptText(options.message);
         const record = {
           conversationId: newConvId,
           tier: 'ATOMIC',
           title: prep.rawTitle || resolvedTitle,
           summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
           annotationTitle: resolvedTitle,
+          ...(initialLastPrompt ? { lastPrompt: initialLastPrompt } : {}),
           roadmapItemId: prep.launchConfig?.milestoneId || null,
           clusterId: null,
           issue: prep.launchConfig?.issue || null,

@@ -4,6 +4,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
@@ -138,7 +139,7 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     }
     if (gitStateCache instanceof Map) gitStateCache.set(gitKey, liveGit);
   }
-  const storedSummary = typeof sess.summary === 'string' ? sess.summary.trim() : '';
+  const storedSummary = typeof sess.summary === 'string' ? cleanPromptText(sess.summary) : '';
   const healedSummary = (
     storedSummary.endsWith('…') &&
     brainInfo.firstPrompt &&
@@ -146,7 +147,8 @@ function enrichSessionForRead(sess, gitStateCache = null) {
   )
     ? brainInfo.firstPrompt
     : storedSummary;
-  const resolvedLastPrompt = brainInfo.latestPrompt || sess.lastPrompt || brainInfo.lastPrompt;
+  const storedLastPrompt = typeof sess.lastPrompt === 'string' ? cleanPromptText(sess.lastPrompt) : '';
+  const resolvedLastPrompt = brainInfo.latestPrompt || storedLastPrompt || brainInfo.lastPrompt;
   const archiveWrapUp = (sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
     ? { ...sess.archiveWrapUp }
     : null;

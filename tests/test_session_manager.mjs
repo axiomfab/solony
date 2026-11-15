@@ -22,7 +22,7 @@ import {
   updateSessionInline,
   archiveSession
 } from '../src/core/session-manager.mjs';
-import { clearBrainInspectorCache, cleanPromptText } from '../src/core/brain-inspector.mjs';
+import { clearBrainInspectorCache, cleanPromptText, stripLauncherMetadataTags } from '../src/core/brain-inspector.mjs';
 import { initWorkspace, getWorkspaceBoardState } from '../src/core/solony-core.mjs';
 
 test('readAnnotationMetadata - Happy Path: parses title and pinned flag from pbtxt', () => {
@@ -905,6 +905,81 @@ test('evaluateAutoElevation & elevateSession (R13) - Happy Path: extracts multip
   }
 });
 
+test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Happy Path: strips complete and truncated launcher metadata brackets BEFORE maxLen truncation and heals legacy sessions', () => {
+  const rawLaunchedPrompt = [
+    'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.',
+    '[Execution Model Preference: gemini-4-carbon-medium]',
+    '[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r16-strip-launcher-metadata-brackets on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]'
+  ].join('\n');
+
+  assert.equal(
+    stripLauncherMetadataTags(rawLaunchedPrompt),
+    'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.'
+  );
+  assert.equal(
+    stripLauncherMetadataTags('Start an Atomic Project addressing Fix #25. [Execution Mo…'),
+    'Start an Atomic Project addressing Fix #25.'
+  );
+  assert.equal(
+    stripLauncherMetadataTags('Start an Atomic Project addressing Fix #26. [Execution Model Preferenc…'),
+    'Start an Atomic Project addressing Fix #26.'
+  );
+  assert.equal(
+    stripLauncherMetadataTags('Start an Atomic Project addressing Fix #25. [Execution Model Preference: gemini-3.8-flash-medium] [Worktree I…'),
+    'Start an Atomic Project addressing Fix #25.'
+  );
+  // Preserves legitimate milestone/issue brackets and code expressions
+  assert.equal(
+    stripLauncherMetadataTags('[R16][#42] Keep milestone tags and arr[idx'),
+    '[R16][#42] Keep milestone tags and arr[idx'
+  );
+
+  // Strips metadata BEFORE applying maxLen so custom instructions survive instead of slicing inside metadata
+  const promptWithInstructions = `${rawLaunchedPrompt}\n\nAdditional Instructions:\nEnsure dark slate contrast passes AA.`;
+  assert.ok(promptWithInstructions.length > 350);
+  const cleanedBounded = cleanPromptText(promptWithInstructions, 190);
+  assert.doesNotMatch(cleanedBounded, /Execution Model|Worktree Isolation/);
+  assert.match(cleanedBounded, /Additional Instructions: Ensure dark slate contrast passes AA\./);
+
+  // Unclosed <USER_REQUEST> wrapper from truncated transcripts is also stripped cleanly
+  assert.equal(
+    cleanPromptText('Context prefix\n<USER_REQUEST>Start an Atomic Project addressing Fix #42. [Execution Mo…'),
+    'Start an Atomic Project addressing Fix #42.'
+  );
+
+  // Legacy session JSON with truncated '[Execution Mo…' in lastPrompt is healed by getWorkspaceBoardState
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r16-ws-'));
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-r16', name: 'R16 Test', description: '' });
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'conv-r16-legacy.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'conv-r16-legacy',
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        title: '[R16][#42] Strip Launcher Metadata Brackets',
+        summary: '[R16][#42] Strip Launcher Metadata Brackets [Execution Mo…',
+        lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets. [Execution Mo…',
+        git: { branch: 'feat/r16', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+    const board = getWorkspaceBoardState(tmpDir);
+    assert.equal(board.atomicProjects.length, 1);
+    assert.equal(
+      board.atomicProjects[0].lastPrompt,
+      'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets.'
+    );
+    assert.equal(
+      board.atomicProjects[0].summary,
+      '[R16][#42] Strip Launcher Metadata Brackets'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('elevateSession (R13) - Failure Path 1 & 2: invalid issues types or tokens throw TypeError/Error', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-elev-fail-'));
   try {
@@ -955,4 +1030,19 @@ test('updateSessionInline (R13) - Happy Path & Failure Paths: persists multi-iss
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Failure Path 1 & 2: invalid types throw TypeError', () => {
+  assert.throws(() => stripLauncherMetadataTags(null), {
+    name: 'TypeError',
+    message: /CRITICAL: rawText must be a string\./
+  });
+  assert.throws(() => stripLauncherMetadataTags(12345), {
+    name: 'TypeError',
+    message: /CRITICAL: rawText must be a string\./
+  });
+  assert.throws(() => cleanPromptText('valid', 1), {
+    name: 'TypeError',
+    message: /CRITICAL: maxLen must be a finite number greater than 1, null, or undefined\./
+  });
 });
