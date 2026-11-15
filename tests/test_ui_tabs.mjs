@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/cards.js';
+import '../sidecars/solony-panel/ui/reconciler.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
 
@@ -14,6 +15,8 @@ const {
   isNarrativeStalled,
   resolveSessionCheckpointStatus,
   resolveSessionProgressTone,
+  resolveCardStatusTone,
+  hasCardOpenPopover,
   isSessionProgressPulsing,
   resolveSessionNarrative,
   formatNarrativeHtml,
@@ -29,6 +32,7 @@ const {
   resolveMilestoneTooltip,
   formatArtifactsTooltip,
   renderRoadmapRow,
+  renderClusterCard,
   renderSessionCard,
   isMilestoneShipped,
   resolveInitialScratchExpanded,
@@ -47,6 +51,7 @@ const {
   sortBoardCards,
   classifyGitErrorForUi
 } = globalThis.SolonyCards;
+const { reconcileWorkersBoard } = globalThis.SolonyReconciler;
 const {
   openModal,
   closeModal,
@@ -2813,4 +2818,331 @@ test('R9 sidecar server.mjs & app.js wiring: structured Git errors, recovery par
   assert.match(appSrc, /data-merge-stash-root/);
   assert.match(appSrc, /data-merge-checkout-base/);
   assert.match(appSrc, /data-resolve-mode/);
+});
+
+test('resolveCardStatusTone (R10 / #36) - Happy Path: resolves working, healthy, completed, waiting, waiting-silenced, stalled, cluster, and SCRATCH neutral tones', () => {
+  const fixedNow = Date.parse('2026-08-01T12:00:00Z');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a1', isWorking: true, progress: { percent: 25 } }, { nowMs: fixedNow }), 'working');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a2', isWorking: false, progress: { percent: 40 } }, { nowMs: fixedNow }), 'healthy');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a3', isWorking: false, progress: { percent: 100 } }, { nowMs: fixedNow }), 'completed');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a4', isWorking: false, isWaitingForUser: true, progress: { percent: 60 } }, { nowMs: fixedNow }), 'waiting');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a5', isWorking: false, isWaitingForUser: true, silencedUntil: 'indefinite', progress: { percent: 60 } }, { nowMs: fixedNow }), 'waiting-silenced');
+  assert.equal(resolveCardStatusTone({ conversationId: 'a6', isWorking: true, status: 'BLOCKED' }, { nowMs: fixedNow }), 'stalled');
+
+  // SCRATCH cards stay neutral at rest unless working or stalled
+  assert.equal(resolveCardStatusTone({ conversationId: 'sc1', tier: 'SCRATCH', isWaitingForUser: true }, { nowMs: fixedNow }), 'neutral');
+  assert.equal(resolveCardStatusTone({ conversationId: 'sc2', isWorking: false, progress: { percent: 50 } }, { isScratch: true, nowMs: fixedNow }), 'neutral');
+  assert.equal(resolveCardStatusTone({ conversationId: 'sc3', tier: 'SCRATCH', isWorking: true }, { nowMs: fixedNow }), 'working');
+  assert.equal(resolveCardStatusTone({ conversationId: 'sc4', tier: 'SCRATCH', status: 'STALLED' }, { nowMs: fixedNow }), 'stalled');
+
+  // Cluster precedence: cluster stalled > working > member stalled > member waiting > completed > all-member waiting-silenced > healthy
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c1',
+    status: 'BLOCKED',
+    isWorking: true,
+    sessions: [{ conversationId: 'm1', isWorking: true }]
+  }, { nowMs: fixedNow }), 'stalled');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c2',
+    isWorking: true,
+    sessions: [{ conversationId: 'm1', status: 'BLOCKED' }]
+  }, { nowMs: fixedNow }), 'working');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c3',
+    isWorking: false,
+    sessions: [{ conversationId: 'm1', status: 'ERROR' }, { conversationId: 'm2', isWaitingForUser: true }]
+  }, { nowMs: fixedNow }), 'stalled');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c4',
+    isWorking: false,
+    sessions: [{ conversationId: 'm1', isWaitingForUser: true }, { conversationId: 'm2', isWaitingForUser: true, silencedUntil: 'indefinite' }]
+  }, { nowMs: fixedNow }), 'waiting');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c5',
+    isWorking: false,
+    sessions: [{ conversationId: 'm1', progress: { percent: 100 } }, { conversationId: 'm2', progress: { percent: 100 } }]
+  }, { nowMs: fixedNow }), 'completed');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c6',
+    isWorking: false,
+    sessions: [{ conversationId: 'm1', isWaitingForUser: true, silencedUntil: 'indefinite' }]
+  }, { nowMs: fixedNow }), 'waiting-silenced');
+  assert.equal(resolveCardStatusTone({
+    clusterId: 'c7',
+    isWorking: false,
+    sessions: [{ conversationId: 'm1', progress: { percent: 30 } }]
+  }, { nowMs: fixedNow }), 'healthy');
+});
+
+test('resolveCardStatusTone (R10 / #36) - Failure Paths: invalid target, options, isScratch, or nowMs throw TypeError', () => {
+  assert.throws(() => resolveCardStatusTone(null), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => resolveCardStatusTone({ conversationId: 's1' }, []), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => resolveCardStatusTone({ conversationId: 's1' }, { isScratch: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.isScratch must be a boolean when provided\./
+  });
+  assert.throws(() => resolveCardStatusTone({ conversationId: 's1' }, { nowMs: -1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.nowMs must be a positive finite number\./
+  });
+});
+
+test('hasCardOpenPopover (R10 / #33) - Happy Path: detects open git, overflow, silence, cluster-member, and Program HQ workspace popovers', () => {
+  assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openGitDropdownId: 's1' }), true);
+  assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openGitDropdownId: 's1', pendingGitIds: new Set(['s1']) }), false);
+  assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openOverflowMenuId: 'sess:s1' }), true);
+  assert.equal(hasCardOpenPopover({ conversationId: 's1', isWaitingForUser: true }, { openOverflowMenuId: 'silence:s1' }), true);
+  assert.equal(hasCardOpenPopover({ conversationId: 's1', isWorking: false }, { openOverflowMenuId: 'silence:s1' }), false);
+
+  const cluster = {
+    clusterId: 'c1',
+    sessions: [
+      { conversationId: 'm1', git: { branch: 'feat/m1' } },
+      { conversationId: 'm2', isWaitingForUser: true }
+    ]
+  };
+  assert.equal(hasCardOpenPopover(cluster, { openGitDropdownId: 'm1' }), true);
+  assert.equal(hasCardOpenPopover(cluster, { openOverflowMenuId: 'silence:m2' }), true);
+  assert.equal(hasCardOpenPopover(cluster, { openGitDropdownId: 'other' }), false);
+
+  const wsEntry = {
+    workspaceId: 'ws-a',
+    reachable: true,
+    board: {
+      workspace: { workspaceId: 'ws-a' },
+      clusters: [cluster],
+      atomicProjects: [{ conversationId: 'a1' }]
+    }
+  };
+  assert.equal(hasCardOpenPopover(wsEntry, { openOverflowMenuId: 'ws:ws-a' }), true);
+  assert.equal(hasCardOpenPopover(wsEntry, { openOverflowMenuId: 'sess:a1' }), true);
+  assert.equal(hasCardOpenPopover(wsEntry, { openGitDropdownId: 'm1' }), true);
+  assert.equal(hasCardOpenPopover(wsEntry, {}), false);
+});
+
+test('hasCardOpenPopover (R10 / #33) - Failure Paths: invalid target or cardOpts throw TypeError', () => {
+  assert.throws(() => hasCardOpenPopover([]), {
+    name: 'TypeError',
+    message: /CRITICAL: target must be a non-null plain object\./
+  });
+  assert.throws(() => hasCardOpenPopover({ conversationId: 's1' }, null), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts must be a non-null plain object\./
+  });
+  assert.throws(() => hasCardOpenPopover({ conversationId: 's1' }, { openGitDropdownId: 42 }), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts\.openGitDropdownId must be a string, null, or undefined\./
+  });
+  assert.throws(() => hasCardOpenPopover({ conversationId: 's1' }, { openOverflowMenuId: 99 }), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts\.openOverflowMenuId must be a string, null, or undefined\./
+  });
+  assert.throws(() => hasCardOpenPopover({ conversationId: 's1' }, { pendingGitIds: ['s1'] }), {
+    name: 'TypeError',
+    message: /CRITICAL: cardOpts\.pendingGitIds must be a Set when provided\./
+  });
+});
+
+test('R10.1 (#33) DOM & CSS Popover Layering: elevates open popover hosts, prevents stale opacity bleed-through, and cleans up on dismiss', () => {
+  const staleSess = {
+    conversationId: 'stale-1',
+    title: 'Stale Worker',
+    updatedAt: '2020-01-01T00:00:00Z',
+    isWaitingForUser: true,
+    git: { branch: 'feat/stale' }
+  };
+
+  const closedHtml = renderSessionCard(staleSess, false, {});
+  assert.doesNotMatch(closedHtml, /has-open-popover/);
+  assert.match(closedHtml, /class="project-card session-card\s+is-stale"/);
+
+  for (const cardOpts of [
+    { openGitDropdownId: 'stale-1' },
+    { openOverflowMenuId: 'sess:stale-1' },
+    { openOverflowMenuId: 'silence:stale-1' }
+  ]) {
+    const openHtml = renderSessionCard(staleSess, false, cardOpts);
+    assert.match(openHtml, /class="project-card session-card\s+is-stale has-open-popover"/);
+  }
+
+  const clusterHtml = renderClusterCard({
+    clusterId: 'clus-1',
+    title: 'Cluster',
+    sessions: [{ conversationId: 'm1', title: 'Member 1', git: { branch: 'feat/m1' } }]
+  }, { openGitDropdownId: 'm1' });
+  assert.match(clusterHtml, /class="project-card cluster-card\s+has-open-popover"/);
+  assert.match(clusterHtml, /class="bundled-mini-card\s+has-open-popover"/);
+
+  const idleWsHtml = renderProgramWorkspaceSection({
+    workspaceId: 'ws-idle',
+    name: 'Idle WS',
+    path: 'C:/repo/idle',
+    reachable: true,
+    board: { workspace: { workspaceId: 'ws-idle', roadmap: [] }, clusters: [], atomicProjects: [] }
+  }, { openOverflowMenuId: 'ws:ws-idle' });
+  assert.match(idleWsHtml, /<section class="program-ws-section is-idle is-collapsed has-open-popover"/);
+
+  const unreachWsHtml = renderProgramWorkspaceSection({
+    workspaceId: 'ws-down',
+    name: 'Down WS',
+    path: 'C:/repo/down',
+    reachable: false
+  }, { openOverflowMenuId: 'ws:ws-down' });
+  assert.match(unreachWsHtml, /<section class="program-ws-section is-unreachable has-open-popover"/);
+
+  // dismissOverflowMenus removes .has-open-popover when no .git-chip-wrap.is-open remains
+  const makeClassSet = (...initial) => {
+    const set = new Set(initial);
+    return {
+      remove: (cls) => set.delete(cls),
+      add: (cls) => set.add(cls),
+      contains: (cls) => set.has(cls)
+    };
+  };
+  const hostWithoutGit = { classList: makeClassSet('project-card', 'is-stale', 'has-open-popover'), querySelector: () => null };
+  const hostWithGitOpen = { classList: makeClassSet('project-card', 'is-stale', 'has-open-popover'), querySelector: (sel) => (sel === '.git-chip-wrap.is-open' ? {} : null) };
+  const dismissed = dismissOverflowMenus({
+    querySelectorAll: (sel) => {
+      if (sel === '.overflow-menu-wrap.is-open') return [{ classList: makeClassSet('overflow-menu-wrap', 'is-open') }];
+      if (sel === '.has-open-popover') return [hostWithoutGit, hostWithGitOpen];
+      return [];
+    }
+  });
+  assert.equal(dismissed, 1);
+  assert.equal(hostWithoutGit.classList.contains('has-open-popover'), false);
+  assert.equal(hostWithGitOpen.classList.contains('has-open-popover'), true);
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.72;/);
+  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.bundled-mini-card\.has-open-popover,\s*\.bundled-mini-card:has\(\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*55;/s);
+  assert.match(css, /\.program-ws-section\.is-idle:not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.78;/);
+  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*65;/s);
+  assert.match(css, /\.overflow-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*70;/s);
+  assert.match(css, /\.silence-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*72;/s);
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*75;/s);
+});
+
+test('R10.2 (#34) CSS Quiet Card Footer Controls: transparent resting border/background in .card-footer while preserving reveal on hover/focus/open', () => {
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  // Quiet resting rule scoped strictly to .card-footer (preserving layout box metrics with transparent border)
+  assert.match(css, /\.card-footer\s+\.inline-pill,\s*\.card-footer\s+\.git-status-chip[^}]*\{\s*background:\s*transparent;\s*border-color:\s*transparent;\s*\}/s);
+  // Subtle resting color hints on quiet Git trigger
+  assert.match(css, /\.card-footer\s+\.git-status-chip\.tone-dirty\s+\.git-chip-branch\s*\{/);
+  assert.match(css, /\.card-footer\s+\.git-status-chip\.tone-error\s+\.git-chip-branch\s*\{/);
+  // Reveal chrome on hover, focus-visible, and open popover
+  assert.match(css, /\.card-footer\s+\.inline-pill:hover,\s*\.card-footer\s+\.inline-pill:focus-visible\s*\{[^}]*border-color:/s);
+  assert.match(css, /\.card-footer\s+button\.git-status-chip:hover:not\(:disabled\),\s*\.card-footer\s+button\.git-status-chip:focus-visible:not\(:disabled\),\s*\.card-footer\s+\.git-chip-wrap\.is-open\s+\.git-status-chip\s*\{/s);
+  // Global .inline-pill outside .card-footer still retains its pill border & background (Program HQ / cluster header pills)
+  assert.match(css, /^\.inline-pill\s*\{[^}]*background:\s*rgba\(148,\s*163,\s*184,\s*0\.1\);[^}]*border:\s*1px solid var\(--border-subtle\);/m);
+});
+
+test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse & Live Reconciler Sync', () => {
+  const workingHtml = renderSessionCard({ conversationId: 'w1', isWorking: true, progress: { percent: 0 } }, false, {});
+  assert.match(workingHtml, /data-status-tone="working"/);
+  const waitingHtml = renderSessionCard({ conversationId: 'w2', isWorking: false, isWaitingForUser: true, progress: { percent: 50 } }, false, {});
+  assert.match(waitingHtml, /data-status-tone="waiting"/);
+  const silencedHtml = renderSessionCard({ conversationId: 'w3', isWorking: false, isWaitingForUser: true, silencedUntil: 'indefinite', progress: { percent: 50 } }, false, {});
+  assert.match(silencedHtml, /data-status-tone="waiting-silenced"/);
+  const scratchIdleHtml = renderSessionCard({ conversationId: 'w4', isWorking: false }, true, {});
+  assert.match(scratchIdleHtml, /data-status-tone="neutral"/);
+  const clusterHtml = renderClusterCard({ clusterId: 'c1', title: 'Cluster 1', isWorking: true, sessions: [] }, {});
+  assert.match(clusterHtml, /data-status-tone="working"/);
+
+  // Live reconciler updates data-status-tone in-place on the same DOM node across polls
+  const makeNode = (tagName = 'div', attrsObj = {}) => {
+    const attrs = new Map(Object.entries(attrsObj));
+    const children = [];
+    const el = {
+      tagName: tagName.toUpperCase(),
+      children,
+      attributes: Array.from(attrs.entries()).map(([k, v]) => ({ name: k, value: v })),
+      className: attrsObj.class || '',
+      innerHTML: '',
+      getAttribute: (name) => attrs.get(name) || null,
+      setAttribute: (name, val) => {
+        attrs.set(name, String(val));
+        if (name === 'class') el.className = String(val);
+        el.attributes = Array.from(attrs.entries()).map(([k, v]) => ({ name: k, value: v }));
+      },
+      removeAttribute: (name) => {
+        attrs.delete(name);
+        el.attributes = Array.from(attrs.entries()).map(([k, v]) => ({ name: k, value: v }));
+      },
+      appendChild: (c) => { children.push(c); return c; },
+      removeChild: (c) => { const idx = children.indexOf(c); if (idx !== -1) children.splice(idx, 1); return c; },
+      insertBefore: (c, ref) => {
+        const i = children.indexOf(c); if (i !== -1) children.splice(i, 1);
+        const r = ref ? children.indexOf(ref) : -1;
+        if (r === -1) children.push(c); else children.splice(r, 0, c);
+        return c;
+      }
+    };
+    el.ownerDocument = {
+      createElement: (tag) => {
+        const wrapper = makeNode(tag);
+        Object.defineProperty(wrapper, 'innerHTML', {
+          set: (html) => {
+            const trimmed = html.trim();
+            const openMatch = trimmed.match(/^<([a-z0-9-]+)([^>]*)>([\s\S]*)<\/\1>$/i);
+            if (openMatch) {
+              const attrObj = {};
+              const attrRe = /([a-z0-9_-]+)="([^"]*)"/gi;
+              let m;
+              while ((m = attrRe.exec(openMatch[2])) !== null) attrObj[m[1]] = m[2];
+              const child = makeNode(openMatch[1], attrObj);
+              child.innerHTML = openMatch[3];
+              child.ownerDocument = el.ownerDocument;
+              wrapper.firstElementChild = child;
+            }
+          }
+        });
+        return wrapper;
+      }
+    };
+    return el;
+  };
+  const activeGrid = makeNode('div', { id: 'active-board-grid' });
+  const scratchGrid = makeNode('div', { id: 'scratch-tray-grid' });
+  const scratchTitle = { textContent: 'Scratch Tray (0)' };
+  const doc = {
+    getElementById: (id) => (id === 'active-board-grid' ? activeGrid : (id === 'scratch-tray-grid' ? scratchGrid : (id === 'scratch-tray-title' ? scratchTitle : null)))
+  };
+  const renderers = { renderClusterCard, renderSessionCard };
+
+  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: true, progress: { percent: 0 } }], scratchSessions: [] }, renderers);
+  const liveNode = activeGrid.children[0];
+  assert.equal(liveNode.getAttribute('data-status-tone'), 'working');
+
+  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, isWaitingForUser: true, progress: { percent: 45 } }], scratchSessions: [] }, renderers);
+  assert.equal(activeGrid.children[0], liveNode);
+  assert.equal(liveNode.getAttribute('data-status-tone'), 'waiting');
+
+  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, status: 'BLOCKED', progress: { percent: 45 } }], scratchSessions: [] }, renderers);
+  assert.equal(activeGrid.children[0], liveNode);
+  assert.equal(liveNode.getAttribute('data-status-tone'), 'stalled');
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  const workingBorderPulseMatch = css.match(/@keyframes solony-working-border-pulse\s*\{[\s\S]*?\n\}/);
+  assert.ok(workingBorderPulseMatch, 'solony-working-border-pulse keyframes must exist');
+  assert.match(workingBorderPulseMatch[0], /74,\s*222,\s*128|34,\s*197,\s*94/);
+  assert.doesNotMatch(workingBorderPulseMatch[0], /56,\s*189,\s*248/);
+  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*animation:\s*solony-working-border-pulse\s+1\.2s\s+infinite\s+ease-in-out;/s);
+  assert.match(css, /\.card-inline-progress\.is-pulsing \.card-progress-fill,\s*\.project-card\.cluster-card\.is-working \.progress-fill\s*\{[^}]*animation:\s*solony-progress-bar-pulse\s+1\.2s\s+infinite\s+ease-in-out;/s);
+  assert.match(css, /\.card-inline-progress\.is-pulsing \.card-progress-track,\s*\.project-card\.cluster-card\.is-working \.progress-track\s*\{[^}]*overflow:\s*visible;[^}]*animation:\s*solony-track-pulse\s+1\.2s\s+infinite\s+ease-in-out;/s);
+  assert.match(css, /\.project-card\[data-status-tone="waiting"\]\s*\{\s*border-color:\s*rgba\(245,\s*158,\s*11,/);
+  assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\]\s*\{\s*border-color:\s*rgba\(148,\s*163,\s*184,/);
+  assert.match(css, /\.project-card\[data-status-tone="healthy"\]\s*\{\s*border-color:\s*rgba\(34,\s*197,\s*94,/);
+  assert.match(css, /\.project-card\[data-status-tone="completed"\]\s*\{\s*border-color:\s*rgba\(22,\s*163,\s*74,/);
+
+  const indexHtml = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/index.html'), 'utf8');
+  assert.match(indexHtml, /styles\.css\?v=0\.2\.2/);
+  assert.match(indexHtml, /cards\.js\?v=0\.2\.2/);
+  assert.match(indexHtml, /reconciler\.js\?v=0\.2\.2/);
 });

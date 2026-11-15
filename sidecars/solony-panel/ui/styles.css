@@ -292,30 +292,76 @@ body {
 }
 
 .project-card:hover {
-  border-color: rgba(56, 189, 248, 0.45);
+  border-color: rgba(148, 163, 184, 0.42);
   background: var(--bg-card-hover);
   opacity: 1;
 }
 
+.project-card[data-status-tone="healthy"] {
+  border-color: rgba(34, 197, 94, 0.32);
+}
+
+.project-card[data-status-tone="healthy"]:hover {
+  border-color: rgba(74, 222, 128, 0.56);
+}
+
+.project-card[data-status-tone="completed"] {
+  border-color: rgba(22, 163, 74, 0.42);
+}
+
+.project-card[data-status-tone="completed"]:hover {
+  border-color: rgba(34, 197, 94, 0.65);
+}
+
+.project-card[data-status-tone="waiting"] {
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+.project-card[data-status-tone="waiting"]:hover {
+  border-color: rgba(251, 191, 36, 0.72);
+}
+
+.project-card[data-status-tone="waiting-silenced"] {
+  border-color: rgba(148, 163, 184, 0.24);
+}
+
+.project-card[data-status-tone="waiting-silenced"]:hover {
+  border-color: rgba(148, 163, 184, 0.44);
+}
+
 @keyframes solony-working-border-pulse {
   0%, 100% {
-    border-color: rgba(56, 189, 248, 0.55);
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.14);
+    border-color: rgba(74, 222, 128, 0.92);
+    box-shadow: 0 0 18px rgba(34, 197, 94, 0.34);
   }
   50% {
-    border-color: rgba(56, 189, 248, 0.92);
-    box-shadow: 0 0 18px rgba(56, 189, 248, 0.32);
+    border-color: rgba(34, 197, 94, 0.36);
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.10);
   }
 }
 
-.project-card.is-working, .bundled-mini-card.is-working {
-  border-color: rgba(56, 189, 248, 0.72);
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.2);
-  animation: solony-working-border-pulse 2.2s infinite ease-in-out;
+.project-card[data-status-tone="working"],
+.project-card.is-working:not([data-status-tone="stalled"]):not(.is-stalled),
+.bundled-mini-card.is-working {
+  border-color: rgba(34, 197, 94, 0.78);
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.24);
+  animation: solony-working-border-pulse 1.2s infinite ease-in-out;
 }
 
-.project-card.is-stale:not(.is-working) {
+.project-card[data-status-tone="working"]:hover,
+.project-card.is-working:not([data-status-tone="stalled"]):not(.is-stalled):hover {
+  border-color: rgba(74, 222, 128, 0.96);
+}
+
+.project-card.is-stale:not(.is-working):not(.has-open-popover):not(:has(.is-open)) {
   opacity: 0.72;
+}
+
+.project-card.has-open-popover,
+.project-card:has(.is-open) {
+  opacity: 1;
+  position: relative;
+  z-index: 60;
 }
 
 .project-card.is-archiving {
@@ -458,50 +504,55 @@ body {
 @keyframes solony-progress-bar-pulse {
   0%, 100% {
     opacity: 1;
-    box-shadow: 0 0 8px rgba(34, 197, 94, 0.55);
+    filter: brightness(1.15);
+    box-shadow: 0 0 12px rgba(74, 222, 128, 0.85);
   }
   50% {
-    opacity: 0.55;
-    box-shadow: 0 0 2px rgba(34, 197, 94, 0.15);
+    opacity: 0.22;
+    filter: brightness(0.85);
+    box-shadow: 0 0 2px rgba(34, 197, 94, 0.12);
   }
 }
 
 @keyframes solony-track-pulse {
   0%, 100% {
-    background-color: rgba(16, 185, 129, 0.28);
-    box-shadow: 0 0 6px rgba(16, 185, 129, 0.25);
+    background-color: rgba(16, 185, 129, 0.44);
+    box-shadow: 0 0 10px rgba(16, 185, 129, 0.52);
   }
   50% {
-    background-color: rgba(16, 185, 129, 0.10);
-    box-shadow: 0 0 1px rgba(16, 185, 129, 0.05);
+    background-color: rgba(16, 185, 129, 0.08);
+    box-shadow: none;
   }
 }
 
 @keyframes solony-percentage-pulse {
   0%, 100% {
     opacity: 1;
-    text-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+    text-shadow: 0 0 10px rgba(74, 222, 128, 0.78);
   }
   50% {
-    opacity: 0.6;
-    text-shadow: 0 0 2px rgba(34, 197, 94, 0.15);
+    opacity: 0.32;
+    text-shadow: none;
   }
 }
 
 .card-inline-progress.is-pulsing .card-progress-fill,
 .project-card.cluster-card.is-working .progress-fill {
-  animation: solony-progress-bar-pulse 1.5s infinite ease-in-out;
+  background: var(--accent-green);
+  animation: solony-progress-bar-pulse 1.2s infinite ease-in-out;
 }
 
 .card-inline-progress.is-pulsing .card-progress-track,
 .project-card.cluster-card.is-working .progress-track {
-  background-color: rgba(16, 185, 129, 0.20);
-  animation: solony-track-pulse 1.5s infinite ease-in-out;
+  overflow: visible;
+  background-color: rgba(16, 185, 129, 0.28);
+  animation: solony-track-pulse 1.2s infinite ease-in-out;
 }
 
 .card-inline-progress.is-pulsing .card-progress-pct,
 .project-card.cluster-card.is-working .cluster-progress-pct {
-  animation: solony-percentage-pulse 1.5s infinite ease-in-out;
+  color: #4ade80;
+  animation: solony-percentage-pulse 1.2s infinite ease-in-out;
 }
 
 .card-inline-progress.tone-stalled .card-progress-pct {
@@ -528,12 +579,14 @@ body {
   background: rgba(245, 158, 11, 0.38);
 }
 
+.project-card[data-status-tone="stalled"],
 .project-card.session-card.is-stalled {
-  border-color: rgba(239, 68, 68, 0.36);
+  border-color: rgba(239, 68, 68, 0.46);
 }
 
+.project-card[data-status-tone="stalled"]:hover,
 .project-card.session-card.is-stalled:hover {
-  border-color: rgba(239, 68, 68, 0.58);
+  border-color: rgba(248, 113, 113, 0.74);
 }
 
 .icon-btn.is-stalled-btn {
@@ -677,11 +730,12 @@ body {
   right: 0;
   min-width: 196px;
   background: #0f172a;
+  opacity: 1;
   border: 1px solid rgba(56, 189, 248, 0.42);
   border-radius: 8px;
   padding: 4px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
-  z-index: 45;
+  z-index: 70;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -806,7 +860,8 @@ body {
 
 .silence-menu-dropdown {
   min-width: 168px;
-  z-index: 48;
+  opacity: 1;
+  z-index: 72;
 }
 
 .silence-menu-header {
@@ -998,6 +1053,126 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 }
 .roadmap-chevron.is-spacer { visibility: hidden; pointer-events: none; }
 
+/* R10 (#34): Quiet borderless card-footer pills & Git trigger at rest; reveal button chrome on hover/focus/open */
+.card-footer .inline-pill,
+.card-footer .git-status-chip,
+.card-footer .git-status-chip.tone-merged,
+.card-footer .git-status-chip.tone-dirty,
+.card-footer .git-status-chip.tone-ahead,
+.card-footer .git-status-chip.tone-conflict,
+.card-footer .git-status-chip.tone-error {
+  background: transparent;
+  border-color: transparent;
+}
+
+.card-footer .inline-pill {
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.card-footer .git-status-chip.tone-merged .git-chip-branch {
+  color: #86efac;
+}
+
+.card-footer .git-status-chip.tone-dirty .git-chip-branch {
+  color: #fde68a;
+}
+
+.card-footer .git-status-chip.tone-ahead .git-chip-branch {
+  color: #bae6fd;
+}
+
+.card-footer .git-status-chip.tone-conflict .git-chip-branch {
+  color: #fcd34d;
+}
+
+.card-footer .git-status-chip.tone-error .git-chip-branch {
+  color: #fca5a5;
+}
+
+.card-footer .inline-pill:hover,
+.card-footer .inline-pill:focus-visible {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.34);
+  color: #e2e8f0;
+}
+
+.card-footer a.inline-pill-link:hover,
+.card-footer a.inline-pill-link:focus-visible {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-blue);
+}
+
+.card-footer button.git-status-chip:hover:not(:disabled),
+.card-footer button.git-status-chip:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip {
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+
+.card-footer button.git-status-chip.tone-dirty:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-dirty:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-dirty,
+.card-footer button.git-status-chip.tone-dirty:hover:not(:disabled) .git-chip-branch,
+.card-footer button.git-status-chip.tone-dirty:focus-visible:not(:disabled) .git-chip-branch,
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-dirty .git-chip-branch {
+  color: #fcd34d;
+}
+
+.card-footer button.git-status-chip.tone-dirty:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-dirty:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-dirty {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.card-footer button.git-status-chip.tone-ahead:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-ahead:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-ahead,
+.card-footer button.git-status-chip.tone-ahead:hover:not(:disabled) .git-chip-branch,
+.card-footer button.git-status-chip.tone-ahead:focus-visible:not(:disabled) .git-chip-branch,
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-ahead .git-chip-branch {
+  color: var(--accent-blue);
+}
+
+.card-footer button.git-status-chip.tone-ahead:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-ahead:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-ahead {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.card-footer button.git-status-chip.tone-conflict:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-conflict:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-conflict,
+.card-footer button.git-status-chip.tone-conflict:hover:not(:disabled) .git-chip-branch,
+.card-footer button.git-status-chip.tone-conflict:focus-visible:not(:disabled) .git-chip-branch,
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-conflict .git-chip-branch {
+  color: #fcd34d;
+}
+
+.card-footer button.git-status-chip.tone-conflict:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-conflict:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-conflict {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.card-footer button.git-status-chip.tone-error:hover:not(:disabled),
+.card-footer button.git-status-chip.tone-error:focus-visible:not(:disabled),
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-error {
+  border-color: rgba(239, 68, 68, 0.85);
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.card-footer button.git-status-chip.tone-error:hover:not(:disabled) .git-chip-branch,
+.card-footer button.git-status-chip.tone-error:focus-visible:not(:disabled) .git-chip-branch,
+.card-footer .git-chip-wrap.is-open .git-status-chip.tone-error .git-chip-branch {
+  color: #f87171;
+}
+
 .git-chip-caret {
   font-size: 9px;
   opacity: 0.7;
@@ -1014,11 +1189,12 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   overflow-y: auto;
   box-sizing: border-box;
   background: #0f172a;
+  opacity: 1;
   border: 1px solid rgba(56, 189, 248, 0.42);
   border-radius: 8px;
   padding: 10px 12px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72);
-  z-index: 50;
+  z-index: 75;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1295,6 +1471,13 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   font-size: 12px;
 }
 
+.bundled-mini-card.has-open-popover,
+.bundled-mini-card:has(.is-open) {
+  opacity: 1;
+  position: relative;
+  z-index: 55;
+}
+
 .btn {
   cursor: pointer;
   border: 1px solid var(--border-subtle);
@@ -1486,12 +1669,20 @@ body.is-program-mode .program-portfolio-bar {
   gap: 10px;
 }
 
-.program-ws-section.is-idle {
+.program-ws-section.is-idle:not(.has-open-popover):not(:has(.is-open)) {
   opacity: 0.78;
 }
 
-.program-ws-section.is-idle:hover {
+.program-ws-section.is-idle:hover,
+.program-ws-section.has-open-popover,
+.program-ws-section:has(.is-open) {
   opacity: 1;
+}
+
+.program-ws-section.has-open-popover,
+.program-ws-section:has(.is-open) {
+  position: relative;
+  z-index: 65;
 }
 
 .program-ws-header {
