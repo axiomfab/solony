@@ -19,7 +19,7 @@
 - [x] **[R11]** Fix & Polish Launch Worker Session Modal [#18] [#37]
   - [ ] **[R11.1]** Fix silent launch failure when adding additional instructions or selecting Argon model [#18]
   - [ ] **[R11.2]** Remove confusing internal `.solony/worktrees/` path from strategy dropdown [#37]
-- [ ] **[R12]** Improve Worker Card Narrative Messages & Live Archive Progress [#40] [#41]
+- [x] **[R12]** Improve Worker Card Narrative Messages & Live Archive Progress [#40] [#41]
   - [ ] **[R12.1]** Reuse card status/narrative field to show live background wrap-up progress while archiving [#40]
   - [ ] **[R12.2]** Preserve full untruncated message text in tooltip when hovering truncated card narratives [#41]
 - [ ] **[R13]** Support Multi-Issue Linking Across Worker Sessions & Wrap-Up [#39]
