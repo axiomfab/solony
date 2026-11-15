@@ -1722,10 +1722,16 @@ body.is-program-mode .program-portfolio-bar {
 
 .program-ws-title-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.program-ws-title-row .badge,
+.program-ws-title-row .inline-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .program-ws-name {
@@ -1733,12 +1739,30 @@ body.is-program-mode .program-portfolio-bar {
   font-size: 13.5px;
   font-weight: 600;
   color: #f8fafc;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.program-ws-count {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.program-ws-count.is-idle {
+  opacity: 0.72;
+  font-weight: 400;
 }
 
 .program-ws-path {
   font-size: 11px;
   color: var(--text-muted);
   opacity: 0.78;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

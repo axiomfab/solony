@@ -1175,9 +1175,10 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   );
 
   assert.equal(formatWorkspaceWorkerBadge(0, 0), 'Idle');
-  assert.equal(formatWorkspaceWorkerBadge(0, 3), '3 atomic');
-  assert.equal(formatWorkspaceWorkerBadge(1, 2), '1 cluster • 2 atomic');
-  assert.equal(formatWorkspaceWorkerBadge(2, 0), '2 clusters');
+  assert.equal(formatWorkspaceWorkerBadge(0, 1), '1 worker');
+  assert.equal(formatWorkspaceWorkerBadge(0, 3), '3 workers');
+  assert.equal(formatWorkspaceWorkerBadge(1, 2), '3 workers');
+  assert.equal(formatWorkspaceWorkerBadge(2, 0), '2 workers');
 
   assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Desktop\\solony'), {
     display: '~/Desktop/solony',
@@ -1273,14 +1274,18 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /data-program-ws-section="solony-core"/);
   assert.match(panelHtml, /Solony Core/);
   assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
-  assert.match(panelHtml, /1 cluster • 1 atomic/);
-  assert.match(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
+  assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers \(1 cluster, 1 session\)">2 workers<\/span>/);
+  assert.doesNotMatch(panelHtml, /data-program-ws-milestone/);
+  assert.doesNotMatch(panelHtml, /\b\d+\s+atomic\b/i);
+  assert.doesNotMatch(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
+  assert.match(panelHtml, /title="Milestone R1: Implement Portfolio prototype \[#15\]"/);
   assert.match(panelHtml, /Portfolio Cluster/);
   assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
   assert.match(panelHtml, /data-overflow-toggle="ws:solony-core"/);
   assert.match(panelHtml, /data-program-remove-ws="solony-core"[^>]*><span>Remove workspace from Program HQ<\/span>/);
   assert.match(panelHtml, /class="program-ws-section is-idle is-collapsed"[^>]*data-program-ws-section="idle-repo"/);
-  assert.match(panelHtml, /✓ 1\/1 milestones/);
+  assert.doesNotMatch(panelHtml, /✓ 1\/1 milestones/);
+  assert.match(panelHtml, /class="program-ws-count is-idle" data-program-ws-counts="idle-repo" title="No active workers">Idle<\/span>/);
   assert.match(panelHtml, /title="C:\/Users\/lukas\/Documents\/Projects\/thetunemachine_agy"><code>\.\.\.\/Projects\/thetunemachine_agy<\/code>/);
   assert.doesNotMatch(panelHtml, /No active workers in/);
   assert.match(panelHtml, /data-program-ws-section="missing-repo"/);
