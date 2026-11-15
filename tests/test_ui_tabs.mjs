@@ -55,6 +55,7 @@ const { reconcileWorkersBoard } = globalThis.SolonyReconciler;
 const {
   openModal,
   closeModal,
+  formatLaunchErrorMessage,
   buildAddMilestoneForm,
   buildClusterForm,
   buildEditSessionForm,
@@ -3150,4 +3151,226 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   assert.match(indexHtml, /styles\.css\?v=0\.2\.2/);
   assert.match(indexHtml, /cards\.js\?v=0\.2\.2/);
   assert.match(indexHtml, /reconciler\.js\?v=0\.2\.2/);
+});
+
+test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/worktrees/ path and renders clean labels', () => {
+  const html = buildLaunchWorkerForm({
+    title: 'Worker Title',
+    roadmapOptionsHtml: '<option value="R11">R11</option>'
+  });
+  assert.match(html, /<option value="isolated_worktree" selected>Dedicated Worktree \(Isolated Branch\)<\/option>/);
+  assert.match(html, /<option value="current_branch">Current Branch \(In-place\)<\/option>/);
+  assert.match(html, /<option value="custom_branch">Custom Feature Branch<\/option>/);
+  assert.doesNotMatch(html, /\.solony\/worktrees\//);
+  assert.match(html, /id="launch-worker-error"/);
+  assert.match(html, /<option value="gemini-pro-orchestrator-argon">Orchestrator \(Argon\)<\/option>/);
+
+  const withErrHtml = buildLaunchWorkerForm({
+    title: 'Worker Title',
+    roadmapOptionsHtml: '<option value="R11">R11</option>',
+    errorMessage: 'Failed <launch>'
+  });
+  assert.match(withErrHtml, /class="git-dropdown-error" id="launch-worker-error"[^>]*>Failed &lt;launch&gt;<\/div>/);
+
+  assert.throws(() => buildLaunchWorkerForm({
+    title: 'Worker Title',
+    roadmapOptionsHtml: '<option value="R11">R11</option>',
+    errorMessage: 123
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.errorMessage must be a string when provided\./
+  });
+});
+
+test('formatLaunchErrorMessage (R11.1 / #18) - Happy Path & Failure Paths', () => {
+  assert.equal(
+    formatLaunchErrorMessage(new Error('{"error":"Model gemini-4-argon-medium quota exhausted"}')),
+    'Model gemini-4-argon-medium quota exhausted'
+  );
+  assert.equal(
+    formatLaunchErrorMessage('CRITICAL: customBranch is required when branchStrategy is "custom_branch".'),
+    'customBranch is required when branchStrategy is "custom_branch".'
+  );
+  assert.equal(
+    formatLaunchErrorMessage({ error: 'CRITICAL: Language server unreachable' }),
+    'Language server unreachable'
+  );
+
+  assert.throws(() => formatLaunchErrorMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: err must be a non-empty string or Error\/object\./
+  });
+  assert.throws(() => formatLaunchErrorMessage(42), {
+    name: 'TypeError',
+    message: /CRITICAL: err must be a non-empty string or Error\/object\./
+  });
+  assert.throws(() => formatLaunchErrorMessage({ message: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: err must contain a non-empty error message\./
+  });
+});
+
+test('R11.1 (#18) promptLaunchWorkerSession: keeps modal open while launching, surfaces JSON errors with Retry recovery, and preserves Argon/instructions inputs', async () => {
+  const overlayClasses = new Set(['hidden']);
+  const errClasses = new Set(['git-dropdown-error', 'hidden']);
+  const cardClasses = new Set(['modal-card']);
+  const makeClassList = (set) => ({
+    add: (c) => set.add(c),
+    remove: (c) => set.delete(c),
+    contains: (c) => set.has(c)
+  });
+
+  const confirmBtn = { disabled: false, textContent: 'Confirm' };
+  const cancelBtn = { disabled: false };
+  const errEl = { textContent: '', classList: makeClassList(errClasses) };
+  const cardEl = { classList: makeClassList(cardClasses) };
+  const multiLineInstructions = '1. Focus on modal UX\n- Check "--model gemini-4-argon-medium"\n- Add tests for `Retry`';
+
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: makeClassList(overlayClasses) },
+    'modal-confirm': confirmBtn,
+    'modal-cancel': cancelBtn,
+    'launch-worker-error': errEl,
+    'inp-lw-rm': { value: 'R11.1' },
+    'inp-lw-title': { value: 'Fix launch worker modal' },
+    'inp-lw-mode': { value: 'plan' },
+    'inp-lw-model': { value: 'gemini-4-argon-medium' },
+    'inp-lw-branch-strategy': { value: 'isolated_worktree' },
+    'inp-lw-custom-branch': { value: '' },
+    'inp-lw-instructions': { value: multiLineInstructions }
+  };
+  const fakeDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: (sel) => (sel === '.modal-card' ? cardEl : { focus: () => {} })
+  };
+
+  let resolveFirstStart;
+  let rejectFirstStart;
+  const firstStartPromise = new Promise((resolve, reject) => {
+    resolveFirstStart = resolve;
+    rejectFirstStart = reject;
+  });
+  let attemptCount = 0;
+  let completedPayload = null;
+  let capturedErr = null;
+  const startCalls = [];
+
+  const confirmAction = promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [{ id: 'R11.1', title: 'Fix launch worker modal' }],
+    availableModels: [{ id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' }],
+    activeModelId: 'gemini-4-argon-medium',
+    preselectedMilestoneId: 'R11.1',
+    preselectedTitle: 'Fix launch worker modal',
+    escapeHtml: (s) => s,
+    buildRoadmapOptions: () => '<option value="R11.1">R11.1</option>',
+    apiCall: async (_path, _method, body) => ({
+      formattedTitle: '[R11.1][#18] Fix launch worker modal',
+      prompt: `/plan Start\n[Execution Model Preference: ${body.model}]\nAdditional Instructions:\n${body.customInstructions}`,
+      launchConfig: body
+    }),
+    startConversation: async (prompt, title) => {
+      attemptCount += 1;
+      startCalls.push({ prompt, title });
+      if (attemptCount === 1) {
+        return firstStartPromise;
+      }
+      return { conversationId: 'conv-r11-retry' };
+    },
+    onError: (err) => { capturedErr = err; },
+    onCompleted: (prep) => { completedPayload = prep; }
+  });
+
+  // Start attempt #1 without awaiting yet: modal stays open and locked in Launching... state
+  const pendingAttempt = confirmAction();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(overlayClasses.has('hidden'), false, 'modal must remain open while launch is in-flight');
+  assert.equal(confirmBtn.disabled, true);
+  assert.equal(confirmBtn.textContent, 'Launching…');
+  assert.equal(cancelBtn.disabled, true);
+  assert.equal(cardClasses.has('is-launching'), true);
+
+  // Concurrent click while in-flight must be ignored
+  await confirmAction();
+  assert.equal(attemptCount, 1);
+
+  // Reject startConversation with JSON error payload from sidecar_sdk
+  rejectFirstStart(new Error(JSON.stringify({ error: 'failed to fetch available models: deadline exceeded' })));
+  await pendingAttempt;
+
+  assert.ok(capturedErr);
+  assert.equal(overlayClasses.has('hidden'), false, 'modal must remain open after failure');
+  assert.equal(errClasses.has('hidden'), false, 'in-modal error banner must be visible');
+  assert.equal(errEl.textContent, 'failed to fetch available models: deadline exceeded');
+  assert.equal(confirmBtn.disabled, false);
+  assert.equal(confirmBtn.textContent, 'Retry');
+  assert.equal(cancelBtn.disabled, false);
+  assert.equal(cardClasses.has('is-launching'), false);
+  assert.equal(elements['inp-lw-instructions'].value, multiLineInstructions);
+  assert.equal(elements['inp-lw-model'].value, 'gemini-4-argon-medium');
+
+  // Retry succeeds cleanly, closes modal, resets button label, and invokes onCompleted
+  await confirmAction();
+  assert.equal(attemptCount, 2);
+  assert.equal(startCalls[1].title, '[R11.1][#18] Fix launch worker modal');
+  assert.match(startCalls[1].prompt, /gemini-4-argon-medium/);
+  assert.match(startCalls[1].prompt, /Add tests for `Retry`/);
+  assert.equal(errClasses.has('hidden'), true);
+  assert.equal(errEl.textContent, '');
+  assert.equal(overlayClasses.has('hidden'), true);
+  assert.equal(confirmBtn.disabled, false);
+  assert.equal(confirmBtn.textContent, 'Confirm');
+  assert.equal(completedPayload.launchConfig.model, 'gemini-4-argon-medium');
+
+  // Failure paths: invalid ctx or non-function startConversation
+  assert.throws(() => promptLaunchWorkerSession(null), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx must be a non-null plain object\./
+  });
+  assert.throws(() => promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [],
+    escapeHtml: (s) => s,
+    buildRoadmapOptions: () => '',
+    apiCall: async () => ({}),
+    startConversation: 'not-a-function'
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.startConversation must be a function when provided\./
+  });
+  void resolveFirstStart;
+});
+
+test('R11 (#18) Sidecar app.js, server.mjs & styles.css wiring keeps Retry bound and exposes Program models', () => {
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8').replace(/\r\n/g, '\n');
+  const serverMjs = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8').replace(/\r\n/g, '\n');
+
+  const btnLaunchSection = appJs.match(/launchWorkerBtn\.onclick = \(\) => \{[\s\S]*?\n\s{6}\};/);
+  assert.ok(btnLaunchSection);
+  const onLaunchStartMatch = btnLaunchSection[0].match(/onLaunchStart:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\},/);
+  assert.ok(onLaunchStartMatch);
+  assert.doesNotMatch(onLaunchStartMatch[0], /activeModalAction\s*=\s*null/);
+
+  const onErrorMatch = btnLaunchSection[0].match(/onError:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\}/);
+  assert.ok(onErrorMatch);
+  assert.doesNotMatch(onErrorMatch[0], /activeModalAction\s*=\s*null/);
+
+  const rmLaunchSection = appJs.match(/querySelectorAll\('\[data-new-sess-roadmap\]'\)[\s\S]*?^\s{4}\}\);/m);
+  assert.ok(rmLaunchSection);
+  const rmStartMatch = rmLaunchSection[0].match(/onLaunchStart:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\},/);
+  assert.ok(rmStartMatch);
+  assert.doesNotMatch(rmStartMatch[0], /activeModalAction\s*=\s*null/);
+  const rmErrMatch = rmLaunchSection[0].match(/onError:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\}/);
+  assert.ok(rmErrMatch);
+  assert.doesNotMatch(rmErrMatch[0], /activeModalAction\s*=\s*null/);
+
+  assert.match(appJs, /function isModalSubmittingLocked\(\)/);
+  assert.match(serverMjs, /modeInfo\.mode === 'PROGRAM'[\s\S]*?availableModels: modelCatalog\.models/);
+  assert.match(serverMjs, /if \(lastPreparedLaunch === null && prep\)\s*\{\s*lastPreparedLaunch = prep;/);
+  assert.match(stylesCss, /\.btn:disabled\s*\{/);
+  assert.match(stylesCss, /\.modal-card\.is-launching\s+\.form-group/);
 });

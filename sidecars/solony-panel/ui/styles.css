@@ -1491,6 +1491,7 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 }
 
 .btn:hover, .btn.active { border-color: var(--accent-blue); color: var(--accent-blue); }
+.btn:disabled { opacity: 0.58; cursor: not-allowed; pointer-events: none; }
 .btn-primary { background: rgba(56, 189, 248, 0.2); border-color: var(--accent-blue); color: var(--accent-blue); }
 .btn-ghost { background: transparent; }
 
@@ -1515,6 +1516,9 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--accent-blue); }
 .form-group select option { background: #0f172a; color: #f8fafc; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.modal-card.is-launching .form-group input,
+.modal-card.is-launching .form-group select,
+.modal-card.is-launching .form-group textarea { opacity: 0.7; pointer-events: none; }
 
 /* Archive & Wrap-Up Modal */
 .archive-warning-banner {

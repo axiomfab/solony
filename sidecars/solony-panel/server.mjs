@@ -267,7 +267,12 @@ app.api('/api/state', (data) => {
   const modeInfo = detectWorkspaceMode(wsPath);
 
   if (modeInfo.mode === 'PROGRAM') {
-    return getProgramPortfolioState(modeInfo.canonicalRoot);
+    const modelCatalog = discoverAvailableModels();
+    return {
+      ...getProgramPortfolioState(modeInfo.canonicalRoot),
+      availableModels: modelCatalog.models,
+      activeModelId: modelCatalog.activeModelId
+    };
   }
   if (modeInfo.mode === 'WORKSPACE') {
     const modelCatalog = discoverAvailableModels();
@@ -650,11 +655,18 @@ app.api('/_sidecar/new-conversation', (data) => {
   lastPreparedLaunch = null;
   const resolvedModel = (data && data.model) || prep?.model || 'default';
   const resolvedTitle = (data && data.title) || prep?.title || '';
-  return executeAgentApiNewConversation({
-    message: data?.message || '',
-    model: resolvedModel,
-    title: resolvedTitle,
-    projectId: data?.projectId || null,
-    preparedLaunch: prep
-  });
+  try {
+    return executeAgentApiNewConversation({
+      message: data?.message || '',
+      model: resolvedModel,
+      title: resolvedTitle,
+      projectId: data?.projectId || null,
+      preparedLaunch: prep
+    });
+  } catch (err) {
+    if (lastPreparedLaunch === null && prep) {
+      lastPreparedLaunch = prep;
+    }
+    throw err;
+  }
 }, 'POST');

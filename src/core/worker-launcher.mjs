@@ -402,6 +402,11 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     } else {
       try {
         mkdirSync(dirname(wtPath), { recursive: true });
+        try {
+          execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+        } catch {
+          // Non-fatal stale worktree prune error
+        }
         execFileSync('git', ['-C', root, 'worktree', 'add', '-B', customBranch, wtPath], GIT_EXEC_OPTS);
         worktreeInfo = { worktreePath: wtPath, branchName: customBranch, isLinkedWorktree: true };
       } catch {
@@ -435,6 +440,71 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     worktree: worktreeInfo,
     launchConfig: { milestoneId, issue: resolvedIssue, executionMode, model, branchStrategy, customBranch }
   };
+}
+
+function findStructuredJsonError(text) {
+  if (typeof text !== 'string' || !text.trim()) return '';
+  const trimmed = text.trim();
+  const tryParseLine = (candidate) => {
+    if (!candidate.startsWith('{')) return '';
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      // Not valid JSON
+    }
+    return '';
+  };
+  const direct = tryParseLine(trimmed);
+  if (direct) return direct;
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const hit = tryParseLine(lines[i].trim());
+    if (hit) return hit;
+  }
+  return '';
+}
+
+/**
+ * Extracts a concise, user-facing error message from an `agentapi` CLI Error or string payload.
+ * Inspects JSON `{ error }` outputs in `stdout`/`stderr` before falling back to `err.message`.
+ * @param {Error|object|string} err
+ * @returns {string}
+ */
+export function extractAgentApiErrorMessage(err) {
+  if (err === null || err === undefined || (typeof err !== 'string' && typeof err !== 'object')) {
+    throw new TypeError('CRITICAL: err must be a non-null Error, object, or string.');
+  }
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (!trimmed) {
+      throw new TypeError('CRITICAL: err string must be non-empty.');
+    }
+    return findStructuredJsonError(trimmed) || trimmed;
+  }
+
+  const structured = findStructuredJsonError(err.stdout)
+    || findStructuredJsonError(err.stderr)
+    || (typeof err.error === 'string' && err.error.trim() ? err.error.trim() : '');
+  if (structured) return structured;
+
+  if (typeof err.message === 'string' && err.message.trim()) {
+    return err.message.trim();
+  }
+  throw new TypeError('CRITICAL: err must contain a non-empty error message, stdout, stderr, or error field.');
+}
+
+function wrapAgentApiExecError(err) {
+  const structured = findStructuredJsonError(err?.stdout) || findStructuredJsonError(err?.stderr);
+  if (structured) {
+    const cleanErr = new Error(structured);
+    cleanErr.stdout = err.stdout;
+    cleanErr.stderr = err.stderr;
+    return cleanErr;
+  }
+  return err;
 }
 
 /**
@@ -483,6 +553,9 @@ export function executeAgentApiNewConversation(options) {
   if (resolvedTitle) {
     args.push('--title', resolvedTitle);
   }
+  if (options.message.trimStart().startsWith('-')) {
+    args.push('--');
+  }
   args.push(options.message);
 
   const env = { ...process.env };
@@ -516,12 +589,16 @@ export function executeAgentApiNewConversation(options) {
     if (match && match[1]) {
       cachedResolvedProjectId = match[1].trim();
       env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
-      parsed = runOnce(env);
+      try {
+        parsed = runOnce(env);
+      } catch (retryErr) {
+        throw wrapAgentApiExecError(retryErr);
+      }
       if (parsed && typeof parsed.error === 'string' && parsed.error) {
         throw new Error(parsed.error);
       }
     } else {
-      throw err;
+      throw wrapAgentApiExecError(err);
     }
   }
 
@@ -738,6 +815,9 @@ export function executeAgentApiSendMessage(options) {
   if (resolvedTitle) {
     args.push('--title', resolvedTitle);
   }
+  if (convId.startsWith('-') || options.message.trimStart().startsWith('-')) {
+    args.push('--');
+  }
   args.push(convId, options.message);
 
   const env = { ...process.env };
@@ -771,12 +851,16 @@ export function executeAgentApiSendMessage(options) {
     if (match && match[1]) {
       cachedResolvedProjectId = match[1].trim();
       env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
-      parsed = runOnce(env);
+      try {
+        parsed = runOnce(env);
+      } catch (retryErr) {
+        throw wrapAgentApiExecError(retryErr);
+      }
       if (parsed && typeof parsed.error === 'string' && parsed.error) {
         throw new Error(parsed.error);
       }
     } else {
-      throw err;
+      throw wrapAgentApiExecError(err);
     }
   }
 
