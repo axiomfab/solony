@@ -8,6 +8,7 @@ import {
   initProgram,
   writeScratchSession,
   elevateSession,
+  updateSessionInline,
   bundleSessionsToCluster,
   detectWorkspaceMode,
   getWorkspaceBoardState,
@@ -410,5 +411,79 @@ test('enrollWorkspaceInProgram & removeWorkspaceFromProgram (R1 / #15) - Failure
   } finally {
     fs.rmSync(progDir, { recursive: true, force: true });
     fs.rmSync(emptyWsDir, { recursive: true, force: true });
+  }
+});
+
+test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, preserves issuesExplicit clearing, upgrades legacy titles, and rolls up subTasks', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-agg-multi-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'multi-ws',
+      name: 'Multi Issue Board',
+      description: 'Multi issue portfolio test',
+      type: 'web'
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '- [ ] [R10] Multi-Issue Polish [#35][#33][#34]',
+        '  - [ ] [R10.1] Child task'
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 1. Atomic session inheriting all issues from R10
+    elevateSession(tmpDir, 'sess-inherit', {
+      title: 'Polish Cards',
+      roadmapItemId: 'R10',
+      issue: null
+    });
+
+    // 2. Atomic session where user explicitly cleared issues inline
+    elevateSession(tmpDir, 'sess-cleared', {
+      title: 'No Issues Session',
+      roadmapItemId: 'R10',
+      issue: '#33'
+    });
+    updateSessionInline(tmpDir, 'sess-cleared', { issues: [], issue: null });
+
+    // 3. Legacy scalar-only session file on disk with multi-issue title
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'sess-legacy-scalar.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'sess-legacy-scalar',
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        roadmapItemId: 'R10.1',
+        issue: '#33',
+        title: '[R10.1][#33][#36] Legacy Task',
+        progress: { percent: 40, status: 'IN_PROGRESS' },
+        git: { branch: 'feat/legacy', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    const board = getWorkspaceBoardState(tmpDir);
+    const byId = new Map(board.atomicProjects.map((a) => [a.conversationId, a]));
+
+    assert.equal(byId.get('sess-inherit').issue, '#33');
+    assert.deepEqual(byId.get('sess-inherit').issues, ['#33', '#34', '#35']);
+
+    assert.equal(byId.get('sess-cleared').issue, null);
+    assert.deepEqual(byId.get('sess-cleared').issues, []);
+
+    assert.equal(byId.get('sess-legacy-scalar').issue, '#33');
+    assert.deepEqual(byId.get('sess-legacy-scalar').issues, ['#33', '#36']);
+
+    const r10 = board.workspace.roadmap.find((r) => r.id === 'R10');
+    assert.ok(r10);
+    assert.deepEqual(r10.subTasks[0].issues, ['#33', '#36']);
+    const inheritActive = r10.activeAtomicProjects.find((a) => a.conversationId === 'sess-inherit');
+    assert.deepEqual(inheritActive.issues, ['#33', '#34', '#35']);
+    assert.deepEqual(r10.linkedIssues.map((i) => i.number), [33, 34, 35, 36]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

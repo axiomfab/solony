@@ -195,6 +195,82 @@ export function extractIssueReferences(text) {
   return Array.from(issues).sort((a, b) => a - b);
 }
 
+/**
+ * Normalizes single or multiple GitHub issue references into a deduplicated,
+ * numerically sorted array of canonical `#N` strings (e.g. `['#33', '#34']`).
+ *
+ * Accepts `null`/`undefined` (returning `[]`), a positive integer (`33`), a comma-,
+ * space-, semicolon-, or bracket-separated string (`'#33, #34'`, `'[#33][#34]'`),
+ * or an Array of strings/positive integers. Throws on unsupported types or invalid tokens.
+ *
+ * @param {string|number|Array<string|number>|null|undefined} input - Raw issue reference(s).
+ * @returns {string[]} Deduplicated, ascending `#N` issue identifiers.
+ */
+export function normalizeSessionIssues(input) {
+  if (input === null || input === undefined) {
+    return [];
+  }
+
+  const numbers = new Set();
+  const addNumber = (num) => {
+    if (!Number.isInteger(num) || num <= 0) {
+      throw new RangeError(`CRITICAL: Issue number must be a positive integer, received ${num}.`);
+    }
+    numbers.add(num);
+  };
+
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input) || !Number.isInteger(input) || input <= 0) {
+      throw new RangeError(`CRITICAL: Issue number must be a positive integer, received ${input}.`);
+    }
+    return [`#${input}`];
+  }
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) {
+      return [];
+    }
+    const normalizedText = trimmed.replace(/\]\s*\[/g, ' ');
+    const tokens = normalizedText.split(/[\s,;]+/).filter(Boolean);
+    if (tokens.length === 0) {
+      throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or comma-separated positive integers.`);
+    }
+    for (const rawToken of tokens) {
+      const token = rawToken.replace(/^\[+|\]+$/g, '').trim();
+      if (!token) {
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or comma-separated positive integers.`);
+      }
+      const urlMatch = token.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
+      const refMatch = token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+      const numStr = urlMatch ? urlMatch[1] : (refMatch ? refMatch[1] : null);
+      if (!numStr) {
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${token}'. Expected '#N' or positive integer.`);
+      }
+      addNumber(Number.parseInt(numStr, 10));
+    }
+    return Array.from(numbers).sort((a, b) => a - b).map((n) => `#${n}`);
+  }
+
+  if (Array.isArray(input)) {
+    for (let i = 0; i < input.length; i += 1) {
+      const item = input[i];
+      if (typeof item !== 'string' && typeof item !== 'number') {
+        throw new TypeError(`CRITICAL: Issue list element at index ${i} must be a string or positive integer.`);
+      }
+      if (typeof item === 'string' && !item.trim()) {
+        throw new Error(`CRITICAL: Issue list element at index ${i} must not be empty.`);
+      }
+      for (const ref of normalizeSessionIssues(item)) {
+        addNumber(Number.parseInt(ref.slice(1), 10));
+      }
+    }
+    return Array.from(numbers).sort((a, b) => a - b).map((n) => `#${n}`);
+  }
+
+  throw new TypeError('CRITICAL: issues must be a string, positive integer, Array, or null.');
+}
+
 export function categorizeIssue(issue) {
   if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
     throw new TypeError('CRITICAL: issue must be a non-array object.');
@@ -397,10 +473,15 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
   });
 
   return roadmapItems.map((item) => {
-    const sessionIssues = (item.activeAtomicProjects || []).map((a) => a.issue).filter(Boolean);
+    const collectProjectIssues = (projects) => (projects || []).flatMap((a) => [
+      ...(Array.isArray(a.issues) ? a.issues : []),
+      ...(a.issue ? [a.issue] : [])
+    ]);
+    const sessionIssues = collectProjectIssues(item.activeAtomicProjects);
     const itemLinked = resolveItemIssues(item.title, [...(item.issues || []), ...sessionIssues]);
     const enrichedSubTasks = (item.subTasks || []).map((sub) => {
-      const subLinked = resolveItemIssues(`${sub.title} ${sub.description || ''}`, sub.issues);
+      const subSessionIssues = collectProjectIssues(sub.activeAtomicProjects);
+      const subLinked = resolveItemIssues(`${sub.title} ${sub.description || ''}`, [...(sub.issues || []), ...subSessionIssues]);
       return { ...sub, linkedIssues: subLinked, issueStats: computeStats(subLinked) };
     });
 

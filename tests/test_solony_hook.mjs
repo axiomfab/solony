@@ -401,3 +401,97 @@ test('processHookEvent - Subagent Exemption: child subagents receive zero inject
     fs.rmSync(subBrain, { recursive: true, force: true });
   }
 });
+
+test('buildActiveProjectContextMessage (R13) - Happy Path & Failure Paths: formats Issue vs Issues and validates inputs', () => {
+  const single = buildActiveProjectContextMessage(
+    { conversationId: 'conv-1', title: 'Single', issue: '#4' },
+    'C:/repo'
+  );
+  assert.match(single, /- Issue: #4\b/);
+
+  const multi = buildActiveProjectContextMessage(
+    { conversationId: 'conv-2', title: 'Multi', issue: '#33', issues: ['#35', '#33', '#34'] },
+    'C:/repo'
+  );
+  assert.match(multi, /- Issues: #33, #34, #35/);
+
+  const cleared = buildActiveProjectContextMessage(
+    { conversationId: 'conv-3', title: 'Cleared', issue: null, issues: [], issuesExplicit: true },
+    'C:/repo'
+  );
+  assert.doesNotMatch(cleared, /Issue/);
+
+  assert.throws(() => buildActiveProjectContextMessage(null, 'C:/repo'), {
+    name: 'TypeError',
+    message: /CRITICAL: session must be a non-null object\./
+  });
+  assert.throws(() => buildActiveProjectContextMessage({ conversationId: '' }, 'C:/repo'), {
+    name: 'TypeError',
+    message: /CRITICAL: session\.conversationId must be a non-empty string\./
+  });
+  assert.throws(() => buildActiveProjectContextMessage({ conversationId: 'c1' }, ''), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+});
+
+test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-issue annotationTitle without duplication and validates events', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-multi-'));
+  const convId = `r13-hook-${Date.now()}`;
+  const pbtxtPath = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${convId}.pbtxt`);
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, { workspaceId: 'hook-multi', name: 'Hook Multi', description: 'Hook multi-issue test', type: 'web' });
+
+    fs.mkdirSync(path.dirname(pbtxtPath), { recursive: true });
+    fs.writeFileSync(pbtxtPath, 'title: "[R10][#33][#34] Card & Footer Polish"\npinned: true\n', 'utf8');
+
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: convId,
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        roadmapItemId: 'R10',
+        title: '[R10][#33][#34] Card & Footer Polish',
+        issue: '#33',
+        git: { branch: 'main', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    processHookEvent('Stop', {
+      conversationId: convId,
+      workspacePaths: [tmpDir]
+    });
+
+    const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterStop.issue, '#33');
+    assert.deepEqual(afterStop.issues, ['#33', '#34']);
+    assert.equal(afterStop.annotationTitle, '[R10][#33][#34] Card & Footer Polish');
+
+    processHookEvent('SessionStart', {
+      conversationId: convId,
+      workspacePaths: [tmpDir]
+    });
+
+    const syncedPbtxt = fs.readFileSync(pbtxtPath, 'utf8');
+    assert.match(syncedPbtxt, /title:\s*"\[R10\]\[#33\]\[#34\] Card & Footer Polish"/);
+    assert.doesNotMatch(syncedPbtxt, /\[#33\]\[#34\]\s*\[#33\]/);
+
+    assert.throws(() => processHookEvent('', { conversationId: convId }), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+    assert.throws(() => processHookEvent('Stop', null), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+  } finally {
+    if (fs.existsSync(pbtxtPath)) fs.rmSync(pbtxtPath, { force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

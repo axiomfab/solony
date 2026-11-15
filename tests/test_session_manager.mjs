@@ -832,6 +832,79 @@ test('extractSessionSummaryFromBrain & getWorkspaceBoardState (#41) - Happy Path
   }
 });
 
+test('evaluateAutoElevation & elevateSession (R13) - Happy Path: extracts multiple issues and respects explicit issues over stale annotations', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-sess-multi-'));
+  try {
+    const elevatedBranch = evaluateAutoElevation(
+      {
+        conversationId: 'conv-branch-multi',
+        tier: 'SCRATCH',
+        git: { branch: 'feat/#33-gh-34', uncommittedFiles: 1 },
+        artifacts: {}
+      },
+      []
+    );
+    assert.equal(elevatedBranch.tier, 'ATOMIC');
+    assert.equal(elevatedBranch.issue, '#33');
+    assert.deepEqual(elevatedBranch.issues, ['#33', '#34']);
+
+    const upgradedLegacy = evaluateAutoElevation(
+      {
+        conversationId: 'conv-legacy-multi',
+        tier: 'ATOMIC',
+        issue: '#33',
+        annotationTitle: '[R10][#33][#34] Card Polish',
+        git: { branch: 'main', uncommittedFiles: 0 },
+        artifacts: {}
+      },
+      []
+    );
+    assert.equal(upgradedLegacy.issue, '#33');
+    assert.deepEqual(upgradedLegacy.issues, ['#33', '#34']);
+
+    const explicitPreserved = evaluateAutoElevation(
+      {
+        conversationId: 'conv-explicit-multi',
+        tier: 'ATOMIC',
+        issue: '#35',
+        issues: ['#35'],
+        annotationTitle: '[R10][#33][#34] Stale Title',
+        git: { branch: 'main', uncommittedFiles: 0 },
+        artifacts: {}
+      },
+      []
+    );
+    assert.deepEqual(explicitPreserved.issues, ['#35']);
+
+    const clearedPreserved = evaluateAutoElevation(
+      {
+        conversationId: 'conv-cleared-multi',
+        tier: 'ATOMIC',
+        issue: null,
+        issues: [],
+        issuesExplicit: true,
+        annotationTitle: '[R10][#33] Ignored',
+        git: { branch: 'feat/issue-34', uncommittedFiles: 0 },
+        artifacts: {}
+      },
+      []
+    );
+    assert.equal(clearedPreserved.issue, null);
+    assert.deepEqual(clearedPreserved.issues, []);
+    assert.equal(clearedPreserved.issuesExplicit, true);
+
+    const saved = elevateSession(tmpDir, 'conv-elev-multi', {
+      title: 'Multi Issue Elevation',
+      roadmapItemId: 'R13',
+      issues: ['#35', '#33', '#34']
+    });
+    assert.equal(saved.issue, '#33');
+    assert.deepEqual(saved.issues, ['#33', '#34', '#35']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Happy Path: strips complete and truncated launcher metadata brackets BEFORE maxLen truncation and heals legacy sessions', () => {
   const rawLaunchedPrompt = [
     'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.',
@@ -902,6 +975,58 @@ test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Happy Path: strips
       board.atomicProjects[0].summary,
       '[R16][#42] Strip Launcher Metadata Brackets'
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('elevateSession (R13) - Failure Path 1 & 2: invalid issues types or tokens throw TypeError/Error', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-elev-fail-'));
+  try {
+    assert.throws(() => elevateSession(tmpDir, 'conv-fail-1', { issues: {} }), {
+      name: 'TypeError',
+      message: /CRITICAL: issues must be a string, positive integer, Array, or null\./
+    });
+    assert.throws(() => elevateSession(tmpDir, 'conv-fail-2', { issues: ['#33', 'bad-ref'] }), {
+      name: 'Error',
+      message: /CRITICAL: Invalid GitHub issue reference 'bad-ref'/
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('updateSessionInline (R13) - Happy Path & Failure Paths: persists multi-issue patch, sets issuesExplicit on clear, and validates inputs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-inline-multi-'));
+  try {
+    elevateSession(tmpDir, 'conv-inline-1', {
+      title: 'Inline Test',
+      roadmapItemId: 'R13',
+      issues: ['#33']
+    });
+
+    const multiUpdated = updateSessionInline(tmpDir, 'conv-inline-1', {
+      issues: ['#36', '#34', '#33']
+    });
+    assert.equal(multiUpdated.issue, '#33');
+    assert.deepEqual(multiUpdated.issues, ['#33', '#34', '#36']);
+    assert.equal(multiUpdated.issuesExplicit, false);
+
+    const cleared = updateSessionInline(tmpDir, 'conv-inline-1', {
+      issues: []
+    });
+    assert.equal(cleared.issue, null);
+    assert.deepEqual(cleared.issues, []);
+    assert.equal(cleared.issuesExplicit, true);
+
+    assert.throws(() => updateSessionInline(tmpDir, 'conv-inline-1', { issues: { bad: true } }), {
+      name: 'TypeError',
+      message: /CRITICAL: issues must be a string, positive integer, Array, or null\./
+    });
+    assert.throws(() => updateSessionInline(tmpDir, 'conv-inline-1', { issue: '#0' }), {
+      name: 'Error',
+      message: /CRITICAL: Invalid GitHub issue reference/
+    });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
+import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
 import {
   CHECKPOINT_STATUS_VALUES,
   clearBrainInspectorCache,
@@ -173,6 +174,45 @@ export function writeScratchSession(canonicalRoot, payload) {
   return thinSession;
 }
 
+/**
+ * Extracts and normalizes `#N` issue identifiers from free-form metadata values
+ * (branches, titles, legacy session scalars) without throwing on prose noise.
+ *
+ * @param {Array<string|number>} values - Raw metadata fields or issue entries.
+ * @returns {string[]} Sorted canonical `#N` strings.
+ */
+function collectSafeIssuesFromMetadata(values) {
+  const nums = new Set();
+  for (const val of values) {
+    if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
+      nums.add(val);
+    } else if (typeof val === 'string' && val.trim()) {
+      const trimmed = val.trim();
+      if (/^[1-9]\d*$/.test(trimmed)) {
+        nums.add(Number.parseInt(trimmed, 10));
+      } else {
+        for (const n of extractIssueReferences(trimmed)) {
+          nums.add(n);
+        }
+      }
+    }
+  }
+  return Array.from(nums).sort((a, b) => a - b).map((n) => `#${n}`);
+}
+
+/**
+ * Validates and merges explicit `issues` and scalar `issue` inputs.
+ *
+ * @param {string|number|Array<string|number>|null|undefined} issuesInput - Explicit `issues` field.
+ * @param {string|number|null|undefined} issueInput - Explicit scalar `issue` field.
+ * @returns {string[]} Normalized, deduplicated ascending `#N` array.
+ */
+function resolveExplicitIssuePatch(issuesInput, issueInput) {
+  const fromArray = issuesInput !== undefined ? normalizeSessionIssues(issuesInput) : [];
+  const fromScalar = issueInput !== undefined ? normalizeSessionIssues(issueInput) : [];
+  return normalizeSessionIssues([...fromArray, ...fromScalar]);
+}
+
 export function evaluateAutoElevation(sessionData, clusters) {
   if (!sessionData || typeof sessionData !== 'object') {
     throw new TypeError('CRITICAL: sessionData must be a non-null object.');
@@ -240,8 +280,23 @@ export function evaluateAutoElevation(sessionData, clusters) {
     return sessionData;
   }
 
-  const issueMatch = branch.match(/(?:#|GH-|issue-)(\d+)/i);
-  const extractedIssue = issueMatch ? `#${issueMatch[1]}` : (sessionData.issue || null);
+  let resolvedIssues = [];
+  if (!sessionData.issuesExplicit) {
+    const existingStoredIssues = [
+      ...(Array.isArray(sessionData.issues) ? sessionData.issues : []),
+      ...(sessionData.issue ? [sessionData.issue] : [])
+    ];
+    if (Array.isArray(sessionData.issues) && sessionData.issues.length > 0) {
+      resolvedIssues = collectSafeIssuesFromMetadata(existingStoredIssues);
+    } else {
+      resolvedIssues = collectSafeIssuesFromMetadata([
+        ...existingStoredIssues,
+        ...extractIssueReferences(branch),
+        ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || '')
+      ]);
+    }
+  }
+  const extractedIssue = resolvedIssues.length > 0 ? resolvedIssues[0] : null;
   const firstArtifactSummary = artifacts['task.md']?.summary || artifacts['implementation_plan.md']?.summary;
   const resolvedProgress = sessionData.progress || { percent: 0, status: 'IN_PROGRESS', source: 'DERIVED' };
   const resolvedStatus = resolvedProgress.status
@@ -255,6 +310,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
     clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
     roadmapItemId: extractedRoadmapId,
     issue: extractedIssue,
+    issues: resolvedIssues,
     title: sessionData.annotationTitle || extractedTitle || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
     status: resolvedStatus,
     progress: resolvedProgress,
@@ -285,6 +341,15 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
   const brainInfo = extractSessionSummaryFromBrain(convId, existing.artifactDirectoryPath || null, null, null);
   const resolvedSummary = brainInfo.annotationTitle || existing.summary || brainInfo.summary;
 
+  const hasExplicitIssues = enrichment.issues !== undefined || enrichment.issue !== undefined;
+  const nextIssues = hasExplicitIssues
+    ? resolveExplicitIssuePatch(enrichment.issues, enrichment.issue)
+    : collectSafeIssuesFromMetadata([
+        ...(Array.isArray(existing.issues) ? existing.issues : []),
+        ...(existing.issue ? [existing.issue] : [])
+      ]);
+  const nextIssue = nextIssues.length > 0 ? nextIssues[0] : null;
+
   const updated = {
     ...existing,
     tier: 'ATOMIC',
@@ -293,7 +358,9 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
     clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
     roadmapItemId: enrichment.roadmapItemId !== undefined ? enrichment.roadmapItemId : (existing.roadmapItemId || null),
-    issue: enrichment.issue !== undefined ? enrichment.issue : (existing.issue || null),
+    issue: nextIssue,
+    issues: nextIssues,
+    ...(nextIssues.length > 0 ? { issuesExplicit: false } : {}),
     title: enrichment.title || existing.title || resolvedSummary || `Atomic Project ${convId.slice(0, 8)}`,
     status: enrichment.status || existing.status || 'IN_PROGRESS',
     progress: enrichment.progress || existing.progress || { percent: 0, source: 'DERIVED' },
@@ -525,11 +592,21 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     ? resolveSilenceUntilValue(patch.silencedUntil)
     : null;
 
+  let issuePatch = {};
+  if (patch.issues !== undefined || patch.issue !== undefined) {
+    const nextIssues = resolveExplicitIssuePatch(patch.issues, patch.issue);
+    issuePatch = {
+      issue: nextIssues.length > 0 ? nextIssues[0] : null,
+      issues: nextIssues,
+      issuesExplicit: nextIssues.length === 0
+    };
+  }
+
   const updated = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
-    ...(patch.issue !== undefined ? { issue: patch.issue ? String(patch.issue).trim() : null } : {}),
+    ...issuePatch,
     ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),

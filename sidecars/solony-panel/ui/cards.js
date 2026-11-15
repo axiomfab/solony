@@ -862,7 +862,7 @@
    * Preserves full titles without tags, custom user titles, and trims trailing hyphens/colons.
    *
    * @param {string} rawTitle - Raw session or card title string
-   * @param {{ stripMilestone?: boolean, roadmapItemId?: string|null, stripIssue?: boolean, issue?: string|number|null }} [options={}]
+   * @param {{ stripMilestone?: boolean, roadmapItemId?: string|null, stripIssue?: boolean, issue?: string|number|null, issues?: Array<string|number>|string|null }} [options={}]
    * @returns {string} Streamlined card display title
    */
   function formatCardDisplayTitle(rawTitle, options = {}) {
@@ -876,21 +876,47 @@
     if (!title) return '';
 
     const stripMilestone = Boolean(options.stripMilestone && options.roadmapItemId);
-    const stripIssue = Boolean(options.stripIssue && options.issue !== null && options.issue !== undefined);
+    const rmClean = (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim())
+      ? options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      : '';
 
-    if (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim()) {
-      const rmClean = options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      title = title.replace(new RegExp(`^\\[${rmClean}\\]\\s*`, 'i'), '');
-    }
-    if (stripIssue) {
-      const issueNum = String(options.issue).replace(/^#/, '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (issueNum) {
-        title = title.replace(new RegExp(`^\\[#?${issueNum}\\]\\s*`, 'i'), '');
+    const issueTokens = [];
+    const collectIssueToken = (val) => {
+      if (val === null || val === undefined) return;
+      const str = String(val).trim();
+      if (!str) return;
+      for (const part of str.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/)) {
+        const cleaned = part.replace(/^\[+|\]+$/g, '').replace(/^#/i, '').trim();
+        if (cleaned && !issueTokens.includes(cleaned)) {
+          issueTokens.push(cleaned);
+        }
       }
+    };
+    if (options.stripIssue) {
+      if (Array.isArray(options.issues)) {
+        options.issues.forEach(collectIssueToken);
+      } else if (typeof options.issues === 'string') {
+        collectIssueToken(options.issues);
+      }
+      collectIssueToken(options.issue);
     }
-    if (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim()) {
-      const rmClean = options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      title = title.replace(new RegExp(`^\\[${rmClean}\\]\\s*`, 'i'), '');
+
+    const issuePattern = issueTokens.length > 0
+      ? new RegExp(`^\\[(?:#|GH-|issue-)?(?:${issueTokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\]\\s*`, 'i')
+      : null;
+    const rmPattern = rmClean ? new RegExp(`^\\[${rmClean}\\]\\s*`, 'i') : null;
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      if (rmPattern && rmPattern.test(title)) {
+        title = title.replace(rmPattern, '');
+        changed = true;
+      }
+      if (issuePattern && issuePattern.test(title)) {
+        title = title.replace(issuePattern, '');
+        changed = true;
+      }
     }
 
     title = title.replace(/^[\s:–—-]+/, '').trim();
@@ -1244,6 +1270,89 @@
       : `Open GitHub issue #${issueNum}${titleSuffix}`;
 
     return `<a class="inline-pill inline-pill-link${closedCls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${escapeHtml(displayLabel)}</a>`;
+  }
+
+  /**
+   * Collects and deduplicates all GitHub issue identifiers/URLs attached to a session,
+   * sorting numeric issues ascending while preserving URLs or opaque labels.
+   *
+   * @param {object} sess - Session payload containing `issues` and/or `issue`.
+   * @returns {string[]} Normalized issue identifiers.
+   */
+  function resolveSessionIssues(sess) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (sess.issues !== undefined && sess.issues !== null && !Array.isArray(sess.issues)) {
+      throw new TypeError('CRITICAL: sess.issues must be an Array when provided.');
+    }
+
+    const numericMap = new Map();
+    const opaqueList = [];
+    const seenOpaque = new Set();
+
+    const addEntry = (entry) => {
+      if (entry === null || entry === undefined) return;
+      if (typeof entry === 'number') {
+        if (Number.isInteger(entry) && entry > 0 && !numericMap.has(entry)) {
+          numericMap.set(entry, `#${entry}`);
+        }
+        return;
+      }
+      if (typeof entry !== 'string') return;
+      const raw = entry.trim();
+      if (!raw) return;
+
+      const parts = raw.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
+      for (const part of parts) {
+        const token = part.replace(/^\[+|\]+$/g, '').trim();
+        if (!token) continue;
+        const urlMatch = token.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\b/i);
+        const refMatch = urlMatch ? [urlMatch[0], urlMatch[3]] : token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+        if (refMatch) {
+          const num = parseInt(refMatch[1], 10);
+          if (Number.isInteger(num) && num > 0) {
+            if (!numericMap.has(num) || urlMatch) {
+              numericMap.set(num, urlMatch ? token : `#${num}`);
+            }
+            continue;
+          }
+        }
+        const key = token.toLowerCase();
+        if (!seenOpaque.has(key)) {
+          seenOpaque.add(key);
+          opaqueList.push(token);
+        }
+      }
+    };
+
+    if (Array.isArray(sess.issues)) {
+      sess.issues.forEach(addEntry);
+    }
+    if (sess.issue !== undefined && sess.issue !== null) {
+      addEntry(sess.issue);
+    }
+
+    const sortedNumeric = Array.from(numericMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map((pair) => pair[1]);
+    return [...sortedNumeric, ...opaqueList];
+  }
+
+  /**
+   * Renders inline issue badge links for every issue linked to a worker session.
+   *
+   * @param {object} sess - Session payload containing `issues` and/or `issue`.
+   * @param {{ repoWebUrl?: string|null, issues?: Array<object> }} [options={}]
+   * @returns {string} HTML string of issue pill links (empty string when unlinked).
+   */
+  function renderSessionIssueLinks(sess, options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    const resolved = resolveSessionIssues(sess);
+    if (resolved.length === 0) return '';
+    return resolved.map((issueVal) => renderSessionIssueLink(issueVal, options)).join('');
   }
 
   /**
@@ -1929,6 +2038,15 @@
       : (isStalled ? ' is-stalled' : '');
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
 
+    const sessIssues = resolveSessionIssues(s);
+    const displayTitle = formatCardDisplayTitle(label, {
+      stripMilestone: Boolean(s.roadmapItemId),
+      roadmapItemId: s.roadmapItemId,
+      stripIssue: sessIssues.length > 0,
+      issue: s.issue,
+      issues: sessIssues
+    });
+
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}">
         <div class="card-header">
@@ -1940,7 +2058,7 @@
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
-              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(formatCardDisplayTitle(label, { stripMilestone: Boolean(s.roadmapItemId), roadmapItemId: s.roadmapItemId, stripIssue: Boolean(s.issue), issue: s.issue }))}</span>
+              ${s.pinned ? PIN_SVG : ''}<span>${escapeHtml(displayTitle)}</span>
             </div>
           </div>
           <div class="card-top-actions">
@@ -1961,7 +2079,7 @@
           <div class="card-meta-right inline-controls-row">
             ${gitChipHtml}
             ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
-            ${s.issue ? renderSessionIssueLink(s.issue, cardOpts) : ''}
+            ${renderSessionIssueLinks(s, cardOpts)}
             ${s.roadmapItemId ? `<span class="inline-pill${isMilestoneDone ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
           </div>
         </div>
@@ -2474,6 +2592,8 @@
     formatNarrativeHtml,
     renderIssuePills,
     renderSessionIssueLink,
+    resolveSessionIssues,
+    renderSessionIssueLinks,
     resolveMilestoneTooltip,
     formatArtifactsTooltip,
     buildRoadmapOptions,

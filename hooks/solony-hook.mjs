@@ -15,6 +15,7 @@ import {
   writeScratchSession
 } from '../src/core/session-manager.mjs';
 import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
+import { normalizeSessionIssues } from '../src/core/github-issues.mjs';
 import { formatWorkerSessionTitle, syncAnnotationTitle } from '../src/core/worker-launcher.mjs';
 
 /** Heartbeat interval: `PreInvocation` rewrites the session file at most this often while working. */
@@ -101,10 +102,24 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
+  let resolvedIssues = [];
+  if (!session.issuesExplicit) {
+    try {
+      const fromArray = Array.isArray(session.issues) ? normalizeSessionIssues(session.issues) : [];
+      const fromScalar = session.issue ? normalizeSessionIssues(session.issue) : [];
+      resolvedIssues = normalizeSessionIssues([...fromArray, ...fromScalar]);
+    } catch {
+      resolvedIssues = session.issue ? [String(session.issue)] : [];
+    }
+  }
+  const issueAssignment = resolvedIssues.length > 1
+    ? `Issues: ${resolvedIssues.join(', ')}`
+    : (resolvedIssues.length === 1 ? `Issue: ${resolvedIssues[0]}` : null);
+
   const assignment = [
     session.roadmapItemId ? `Roadmap Milestone: ${session.roadmapItemId}` : null,
     session.clusterId ? `Cluster: ${session.clusterId}` : null,
-    session.issue ? `Issue: ${session.issue}` : null
+    issueAssignment
   ].filter(Boolean).join(' | ');
 
   const lines = [
@@ -136,12 +151,13 @@ function readSessionFile(sessionFile) {
  * @param {string} conversationId
  * @param {object} session
  */
-function syncSidebarTitle(conversationId, session) {
+function syncSidebarTitle(conversationId, session, fallbackTitle = null) {
   if (!session.roadmapItemId && !session.title) return;
   const sidebarTitle = formatWorkerSessionTitle({
-    title: session.title || session.summary || `Session ${conversationId.slice(0, 8)}`,
+    title: session.title || fallbackTitle || session.summary || `Session ${conversationId.slice(0, 8)}`,
     roadmapItemId: session.roadmapItemId,
-    issue: session.issue
+    issue: session.issue,
+    issues: session.issues
   });
   syncAnnotationTitle(conversationId, sidebarTitle);
 }
@@ -300,14 +316,7 @@ export function processHookEvent(eventName, payload) {
     const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
     const existingSession = readSessionFile(existingFile) || { tier: 'SCRATCH', clusterId: null };
 
-    if (existingSession.roadmapItemId || existingSession.title) {
-      const sidebarTitle = formatWorkerSessionTitle({
-        title: existingSession.title || initialBrainCheck.annotationTitle || `Session ${conversationId.slice(0, 8)}`,
-        roadmapItemId: existingSession.roadmapItemId,
-        issue: existingSession.issue
-      });
-      syncAnnotationTitle(conversationId, sidebarTitle);
-    }
+    syncSidebarTitle(conversationId, existingSession, initialBrainCheck.annotationTitle);
 
     const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
     const roadmapLines = roadmapItems
@@ -419,6 +428,9 @@ export function processHookEvent(eventName, payload) {
       worktreePath: isPrunedRecord ? null : effectiveWtPath,
       isLinkedWorktree: effectiveIsLinked,
       summary: initialBrainCheck.summary || existing.summary,
+      ...(initialBrainCheck.annotationTitle || existing.annotationTitle
+        ? { annotationTitle: initialBrainCheck.annotationTitle || existing.annotationTitle }
+        : {}),
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,
       pinned: initialBrainCheck.pinned,
       artifactCount: initialBrainCheck.artifactCount,
@@ -463,13 +475,8 @@ export function processHookEvent(eventName, payload) {
           updatedAt: new Date().toISOString()
         };
 
-    if (finalSession.tier === 'ATOMIC' && (finalSession.title || finalSession.roadmapItemId)) {
-      const sidebarTitle = formatWorkerSessionTitle({
-        title: finalSession.title || candidate.summary,
-        roadmapItemId: finalSession.roadmapItemId,
-        issue: finalSession.issue
-      });
-      syncAnnotationTitle(conversationId, sidebarTitle);
+    if (finalSession.tier === 'ATOMIC') {
+      syncSidebarTitle(conversationId, finalSession, candidate.summary);
     }
 
     writeJsonAtomic(sessionFile, finalSession);

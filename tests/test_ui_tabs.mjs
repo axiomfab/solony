@@ -33,6 +33,8 @@ const {
   renderGitChipIcon,
   renderGitStatusChip,
   renderSessionIssueLink,
+  resolveSessionIssues,
+  renderSessionIssueLinks,
   resolveMilestoneTooltip,
   formatArtifactsTooltip,
   renderRoadmapRow,
@@ -71,6 +73,7 @@ const {
   buildArchiveSessionForm,
   buildEnrollWorkspaceForm,
   promptLaunchWorkerSession,
+  promptEditSession,
   promptArchiveSession,
   promptEnrollWorkspace
 } = globalThis.SolonyModals;
@@ -3602,6 +3605,211 @@ test('R11 (#18) Sidecar app.js, server.mjs & styles.css wiring keeps Retry bound
   assert.match(serverMjs, /if \(lastPreparedLaunch === null && prep\)\s*\{\s*lastPreparedLaunch = prep;/);
   assert.match(stylesCss, /\.btn:disabled\s*\{/);
   assert.match(stylesCss, /\.modal-card\.is-launching\s+\.form-group/);
+});
+
+test('resolveSessionIssues & renderSessionIssueLinks (R13) - Happy Path & Failure Paths: deduplicates, sorts, renders all pills, and validates inputs', () => {
+  assert.deepEqual(resolveSessionIssues({}), []);
+  assert.deepEqual(resolveSessionIssues({ issue: '#35, #33', issues: ['#34', '#33'] }), ['#33', '#34', '#35']);
+  assert.deepEqual(
+    resolveSessionIssues({ issue: 'https://github.com/org/repo/issues/39', issues: ['#40', '#39'] }),
+    ['https://github.com/org/repo/issues/39', '#40']
+  );
+
+  const pillsHtml = renderSessionIssueLinks(
+    { issues: ['#33', '#34'], issue: '#33' },
+    {
+      repoWebUrl: 'https://github.com/org/repo',
+      issues: [
+        { number: 33, title: 'Fix A', state: 'OPEN', url: 'https://github.com/org/repo/issues/33' },
+        { number: 34, title: 'Fix B', state: 'CLOSED', url: 'https://github.com/org/repo/issues/34' }
+      ]
+    }
+  );
+  assert.match(pillsHtml, /#33/);
+  assert.match(pillsHtml, /#34/);
+  assert.match(pillsHtml, /is-closed/);
+  assert.equal(renderSessionIssueLinks({ issues: [] }), '');
+
+  assert.throws(() => resolveSessionIssues(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionIssues({ issues: 'not-an-array' }), {
+    name: 'TypeError',
+    message: /CRITICAL: sess\.issues must be an Array when provided\./
+  });
+  assert.throws(() => renderSessionIssueLinks({ issue: '#33' }, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+});
+
+test('renderSessionCard & resolveSessionNarrative (R13) - Happy Path: renders all issue pills in footer order and strips multi-bracket prefixes', () => {
+  const html = renderSessionCard(
+    {
+      conversationId: 'conv-r13-card',
+      tier: 'ATOMIC',
+      title: '[R10][#33][#34][#35][webgpu] Polish Card Footer',
+      roadmapItemId: 'R10',
+      issue: '#33',
+      issues: ['#33', '#34', '#35'],
+      artifactCount: 2,
+      git: { branch: 'feat/r10-multi', uncommittedFiles: 1 },
+      progress: { percent: 50, reason: 'Rendered footer badges', status: 'IN_PROGRESS' }
+    },
+    {
+      repoWebUrl: 'https://github.com/org/repo',
+      roadmap: [{ id: 'R10', title: 'UI Polish', status: 'IN_PROGRESS' }],
+      issues: [
+        { number: 33, title: 'Fix 33', state: 'OPEN' },
+        { number: 34, title: 'Fix 34', state: 'CLOSED' },
+        { number: 35, title: 'Fix 35', state: 'OPEN' }
+      ]
+    }
+  );
+
+  // Strips [R10][#33][#34][#35] cleanly while keeping [webgpu]
+  assert.match(html, /class="card-title-text"[^>]*>[\s\S]*?<span>\[webgpu\] Polish Card Footer<\/span>/);
+  const footerMatch = html.match(/class="card-meta-right inline-controls-row">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>\s*$/);
+  assert.ok(footerMatch);
+  const footer = footerMatch[1];
+  const gitIdx = footer.indexOf('feat/r10-multi');
+  const artIdx = footer.indexOf('> 2</span>') !== -1 ? footer.indexOf('> 2</span>') : footer.indexOf(' 2</span>');
+  const iss33Idx = footer.indexOf('#33');
+  const iss34Idx = footer.indexOf('#34');
+  const iss35Idx = footer.indexOf('#35');
+  const rmIdx = footer.indexOf('R10');
+  assert.ok(gitIdx >= 0 && artIdx > gitIdx && iss33Idx > artIdx && iss34Idx > iss33Idx && iss35Idx > iss34Idx && rmIdx > iss35Idx);
+
+  // 5-bracket title echo in launcher prompt is stripped cleanly by resolveSessionNarrative
+  const narrative = resolveSessionNarrative({
+    title: '[R10][#33][#34][#35][#36] Card & Footer Polish',
+    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R10] Card & Footer Polish [Worktree Isolation: feat/r10]'
+  });
+  assert.equal(narrative, '');
+});
+
+test('promptEditSession (R13) - Happy Path & Failure Paths: prefills and parses multi-issue values, supports clearing, and rejects invalid refs', async () => {
+  const overlayClasses = new Set(['hidden']);
+  const makeClassList = (set) => ({
+    add: (c) => set.add(c),
+    remove: (c) => set.delete(c),
+    contains: (c) => set.has(c)
+  });
+
+  const issueInput = { value: '' };
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: makeClassList(overlayClasses) },
+    'modal-confirm': { disabled: false, textContent: 'Save', onclick: null },
+    'modal-cancel': { disabled: false },
+    'inp-ed-title': { value: 'Multi Issue Task' },
+    'inp-ed-rm': { value: 'R13' },
+    'inp-ed-issue': issueInput,
+    'inp-ed-prog': { value: '60' }
+  };
+
+  const fakeDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => ({ focus: () => {} })
+  };
+
+  let lastPayload = null;
+  let completed = false;
+  const escapeHtml = (s) => String(s || '');
+
+  const confirmEdit = promptEditSession({
+    doc: fakeDoc,
+    sess: {
+      conversationId: 'conv-edit-multi',
+      title: 'Multi Issue Task',
+      roadmapItemId: 'R13',
+      issue: '#33',
+      issues: ['#33', '#34'],
+      progress: { percent: 60 }
+    },
+    roadmap: [{ id: 'R13', title: 'Multi Issue' }],
+    escapeHtml,
+    buildRoadmapOptions: () => '<option value="R13" selected>R13</option>',
+    apiCall: async (_url, _method, body) => {
+      lastPayload = body;
+      return { ok: true };
+    },
+    onCompleted: () => { completed = true; }
+  });
+
+  // Prefill rendered inside modal body contains '#33, #34'
+  assert.match(elements['modal-body'].innerHTML, /value="#33, #34"/);
+
+  issueInput.value = '#13, 12, GH-14';
+  await confirmEdit();
+  assert.equal(completed, true);
+  assert.equal(lastPayload.issue, '#12');
+  assert.deepEqual(lastPayload.issues, ['#12', '#13', '#14']);
+
+  // Clear issues
+  issueInput.value = '   ';
+  await confirmEdit();
+  assert.equal(lastPayload.issue, null);
+  assert.deepEqual(lastPayload.issues, []);
+
+  // Failure paths on invalid issue tokens
+  issueInput.value = '#0';
+  await assert.rejects(() => confirmEdit(), /CRITICAL: Invalid GitHub issue reference/);
+
+  issueInput.value = 'bad-token';
+  await assert.rejects(() => confirmEdit(), /CRITICAL: Invalid GitHub issue reference 'bad-token'/);
+});
+
+test('resolveArchiveWrapUpDefaults & buildClientArchiveWrapUpPlan (R13) - Happy Path & Failure Paths: collects multi-issue sources and pluralizes step labels', () => {
+  const defaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'conv-wrap-multi',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R10.1',
+      issue: 'https://github.com/org/repo/issues/39',
+      issues: ['#33', '35'],
+      annotationTitle: '[R10.1][#36] Card Polish',
+      progress: { percent: 100 },
+      git: { branch: 'feat/r10', uncommittedFiles: 0 }
+    },
+    [
+      {
+        id: 'R10',
+        title: 'Parent [#40]',
+        subTasks: [{ id: 'R10.1', title: 'Subtask', linkedIssues: [{ number: 34 }] }]
+      }
+    ]
+  );
+  assert.deepEqual(defaults.issueNumbers, [33, 34, 35, 36, 39]);
+
+  // Sub-task inheriting parent milestone issues when child has none
+  const subInherit = resolveArchiveWrapUpDefaults(
+    { conversationId: 'conv-sub-inherit', tier: 'ATOMIC', roadmapItemId: 'R11.1', progress: { percent: 90 } },
+    [{ id: 'R11', title: 'Parent [#18][#19]', subTasks: [{ id: 'R11.1', title: 'No direct issue' }] }]
+  );
+  assert.deepEqual(subInherit.issueNumbers, [18, 19]);
+
+  const planSingle = buildClientArchiveWrapUpPlan({ conversationId: 'c1', closeIssue: true, issueNumbers: [33] });
+  assert.equal(planSingle[0].activeLabel, 'Closing GitHub issue #33…');
+
+  const planMulti = buildClientArchiveWrapUpPlan({ conversationId: 'c1', closeIssue: true, issueNumbers: [33, 34] });
+  assert.equal(planMulti[0].activeLabel, 'Closing GitHub issues #33, #34…');
+  assert.equal(planMulti[0].doneLabel, 'Closed #33, #34');
+
+  assert.throws(() => resolveArchiveWrapUpDefaults(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveArchiveWrapUpDefaults({}, 'bad-roadmap'), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmap must be an Array when provided\./
+  });
+  assert.throws(() => buildClientArchiveWrapUpPlan(null), {
+    name: 'TypeError',
+    message: /CRITICAL: payload must be a non-null plain object\./
+  });
 });
 
 test('R15.1 (#43) renderSessionIssueLink omits redundant info-circle SVG icon across all pill variants', () => {
