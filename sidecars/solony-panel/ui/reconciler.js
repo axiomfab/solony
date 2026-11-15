@@ -292,6 +292,37 @@
           return false;
         }
 
+        const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
+        if (sectionEl.classList && typeof sectionEl.classList.toggle === 'function') {
+          sectionEl.classList.toggle('is-working', isAnyWorking);
+        }
+        if (typeof sectionEl.querySelector === 'function') {
+          const countsEl = sectionEl.querySelector('[data-program-ws-counts]');
+          if (countsEl) {
+            const badgeFn = (renderers && typeof renderers.formatWorkspaceWorkerBadge === 'function')
+              ? renderers.formatWorkspaceWorkerBadge
+              : (root.SolonyCards && typeof root.SolonyCards.formatWorkspaceWorkerBadge === 'function'
+                  ? root.SolonyCards.formatWorkspaceWorkerBadge
+                  : null);
+            const nextBadge = badgeFn
+              ? badgeFn(clusters.length, atomics.length)
+              : (activeWorkersCount === 0 ? 'Idle' : `${activeWorkersCount} worker${activeWorkersCount === 1 ? '' : 's'}`);
+            if (countsEl.textContent !== nextBadge) {
+              countsEl.textContent = nextBadge;
+            }
+            if (typeof countsEl.setAttribute === 'function') {
+              const nextTooltip = isIdle
+                ? 'No active workers'
+                : (clusters.length > 0 && atomics.length > 0
+                    ? `${activeWorkersCount} active workers (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} session${atomics.length === 1 ? '' : 's'})`
+                    : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`);
+              if (typeof countsEl.getAttribute !== 'function' || countsEl.getAttribute('title') !== nextTooltip) {
+                countsEl.setAttribute('title', nextTooltip);
+              }
+            }
+          }
+        }
+
         const wsCardOpts = {
           ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
           repoWebUrl: ws.repoWebUrl || null,

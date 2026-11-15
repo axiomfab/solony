@@ -408,8 +408,8 @@
   }
 
   /**
-   * Formats compact worker counter badges (`3 atomic`, `1 cluster • 2 atomic`, or `Idle`)
-   * without verbose zero-count redundancy.
+   * Formats compact workspace worker indicator text (`1 worker`, `2 workers`, or `Idle`)
+   * without internal tier jargon or verbose zero-count redundancy.
    * @param {number} clusterCount
    * @param {number} atomicCount
    * @returns {string}
@@ -421,14 +421,11 @@
     if (typeof atomicCount !== 'number' || !Number.isInteger(atomicCount) || atomicCount < 0) {
       throw new TypeError('CRITICAL: atomicCount must be a non-negative integer.');
     }
-    const parts = [];
-    if (clusterCount > 0) {
-      parts.push(`${clusterCount} cluster${clusterCount === 1 ? '' : 's'}`);
+    const total = clusterCount + atomicCount;
+    if (total === 0) {
+      return 'Idle';
     }
-    if (atomicCount > 0) {
-      parts.push(`${atomicCount} atomic`);
-    }
-    return parts.length > 0 ? parts.join(' • ') : 'Idle';
+    return `${total} worker${total === 1 ? '' : 's'}`;
   }
 
   /**
@@ -2096,9 +2093,12 @@
     const activeWorkersCount = clusters.length + atomics.length;
     const isIdle = activeWorkersCount === 0;
     const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
-    const milestoneSummary = summarizeWorkspaceMilestones(roadmap);
     const workerBadgeText = formatWorkspaceWorkerBadge(clusters.length, atomics.length);
-    const allMilestonesShipped = milestoneSummary.startsWith('✓ ');
+    const workerCountTooltip = isIdle
+      ? 'No active workers'
+      : (clusters.length > 0 && atomics.length > 0
+          ? `${activeWorkersCount} active workers (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} session${atomics.length === 1 ? '' : 's'})`
+          : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`);
 
     const collapsedSet = viewOpts.collapsedWorkspaceIds instanceof Set ? viewOpts.collapsedWorkspaceIds : new Set();
     const expandedIdleSet = viewOpts.expandedIdleWorkspaceIds instanceof Set ? viewOpts.expandedIdleWorkspaceIds : new Set();
@@ -2132,8 +2132,7 @@
 
               <span class="badge">${escapeHtml(priority)}</span>
               <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
-              <span class="inline-pill${isIdle ? ' pill-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${activeWorkersCount} active worker(s)">${escapeHtml(workerBadgeText)}</span>
-              <span class="inline-pill${allMilestonesShipped ? ' pill-clean' : ''}" data-program-ws-milestone="${escapeHtml(wsId)}" title="${escapeHtml(milestoneSummary)}">${MILESTONE_SVG} ${escapeHtml(milestoneSummary)}</span>
+              <span class="program-ws-count${isIdle ? ' is-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${escapeHtml(workerCountTooltip)}">${escapeHtml(workerBadgeText)}</span>
               <span class="program-ws-path" title="${escapeHtml(pathInfo.full)}"><code>${escapeHtml(pathInfo.display)}</code></span>
             </div>
           </div>

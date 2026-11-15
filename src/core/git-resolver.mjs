@@ -427,6 +427,11 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
   try {
     execFileSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD'], GIT_EXEC_OPTS);
     mkdirSync(dirname(worktreePath), { recursive: true });
+    try {
+      execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+    } catch {
+      // Non-fatal stale worktree prune error
+    }
     execFileSync('git', ['-C', root, 'worktree', 'add', '-B', branchName, worktreePath], GIT_EXEC_OPTS);
     return { branchName, worktreePath, isLinkedWorktree: true, git: getGitMetadata(worktreePath) };
   } catch {
