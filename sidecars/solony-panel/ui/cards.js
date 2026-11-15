@@ -693,6 +693,150 @@
   }
 
   /**
+   * Resolves the card-level semantic border/status tone for a session (`SCRATCH` or `ATOMIC`)
+   * or a cluster card so card borders harmonize with progress indicators and waiting/stalled states.
+   *
+   * @param {object} target - Session or Cluster object
+   * @param {{ isScratch?: boolean, nowMs?: number }} [options={}]
+   * @returns {'working'|'healthy'|'completed'|'waiting'|'waiting-silenced'|'stalled'|'neutral'}
+   */
+  function resolveCardStatusTone(target, options = {}) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) {
+      throw new TypeError('CRITICAL: target must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    if (options.isScratch !== undefined && typeof options.isScratch !== 'boolean') {
+      throw new TypeError('CRITICAL: options.isScratch must be a boolean when provided.');
+    }
+    if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs) || options.nowMs <= 0)) {
+      throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+    }
+
+    const toneOpts = options.nowMs !== undefined ? { nowMs: options.nowMs } : {};
+    const isCluster = Boolean(typeof target.clusterId === 'string' && target.clusterId.trim() && !target.conversationId);
+
+    if (isCluster) {
+      const clusterCheckpoint = resolveSessionCheckpointStatus(target);
+      if (clusterCheckpoint === 'BLOCKED') {
+        return 'stalled';
+      }
+      if (Boolean(target.isWorking)) {
+        return 'working';
+      }
+      const members = Array.isArray(target.sessions)
+        ? target.sessions.filter((m) => m && typeof m === 'object' && !Array.isArray(m))
+        : [];
+      const memberTones = members.map((m) => resolveSessionProgressTone(m, toneOpts));
+      if (memberTones.includes('stalled')) {
+        return 'stalled';
+      }
+      if (memberTones.includes('waiting')) {
+        return 'waiting';
+      }
+      if (clusterCheckpoint === 'COMPLETED' || (members.length > 0 && memberTones.every((t) => t === 'completed'))) {
+        return 'completed';
+      }
+      if (members.length > 0 && memberTones.every((t) => t === 'waiting-silenced')) {
+        return 'waiting-silenced';
+      }
+      return 'healthy';
+    }
+
+    const isScratch = options.isScratch !== undefined ? options.isScratch : target.tier === 'SCRATCH';
+    const progressTone = resolveSessionProgressTone(target, toneOpts);
+
+    if (isScratch) {
+      if (progressTone === 'stalled') return 'stalled';
+      if (Boolean(target.isWorking)) return 'working';
+      return 'neutral';
+    }
+
+    if (progressTone === 'healthy' && Boolean(target.isWorking)) {
+      return 'working';
+    }
+    return progressTone;
+  }
+
+  /**
+   * Determines whether a session, cluster, or Program HQ workspace section currently has
+   * an open popover menu (Git dropdown, card/workspace overflow menu, or silence menu),
+   * so parent containers can lift their CSS stacking context and force `opacity: 1`.
+   *
+   * @param {object} target - Session, Cluster, or Program HQ workspace entry object
+   * @param {object} [cardOpts={}] - UI popover state (`openGitDropdownId`, `openOverflowMenuId`, `pendingGitIds`)
+   * @returns {boolean}
+   */
+  function hasCardOpenPopover(target, cardOpts = {}) {
+    if (!target || typeof target !== 'object' || Array.isArray(target)) {
+      throw new TypeError('CRITICAL: target must be a non-null plain object.');
+    }
+    if (!cardOpts || typeof cardOpts !== 'object' || Array.isArray(cardOpts)) {
+      throw new TypeError('CRITICAL: cardOpts must be a non-null plain object.');
+    }
+    if (cardOpts.openGitDropdownId !== undefined && cardOpts.openGitDropdownId !== null && typeof cardOpts.openGitDropdownId !== 'string') {
+      throw new TypeError('CRITICAL: cardOpts.openGitDropdownId must be a string, null, or undefined.');
+    }
+    if (cardOpts.openOverflowMenuId !== undefined && cardOpts.openOverflowMenuId !== null && typeof cardOpts.openOverflowMenuId !== 'string') {
+      throw new TypeError('CRITICAL: cardOpts.openOverflowMenuId must be a string, null, or undefined.');
+    }
+    if (cardOpts.pendingGitIds !== undefined && cardOpts.pendingGitIds !== null && !(cardOpts.pendingGitIds instanceof Set)) {
+      throw new TypeError('CRITICAL: cardOpts.pendingGitIds must be a Set when provided.');
+    }
+
+    const openGitId = typeof cardOpts.openGitDropdownId === 'string' ? cardOpts.openGitDropdownId : '';
+    const openMenuId = typeof cardOpts.openOverflowMenuId === 'string' ? cardOpts.openOverflowMenuId : '';
+    const pendingGitIds = cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+
+    const sessionHasOpen = (sess, { requireGitObject = false } = {}) => {
+      if (!sess || typeof sess !== 'object' || Array.isArray(sess)) return false;
+      const cid = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
+      if (!cid) return false;
+      if (openGitId && openGitId === cid && !pendingGitIds.has(cid)) {
+        if (!requireGitObject || Boolean(sess.git)) {
+          return true;
+        }
+      }
+      if (openMenuId && openMenuId === `sess:${cid}`) {
+        return true;
+      }
+      if (openMenuId && openMenuId === `silence:${cid}`) {
+        const cp = resolveSessionCheckpointStatus(sess);
+        const isWaitingRaw = !sess.isWorking && (Boolean(sess.isWaitingForUser) || cp === 'WAITING_FOR_USER');
+        if (isWaitingRaw) return true;
+      }
+      return false;
+    };
+
+    const clusterHasOpen = (cluster) => {
+      if (!cluster || typeof cluster !== 'object' || Array.isArray(cluster)) return false;
+      const members = Array.isArray(cluster.sessions) ? cluster.sessions : [];
+      return members.some((m) => sessionHasOpen(m, { requireGitObject: true }));
+    };
+
+    const isWorkspaceEntry = target.workspaceId !== undefined || target.board !== undefined || typeof target.reachable === 'boolean';
+    if (isWorkspaceEntry) {
+      const wsId = String(target.workspaceId || target.board?.workspace?.workspaceId || 'unknown').trim() || 'unknown';
+      if (openMenuId && openMenuId === `ws:${wsId}`) {
+        return true;
+      }
+      if (target.reachable && target.board && typeof target.board === 'object') {
+        const clusters = Array.isArray(target.board.clusters) ? target.board.clusters : [];
+        const atomics = Array.isArray(target.board.atomicProjects) ? target.board.atomicProjects : [];
+        return clusters.some(clusterHasOpen) || atomics.some((a) => sessionHasOpen(a, { requireGitObject: false }));
+      }
+      return false;
+    }
+
+    if (typeof target.clusterId === 'string' && target.clusterId.trim() && !target.conversationId) {
+      return clusterHasOpen(target);
+    }
+
+    return sessionHasOpen(target, { requireGitObject: false });
+  }
+
+  /**
    * Determines whether a worker session's progress bar is actively pulsing.
    * A session's progress bar pulses when actively executing (`isWorking: true`)
    * and in a healthy `IN_PROGRESS` state.
@@ -1475,8 +1619,12 @@
       const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
       const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId });
       const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails }) : '';
+      const isMiniPopoverOpen = Boolean(
+        (s.git && openGitDropdownId === s.conversationId && !isGitLoading)
+        || (openOverflowMenuId && hasCardOpenPopover(s, { openOverflowMenuId }))
+      );
       return `
-        <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
+        <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}${isMiniPopoverOpen ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
           <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
             ${escapeHtml(label)}
           </span>
@@ -1489,8 +1637,11 @@
       `;
     }).join('');
 
+    const clusterTone = resolveCardStatusTone(c);
+    const clusterHasPopover = hasCardOpenPopover(c, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
+
     return `
-      <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}">
+      <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}${clusterHasPopover ? ' has-open-popover' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}" data-status-tone="${escapeHtml(clusterTone)}">
         <div class="card-header">
           <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
 
@@ -1541,6 +1692,8 @@
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
     const checkpointStatus = resolveSessionCheckpointStatus(s);
     const progressTone = resolveSessionProgressTone(s);
+    const cardTone = resolveCardStatusTone(s, { isScratch: Boolean(isScratch) });
+    const cardHasPopover = hasCardOpenPopover(s, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
     const isStalled = progressTone === 'stalled';
     const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId, isStalled });
     const isPulsingProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
@@ -1549,7 +1702,7 @@
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}">
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
@@ -1754,6 +1907,7 @@
     const pathInfo = wsPath ? formatDisplayPath(wsPath) : { display: 'Unknown path', full: 'Unknown path' };
     const openOverflowMenuId = viewOpts.openOverflowMenuId || null;
     const isWsOverflowOpen = openOverflowMenuId === `ws:${wsId}`;
+    const sectionHasPopover = hasCardOpenPopover(wsEntry, viewOpts);
 
     const wsOverflowHtml = `
       <div class="overflow-menu-wrap${isWsOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="ws:${escapeHtml(wsId)}">
@@ -1766,7 +1920,7 @@
 
     if (!wsEntry.reachable || !wsEntry.board || typeof wsEntry.board !== 'object') {
       return `
-        <section class="program-ws-section is-unreachable" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}">
+        <section class="program-ws-section is-unreachable${sectionHasPopover ? ' has-open-popover' : ''}" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}">
           <div class="program-ws-header">
             <div class="program-ws-title-group">
               <div class="program-ws-title-row">
@@ -1821,7 +1975,7 @@
     const gridHiddenCls = (isCollapsed || isIdle) ? ' hidden' : '';
 
     return `
-      <section class="program-ws-section${isIdle ? ' is-idle' : ''}${isCollapsed ? ' is-collapsed' : ''}${isAnyWorking ? ' is-working' : ''}" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}" data-is-idle="${isIdle}">
+      <section class="program-ws-section${isIdle ? ' is-idle' : ''}${isCollapsed ? ' is-collapsed' : ''}${isAnyWorking ? ' is-working' : ''}${sectionHasPopover ? ' has-open-popover' : ''}" data-program-ws-section="${escapeHtml(wsId)}" data-workspace-path="${escapeHtml(wsPath)}" data-is-idle="${isIdle}">
         <div class="program-ws-header" data-toggle-ws-collapse="${escapeHtml(wsId)}" role="button" tabindex="0" aria-expanded="${!isCollapsed}">
           <div class="program-ws-title-group">
             <div class="program-ws-title-row">
@@ -1934,6 +2088,15 @@
       dropdowns.forEach((dd) => {
         if (dd.classList && typeof dd.classList.add === 'function') {
           dd.classList.add('hidden');
+        }
+      });
+    }
+    const popoverHosts = doc.querySelectorAll('.has-open-popover');
+    if (popoverHosts && typeof popoverHosts.forEach === 'function') {
+      popoverHosts.forEach((host) => {
+        const hasOpenGit = typeof host.querySelector === 'function' && Boolean(host.querySelector('.git-chip-wrap.is-open'));
+        if (!hasOpenGit && host.classList && typeof host.classList.remove === 'function') {
+          host.classList.remove('has-open-popover');
         }
       });
     }
@@ -2067,6 +2230,8 @@
     renderSessionChatControl,
     resolveSessionCheckpointStatus,
     resolveSessionProgressTone,
+    resolveCardStatusTone,
+    hasCardOpenPopover,
     isSessionProgressPulsing,
     resolveSessionNarrative,
     formatNarrativeHtml,

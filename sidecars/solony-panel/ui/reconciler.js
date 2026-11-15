@@ -58,10 +58,24 @@
             existingNode.className = freshEl.className;
           }
           if (freshEl.attributes) {
+            const freshAttrNames = new Set();
             for (let a = 0; a < freshEl.attributes.length; a += 1) {
               const attr = freshEl.attributes[a];
+              freshAttrNames.add(attr.name);
               if (existingNode.getAttribute(attr.name) !== attr.value) {
                 existingNode.setAttribute(attr.name, attr.value);
+              }
+            }
+            if (existingNode.attributes && typeof existingNode.removeAttribute === 'function') {
+              const staleNames = [];
+              for (let a = 0; a < existingNode.attributes.length; a += 1) {
+                const existingName = existingNode.attributes[a].name;
+                if (!freshAttrNames.has(existingName)) {
+                  staleNames.push(existingName);
+                }
+              }
+              for (let a = 0; a < staleNames.length; a += 1) {
+                existingNode.removeAttribute(staleNames[a]);
               }
             }
           }
@@ -230,6 +244,36 @@
       if (!sectionEl || sectionEl.getAttribute('data-program-ws-section') !== wsId) {
         return false;
       }
+
+      const wantsWsMenuOpen = Boolean(cardOpts && cardOpts.openOverflowMenuId === `ws:${wsId}`);
+      if (typeof sectionEl.querySelector === 'function') {
+        const hasOpenWsMenu = Boolean(sectionEl.querySelector('.program-ws-header .overflow-menu-wrap.is-open'));
+        if (wantsWsMenuOpen !== hasOpenWsMenu) {
+          return false;
+        }
+      } else if (wantsWsMenuOpen) {
+        return false;
+      }
+
+      const sectionHasPopover = Boolean(
+        root.SolonyCards && typeof root.SolonyCards.hasCardOpenPopover === 'function'
+          ? root.SolonyCards.hasCardOpenPopover(wsEntry, cardOpts || {})
+          : false
+      );
+      if (sectionEl.classList && typeof sectionEl.classList.toggle === 'function') {
+        sectionEl.classList.toggle('has-open-popover', sectionHasPopover);
+      } else if (typeof sectionEl.className === 'string') {
+        const clsTokens = sectionEl.className.split(/\s+/).filter((t) => t && t !== 'has-open-popover');
+        if (sectionHasPopover) clsTokens.push('has-open-popover');
+        const nextCls = clsTokens.join(' ');
+        if (sectionEl.className !== nextCls) {
+          sectionEl.className = nextCls;
+          if (typeof sectionEl.setAttribute === 'function') {
+            sectionEl.setAttribute('class', nextCls);
+          }
+        }
+      }
+
       const isReachable = Boolean(wsEntry && wsEntry.reachable && wsEntry.board);
       const gridEl = doc.getElementById(`program-ws-grid-${wsId}`);
       if (isReachable && !gridEl) return false;

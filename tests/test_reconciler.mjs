@@ -338,3 +338,84 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Failure Path 1 & 2:
     message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
   });
 });
+
+test('reconcileCardGrid (R10 / #36) - Happy Path: updates data-status-tone and removes stale attributes when element supports removeAttribute', () => {
+  const grid = createMockElement('div');
+  const existing = createMockElement('div', { 'data-session-id': 's1', 'data-status-tone': 'working', 'data-obsolete': 'true', class: 'project-card is-working' });
+  const attrsMap = new Map(existing.attributes.map((a) => [a.name, a.value]));
+  existing.getAttribute = (n) => attrsMap.get(n) || null;
+  existing.setAttribute = (n, v) => {
+    attrsMap.set(n, String(v));
+    existing.attributes = Array.from(attrsMap.entries()).map(([k, val]) => ({ name: k, value: val }));
+  };
+  existing.removeAttribute = (n) => {
+    attrsMap.delete(n);
+    existing.attributes = Array.from(attrsMap.entries()).map(([k, val]) => ({ name: k, value: val }));
+  };
+  existing.innerHTML = 'Card 1';
+  existing.ownerDocument = grid.ownerDocument;
+  grid.appendChild(existing);
+
+  reconcileCardGrid(
+    grid,
+    [{ id: 's1', title: 'Card 1 Waiting' }],
+    (item) => `<div data-session-id="${item.id}" data-status-tone="waiting" class="project-card">${item.title}</div>`,
+    (item) => item.id
+  );
+
+  assert.equal(grid.children[0], existing);
+  assert.equal(existing.getAttribute('data-status-tone'), 'waiting');
+  assert.equal(existing.getAttribute('data-obsolete'), null);
+  assert.equal(existing.className, 'project-card');
+});
+
+test('reconcileProgramPortfolioBoard (R10 / #33) - Happy Path: toggles .has-open-popover in-place and bails out when ws overflow menu toggles', () => {
+  const listEl = createMockElement('div', { id: 'program-workspaces-list' });
+  const secClassList = new Set(['program-ws-section']);
+  const sec1 = createMockElement('section', { 'data-program-ws-section': 'ws-1', 'data-is-idle': 'false' });
+  sec1.classList = {
+    toggle: (cls, force) => {
+      if (force) secClassList.add(cls);
+      else secClassList.delete(cls);
+    },
+    contains: (cls) => secClassList.has(cls)
+  };
+  sec1.querySelector = () => null;
+  listEl.appendChild(sec1);
+
+  const grid1 = createMockElement('div', { id: 'program-ws-grid-ws-1' });
+  const existingCard = createMockElement('div', { 'data-session-id': 'a1', class: 'session-card' });
+  existingCard.ownerDocument = grid1.ownerDocument;
+  grid1.appendChild(existingCard);
+
+  const mockDoc = {
+    getElementById: (id) => (id === 'program-workspaces-list' ? listEl : (id === 'program-ws-grid-ws-1' ? grid1 : null))
+  };
+  const renderers = {
+    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}">${c.title}</div>`,
+    renderSessionCard: (s) => `<div data-session-id="${s.conversationId}">${s.title}</div>`
+  };
+  const state = {
+    mode: 'PROGRAM',
+    workspaces: [
+      {
+        workspaceId: 'ws-1',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'ws-1', roadmap: [] },
+          clusters: [],
+          atomicProjects: [{ conversationId: 'a1', title: 'Worker 1' }]
+        }
+      }
+    ]
+  };
+
+  assert.equal(reconcileProgramPortfolioBoard(mockDoc, state, renderers, { openGitDropdownId: 'a1' }), true);
+  assert.equal(secClassList.has('has-open-popover'), true);
+
+  assert.equal(reconcileProgramPortfolioBoard(mockDoc, state, renderers, {}), true);
+  assert.equal(secClassList.has('has-open-popover'), false);
+
+  // When ws overflow menu opens while DOM has it closed, bail out to full render
+  assert.equal(reconcileProgramPortfolioBoard(mockDoc, state, renderers, { openOverflowMenuId: 'ws:ws-1' }), false);
+});
