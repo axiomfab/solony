@@ -22,7 +22,7 @@
 - [x] **[R12]** Improve Worker Card Narrative Messages & Live Archive Progress [#40] [#41]
   - [ ] **[R12.1]** Reuse card status/narrative field to show live background wrap-up progress while archiving [#40]
   - [ ] **[R12.2]** Preserve full untruncated message text in tooltip when hovering truncated card narratives [#41]
-- [ ] **[R13]** Support Multi-Issue Linking Across Worker Sessions & Wrap-Up [#39]
+- [x] **[R13]** Support Multi-Issue Linking Across Worker Sessions & Wrap-Up [#39]
 - [x] **[R14]** Declutter Program Portfolio Headers [#38]
 - [x] **[R15]** Polish Worker Card Footer Pills & Git Popover [#43] [#44] [#45]
   - [ ] **[R15.1]** Remove redundant info-circle icon next to issue numbers in card footer [#43]
