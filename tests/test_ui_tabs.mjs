@@ -19,6 +19,8 @@ const {
   hasCardOpenPopover,
   isSessionProgressPulsing,
   resolveSessionNarrative,
+  resolveArchiveProgressNarrative,
+  resolveSessionNarrativeTooltip,
   formatNarrativeHtml,
   renderWorkspaceTabs,
   renderWorkspaceTabPanel,
@@ -62,6 +64,8 @@ const {
   buildModelOptionsHtml,
   buildLaunchWorkerForm,
   resolveArchiveWrapUpDefaults,
+  buildClientArchiveWrapUpPlan,
+  extractArchiveErrorMessage,
   buildArchiveSessionForm,
   buildEnrollWorkspaceForm,
   promptLaunchWorkerSession,
@@ -1144,14 +1148,14 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
 
   const fs = await import('node:fs');
   const path = await import('node:path');
-  const serverSource = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
-  const commitIdx = serverSource.indexOf('if (data.commitChanges)');
-  const mergeIdx = serverSource.indexOf('if (data.mergeWorktree)');
-  const pruneIdx = serverSource.indexOf('if (data.pruneWorktree)');
-  const pushIdx = serverSource.indexOf('if (data.pushRemote)');
-  const closeIdx = serverSource.indexOf('if (data.closeIssue)');
-  const shipIdx = serverSource.indexOf('if (data.shipMilestone && targetMilestoneId)');
-  const archiveIdx = serverSource.indexOf('return archiveFn(root, convId)');
+  const pipelineSource = fs.readFileSync(path.resolve('src/core/archive-pipeline.mjs'), 'utf8');
+  const commitIdx = pipelineSource.indexOf("shouldRun('commit', data.commitChanges)");
+  const mergeIdx = pipelineSource.indexOf("shouldRun('merge', data.mergeWorktree)");
+  const pruneIdx = pipelineSource.indexOf("shouldRun('prune', data.pruneWorktree)");
+  const pushIdx = pipelineSource.indexOf("shouldRun('push', data.pushRemote)");
+  const closeIdx = pipelineSource.indexOf("shouldRun('close_issue', data.closeIssue)");
+  const shipIdx = pipelineSource.indexOf("shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)");
+  const archiveIdx = pipelineSource.indexOf('return runTrackedStep(meta, () => archiveFn(root, convId))');
 
   assert.ok(commitIdx > 0 && mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
   assert.ok(pruneIdx > mergeIdx, 'mergeSessionBranch must run before cleanupSessionWorktree');
@@ -2812,13 +2816,15 @@ test('renderGitStatusChip & renderSessionCard - R9 context-specific recovery act
 
 test('R9 sidecar server.mjs & app.js wiring: structured Git errors, recovery params, and shipMilestone metadata commit', () => {
   const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  const pipelineSrc = fs.readFileSync(path.resolve('src/core/archive-pipeline.mjs'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
 
   assert.match(serverSrc, /function runGitApiWithStructuredErrors\(/);
   assert.match(serverSrc, /stashDirtyRoot:\s*Boolean\(data\.stashDirtyRoot\)/);
   assert.match(serverSrc, /checkoutBaseBranch:\s*Boolean\(data\.checkoutBaseBranch\)/);
   assert.match(serverSrc, /buildDirtyWorktreeCommitPrompt/);
-  assert.match(serverSrc, /chore\(solony\): ship milestone/);
+  assert.match(serverSrc, /executeArchiveWrapUpPipeline/);
+  assert.match(pipelineSrc, /chore\(solony\): ship milestone/);
 
   assert.match(appSrc, /parsed\.errorCode/);
   assert.match(appSrc, /data-merge-stash-root/);
@@ -3151,6 +3157,227 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   assert.match(indexHtml, /styles\.css\?v=0\.2\.2/);
   assert.match(indexHtml, /cards\.js\?v=0\.2\.2/);
   assert.match(indexHtml, /reconciler\.js\?v=0\.2\.2/);
+});
+
+test('R12.2 (#41) Untruncated Card Narrative & Hover Tooltips - Happy Path & Failure Paths: full message preserved in tooltip even above 250 chars and prefers fullReason/fullLastPrompt/fullSummary', () => {
+  const longReason = 'Refactored archive wrap-up orchestration into src/core/archive-pipeline.mjs so every background step persists progress atomically while card tooltips retain every single character without ellipsis cutoff across long engineering summaries exceeding two hundred sixty characters.';
+  assert.ok(longReason.length > 250);
+
+  const sessWithLongReason = {
+    conversationId: 'conv-r12-tooltip-1',
+    title: '[R12] Narrative Improvements',
+    progress: {
+      percent: 80,
+      reason: 'Refactored archive…',
+      fullReason: longReason
+    }
+  };
+  assert.equal(resolveSessionNarrative(sessWithLongReason), longReason);
+  assert.equal(resolveSessionNarrativeTooltip(sessWithLongReason), longReason);
+
+  const sessWithLongPrompt = {
+    conversationId: 'conv-r12-tooltip-2',
+    title: '[R12] Narrative Improvements',
+    lastPrompt: 'Shortened…',
+    fullLastPrompt: longReason
+  };
+  assert.equal(resolveSessionNarrativeTooltip(sessWithLongPrompt), longReason);
+
+  const cardHtml = renderSessionCard(sessWithLongReason, false, {});
+  const narrativeTitleMatch = cardHtml.match(/<div class="card-narrative" title="([^"]+)">/);
+  assert.ok(narrativeTitleMatch, '.card-narrative must include a title attribute');
+  assert.equal(narrativeTitleMatch[1], longReason);
+  assert.match(cardHtml, new RegExp(`<div class="card-inline-progress[^"]*"[^>]*title="${longReason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+
+  // Failure paths
+  assert.throws(() => resolveSessionNarrativeTooltip(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveSessionNarrativeTooltip(sessWithLongReason, { isScratch: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.isScratch must be a boolean when provided\./
+  });
+});
+
+test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-narrative - Happy Path & Failure Paths', async () => {
+  const progressMap = new Map([
+    [
+      'conv-arch-live',
+      {
+        active: true,
+        currentStepId: 'merge',
+        currentStepIndex: 2,
+        totalSteps: 5,
+        completedSteps: ['Committed changes'],
+        currentLabel: 'Merging branch into main…',
+        message: '⏳ Wrap-up (2/5): Merging branch into main… • ✓ Committed changes'
+      }
+    ]
+  ]);
+
+  const activeProgressHtml = renderSessionCard(
+    {
+      conversationId: 'conv-arch-live',
+      title: '[R12] Live Progress Card',
+      progress: { percent: 100, reason: 'Completed implementation.' },
+      git: { branch: 'feat/r12', uncommittedFiles: 0 }
+    },
+    false,
+    {
+      pendingArchiveIds: new Set(['conv-arch-live']),
+      archiveProgressMap: progressMap
+    }
+  );
+  assert.match(activeProgressHtml, /class="project-card session-card[^"]*is-archiving/);
+  assert.match(activeProgressHtml, /class="card-narrative is-archiving-progress" title="⏳ Wrap-up \(2\/5\): Merging branch into main… • ✓ Committed changes">⏳ Wrap-up \(2\/5\): Merging branch into main… • ✓ Committed changes<\/div>/);
+
+  // Even SCRATCH cards show live wrap-up progress while archiving
+  const scratchArchivingHtml = renderSessionCard(
+    {
+      conversationId: 'conv-scratch-arch',
+      title: 'Quick Scratch',
+      archiveWrapUp: {
+        active: true,
+        currentStepIndex: 1,
+        totalSteps: 1,
+        currentLabel: 'Archiving worker session…',
+        message: '⏳ Wrap-up (1/1): Archiving worker session…'
+      }
+    },
+    true,
+    {}
+  );
+  assert.match(scratchArchivingHtml, /class="project-card session-card[^"]*is-archiving/);
+  assert.match(scratchArchivingHtml, /class="card-narrative is-archiving-progress"[^>]*>⏳ Wrap-up \(1\/1\): Archiving worker session…<\/div>/);
+
+  // Archive error state renders clearly in .card-narrative.is-stalled.is-archive-error
+  const errMsg = '⚠️ Wrap-up failed (2/5 — Merging branch into main): Merge conflict on cards.js • Completed: Committed changes';
+  const failedCardHtml = renderSessionCard(
+    {
+      conversationId: 'conv-arch-err',
+      title: '[R12] Failed Card',
+      progress: { percent: 100, reason: 'Completed implementation.' },
+      git: { branch: 'feat/r12', uncommittedFiles: 0 }
+    },
+    false,
+    {
+      archiveActionErrors: new Map([['conv-arch-err', errMsg]])
+    }
+  );
+  assert.match(failedCardHtml, /data-status-tone="stalled"/);
+  assert.match(failedCardHtml, /class="card-narrative is-stalled is-archive-error"/);
+  assert.ok(failedCardHtml.includes(errMsg));
+
+  // Verify buildClientArchiveWrapUpPlan & extractArchiveErrorMessage & promptArchiveSession stepByStep: true
+  const clientPlan = buildClientArchiveWrapUpPlan({
+    conversationId: 'conv-step-ui',
+    commitChanges: true,
+    mergeWorktree: true,
+    pushRemote: true,
+    closeIssue: true,
+    issueNumbers: [40],
+    shipMilestone: true,
+    milestoneId: 'R12'
+  });
+  assert.deepEqual(clientPlan.map((s) => s.id), ['commit', 'merge', 'push', 'close_issue', 'ship_milestone', 'archive']);
+
+  const parsedJsonErr = extractArchiveErrorMessage(
+    new Error(JSON.stringify({ error: 'CRITICAL: Push rejected', errorCode: 'GIT_ERROR' })),
+    { index: 3, total: 6, activeLabel: 'Pushing main to origin…' },
+    ['Committed changes', 'Merged into main']
+  );
+  assert.equal(
+    parsedJsonErr.message,
+    '⚠️ Wrap-up failed (3/6 — Pushing main to origin): Push rejected • Completed: Committed changes, Merged into main'
+  );
+
+  // Test promptArchiveSession stepByStep orchestration & failure callback
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-confirm': { textContent: '' },
+    'modal-overlay': { classList: { add: () => {}, remove: () => {} } },
+    'inp-arch-commit': { checked: false },
+    'inp-arch-commit-msg': { value: 'feat: wrap' },
+    'inp-arch-merge': { checked: true, disabled: false },
+    'inp-arch-prune': { checked: false, disabled: false },
+    'inp-arch-push': { checked: false },
+    'inp-arch-ship-milestone': { checked: true },
+    'inp-arch-close-issue': { checked: false },
+    'inp-arch-issue-comment': { value: 'Done' }
+  };
+  const mockDoc = {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null
+  };
+
+  const progressUpdates = [];
+  const calledSteps = [];
+  let capturedErr = null;
+  let capturedErrInfo = null;
+
+  const confirmStepByStep = promptArchiveSession({
+    doc: mockDoc,
+    sess: {
+      conversationId: 'conv-step-ui',
+      title: '[R12] Step UI',
+      roadmapItemId: 'R12',
+      isLinkedWorktree: true,
+      git: { branch: 'feat/r12', isMerged: false, uncommittedFiles: 0 }
+    },
+    roadmap: [{ id: 'R12', title: 'Live Progress', status: 'IN_PROGRESS', subTasks: [] }],
+    stepByStep: true,
+    yieldFrame: async () => {},
+    apiCall: async (_url, _method, body) => {
+      calledSteps.push(body.onlyStep);
+      if (body.onlyStep === 'ship_milestone') {
+        throw new Error(JSON.stringify({ error: 'CRITICAL: Roadmap locked' }));
+      }
+      return { mode: 'WORKSPACE', atomicProjects: [] };
+    },
+    onArchiveStart: (_id, initProg) => progressUpdates.push(initProg.message),
+    onArchiveProgress: (_id, prog) => progressUpdates.push(prog.message),
+    onArchiveError: (err, _id, errInfo) => {
+      capturedErr = err;
+      capturedErrInfo = errInfo;
+    },
+    onCompleted: () => {
+      throw new Error('onCompleted must not fire after step failure');
+    }
+  });
+
+  await confirmStepByStep();
+  assert.deepEqual(calledSteps, ['merge', 'ship_milestone']);
+  assert.ok(progressUpdates.some((m) => m.includes('⏳ Wrap-up (1/3): Merging branch into main…')));
+  assert.ok(progressUpdates.some((m) => m.includes('⏳ Wrap-up (2/3): Shipping milestone R12… • ✓ Merged into main')));
+  assert.ok(capturedErr);
+  assert.equal(
+    capturedErrInfo.message,
+    '⚠️ Wrap-up failed (2/3 — Shipping milestone R12): Roadmap locked • Completed: Merged into main'
+  );
+
+  // Failure paths for new helpers
+  assert.throws(() => resolveArchiveProgressNarrative(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveArchiveProgressNarrative({ conversationId: 'x' }, { archiveProgressMap: {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.archiveProgressMap must be a Map when provided\./
+  });
+  assert.throws(() => buildClientArchiveWrapUpPlan({ conversationId: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: payload\.conversationId must be a non-empty string\./
+  });
+  assert.throws(() => extractArchiveErrorMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: err must not be null or undefined\./
+  });
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /\.card-narrative\.is-archiving-progress\s*\{/);
+  assert.match(css, /\.card-narrative\.is-archive-error\s*\{/);
 });
 
 test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/worktrees/ path and renders clean labels', () => {

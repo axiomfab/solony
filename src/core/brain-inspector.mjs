@@ -64,7 +64,22 @@ export function normalizeCheckpointStatus(rawStatus, percent) {
   return percent === 100 ? 'COMPLETED' : 'IN_PROGRESS';
 }
 
-export function cleanPromptText(rawText, maxLen) {
+/**
+ * Extracts clean single-line user/summary text from raw transcript or metadata strings.
+ * Preserves the complete string when `maxLen` is omitted or `null`; truncates with `…`
+ * only when an explicit finite `maxLen > 1` is requested.
+ * @param {unknown} rawText
+ * @param {number|null} [maxLen=null]
+ * @returns {string}
+ */
+export function cleanPromptText(rawText, maxLen = null) {
+  if (
+    maxLen !== undefined &&
+    maxLen !== null &&
+    (typeof maxLen !== 'number' || Number.isNaN(maxLen) || !Number.isFinite(maxLen) || maxLen <= 1)
+  ) {
+    throw new TypeError('CRITICAL: maxLen must be a finite number greater than 1, null, or undefined.');
+  }
   if (typeof rawText !== 'string') return '';
   let text = rawText;
   const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
@@ -75,7 +90,10 @@ export function cleanPromptText(rawText, maxLen) {
   }
   const singleLine = text.replace(/\s+/g, ' ').trim();
   if (!singleLine) return '';
-  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 1)}…` : singleLine;
+  if (typeof maxLen === 'number' && singleLine.length > maxLen) {
+    return `${singleLine.slice(0, maxLen - 1)}…`;
+  }
+  return singleLine;
 }
 
 /**
@@ -202,7 +220,7 @@ export function parseAgentProgressFromText(text, updatedAtMs = 0) {
     return {
       percent,
       status: normalizeCheckpointStatus(null, percent),
-      reason: firstSentence.slice(0, 140),
+      reason: firstSentence,
       source: 'AGENT_ESTIMATE',
       updatedAtMs
     };
@@ -293,7 +311,7 @@ function computeSessionProgress(dir, customStageWeights) {
       if (existsSync(metaPath)) {
         try {
           const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-          if (meta && typeof meta.summary === 'string') metaSummary = cleanPromptText(meta.summary, 130);
+          if (meta && typeof meta.summary === 'string') metaSummary = cleanPromptText(meta.summary);
         } catch { /* ignore */ }
       }
       stageMap.set(stageNum, { mtimeMs, entry, metaSummary });
@@ -351,7 +369,7 @@ function readArtifactMetaCached(metaPath) {
   try {
     const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
     if (meta && typeof meta === 'object') {
-      const summary = typeof meta.summary === 'string' && meta.summary.trim() ? cleanPromptText(meta.summary, 100) : '';
+      const summary = typeof meta.summary === 'string' && meta.summary.trim() ? cleanPromptText(meta.summary) : '';
       let feedbackMs = 0;
       if (meta.requestFeedback === true) {
         const metaTime = meta.updatedAt ? new Date(meta.updatedAt).getTime() : stat.mtimeMs;
@@ -455,7 +473,7 @@ const TRANSCRIPT_REDUCER = {
       if (validStepMs > 0) s.lastUserInputMs = validStepMs;
       s.pendingAskQuestion = false;
       s.pendingSubagents.clear();
-      const cleaned = cleanPromptText(step.content, 110);
+      const cleaned = cleanPromptText(step.content);
       if (cleaned) {
         if (!s.firstPrompt) s.firstPrompt = cleaned;
         s.latestPrompt = cleaned;
@@ -508,7 +526,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
     : normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', convId));
 
   let firstPrompt = '';
-  let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput, 110) : '';
+  let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput) : '';
   const initialSubagent = detectSubagentFromBrain(convId, explicitBrainDir);
   let isSubagent = initialSubagent.isSubagent;
   let parentConversationId = initialSubagent.parentConversationId;
@@ -592,7 +610,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   }
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
-    summary, annotationTitle, lastPrompt: latestPrompt || firstPrompt || summary,
+    summary, annotationTitle, firstPrompt, latestPrompt, lastPrompt: latestPrompt || firstPrompt || summary,
     isSubagent, parentConversationId, pinned, archived, artifactCount, artifacts,
     derivedProgress: bestProgress, isWorking, isWaitingForUser, lastUserInputMs
   };

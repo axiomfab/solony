@@ -25,6 +25,8 @@
   const pendingGitIds = new Set();
   const pendingArchiveIds = new Set();
   const gitActionErrors = new Map();
+  const archiveProgressMap = new Map();
+  const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
@@ -60,6 +62,14 @@
     return all.filter((s) => s.roadmapItemId === rmId).length;
   }
 
+  function computeStateSignature(state) {
+    return JSON.stringify(state)
+      + '|' + [...pendingRoadmapIds.keys()].join(',')
+      + '|' + [...pendingArchiveIds].sort().join(',')
+      + '|' + JSON.stringify([...archiveProgressMap.entries()])
+      + '|' + JSON.stringify([...archiveActionErrors.entries()]);
+  }
+
   async function refresh(silent) {
     if (silent && isRefreshing) return;
     isRefreshing = true;
@@ -69,10 +79,16 @@
       for (const [rmId, prevCount] of pendingRoadmapIds.entries()) {
         if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
       }
-      const nextSig = JSON.stringify(nextState) + '|' + [...pendingRoadmapIds.keys()].join(',');
+      currentState = nextState;
+      for (const errConvId of [...archiveActionErrors.keys()]) {
+        const s = findSessionById(errConvId);
+        if (!s || s.isWorking) {
+          archiveActionErrors.delete(errConvId);
+        }
+      }
+      const nextSig = computeStateSignature(nextState);
       if (silent && nextSig === lastStateSignature) return;
       lastStateSignature = nextSig;
-      currentState = nextState;
       render(Boolean(silent));
     } catch (err) {
       if (!silent) main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
@@ -151,7 +167,7 @@
   function applyNextState(nextState) {
     if (!nextState || typeof nextState !== 'object') return;
     currentState = { ...currentState, ...nextState, availableModels: nextState.availableModels || currentState?.availableModels || [], activeModelId: nextState.activeModelId || currentState?.activeModelId || '' };
-    lastStateSignature = JSON.stringify(currentState) + '|' + [...pendingRoadmapIds.keys()].join(',');
+    lastStateSignature = computeStateSignature(currentState);
   }
 
   function onModalStateCompleted(nextState) {
@@ -259,6 +275,8 @@
         pendingGitIds,
         pendingArchiveIds,
         gitActionErrors,
+        archiveProgressMap,
+        archiveActionErrors,
         hideIdleWorkspaces,
         collapsedWorkspaceIds,
         expandedIdleWorkspaceIds
@@ -282,7 +300,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -320,7 +338,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, sortMode: workersSortMode });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -944,20 +962,42 @@
           sess,
           roadmap: wsCtx.roadmap,
           apiCall: wsCtx.scopedApiCall,
-          onArchiveStart: (archivingConvId) => {
+          stepByStep: true,
+          onArchiveStart: (archivingConvId, initialProgress) => {
             activeModalAction = null;
+            archiveActionErrors.delete(archivingConvId);
             pendingArchiveIds.add(archivingConvId);
-            const cardEl = document.querySelector(`[data-session-id="${archivingConvId}"]`);
-            if (cardEl) cardEl.classList.add('is-archiving');
+            if (initialProgress) {
+              archiveProgressMap.set(archivingConvId, initialProgress);
+            }
+            render(true);
           },
-          onArchiveError: (err, archivingConvId) => {
+          onArchiveProgress: (archivingConvId, stepProgress, intermediateState) => {
+            if (stepProgress) {
+              archiveProgressMap.set(archivingConvId, stepProgress);
+            }
+            if (intermediateState && currentState && currentState.mode === 'WORKSPACE') {
+              applyNextState(intermediateState);
+            } else if (intermediateState && currentState && currentState.mode === 'PROGRAM' && intermediateState.mode === 'PROGRAM') {
+              applyNextState(intermediateState);
+            }
+            render(true);
+          },
+          onArchiveError: async (err, archivingConvId, errorInfo) => {
             pendingArchiveIds.delete(archivingConvId);
-            const cardEl = document.querySelector(`[data-session-id="${archivingConvId}"]`);
-            if (cardEl) cardEl.classList.remove('is-archiving');
+            archiveProgressMap.delete(archivingConvId);
+            const errMessage = (errorInfo && typeof errorInfo.message === 'string' && errorInfo.message.trim())
+              ? errorInfo.message.trim()
+              : `⚠️ Wrap-up failed: ${String(err?.message || 'Archive wrap-up failed').replace(/^CRITICAL:\s*/i, '').trim()}`;
+            archiveActionErrors.set(archivingConvId, errMessage);
             console.error('Archive session failed:', err);
+            render(true);
+            await refresh(true);
           },
           onCompleted: (nextState) => {
             pendingArchiveIds.delete(convId);
+            archiveProgressMap.delete(convId);
+            archiveActionErrors.delete(convId);
             onModalStateCompleted(nextState);
           }
         });

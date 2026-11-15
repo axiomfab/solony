@@ -755,7 +755,131 @@
   }
 
   /**
+   * Computes the ordered list of archive & wrap-up pipeline steps for a given payload
+   * so live card UI progress can display exact step counts and labels.
+   * @param {object} payload
+   * @returns {Array<{ id: string, index: number, total: number, activeLabel: string, doneLabel: string }>}
+   */
+  function buildClientArchiveWrapUpPlan(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new TypeError('CRITICAL: payload must be a non-null plain object.');
+    }
+    if (typeof payload.conversationId !== 'string' || !payload.conversationId.trim()) {
+      throw new TypeError('CRITICAL: payload.conversationId must be a non-empty string.');
+    }
+
+    const issueNums = Array.isArray(payload.issueNumbers)
+      ? payload.issueNumbers.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    const issueTag = issueNums.length > 0 ? issueNums.map((n) => `#${n}`).join(', ') : '';
+    const milestoneId = typeof payload.milestoneId === 'string' && payload.milestoneId.trim()
+      ? payload.milestoneId.trim()
+      : '';
+
+    const steps = [];
+    if (payload.commitChanges) {
+      steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
+    }
+    if (payload.mergeWorktree) {
+      steps.push({ id: 'merge', activeLabel: 'Merging branch into main…', doneLabel: 'Merged into main' });
+    }
+    if (payload.pruneWorktree) {
+      steps.push({ id: 'prune', activeLabel: 'Pruning worktree & feature branch…', doneLabel: 'Pruned worktree' });
+    }
+    if (payload.pushRemote) {
+      steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
+    }
+    if (payload.closeIssue) {
+      steps.push({
+        id: 'close_issue',
+        activeLabel: issueTag ? `Closing GitHub issue ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+        doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
+      });
+    }
+    if (payload.shipMilestone && milestoneId) {
+      steps.push({
+        id: 'ship_milestone',
+        activeLabel: `Shipping milestone ${milestoneId}…`,
+        doneLabel: `Shipped ${milestoneId}`
+      });
+    }
+    steps.push({ id: 'archive', activeLabel: 'Archiving worker session…', doneLabel: 'Archived session' });
+
+    const total = steps.length;
+    return steps.map((step, idx) => ({
+      ...step,
+      index: idx + 1,
+      total
+    }));
+  }
+
+  function formatClientArchiveStepMessage(step, completedSteps = []) {
+    const doneList = Array.isArray(completedSteps) ? completedSteps.filter(Boolean) : [];
+    const doneSuffix = doneList.length > 0 ? ` • ✓ ${doneList.join(' · ✓ ')}` : '';
+    return `⏳ Wrap-up (${step.index}/${step.total}): ${step.activeLabel}${doneSuffix}`;
+  }
+
+  /**
+   * Parses an archive wrap-up API error or Error object into a clear user-facing error message.
+   * @param {unknown} err
+   * @param {{ index?: number, total?: number, activeLabel?: string }|null} [failedStep=null]
+   * @param {Array<string>} [completedSteps=[]]
+   * @returns {{ message: string, archiveWrapUp: object|null }}
+   */
+  function extractArchiveErrorMessage(err, failedStep = null, completedSteps = []) {
+    if (err === undefined || err === null) {
+      throw new TypeError('CRITICAL: err must not be null or undefined.');
+    }
+    if (failedStep !== undefined && failedStep !== null && (typeof failedStep !== 'object' || Array.isArray(failedStep))) {
+      throw new TypeError('CRITICAL: failedStep must be a plain object or null.');
+    }
+
+    const rawText = typeof err === 'string'
+      ? err.trim()
+      : String(err?.message || err?.error || 'Archive wrap-up failed').trim();
+
+    let parsed = null;
+    if (rawText.startsWith('{') && rawText.endsWith('}')) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    const archiveWrapUp = (parsed && parsed.archiveWrapUp && typeof parsed.archiveWrapUp === 'object')
+      ? parsed.archiveWrapUp
+      : (err && typeof err === 'object' && err.archiveWrapUp && typeof err.archiveWrapUp === 'object' ? err.archiveWrapUp : null);
+
+    if (archiveWrapUp && typeof archiveWrapUp.message === 'string' && archiveWrapUp.message.trim()) {
+      return { message: archiveWrapUp.message.trim(), archiveWrapUp };
+    }
+
+    const rawReason = (parsed && typeof parsed.error === 'string' && parsed.error.trim())
+      ? parsed.error.trim()
+      : rawText;
+    const cleanReason = rawReason.replace(/^CRITICAL:\s*/i, '').trim() || 'Archive wrap-up failed';
+    const doneList = Array.isArray(completedSteps)
+      ? completedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+      : [];
+
+    let stepScope = '';
+    if (failedStep && typeof failedStep.activeLabel === 'string' && failedStep.activeLabel.trim()) {
+      const cleanLabel = failedStep.activeLabel.replace(/…+$/, '').replace(/\.+$/, '').trim();
+      const hasNums = Number.isInteger(failedStep.index) && failedStep.index > 0 && Number.isInteger(failedStep.total) && failedStep.total > 0;
+      stepScope = hasNums ? ` (${failedStep.index}/${failedStep.total} — ${cleanLabel})` : ` (${cleanLabel})`;
+    }
+    const doneSuffix = doneList.length > 0 ? ` • Completed: ${doneList.join(', ')}` : '';
+    return {
+      message: `⚠️ Wrap-up failed${stepScope}: ${cleanReason}${doneSuffix}`,
+      archiveWrapUp
+    };
+  }
+
+  /**
    * Opens the Archive & Wrap-Up modal for a worker session card.
+   * Supports both single-request execution (default) and sequential `stepByStep: true` orchestration
+   * with live `onArchiveProgress` callbacks and structured failure feedback.
    * @param {object} ctx
    * @returns {Function | null}
    */
@@ -824,29 +948,94 @@
         ? commentEl.value.trim()
         : 'Closed upon session completion.';
 
+      const basePayload = {
+        conversationId: convId,
+        commitChanges,
+        commitMessage,
+        mergeWorktree,
+        pruneWorktree,
+        pushRemote,
+        milestoneId: defaults.milestoneId,
+        shipMilestone,
+        closeIssue,
+        issueNumbers: defaults.issueNumbers,
+        issueComment
+      };
+
+      const plan = buildClientArchiveWrapUpPlan(basePayload);
+      const initialProgress = {
+        active: true,
+        currentStepId: plan[0].id,
+        currentStepIndex: 1,
+        totalSteps: plan.length,
+        completedSteps: [],
+        currentLabel: plan[0].activeLabel,
+        message: formatClientArchiveStepMessage(plan[0], []),
+        error: null
+      };
+
       closeModal(doc);
       if (typeof ctx.onArchiveStart === 'function') {
-        ctx.onArchiveStart(convId);
+        ctx.onArchiveStart(convId, initialProgress);
       }
 
+      const yieldStepPaint = async () => {
+        if (typeof ctx.yieldFrame === 'function') {
+          await ctx.yieldFrame();
+        } else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+        } else {
+          await Promise.resolve();
+        }
+      };
+
+      let activeStep = plan[0];
+      const completedSteps = [];
+
       try {
-        const nextState = await apiCall('/api/archive-session', 'POST', {
-          conversationId: convId,
-          commitChanges,
-          commitMessage,
-          mergeWorktree,
-          pruneWorktree,
-          pushRemote,
-          milestoneId: defaults.milestoneId,
-          shipMilestone,
-          closeIssue,
-          issueNumbers: defaults.issueNumbers,
-          issueComment
-        });
-        onCompleted(nextState);
+        if (!ctx.stepByStep) {
+          const nextState = await apiCall('/api/archive-session', 'POST', basePayload);
+          onCompleted(nextState);
+          return;
+        }
+
+        let latestState = null;
+        for (const step of plan) {
+          activeStep = step;
+          const stepProgress = {
+            active: true,
+            currentStepId: step.id,
+            currentStepIndex: step.index,
+            totalSteps: step.total,
+            completedSteps: [...completedSteps],
+            currentLabel: step.activeLabel,
+            message: formatClientArchiveStepMessage(step, completedSteps),
+            error: null
+          };
+          if (typeof ctx.onArchiveProgress === 'function') {
+            ctx.onArchiveProgress(convId, stepProgress, latestState);
+          }
+          await yieldStepPaint();
+          latestState = await apiCall('/api/archive-session', 'POST', {
+            ...basePayload,
+            onlyStep: step.id,
+            stepIndex: step.index,
+            totalSteps: step.total,
+            completedSteps: [...completedSteps]
+          });
+          completedSteps.push(step.doneLabel);
+          if (step.id !== 'archive' && typeof ctx.onArchiveProgress === 'function') {
+            ctx.onArchiveProgress(convId, {
+              ...stepProgress,
+              completedSteps: [...completedSteps]
+            }, latestState);
+          }
+        }
+        onCompleted(latestState);
       } catch (err) {
+        const errorInfo = extractArchiveErrorMessage(err, activeStep, completedSteps);
         if (typeof ctx.onArchiveError === 'function') {
-          ctx.onArchiveError(err, convId);
+          ctx.onArchiveError(err, convId, errorInfo);
         } else {
           throw err;
         }
@@ -988,6 +1177,8 @@
     buildModelOptionsHtml,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,
+    buildClientArchiveWrapUpPlan,
+    extractArchiveErrorMessage,
     buildArchiveSessionForm,
     buildEnrollWorkspaceForm,
     promptAddMilestone,

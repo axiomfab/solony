@@ -138,13 +138,27 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     }
     if (gitStateCache instanceof Map) gitStateCache.set(gitKey, liveGit);
   }
+  const storedSummary = typeof sess.summary === 'string' ? sess.summary.trim() : '';
+  const healedSummary = (
+    storedSummary.endsWith('…') &&
+    brainInfo.firstPrompt &&
+    brainInfo.firstPrompt.startsWith(storedSummary.slice(0, -1))
+  )
+    ? brainInfo.firstPrompt
+    : storedSummary;
+  const resolvedLastPrompt = brainInfo.latestPrompt || sess.lastPrompt || brainInfo.lastPrompt;
+  const archiveWrapUp = (sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
+    ? { ...sess.archiveWrapUp }
+    : null;
+
   return {
     ...sess,
     ...(liveGit.cleanedBranch && !sess.cleanedBranch ? { cleanedBranch: liveGit.cleanedBranch } : {}),
     git: liveGit,
-    summary: brainInfo.annotationTitle || sess.summary || brainInfo.summary,
+    summary: brainInfo.annotationTitle || healedSummary || brainInfo.summary,
     annotationTitle: brainInfo.annotationTitle || sess.annotationTitle || '',
-    lastPrompt: sess.lastPrompt || brainInfo.lastPrompt,
+    lastPrompt: resolvedLastPrompt,
+    archiveWrapUp,
     isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
     pinned: Boolean(brainInfo.pinned || sess.pinned),

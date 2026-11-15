@@ -129,6 +129,9 @@ export function writeScratchSession(canonicalRoot, payload) {
     if (isWorking) {
       existing.silencedUntil = null;
       existing.silencedAt = null;
+      if (existing.archiveWrapUp && existing.archiveWrapUp.active !== true) {
+        existing.archiveWrapUp = null;
+      }
     }
     existing.summary = brainInfo.summary || existing.summary;
     existing.firstPrompt = brainInfo.firstPrompt || existing.firstPrompt;
@@ -531,6 +534,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),
+    ...(patch.clearArchiveWrapUp === true ? { archiveWrapUp: null } : {}),
     ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
     ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
     updatedAt: new Date().toISOString()
@@ -615,6 +619,7 @@ export function archiveSession(canonicalRoot, conversationId, options = {}) {
     createdAt: existing.createdAt || existing.updatedAt || nowIso,
     archived: true,
     archivedAt: nowIso,
+    archiveWrapUp: null,
     isWorking: false,
     status: 'ARCHIVED',
     updatedAt: nowIso
