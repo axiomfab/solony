@@ -10,6 +10,7 @@ import {
   discoverAvailableModels,
   buildConflictResolutionPrompt,
   buildDirtyWorktreeCommitPrompt,
+  extractAgentApiErrorMessage,
   executeAgentApiNewConversation,
   executeAgentApiSendMessage,
   formatWorkerSessionTitle,
@@ -658,4 +659,106 @@ test('buildDirtyWorktreeCommitPrompt - Happy Path & Failure Paths', () => {
     name: 'TypeError',
     message: /CRITICAL: errorMessage must be a non-empty string\./
   });
+});
+
+test('extractAgentApiErrorMessage (R11 / #18) - Happy Path & Failure Paths', () => {
+  const cliErr = new Error('Command failed: language_server.exe agentapi new-conversation');
+  cliErr.stdout = '{"response":{},"error":"Model gemini-4-argon-medium not found in available models"}';
+  assert.equal(extractAgentApiErrorMessage(cliErr), 'Model gemini-4-argon-medium not found in available models');
+
+  const stderrErr = new Error('Command failed');
+  stderrErr.stderr = 'warning line\n{"error":"deadline exceeded"}\n';
+  assert.equal(extractAgentApiErrorMessage(stderrErr), 'deadline exceeded');
+
+  assert.equal(extractAgentApiErrorMessage('{"error":"plain json string error"}'), 'plain json string error');
+  assert.equal(extractAgentApiErrorMessage(new Error('Plain failure')), 'Plain failure');
+
+  assert.throws(() => extractAgentApiErrorMessage(null), {
+    name: 'TypeError',
+    message: /CRITICAL: err must be a non-null Error, object, or string\./
+  });
+  assert.throws(() => extractAgentApiErrorMessage(123), {
+    name: 'TypeError',
+    message: /CRITICAL: err must be a non-null Error, object, or string\./
+  });
+  assert.throws(() => extractAgentApiErrorMessage('   '), {
+    name: 'TypeError',
+    message: /CRITICAL: err string must be non-empty\./
+  });
+  assert.throws(() => extractAgentApiErrorMessage({}), {
+    name: 'TypeError',
+    message: /CRITICAL: err must contain a non-empty error message/
+  });
+});
+
+test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports Argon models, multi-line instructions with leading dashes, stale worktree prune, and clean CLI error unwrapping', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-r11-launch-'));
+  try {
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+    writeFileSync(join(repoDir, 'README.md'), 'init\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+    const multiLine = '- Check "quotes" and \'single quotes\'\n- Avoid --flag misparsing\n- Run `npm test`';
+    const prep1 = prepareWorkerLaunch(repoDir, {
+      milestoneId: 'R11',
+      title: 'Polish Launch Modal',
+      executionMode: 'plan',
+      model: 'gemini-4-argon-medium',
+      branchStrategy: 'isolated_worktree',
+      customInstructions: multiLine
+    });
+    assert.equal(prep1.launchConfig.model, 'gemini-4-argon-medium');
+    assert.equal(prep1.worktree.isLinkedWorktree, true);
+    assert.match(prep1.prompt, /\[Execution Model Preference: gemini-4-argon-medium\]/);
+    assert.match(prep1.prompt, /Additional Instructions:\n- Check "quotes" and 'single quotes'/);
+
+    // Simulate stale worktree directory manually deleted before retry without running manual prune
+    rmSync(prep1.worktree.worktreePath, { recursive: true, force: true });
+    const prepRetry = prepareWorkerLaunch(repoDir, {
+      milestoneId: 'R11',
+      title: 'Polish Launch Modal',
+      executionMode: 'plan',
+      model: 'gemini-4-argon-medium',
+      branchStrategy: 'isolated_worktree',
+      customInstructions: multiLine
+    });
+    assert.equal(prepRetry.worktree.isLinkedWorktree, true);
+    assert.ok(existsSync(join(prepRetry.worktree.worktreePath, '.git')));
+
+    // Leading-dash message inserts '--' before positional prompt to guard Go flag parsing
+    const calls = [];
+    const res = executeAgentApiNewConversation({
+      message: '- Start with markdown bullet',
+      model: 'gemini-4-argon-medium',
+      title: '[R11] Polish Launch Modal',
+      projectId: 'proj-r11',
+      execFn: (file, args) => {
+        calls.push({ file, args });
+        return JSON.stringify({ response: { newConversation: { conversationId: 'conv-r11-ok' } } });
+      }
+    });
+    assert.equal(res.response.newConversation.conversationId, 'conv-r11-ok');
+    assert.deepEqual(calls[0].args.slice(-2), ['--', '- Start with markdown bullet']);
+
+    // Structured CLI error unwrapping
+    assert.throws(() => executeAgentApiNewConversation({
+      message: 'Start task',
+      model: 'gemini-4-argon-medium',
+      execFn: () => {
+        const err = new Error('Command failed: agentapi new-conversation');
+        err.stdout = JSON.stringify({ response: {}, error: 'Model gemini-4-argon-medium not found in available models' });
+        throw err;
+      }
+    }), {
+      name: 'Error',
+      message: /^Model gemini-4-argon-medium not found in available models$/
+    });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

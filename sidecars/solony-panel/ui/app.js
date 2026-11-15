@@ -463,6 +463,7 @@
     const launchWorkerBtn = document.getElementById('btn-launch-worker');
     if (launchWorkerBtn) {
       launchWorkerBtn.onclick = () => {
+        let launchedRmId = null;
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
@@ -474,20 +475,26 @@
           buildRoadmapOptions,
           apiCall,
           onLaunchStart: (selectedRmId) => {
-            activeModalAction = null;
-            if (selectedRmId) {
-              pendingRoadmapIds.set(selectedRmId, countProjectsForMilestone(currentState, selectedRmId));
+            launchedRmId = selectedRmId || null;
+            if (launchedRmId) {
+              pendingRoadmapIds.set(launchedRmId, countProjectsForMilestone(currentState, launchedRmId));
               render();
             }
           },
           onCompleted: () => {
             activeModalAction = null;
             setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
+            if (launchedRmId) {
+              const targetRm = launchedRmId;
+              setTimeout(() => {
+                if (pendingRoadmapIds.has(targetRm)) { pendingRoadmapIds.delete(targetRm); render(); }
+              }, 15000);
+            }
           },
           onError: (err, selectedRmId) => {
-            activeModalAction = null;
-            if (selectedRmId && pendingRoadmapIds.has(selectedRmId)) {
-              pendingRoadmapIds.delete(selectedRmId);
+            const targetRm = selectedRmId || launchedRmId;
+            if (targetRm && pendingRoadmapIds.has(targetRm)) {
+              pendingRoadmapIds.delete(targetRm);
               render();
             }
             console.error('Worker launch failed:', err);
@@ -983,6 +990,7 @@
         e.stopPropagation();
         const rmId = btn.getAttribute('data-new-sess-roadmap');
         const rmTitle = btn.getAttribute('data-roadmap-title');
+        let launchedRmId = rmId || null;
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
@@ -994,8 +1002,8 @@
           buildRoadmapOptions,
           apiCall,
           onLaunchStart: (selectedRmId) => {
-            activeModalAction = null;
             const targetRm = selectedRmId || rmId;
+            launchedRmId = targetRm || null;
             if (targetRm) {
               pendingRoadmapIds.set(targetRm, countProjectsForMilestone(currentState, targetRm));
               render();
@@ -1004,13 +1012,15 @@
           onCompleted: () => {
             activeModalAction = null;
             setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
-            setTimeout(() => {
-              if (pendingRoadmapIds.has(rmId)) { pendingRoadmapIds.delete(rmId); render(); }
-            }, 15000);
+            if (launchedRmId) {
+              const cleanupRm = launchedRmId;
+              setTimeout(() => {
+                if (pendingRoadmapIds.has(cleanupRm)) { pendingRoadmapIds.delete(cleanupRm); render(); }
+              }, 15000);
+            }
           },
           onError: (err, selectedRmId) => {
-            activeModalAction = null;
-            const targetRm = selectedRmId || rmId;
+            const targetRm = selectedRmId || launchedRmId || rmId;
             if (targetRm && pendingRoadmapIds.has(targetRm)) {
               pendingRoadmapIds.delete(targetRm);
               render();
@@ -1052,11 +1062,21 @@
     }
   });
 
+  function isModalSubmittingLocked() {
+    const confirmBtn = document.getElementById('modal-confirm');
+    return Boolean(confirmBtn && confirmBtn.disabled);
+  }
+
   document.getElementById('btn-refresh').onclick = () => refresh(false);
-  document.getElementById('modal-cancel').onclick = () => { activeModalAction = closeModal(document); };
+  document.getElementById('modal-cancel').onclick = () => {
+    if (isModalSubmittingLocked()) return;
+    activeModalAction = closeModal(document);
+  };
   document.getElementById('modal-confirm').onclick = () => { if (typeof activeModalAction === 'function') activeModalAction(); };
   document.getElementById('modal-overlay').onclick = (e) => {
-    if (e.target && e.target.id === 'modal-overlay') activeModalAction = closeModal(document);
+    if (e.target && e.target.id === 'modal-overlay' && !isModalSubmittingLocked()) {
+      activeModalAction = closeModal(document);
+    }
   };
 
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {

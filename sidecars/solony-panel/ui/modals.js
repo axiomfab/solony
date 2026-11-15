@@ -2,6 +2,15 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
 
   const FALLBACK_AGY_MODELS = [
+    { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+    { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
     { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
     { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
     { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
@@ -22,6 +31,68 @@
   function assertDocument(doc) {
     if (!doc || typeof doc.getElementById !== 'function') {
       throw new TypeError('CRITICAL: A valid document object with getElementById is required.');
+    }
+  }
+
+  function escapeAttrHtml(value) {
+    return String(value || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /**
+   * Unwraps JSON `{ error }` payloads and strips internal `CRITICAL:` prefixes from launch errors.
+   * @param {Error|object|string} err
+   * @returns {string}
+   */
+  function formatLaunchErrorMessage(err) {
+    if (err === null || err === undefined || (typeof err !== 'string' && typeof err !== 'object')) {
+      throw new TypeError('CRITICAL: err must be a non-empty string or Error/object.');
+    }
+    const raw = typeof err === 'string'
+      ? err
+      : (typeof err.error === 'string'
+          ? err.error
+          : (typeof err.message === 'string' ? err.message : ''));
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      throw new TypeError('CRITICAL: err must contain a non-empty error message.');
+    }
+    let message = trimmed;
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+          message = parsed.error.trim();
+        }
+      } catch {
+        // Fall back to trimmed raw text if not valid JSON
+      }
+    }
+    return message.replace(/^CRITICAL:\s*/i, '');
+  }
+
+  function setModalSubmittingState(doc, isSubmitting, confirmLabel) {
+    const confirmBtn = doc.getElementById('modal-confirm');
+    const cancelBtn = doc.getElementById('modal-cancel');
+    const cardEl = typeof doc.querySelector === 'function' ? doc.querySelector('.modal-card') : null;
+    if (confirmBtn) {
+      confirmBtn.disabled = Boolean(isSubmitting);
+      if (typeof confirmLabel === 'string') {
+        confirmBtn.textContent = confirmLabel;
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = Boolean(isSubmitting);
+    }
+    if (cardEl && cardEl.classList) {
+      if (isSubmitting && typeof cardEl.classList.add === 'function') {
+        cardEl.classList.add('is-launching');
+      } else if (!isSubmitting && typeof cardEl.classList.remove === 'function') {
+        cardEl.classList.remove('is-launching');
+      }
     }
   }
 
@@ -66,6 +137,7 @@
 
     titleEl.textContent = title;
     bodyEl.innerHTML = html;
+    setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.remove('hidden');
 
     if (typeof doc.querySelector === 'function') {
@@ -83,6 +155,7 @@
     if (!overlayEl) {
       throw new Error('CRITICAL: Modal overlay element (#modal-overlay) is missing.');
     }
+    setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.add('hidden');
     return null;
   }
@@ -149,12 +222,20 @@
     if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
       throw new TypeError('CRITICAL: title and roadmapOptionsHtml must be strings.');
     }
+    if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
+      throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
+    }
 
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
       ? params.modelOptionsHtml
       : buildModelOptionsHtml(params.availableModels, params.activeModelId);
+    const errMsg = params.errorMessage ? params.errorMessage.trim() : '';
+    const errorHtml = errMsg
+      ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
+      : `<div class="git-dropdown-error hidden" id="launch-worker-error" role="alert" style="margin-bottom:10px"></div>`;
 
     return `
+      ${errorHtml}
       <div class="form-group">
         <label>Roadmap Milestone / Sub-task</label>
         <select id="inp-lw-rm">${params.roadmapOptionsHtml}</select>
@@ -181,7 +262,7 @@
       <div class="form-group">
         <label>Branch & Worktree Strategy</label>
         <select id="inp-lw-branch-strategy">
-          <option value="isolated_worktree" selected>Dedicated Worktree (.solony/worktrees/)</option>
+          <option value="isolated_worktree" selected>Dedicated Worktree (Isolated Branch)</option>
           <option value="current_branch">Current Branch (In-place)</option>
           <option value="custom_branch">Custom Feature Branch</option>
         </select>
@@ -274,8 +355,22 @@
     );
   }
 
+  /**
+   * Opens the configurable Launch Worker Session modal and handles preparation,
+   * conversation launch, loading state, in-modal error reporting, and Retry recovery.
+   * @param {object} ctx
+   * @returns {Function}
+   */
   function promptLaunchWorkerSession(ctx) {
-    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, onLaunchStart, onCompleted, onError } = ctx;
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
+    }
+    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, startConversation, onLaunchStart, onCompleted, onError } = ctx;
+    assertDocument(doc);
+    if (startConversation !== undefined && typeof startConversation !== 'function') {
+      throw new TypeError('CRITICAL: ctx.startConversation must be a function when provided.');
+    }
+
     const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
     const initialRmId = preselectedMilestoneId || '';
 
@@ -286,7 +381,11 @@
       activeModelId
     });
 
+    let isSubmitting = false;
+
     const confirmAction = openModal(doc, 'Launch Worker Session', html, async () => {
+      if (isSubmitting) return;
+
       const milestoneId = doc.getElementById('inp-lw-rm').value || null;
       const rawTitle = doc.getElementById('inp-lw-title').value.trim();
       const executionMode = doc.getElementById('inp-lw-mode').value;
@@ -301,8 +400,17 @@
 
       const fallbackTitle = milestoneId ? `Milestone ${milestoneId} Execution` : 'New Worker Initiative';
       const title = rawTitle || fallbackTitle;
+      const errEl = doc.getElementById('launch-worker-error');
 
-      closeModal(doc);
+      if (errEl) {
+        errEl.textContent = '';
+        if (errEl.classList && typeof errEl.classList.add === 'function') {
+          errEl.classList.add('hidden');
+        }
+      }
+
+      isSubmitting = true;
+      setModalSubmittingState(doc, true, 'Launching…');
       if (typeof onLaunchStart === 'function') {
         onLaunchStart(milestoneId);
       }
@@ -318,14 +426,39 @@
           customInstructions
         });
 
-        if (typeof window !== 'undefined' && window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.startConversation === 'function') {
-          await window.sidecar.agent.startConversation(prep.prompt, prep.formattedTitle);
+        const startFn = typeof startConversation === 'function'
+          ? startConversation
+          : (typeof window !== 'undefined' && window.sidecar && window.sidecar.agent && typeof window.sidecar.agent.startConversation === 'function'
+              ? window.sidecar.agent.startConversation.bind(window.sidecar.agent)
+              : null);
+
+        if (startFn) {
+          const startRes = await startFn(prep.prompt, prep.formattedTitle);
+          if (startRes && typeof startRes === 'object' && typeof startRes.error === 'string' && startRes.error.trim()) {
+            throw new Error(startRes.error.trim());
+          }
         }
 
+        isSubmitting = false;
+        closeModal(doc);
         if (typeof onCompleted === 'function') {
           onCompleted(prep);
         }
       } catch (err) {
+        isSubmitting = false;
+        let msg = 'Worker launch failed.';
+        try {
+          msg = formatLaunchErrorMessage(err);
+        } catch {
+          // Keep default error message when err has no extractable text
+        }
+        if (errEl) {
+          errEl.textContent = msg;
+          if (errEl.classList && typeof errEl.classList.remove === 'function') {
+            errEl.classList.remove('hidden');
+          }
+        }
+        setModalSubmittingState(doc, false, 'Retry');
         if (typeof onError === 'function') {
           onError(err, milestoneId);
         } else {
@@ -848,6 +981,7 @@
   root.SolonyModals = {
     openModal,
     closeModal,
+    formatLaunchErrorMessage,
     buildAddMilestoneForm,
     buildClusterForm,
     buildEditSessionForm,
