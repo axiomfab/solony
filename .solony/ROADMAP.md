@@ -28,4 +28,4 @@
   - [ ] **[R15.1]** Remove redundant info-circle icon next to issue numbers in card footer [#43]
   - [ ] **[R15.2]** Differentiate Git chip icon between isolated worktree and main repository [#44]
   - [ ] **[R15.3]** Eliminate spurious ~8px vertical scrollbar in Git popover [#45]
-- [ ] **[R16]** Strip Launcher Metadata Brackets from Worker Card Narratives [#42]
+- [x] **[R16]** Strip Launcher Metadata Brackets from Worker Card Narratives [#42]
