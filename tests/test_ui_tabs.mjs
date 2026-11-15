@@ -18,6 +18,7 @@ const {
   resolveCardStatusTone,
   hasCardOpenPopover,
   isSessionProgressPulsing,
+  stripLauncherMetadata,
   resolveSessionNarrative,
   resolveArchiveProgressNarrative,
   resolveSessionNarrativeTooltip,
@@ -3738,4 +3739,97 @@ test('R15.3 (#45) Git popover CSS eliminates spurious 8px ::after overflow and s
   assert.match(css, /\.git-dirty-files-list\s*\{[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:/s);
   assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar/);
   assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar-thumb[^{]*\{[^}]*background:\s*rgba\(148,\s*163,\s*184,/s);
+});
+
+test('R16 (#42) Strip Launcher Metadata Brackets from Worker Card Narratives - Happy Path: strips complete and truncated metadata prefixes, mode slash commands, and renders clean initial worker status', () => {
+  assert.equal(
+    stripLauncherMetadata('Fix #42 [Execution Mo…'),
+    'Fix #42'
+  );
+  assert.equal(
+    stripLauncherMetadata('Fix #42 [Executi...'),
+    'Fix #42'
+  );
+  assert.equal(
+    stripLauncherMetadata('Fix #42 [Execution Model Preferenc…'),
+    'Fix #42'
+  );
+  assert.equal(
+    stripLauncherMetadata('Fix #42 [Execution Model Preference: gemini-4-carbon-medium] [Worktree I…'),
+    'Fix #42'
+  );
+  assert.equal(
+    stripLauncherMetadata('Fix #42 [Work…'),
+    'Fix #42'
+  );
+
+  // Truncated '[Execution Mo…' after boilerplate title no longer leaks onto worker card
+  const truncatedExecutionCard = {
+    conversationId: 'conv-r16-trunc-1',
+    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Mo…'
+  };
+  assert.equal(resolveSessionNarrative(truncatedExecutionCard), '');
+
+  // Truncated '[Worktree I…' after closed Execution Model tag is suppressed cleanly
+  const truncatedWorktreeCard = {
+    conversationId: 'conv-r16-trunc-2',
+    title: '[R16][#42] Fix #25',
+    lastPrompt: 'Start an Atomic Project addressing Fix #25. [Execution Model Preference: gemini-3.8-flash-medium] [Worktree I…'
+  };
+  assert.equal(resolveSessionNarrative(truncatedWorktreeCard), '');
+
+  // Slash-mode (/plan, /goal, /boost) + Additional Instructions extracts clean instructions
+  const planWorkerWithInstructions = {
+    conversationId: 'conv-r16-plan-1',
+    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    isWorking: true,
+    lastEvent: 'Launched',
+    lastPrompt: `/plan Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.
+[Execution Model Preference: gemini-4-carbon-medium]
+[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r16 on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]
+
+Additional Instructions:
+Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncation.`
+  };
+  assert.equal(
+    resolveSessionNarrative(planWorkerWithInstructions),
+    'Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncation.'
+  );
+
+  // Newly launched roadmap worker without custom instructions shows clean initial status
+  const freshlyLaunchedWorker = {
+    conversationId: 'conv-r16-fresh-1',
+    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    summary: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    isWorking: true,
+    lastEvent: 'Launched',
+    progress: { percent: 0, source: 'DERIVED' },
+    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Model Preference: gemini-4-carbon-medium]'
+  };
+  assert.equal(resolveSessionNarrative(freshlyLaunchedWorker), 'Starting worker session…');
+
+  const cardHtml = renderSessionCard(freshlyLaunchedWorker, false, {});
+  assert.doesNotMatch(cardHtml, /\[Execution|\[Worktree/);
+  assert.match(cardHtml, /Starting worker session…/);
+
+  // Legacy corrupted '#40]' summary fragment matching card title is suppressed as duplicate
+  assert.equal(
+    resolveSessionNarrative({
+      title: '[R12][#40] Live Wrap-Up Step Progress',
+      summary: '[R12] #40] Live Wrap-Up Step Progress'
+    }),
+    ''
+  );
+});
+
+test('R16 (#42) stripLauncherMetadata - Failure Path 1 & 2: non-string inputs throw TypeError', () => {
+  assert.throws(() => stripLauncherMetadata(null), {
+    name: 'TypeError',
+    message: /CRITICAL: rawText must be a string\./
+  });
+  assert.throws(() => stripLauncherMetadata({ text: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: rawText must be a string\./
+  });
 });

@@ -64,8 +64,55 @@ export function normalizeCheckpointStatus(rawStatus, percent) {
   return percent === 100 ? 'COMPLETED' : 'IN_PROGRESS';
 }
 
+const KNOWN_LAUNCHER_BRACKET_PREFIXES = [
+  'execution model preference',
+  'worktree isolation',
+  'solony',
+  'sessionstart',
+  'preinvocation'
+];
+
+/**
+ * Strips internal Solony and launcher scaffolding tags (`[Execution Model Preference: ...]`,
+ * `[Worktree Isolation: ...]`, `[Solony ...]`, `[SessionStart ...]`, `[PreInvocation ...]`),
+ * orphaned worktree commit/merge clauses, and trailing truncated/unclosed metadata prefixes.
+ * @param {string} rawText
+ * @returns {string}
+ */
+export function stripLauncherMetadataTags(rawText) {
+  if (typeof rawText !== 'string') {
+    throw new TypeError('CRITICAL: rawText must be a string.');
+  }
+  let clean = rawText.replace(
+    /\[(?:Execution Model Preference|Worktree Isolation|Solony|SessionStart|PreInvocation)[^\]]*\]/gi,
+    ' '
+  );
+  clean = clean.replace(
+    /—\s*commit your changes to[^;\r\n]*(?:;\s*leave merging into main[^\r\n.\]]*\.?)?/gi,
+    ' '
+  );
+
+  while (true) {
+    const tailMatch = clean.match(/\s*\[([^\[\]]*)$/);
+    if (!tailMatch) break;
+    const rawInner = tailMatch[1];
+    const hasEllipsis = /(?:…|\.{2,})\s*$/.test(rawInner);
+    const probe = rawInner.replace(/(?:…|\.{2,})\s*$/, '').trim().toLowerCase();
+    const matchesFullPrefix = probe.length > 0 && KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => probe.startsWith(prefix));
+    const matchesPartialPrefix = (
+      (hasEllipsis && (probe === '' || KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => prefix.startsWith(probe)))) ||
+      (!hasEllipsis && probe.length >= 4 && KNOWN_LAUNCHER_BRACKET_PREFIXES.some((prefix) => prefix.startsWith(probe)))
+    );
+    if (!matchesFullPrefix && !matchesPartialPrefix) break;
+    clean = clean.slice(0, tailMatch.index);
+  }
+
+  return clean.replace(/\s+/g, ' ').trim();
+}
+
 /**
  * Extracts clean single-line user/summary text from raw transcript or metadata strings.
+ * Strips internal launcher metadata tags before collapsing whitespace or applying `maxLen`.
  * Preserves the complete string when `maxLen` is omitted or `null`; truncates with `…`
  * only when an explicit finite `maxLen > 1` is requested.
  * @param {unknown} rawText
@@ -86,9 +133,11 @@ export function cleanPromptText(rawText, maxLen = null) {
   if (reqMatch) {
     text = reqMatch[1];
   } else {
-    text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '');
+    text = text
+      .replace(/^[\s\S]*?<USER_REQUEST>/i, '')
+      .replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '');
   }
-  const singleLine = text.replace(/\s+/g, ' ').trim();
+  const singleLine = stripLauncherMetadataTags(text);
   if (!singleLine) return '';
   if (typeof maxLen === 'number' && singleLine.length > maxLen) {
     return `${singleLine.slice(0, maxLen - 1)}…`;

@@ -52,7 +52,7 @@ export {
   setSessionAlertSilence
 } from './session-manager.mjs';
 
-export { cleanPromptText, clearBrainInspectorCache } from './brain-inspector.mjs';
+export { cleanPromptText, clearBrainInspectorCache, stripLauncherMetadataTags } from './brain-inspector.mjs';
 export {
   ARCHIVE_WRAP_UP_STEP_IDS,
   buildArchiveWrapUpPlan,

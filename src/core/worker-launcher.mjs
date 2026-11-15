@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { cleanPromptText } from './brain-inspector.mjs';
 import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
 import { extractIssueReferences } from './github-issues.mjs';
 import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
@@ -181,8 +182,8 @@ export function discoverAvailableModels(options = {}) {
 
 function cleanRawTitle(rawTitle, roadmapItemId = null) {
   let clean = rawTitle
-    .replace(/^Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
-    .replace(/^Start an Atomic Project addressing\s*/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
     .replace(/^Atomic Project:?\s*/i, '')
     .trim();
 
@@ -190,8 +191,9 @@ function cleanRawTitle(rawTitle, roadmapItemId = null) {
     const escapedRm = roadmapItemId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
     clean = clean.replace(new RegExp(`^\\[?${escapedRm}\\]?:?\\s*`, 'i'), '').trim();
   }
+  clean = clean.replace(/^(?:\[(?:#|GH-|issue-)?\d+\]\s*)+/i, '').trim();
   clean = clean.replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '').trim();
-  return clean.replace(/^\s*\[?\s*\]?\s*/g, '').trim() || rawTitle.trim();
+  return clean.replace(/^\s*\[\s*\]\s*/g, '').trim() || rawTitle.trim();
 }
 
 /**
@@ -629,12 +631,14 @@ export function executeAgentApiNewConversation(options) {
         const wtPath = prep.worktree?.worktreePath || root;
         const git = existsSync(wtPath) ? getGitMetadata(wtPath) : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' };
         const nowIso = new Date().toISOString();
+        const initialLastPrompt = cleanPromptText(options.message);
         const record = {
           conversationId: newConvId,
           tier: 'ATOMIC',
           title: prep.rawTitle || resolvedTitle,
           summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
           annotationTitle: resolvedTitle,
+          ...(initialLastPrompt ? { lastPrompt: initialLastPrompt } : {}),
           roadmapItemId: prep.launchConfig?.milestoneId || null,
           clusterId: null,
           issue: prep.launchConfig?.issue || null,
