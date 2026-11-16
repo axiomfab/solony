@@ -41,6 +41,7 @@
   - [ ] **[R23.1]** Consolidate card issues into a single chip with hover popover to close/reopen issues [#53]
   - [ ] **[R23.2]** Add hover popover on consolidated roadmap chip to set Not Started / Working On It / Done [#54]
 - [x] **[R24]** Show Active Git Operation Status When Hovering a Loading Git Chip [#55]
-- [ ] **[R25]** Expand Solony MCP Server with Roadmap and GitHub Issue Tools [#56]
+- [x] **[R25]** Expand Solony MCP Server with Roadmap and GitHub Issue Tools [#56]
   - [ ] **[R25.1]** Add `solony_get_roadmap`, `solony_set_roadmap_status`, and `solony_add_roadmap_item` / `solony_link_roadmap_issue` MCP tools [#56]
   - [ ] **[R25.2]** Add `solony_list_issues`, `solony_close_issue`, and `solony_reopen_issue` MCP tools with issue cache refresh [#56]
+- [ ] **[R26]** Speed Up UI Git Operations via Non-Blocking Execution and Scoped Cache Invalidation [#59]
