@@ -98,7 +98,8 @@ function enrichSessionForRead(sess, gitStateCache = null, inMemoryArchiveJobs = 
   );
   const storedPctTime = sess.progress?.updatedAtMs || 0;
   const brainPctTime = brainInfo.derivedProgress?.updatedAtMs || 0;
-  const isUserManual = sess.progress && sess.progress.source === 'USER_MANUAL' && storedPctTime >= brainPctTime;
+  // USER_MANUAL (board edits) and AGENT_MCP (solony_set_progress tool) checkpoints are authoritative while newest.
+  const isUserManual = sess.progress && (sess.progress.source === 'USER_MANUAL' || sess.progress.source === 'AGENT_MCP') && storedPctTime >= brainPctTime;
   const rawProgress = isUserManual
     ? sess.progress
     : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });

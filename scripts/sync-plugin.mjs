@@ -115,7 +115,7 @@ export function syncPluginFiles(options = {}) {
 
   mkdirSync(targetDir, { recursive: true });
   const directoriesToSync = ['src', 'hooks', 'sidecars', 'skills', 'tests', 'docs'];
-  const rootFilesToSync = ['package.json', 'plugin.json', 'README.md', 'hooks.json'];
+  const rootFilesToSync = ['package.json', 'plugin.json', 'README.md', 'hooks.json', 'mcp_config.json'];
 
   let syncedCount = 0;
   let serverOrCoreChanged = false;

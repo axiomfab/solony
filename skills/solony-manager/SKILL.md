@@ -22,7 +22,23 @@ Always resolve the canonical Git root via `git rev-parse --path-format=absolute 
    - Starts as thin `"tier": "SCRATCH"`.
    - When promoted to `"tier": "ATOMIC"`, enriched with `title`, `issue`, `roadmapItemId`, `clusterId`, `status`, `progress: { percent, source }`, and `decisions`.
 
-## 2. Common Chat Operations
+## 2. Solony MCP Tools (Preferred for Session Mutations)
+
+The Solony plugin ships a stdio MCP server (`solony`, registered via `mcp_config.json`). **Always prefer these tools over editing `.solony/sessions/*.json` by hand**: they validate input (fail fast with `CRITICAL:` errors), write atomically, keep `issue` / `issues` / `issuesExplicit` consistent, and sync the Antigravity sidebar title (`[R20][#50] Title`).
+
+All tools require `workspacePath` (any path inside the workspace or its worktrees) and `conversationId`.
+
+| Tool | Extra arguments | Effect |
+|---|---|---|
+| `solony_get_session` | – | Read the stored session (tier, title, roadmap, issues, progress, git). |
+| `solony_attach_issue` | `issues` (`8`, `"#8"`, `"#8, #9"`, or array) | Merge issues into the session. |
+| `solony_detach_issue` | `issues` | Remove attached issues (errors if not attached). |
+| `solony_update_session` | `title?`, `roadmapItemId?` (`"R20"`/`null`), `tier?` (`ATOMIC`/`SCRATCH_LOCKED`) | Rename, relink, promote, or demote. |
+| `solony_set_progress` | `percent` (0-100 int), `status` (`IN_PROGRESS`/`WAITING_FOR_USER`/`BLOCKED`/`COMPLETED`), `reason` | Record an authoritative board checkpoint. |
+
+## 3. Common Chat Operations (Manual Fallback)
+
+Use these file-level procedures only for operations without an MCP tool (e.g. clusters) or when the MCP server is unavailable.
 
 ### A. Elevate Current Session to an Atomic Project
 When the user says *"Elevate this session to an atomic project for issue #42"*:
