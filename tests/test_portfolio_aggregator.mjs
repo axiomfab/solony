@@ -14,7 +14,8 @@ import {
   getWorkspaceBoardState,
   getProgramPortfolioState,
   enrollWorkspaceInProgram,
-  removeWorkspaceFromProgram
+  removeWorkspaceFromProgram,
+  reorderProgramWorkspaces
 } from '../src/core/solony-core.mjs';
 
 test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reverse-indexed roadmap, clusters, atomics, and scratch', () => {
@@ -485,5 +486,84 @@ test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, 
     assert.deepEqual(r10.linkedIssues.map((i) => i.number), [33, 34, 35, 36]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('reorderProgramWorkspaces (R18 / #46) - Happy Path: persists custom workspace order in program.json and preserves unlisted workspaces', () => {
+  const progDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r18-prog-'));
+  const ws1Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r18-ws1-'));
+  const ws2Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r18-ws2-'));
+  const ws3Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r18-ws3-'));
+  try {
+    initProgram(progDir, {
+      programId: 'hq-reorder',
+      name: 'Program HQ Reorder',
+      objective: 'Test workspace reordering'
+    });
+    initWorkspace(ws1Dir, { workspaceId: 'ws-alpha', name: 'Alpha', description: 'Alpha' });
+    initWorkspace(ws2Dir, { workspaceId: 'ws-beta', name: 'Beta', description: 'Beta' });
+    initWorkspace(ws3Dir, { workspaceId: 'ws-gamma', name: 'Gamma', description: 'Gamma' });
+
+    enrollWorkspaceInProgram(progDir, { path: ws1Dir });
+    enrollWorkspaceInProgram(progDir, { path: ws2Dir });
+    enrollWorkspaceInProgram(progDir, { path: ws3Dir });
+
+    const reorderedAll = reorderProgramWorkspaces(progDir, {
+      orderedIds: ['ws-gamma', 'ws-alpha', 'ws-beta']
+    });
+    assert.deepEqual(
+      reorderedAll.workspaces.map((w) => w.workspaceId),
+      ['ws-gamma', 'ws-alpha', 'ws-beta']
+    );
+
+    // Partial reorder (e.g., when idle workspace ws-alpha is hidden in UI) preserves unlisted ws-alpha
+    const reorderedPartial = reorderProgramWorkspaces(progDir, {
+      orderedIds: ['ws-beta', 'ws-gamma']
+    });
+    assert.deepEqual(
+      reorderedPartial.workspaces.map((w) => w.workspaceId),
+      ['ws-beta', 'ws-gamma', 'ws-alpha']
+    );
+
+    // Verify persistence on disk and across fresh getProgramPortfolioState
+    const persisted = getProgramPortfolioState(progDir);
+    assert.deepEqual(
+      persisted.workspaces.map((w) => w.workspaceId),
+      ['ws-beta', 'ws-gamma', 'ws-alpha']
+    );
+  } finally {
+    fs.rmSync(progDir, { recursive: true, force: true });
+    fs.rmSync(ws1Dir, { recursive: true, force: true });
+    fs.rmSync(ws2Dir, { recursive: true, force: true });
+    fs.rmSync(ws3Dir, { recursive: true, force: true });
+  }
+});
+
+test('reorderProgramWorkspaces (R18 / #46) - Failure Path 1 & 2: invalid arguments or missing/corrupted program.json throws TypeError/Error', () => {
+  assert.throws(() => reorderProgramWorkspaces('', { orderedIds: ['ws-1'] }), {
+    name: 'TypeError',
+    message: /CRITICAL: programRoot must be a non-empty string\./
+  });
+  assert.throws(() => reorderProgramWorkspaces('C:/tmp', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => reorderProgramWorkspaces('C:/tmp', { orderedIds: [] }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.orderedIds must be a non-empty Array\./
+  });
+  assert.throws(() => reorderProgramWorkspaces('C:/tmp', { orderedIds: ['ws-1', '  '] }), {
+    name: 'TypeError',
+    message: /CRITICAL: orderedIds\[1\] must be a non-empty string\./
+  });
+
+  const missingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r18-missing-'));
+  try {
+    assert.throws(() => reorderProgramWorkspaces(missingDir, { orderedIds: ['ws-1'] }), {
+      name: 'Error',
+      message: /CRITICAL: program\.json not found/
+    });
+  } finally {
+    fs.rmSync(missingDir, { recursive: true, force: true });
   }
 });

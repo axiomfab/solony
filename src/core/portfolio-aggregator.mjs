@@ -672,3 +672,82 @@ export function removeWorkspaceFromProgram(programRoot, options) {
 
   return getProgramPortfolioState(root);
 }
+
+/**
+ * Reorders enrolled workspaces in a Program HQ (.solony/program.json) according to `orderedIds`.
+ * Any enrolled workspaces not present in `orderedIds` (e.g., hidden idle workspaces) are preserved
+ * in their relative order after the reordered entries.
+ * @param {string} programRoot
+ * @param {{ orderedIds: string[] }} options
+ * @returns {object} Updated Program HQ portfolio state
+ */
+export function reorderProgramWorkspaces(programRoot, options) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (!Array.isArray(options.orderedIds) || options.orderedIds.length === 0) {
+    throw new TypeError('CRITICAL: options.orderedIds must be a non-empty Array.');
+  }
+
+  const seenIds = new Set();
+  const cleanIds = [];
+  for (let i = 0; i < options.orderedIds.length; i += 1) {
+    const id = options.orderedIds[i];
+    if (typeof id !== 'string' || !id.trim()) {
+      throw new TypeError(`CRITICAL: orderedIds[${i}] must be a non-empty string.`);
+    }
+    const trimmed = id.trim();
+    if (!seenIds.has(trimmed)) {
+      seenIds.add(trimmed);
+      cleanIds.push(trimmed);
+    }
+  }
+
+  const root = normalizePath(programRoot);
+  const programFile = join(root, '.solony', 'program.json');
+  if (!existsSync(programFile)) {
+    throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
+  }
+
+  const program = readJsonSafe(programFile, null);
+  if (!program || typeof program !== 'object' || Array.isArray(program)) {
+    throw new Error(`CRITICAL: Invalid or corrupted program.json at '${programFile}'.`);
+  }
+
+  const existingList = Array.isArray(program.workspaces) ? program.workspaces : [];
+  const byId = new Map();
+  for (const entry of existingList) {
+    if (entry && typeof entry === 'object' && typeof entry.workspaceId === 'string' && entry.workspaceId.trim()) {
+      byId.set(entry.workspaceId.trim(), entry);
+    }
+  }
+
+  const reordered = [];
+  const placedIds = new Set();
+  for (const id of cleanIds) {
+    if (byId.has(id)) {
+      reordered.push(byId.get(id));
+      placedIds.add(id);
+    }
+  }
+
+  for (const entry of existingList) {
+    const id = entry && typeof entry === 'object' && typeof entry.workspaceId === 'string'
+      ? entry.workspaceId.trim()
+      : '';
+    if (!id || !placedIds.has(id)) {
+      reordered.push(entry);
+    }
+  }
+
+  const updatedProgram = {
+    ...program,
+    workspaces: reordered
+  };
+  writeJsonAtomic(programFile, updatedProgram);
+
+  return getProgramPortfolioState(root);
+}

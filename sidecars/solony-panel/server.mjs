@@ -21,6 +21,7 @@ import {
   normalizePath,
   readJsonSafe,
   removeWorkspaceFromProgram,
+  reorderProgramWorkspaces,
   unbundleSession,
   updateSessionInline,
   setSessionAlertSilence,
@@ -482,6 +483,26 @@ app.api('/api/reorder-cards', (data) => {
 
   writeJsonAtomic(orderFilePath, currentOrder);
   return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/reorder-workspaces', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: payload must be a non-null object.');
+  }
+  if (!Array.isArray(data.orderedIds) || data.orderedIds.length === 0) {
+    throw new TypeError('CRITICAL: orderedIds must be a non-empty Array.');
+  }
+  for (let i = 0; i < data.orderedIds.length; i += 1) {
+    if (typeof data.orderedIds[i] !== 'string' || !data.orderedIds[i].trim()) {
+      throw new TypeError(`CRITICAL: ID at index ${i} must be a non-empty string.`);
+    }
+  }
+
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return reorderProgramWorkspaces(canonicalRoot, {
+    orderedIds: data.orderedIds.map((id) => id.trim())
+  });
 }, 'POST');
 
 app.run();

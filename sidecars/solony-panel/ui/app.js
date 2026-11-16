@@ -31,7 +31,7 @@
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
-  const { destroySortables, initWorkspaceDragAndDrop } = window.SolonyDragDrop;
+  const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
 
   async function getWorkspaceQuery() {
@@ -296,6 +296,20 @@
       sortableInstances = destroySortables(sortableInstances);
       main.innerHTML = renderProgramPortfolioPanel(currentState, portfolioViewOpts);
       bindWorkspaceEvents();
+      if (typeof initProgramDragAndDrop === 'function') {
+        sortableInstances = initProgramDragAndDrop({
+          doc: document,
+          Sortable: window.Sortable,
+          state: currentState,
+          apiCall,
+          onStateChange: (nextState) => {
+            isDragging = false;
+            applyNextState(nextState);
+            render();
+          },
+          onDragStateChange: (dragging) => { isDragging = dragging; }
+        });
+      }
       return;
     }
 
@@ -425,7 +439,7 @@
 
     document.querySelectorAll('[data-toggle-ws-collapse]').forEach((hdr) => {
       hdr.onclick = (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, a, [data-overflow-wrap]')) {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, a, [data-overflow-wrap], [data-program-ws-drag-handle]')) {
           return;
         }
         const wsId = hdr.getAttribute('data-toggle-ws-collapse');

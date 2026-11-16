@@ -1760,6 +1760,32 @@ body.is-program-mode .program-portfolio-bar {
   flex-shrink: 0;
 }
 
+.program-ws-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 4px;
+  opacity: 0.55;
+  flex-shrink: 0;
+  user-select: none;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.program-ws-drag-handle:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.program-ws-drag-handle:active {
+  cursor: grabbing;
+}
+
 .program-ws-title-group {
   display: flex;
   flex-direction: column;

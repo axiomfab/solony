@@ -149,8 +149,64 @@
     return created;
   }
 
+  /**
+   * Initializes SortableJS drag-and-drop reordering for Program Portfolio workspace sections.
+   * @param {object} opts
+   * @returns {Array<object>}
+   */
+  function initProgramDragAndDrop(opts) {
+    if (!opts || typeof opts !== 'object') {
+      throw new TypeError('CRITICAL: opts must be a non-null object.');
+    }
+    const { doc, Sortable, state, apiCall, onStateChange, onDragStateChange } = opts;
+    if (!doc || typeof doc.getElementById !== 'function') {
+      throw new TypeError('CRITICAL: opts.doc must be a valid DOM document object.');
+    }
+    if (!state || typeof state !== 'object') {
+      throw new TypeError('CRITICAL: opts.state must be a non-null program state object.');
+    }
+    if (typeof apiCall !== 'function' || typeof onStateChange !== 'function' || typeof onDragStateChange !== 'function') {
+      throw new TypeError('CRITICAL: apiCall, onStateChange, and onDragStateChange must be functions.');
+    }
+    if (!Sortable || typeof Sortable.create !== 'function') {
+      return [];
+    }
+
+    const listEl = doc.getElementById('program-workspaces-list');
+    if (!listEl) {
+      return [];
+    }
+
+    const instance = Sortable.create(listEl, {
+      animation: 150,
+      forceFallback: true,
+      fallbackOnBody: true,
+      fallbackTolerance: 3,
+      draggable: '.program-ws-section',
+      handle: '.program-ws-drag-handle',
+      filter: 'button, a, [data-overflow-wrap]',
+      preventOnFilter: false,
+      ghostClass: 'sortable-ghost',
+      chosenClass: 'sortable-chosen',
+      onStart: () => { onDragStateChange(true); },
+      onEnd: () => { onDragStateChange(false); },
+      onUpdate: async () => {
+        const orderedIds = Array.from(listEl.children || [])
+          .map((el) => (el && typeof el.getAttribute === 'function' ? el.getAttribute('data-program-ws-section') : null))
+          .filter(Boolean);
+        if (orderedIds.length > 0) {
+          const nextState = await apiCall('/api/reorder-workspaces', 'POST', { orderedIds });
+          onStateChange(nextState);
+        }
+      }
+    });
+
+    return [instance];
+  }
+
   root.SolonyDragDrop = {
     destroySortables,
-    initWorkspaceDragAndDrop
+    initWorkspaceDragAndDrop,
+    initProgramDragAndDrop
   };
 })();
