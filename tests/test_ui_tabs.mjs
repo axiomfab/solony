@@ -4714,3 +4714,30 @@ test('R27 (#57) Blinking progress-bar dot - Failure Paths: blocked or git-error 
     message: /CRITICAL: sess must be a non-null plain object\./
   });
 });
+
+test('R30 (#64, #65) Independent worker card heights and Program Portfolio section dividers', () => {
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  // #64: .card-grid aligns items to start so shorter cards do not stretch to match taller neighbors
+  const cardGridRule = css.match(/\.card-grid\s*\{[^}]*\}/);
+  assert.ok(cardGridRule, '.card-grid rule must exist');
+  assert.match(cardGridRule[0], /align-items:\s*start;/);
+
+  const projectCardRule = css.match(/\.project-card\s*\{[^}]*\}/);
+  assert.ok(projectCardRule, '.project-card rule must exist');
+  assert.doesNotMatch(projectCardRule[0], /height:\s*100%;/);
+
+  // #65: .program-ws-header must not have a bottom border; divider sits between .program-ws-section blocks
+  const wsHeaderRule = css.match(/\.program-ws-header\s*\{[^}]*\}/);
+  assert.ok(wsHeaderRule, '.program-ws-header rule must exist');
+  assert.doesNotMatch(wsHeaderRule[0], /border-bottom:/);
+
+  const wsHeaderHoverRule = css.match(/\.program-ws-header:hover\s*\{[^}]*\}/);
+  assert.ok(wsHeaderHoverRule, '.program-ws-header:hover rule must exist');
+  assert.doesNotMatch(wsHeaderHoverRule[0], /border-bottom-color:/);
+
+  const wsSectionDividerRule = css.match(/\.program-ws-section:not\(:last-child\)\s*\{[^}]*\}/);
+  assert.ok(wsSectionDividerRule, '.program-ws-section:not(:last-child) divider rule must exist');
+  assert.match(wsSectionDividerRule[0], /border-bottom:\s*1px\s+solid\s+var\(--border-subtle\);/);
+  assert.match(wsSectionDividerRule[0], /padding-bottom:\s*14px;/);
+});

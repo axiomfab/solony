@@ -288,6 +288,7 @@ body {
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 4in), 1fr));
+  align-items: start;
   gap: 12px;
   min-height: 76px;
   padding: 8px;
@@ -1774,6 +1775,11 @@ body.is-program-mode .program-portfolio-bar {
   gap: 10px;
 }
 
+.program-ws-section:not(:last-child) {
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 14px;
+}
+
 .program-ws-section.is-idle:not(.has-open-popover):not(:has(.is-open)) {
   opacity: 0.78;
 }
@@ -1802,16 +1808,15 @@ body.is-program-mode .program-portfolio-bar {
   gap: 10px;
   padding: 6px 4px 8px 4px;
   border: none;
-  border-bottom: 1px solid var(--border-subtle);
-  border-radius: 0;
+  border-radius: 6px;
   background: transparent;
   cursor: pointer;
   user-select: none;
-  transition: border-color 0.15s ease;
+  transition: background 0.15s ease;
 }
 
 .program-ws-header:hover {
-  border-bottom-color: rgba(56, 189, 248, 0.45);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .program-ws-chevron {
