@@ -35,3 +35,5 @@
 - [x] **[R18]** Support Drag-and-Drop Workspace Reordering in Program Portfolio [#46]
 - [x] **[R19]** Fix Session Issue Persistence (`issuesExplicit`) [#49]
 - [ ] **[R20]** Introduce Solony MCP Service for Safe Session, Issue & Progress Mutations [#50]
+- [ ] **[R21]** Move Archive Wrap-Up Pipeline to Server-Side Async Job with `/api/state` Progress [#51]
+- [x] **[R22]** Make Solony Board Header and Tab Bar Native to Antigravity (`agy`) [#52]
