@@ -77,7 +77,7 @@ const {
   promptArchiveSession,
   promptEnrollWorkspace
 } = globalThis.SolonyModals;
-const { destroySortables, initWorkspaceDragAndDrop } = globalThis.SolonyDragDrop;
+const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = globalThis.SolonyDragDrop;
 
 test('renderWorkspaceTabs - Happy Path: renders Roadmap and Workers tabs with active state and counts', () => {
   const htmlRoadmap = renderWorkspaceTabs('roadmap', {
@@ -567,6 +567,92 @@ test('SolonyDragDrop - Failure Path 1 & 2: invalid instances or options throw Ty
   assert.throws(() => initWorkspaceDragAndDrop({ doc: { getElementById: () => {}, querySelectorAll: () => [] }, state: null }), {
     name: 'TypeError',
     message: /CRITICAL: opts\.state must be a non-null workspace state object\./
+  });
+});
+
+test('SolonyDragDrop initProgramDragAndDrop (R18 / #46) - Happy Path: wires SortableJS on #program-workspaces-list and persists reorder via /api/reorder-workspaces', async () => {
+  const listEl = {
+    id: 'program-workspaces-list',
+    children: [
+      { getAttribute: (attr) => (attr === 'data-program-ws-section' ? 'ws-beta' : null) },
+      { getAttribute: (attr) => (attr === 'data-program-ws-section' ? 'ws-alpha' : null) }
+    ]
+  };
+  const fakeDoc = {
+    getElementById: (id) => (id === 'program-workspaces-list' ? listEl : null)
+  };
+
+  const createdMap = new Map();
+  let destroyedCount = 0;
+  const fakeSortable = {
+    create: (el, opts) => {
+      createdMap.set(el.id, { el, opts });
+      return { destroy: () => { destroyedCount += 1; } };
+    }
+  };
+
+  const apiCalls = [];
+  const dragStates = [];
+  let lastChangedState = null;
+
+  const instances = initProgramDragAndDrop({
+    doc: fakeDoc,
+    Sortable: fakeSortable,
+    state: { mode: 'PROGRAM', workspaces: [{ workspaceId: 'ws-alpha' }, { workspaceId: 'ws-beta' }] },
+    apiCall: async (reqPath, method, body) => {
+      apiCalls.push({ path: reqPath, method, body });
+      return { mode: 'PROGRAM', reordered: true };
+    },
+    onStateChange: (next) => { lastChangedState = next; },
+    onDragStateChange: (dragging) => { dragStates.push(dragging); }
+  });
+
+  assert.equal(instances.length, 1);
+  const progSortable = createdMap.get('program-workspaces-list');
+  assert.ok(progSortable);
+  assert.equal(progSortable.opts.draggable, '.program-ws-section');
+  assert.equal(progSortable.opts.handle, '.program-ws-drag-handle');
+  assert.equal(progSortable.opts.forceFallback, true);
+  assert.equal(progSortable.opts.fallbackOnBody, true);
+
+  progSortable.opts.onStart();
+  await progSortable.opts.onUpdate();
+  progSortable.opts.onEnd();
+
+  assert.deepEqual(dragStates, [true, false]);
+  assert.equal(apiCalls.length, 1);
+  assert.equal(apiCalls[0].path, '/api/reorder-workspaces');
+  assert.equal(apiCalls[0].method, 'POST');
+  assert.deepEqual(apiCalls[0].body, { orderedIds: ['ws-beta', 'ws-alpha'] });
+  assert.deepEqual(lastChangedState, { mode: 'PROGRAM', reordered: true });
+
+  const cleared = destroySortables(instances);
+  assert.deepEqual(cleared, []);
+  assert.equal(destroyedCount, 1);
+});
+
+test('SolonyDragDrop initProgramDragAndDrop (R18 / #46) - Failure Path 1 & 2: invalid options, doc, state, or callbacks throw TypeError', () => {
+  assert.throws(() => initProgramDragAndDrop(null), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null object\./
+  });
+  assert.throws(() => initProgramDragAndDrop({ doc: {}, state: {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.doc must be a valid DOM document object\./
+  });
+  assert.throws(() => initProgramDragAndDrop({ doc: { getElementById: () => null }, state: null }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.state must be a non-null program state object\./
+  });
+  assert.throws(() => initProgramDragAndDrop({
+    doc: { getElementById: () => null },
+    state: {},
+    apiCall: null,
+    onStateChange: () => {},
+    onDragStateChange: () => {}
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: apiCall, onStateChange, and onDragStateChange must be functions\./
   });
 });
 
@@ -1282,6 +1368,8 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /id="btn-toggle-hide-idle"[^>]*>Hide idle<\/button>/);
   assert.match(panelHtml, /id="btn-enroll-workspace">\+ Add Workspace<\/button>/);
   assert.match(panelHtml, /data-program-ws-section="solony-core"/);
+  assert.match(panelHtml, /data-program-ws-drag-handle="solony-core"/);
+  assert.match(panelHtml, /data-program-ws-drag-handle="missing-repo"/);
   assert.match(panelHtml, /Solony Core/);
   assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
   assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers \(1 cluster, 1 session\)">2 workers<\/span>/);

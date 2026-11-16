@@ -75,6 +75,7 @@ export {
   getProgramPortfolioState,
   enrollWorkspaceInProgram,
   removeWorkspaceFromProgram,
+  reorderProgramWorkspaces,
   clearSessionGitStateCache
 } from './portfolio-aggregator.mjs';
 

@@ -2272,6 +2272,7 @@
           <div class="program-ws-header">
             <div class="program-ws-title-group">
               <div class="program-ws-title-row">
+                <span class="program-ws-drag-handle" data-program-ws-drag-handle="${escapeHtml(wsId)}" title="Drag to reorder workspace" aria-label="Drag to reorder workspace">⠿</span>
                 <span class="badge">${escapeHtml(priority)}</span>
                 <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
                 <span class="inline-pill pill-dirty" title="Workspace directory or .solony/workspace.json could not be accessed">⚠️ Unreachable</span>
@@ -2332,6 +2333,7 @@
         <div class="program-ws-header" data-toggle-ws-collapse="${escapeHtml(wsId)}" role="button" tabindex="0" aria-expanded="${!isCollapsed}">
           <div class="program-ws-title-group">
             <div class="program-ws-title-row">
+              <span class="program-ws-drag-handle" data-program-ws-drag-handle="${escapeHtml(wsId)}" title="Drag to reorder workspace" aria-label="Drag to reorder workspace">⠿</span>
               <span class="program-ws-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
 
               <span class="badge">${escapeHtml(priority)}</span>
