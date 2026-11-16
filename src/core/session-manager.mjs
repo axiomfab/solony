@@ -280,23 +280,27 @@ export function evaluateAutoElevation(sessionData, clusters) {
     return sessionData;
   }
 
+  const existingStoredIssues = collectSafeIssuesFromMetadata([
+    ...(Array.isArray(sessionData.issues) ? sessionData.issues : []),
+    ...(sessionData.issue ? [sessionData.issue] : [])
+  ]);
+  const hasStoredArrayIssues = Array.isArray(sessionData.issues) && sessionData.issues.length > 0;
   let resolvedIssues = [];
-  if (!sessionData.issuesExplicit) {
-    const existingStoredIssues = [
-      ...(Array.isArray(sessionData.issues) ? sessionData.issues : []),
-      ...(sessionData.issue ? [sessionData.issue] : [])
-    ];
-    if (Array.isArray(sessionData.issues) && sessionData.issues.length > 0) {
-      resolvedIssues = collectSafeIssuesFromMetadata(existingStoredIssues);
-    } else {
-      resolvedIssues = collectSafeIssuesFromMetadata([
-        ...existingStoredIssues,
-        ...extractIssueReferences(branch),
-        ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || '')
-      ]);
-    }
+  if (hasStoredArrayIssues) {
+    resolvedIssues = existingStoredIssues;
+  } else if (!sessionData.issuesExplicit) {
+    resolvedIssues = collectSafeIssuesFromMetadata([
+      ...existingStoredIssues,
+      ...extractIssueReferences(branch),
+      ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || '')
+    ]);
+  } else if (existingStoredIssues.length > 0) {
+    resolvedIssues = existingStoredIssues;
   }
   const extractedIssue = resolvedIssues.length > 0 ? resolvedIssues[0] : null;
+  const resolvedIssuesExplicit = resolvedIssues.length > 0
+    ? false
+    : Boolean(sessionData.issuesExplicit);
   const firstArtifactSummary = artifacts['task.md']?.summary || artifacts['implementation_plan.md']?.summary;
   const resolvedProgress = sessionData.progress || { percent: 0, status: 'IN_PROGRESS', source: 'DERIVED' };
   const resolvedStatus = resolvedProgress.status
@@ -311,6 +315,7 @@ export function evaluateAutoElevation(sessionData, clusters) {
     roadmapItemId: extractedRoadmapId,
     issue: extractedIssue,
     issues: resolvedIssues,
+    ...(sessionData.issuesExplicit !== undefined || resolvedIssuesExplicit ? { issuesExplicit: resolvedIssuesExplicit } : {}),
     title: sessionData.annotationTitle || extractedTitle || sessionData.summary || firstArtifactSummary || (branch && !DEFAULT_BRANCHES.has(branch) ? branch : `Atomic Project ${basename(sessionData.conversationId).slice(0, 8)}`),
     status: resolvedStatus,
     progress: resolvedProgress,

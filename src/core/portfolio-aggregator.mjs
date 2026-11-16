@@ -275,20 +275,15 @@ export function getWorkspaceBoardState(canonicalRoot) {
     if (sess.archived) {
       continue;
     }
-    if (sess.issuesExplicit) {
-      rawSessions.push({ ...sess, issue: null, issues: [] });
-      continue;
-    }
-
     const storedIssues = collectSafeIssues([
       ...(Array.isArray(sess.issues) ? sess.issues : []),
       ...(sess.issue ? [sess.issue] : [])
     ]);
-    const legacyTitleIssues = !Array.isArray(sess.issues)
+    const legacyTitleIssues = (!sess.issuesExplicit && !Array.isArray(sess.issues))
       ? collectSafeIssues([sess.annotationTitle || '', sess.title || ''])
       : [];
     let finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
-    if (finalIssues.length === 0 && sess.tier === 'ATOMIC' && sess.roadmapItemId && milestoneIssuesMap.has(sess.roadmapItemId)) {
+    if (finalIssues.length === 0 && !sess.issuesExplicit && sess.tier === 'ATOMIC' && sess.roadmapItemId && milestoneIssuesMap.has(sess.roadmapItemId)) {
       finalIssues = milestoneIssuesMap.get(sess.roadmapItemId) || [];
     }
     const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
