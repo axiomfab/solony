@@ -9,10 +9,21 @@ import {
   setSessionProgress,
   updateSessionFields
 } from '../core/session-mutations.mjs';
+import {
+  addRoadmapItem,
+  getWorkspaceRoadmap,
+  linkRoadmapIssues,
+  setRoadmapItemStatus
+} from '../core/roadmap-mutations.mjs';
+import {
+  closeWorkspaceIssue,
+  listWorkspaceIssues,
+  reopenWorkspaceIssue
+} from '../core/issue-mutations.mjs';
 
 /**
  * Solony MCP service: dependency-free stdio JSON-RPC 2.0 server (newline-delimited) that exposes
- * validated session, issue, and progress mutations so agents never edit `.solony/` files directly.
+ * validated session, roadmap, and GitHub issue mutations so agents never edit `.solony/` files directly.
  */
 
 export const PROTOCOL_VERSION = '2024-11-05';
@@ -24,6 +35,7 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
  * @typedef {Object} ToolContext
  * @property {string|null} [annotationsDir] - Override for the `.pbtxt` annotations dir (tests).
  * @property {number} [nowMs] - Clock override for progress timestamps (tests).
+ * @property {Function} [execFn] - Override for `child_process.execFileSync` in GitHub issue tools (tests).
  */
 
 /**
@@ -68,6 +80,9 @@ export function executeToolCall(name, args, context = {}) {
   if (!context || typeof context !== 'object' || Array.isArray(context)) {
     throw new TypeError('CRITICAL: context must be a plain object.');
   }
+  if (context.execFn !== undefined && typeof context.execFn !== 'function') {
+    throw new TypeError('CRITICAL: context.execFn must be a function.');
+  }
   const tool = normalizeToolName(name);
   const schema = TOOLS.find((t) => t.name === tool);
   if (!schema) {
@@ -83,7 +98,8 @@ export function executeToolCall(name, args, context = {}) {
     throw new TypeError(`CRITICAL: Missing required argument(s) for ${tool}: ${missing.join(', ')}.`);
   }
 
-  const { workspacePath, conversationId } = args;
+  const workspacePath = /** @type {string} */ (args.workspacePath);
+  const conversationId = /** @type {string} */ (args.conversationId);
   const mutationOptions = context.annotationsDir !== undefined ? { annotationsDir: context.annotationsDir } : {};
 
   switch (tool) {
@@ -92,9 +108,9 @@ export function executeToolCall(name, args, context = {}) {
       return { canonicalRoot: record.canonicalRoot, sessionFile: record.sessionFile, session: summarizeSession(record.session) };
     }
     case 'solony_attach_issue':
-      return { session: summarizeSession(attachSessionIssues(workspacePath, conversationId, args.issues, mutationOptions)) };
+      return { session: summarizeSession(attachSessionIssues(workspacePath, conversationId, /** @type {number|string|Array<number|string>} */ (args.issues), mutationOptions)) };
     case 'solony_detach_issue':
-      return { session: summarizeSession(detachSessionIssues(workspacePath, conversationId, args.issues, mutationOptions)) };
+      return { session: summarizeSession(detachSessionIssues(workspacePath, conversationId, /** @type {number|string|Array<number|string>} */ (args.issues), mutationOptions)) };
     case 'solony_update_session': {
       const patch = {};
       for (const k of ['title', 'roadmapItemId', 'tier']) {
@@ -104,9 +120,64 @@ export function executeToolCall(name, args, context = {}) {
     }
     case 'solony_set_progress': {
       const options = context.nowMs !== undefined ? { nowMs: context.nowMs } : {};
-      const session = setSessionProgress(workspacePath, conversationId, { percent: args.percent, status: args.status, reason: args.reason }, options);
+      const session = setSessionProgress(
+        workspacePath,
+        conversationId,
+        /** @type {{ percent: number, status: 'IN_PROGRESS'|'WAITING_FOR_USER'|'BLOCKED'|'COMPLETED', reason: string }} */ ({
+          percent: args.percent,
+          status: args.status,
+          reason: args.reason
+        }),
+        options
+      );
       return { session: summarizeSession(session) };
     }
+    case 'solony_get_roadmap':
+      return getWorkspaceRoadmap(
+        workspacePath,
+        args.status !== undefined ? { status: /** @type {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} */ (args.status) } : {}
+      );
+    case 'solony_set_roadmap_status':
+      return setRoadmapItemStatus(workspacePath, {
+        id: /** @type {string} */ (args.id),
+        status: /** @type {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} */ (args.status),
+        ...(args.cascadeSubTasks !== undefined ? { cascadeSubTasks: /** @type {boolean} */ (args.cascadeSubTasks) } : {})
+      });
+    case 'solony_add_roadmap_item': {
+      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, targetDate?: string|null, timeframe?: string|null }} */ ({
+        title: /** @type {string} */ (args.title)
+      });
+      for (const k of ['id', 'parentId', 'status', 'issues', 'targetDate', 'timeframe']) {
+        if (args[k] !== undefined) addParams[k] = args[k];
+      }
+      return addRoadmapItem(workspacePath, addParams);
+    }
+    case 'solony_link_roadmap_issue':
+      return linkRoadmapIssues(workspacePath, {
+        id: /** @type {string} */ (args.id),
+        issues: /** @type {number|string|Array<number|string>} */ (args.issues),
+        ...(args.action !== undefined ? { action: /** @type {'add'|'remove'} */ (args.action) } : {})
+      });
+    case 'solony_list_issues': {
+      const listOpts = {};
+      for (const k of ['state', 'type', 'forceRefresh']) {
+        if (args[k] !== undefined) listOpts[k] = args[k];
+      }
+      if (context.execFn) listOpts.execFn = context.execFn;
+      return listWorkspaceIssues(workspacePath, listOpts);
+    }
+    case 'solony_close_issue':
+      return closeWorkspaceIssue(workspacePath, {
+        issueNumber: /** @type {number|string} */ (args.issueNumber),
+        ...(args.comment !== undefined ? { comment: /** @type {string|null} */ (args.comment) } : {}),
+        ...(context.execFn ? { execFn: context.execFn } : {})
+      });
+    case 'solony_reopen_issue':
+      return reopenWorkspaceIssue(workspacePath, {
+        issueNumber: /** @type {number|string} */ (args.issueNumber),
+        ...(args.comment !== undefined ? { comment: /** @type {string|null} */ (args.comment) } : {}),
+        ...(context.execFn ? { execFn: context.execFn } : {})
+      });
     default:
       throw new Error(`CRITICAL: Tool '${tool}' has no handler.`);
   }

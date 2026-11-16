@@ -64,6 +64,23 @@ export {
   setSessionProgress
 } from './session-mutations.mjs';
 
+export {
+  ROADMAP_STATUS_VALUES,
+  resolveSolonyWorkspace,
+  getWorkspaceRoadmap,
+  setRoadmapItemStatus as setWorkspaceRoadmapStatus,
+  addRoadmapItem,
+  linkRoadmapIssues
+} from './roadmap-mutations.mjs';
+
+export {
+  ISSUE_FILTER_STATES,
+  ISSUE_TYPES,
+  listWorkspaceIssues,
+  closeWorkspaceIssue,
+  reopenWorkspaceIssue
+} from './issue-mutations.mjs';
+
 export { cleanPromptText, clearBrainInspectorCache, stripLauncherMetadataTags } from './brain-inspector.mjs';
 export {
   ARCHIVE_WRAP_UP_STEP_IDS,

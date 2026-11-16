@@ -332,6 +332,7 @@ export function processHookEvent(eventName, payload) {
       `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
+      `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_link_roadmap_issue, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
       `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
     ].join('\n');
 
