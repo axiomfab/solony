@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "solony": {
+      "command": "node",
+      "args": ["./src/mcp/solony-mcp-server.mjs"]
+    }
+  }
+}

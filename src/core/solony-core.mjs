@@ -53,6 +53,17 @@ export {
   setSessionAlertSilence
 } from './session-manager.mjs';
 
+export {
+  MCP_PROGRESS_SOURCE,
+  MCP_SETTABLE_TIERS,
+  resolveSessionTarget,
+  getSessionRecord,
+  attachSessionIssues,
+  detachSessionIssues,
+  updateSessionFields,
+  setSessionProgress
+} from './session-mutations.mjs';
+
 export { cleanPromptText, clearBrainInspectorCache, stripLauncherMetadataTags } from './brain-inspector.mjs';
 export {
   ARCHIVE_WRAP_UP_STEP_IDS,
