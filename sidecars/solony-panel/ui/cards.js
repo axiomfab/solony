@@ -800,7 +800,7 @@
       return 'neutral';
     }
 
-    if (progressTone === 'healthy' && Boolean(target.isWorking)) {
+    if ((progressTone === 'healthy' || progressTone === 'completed') && Boolean(target.isWorking)) {
       return 'working';
     }
     return progressTone;
@@ -907,7 +907,7 @@
       return false;
     }
     const progressTone = resolveSessionProgressTone(sess, options);
-    return Boolean(sess.isWorking && progressTone === 'healthy');
+    return Boolean(sess.isWorking && (progressTone === 'healthy' || progressTone === 'completed'));
   }
 
   /**
@@ -2176,7 +2176,7 @@
             ${!isScratch ? `
               <div class="card-inline-progress tone-${progressTone}${isActiveProgress ? ' is-active' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeTooltip || `${progressPct}% complete`)}">
                 <span class="card-progress-pct">${progressLabel}</span>
-                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div>${isActiveProgress ? `<span class="card-progress-dot" style="left:clamp(0px, calc(${progressPct}% - 3px), calc(100% - 6px))" aria-hidden="true"></span>` : ''}</div>
+                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div>${isActiveProgress && progressPct === 0 ? '<span class="card-progress-dot" style="left:0" aria-hidden="true"></span>' : ''}</div>
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
