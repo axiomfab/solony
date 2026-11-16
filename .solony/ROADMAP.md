@@ -32,6 +32,6 @@
 - [ ] **[R17]** Support Commit & Push on `main` and Fix Conflict-Resolution Card Status [#47] [#48]
   - [ ] **[R17.1]** Expose live commit and push-to-remote actions in Git popover after switching back to `main` [#48]
   - [ ] **[R17.2]** Prevent active conflict-resolution narratives from turning worker cards red (`BLOCKED`) [#47]
-- [ ] **[R18]** Support Drag-and-Drop Workspace Reordering in Program Portfolio [#46]
+- [x] **[R18]** Support Drag-and-Drop Workspace Reordering in Program Portfolio [#46]
 - [x] **[R19]** Fix Session Issue Persistence (`issuesExplicit`) [#49]
 - [ ] **[R20]** Introduce Solony MCP Service for Safe Session, Issue & Progress Mutations [#50]
