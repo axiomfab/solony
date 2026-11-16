@@ -26,7 +26,19 @@ function parsePositiveIssueNumber(raw) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function resolveTargetMilestoneId(data, existingSession) {
+/**
+ * Resolves the target milestone ID from wrap-up request data or existing session metadata.
+ * @param {object} data
+ * @param {object|null} [existingSession=null]
+ * @returns {string}
+ */
+export function resolveTargetMilestoneId(data, existingSession = null) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: data must be a non-null plain object.');
+  }
+  if (existingSession !== undefined && existingSession !== null && (typeof existingSession !== 'object' || Array.isArray(existingSession))) {
+    throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
+  }
   if (typeof data.milestoneId === 'string' && data.milestoneId.trim()) {
     return data.milestoneId.trim();
   }
@@ -36,7 +48,30 @@ function resolveTargetMilestoneId(data, existingSession) {
   return '';
 }
 
-function collectIssueNumbersForClose(root, data, existingSession, targetMilestoneId) {
+/**
+ * Collects unique, ascending GitHub issue numbers to close from wrap-up request options,
+ * session metadata, and linked roadmap milestone definitions.
+ * @param {string|null|undefined} root
+ * @param {object} data
+ * @param {object|null} [existingSession=null]
+ * @param {string} [targetMilestoneId='']
+ * @returns {number[]}
+ */
+export function collectIssueNumbersForClose(root, data, existingSession = null, targetMilestoneId = '') {
+  if (root !== null && root !== undefined && typeof root !== 'string') {
+    throw new TypeError('CRITICAL: root must be a string, null, or undefined.');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: data must be a non-null plain object.');
+  }
+  if (existingSession !== undefined && existingSession !== null && (typeof existingSession !== 'object' || Array.isArray(existingSession))) {
+    throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
+  }
+  if (typeof targetMilestoneId !== 'string') {
+    throw new TypeError('CRITICAL: targetMilestoneId must be a string.');
+  }
+
+  const normRoot = (typeof root === 'string' && root.trim()) ? normalizePath(root) : null;
   const issueNums = new Set();
   if (Array.isArray(data.issueNumbers)) {
     for (const n of data.issueNumbers) {
@@ -63,10 +98,10 @@ function collectIssueNumbersForClose(root, data, existingSession, targetMileston
     for (const n of extractIssueReferences(textSources)) {
       issueNums.add(n);
     }
-    if (targetMilestoneId && root) {
-      const wsFile = join(root, '.solony', 'workspace.json');
+    if (targetMilestoneId && normRoot) {
+      const wsFile = join(normRoot, '.solony', 'workspace.json');
       const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-      const roadmapItems = loadWorkspaceRoadmap(root, wsConfig || {});
+      const roadmapItems = loadWorkspaceRoadmap(normRoot, wsConfig || {});
       for (const rm of roadmapItems) {
         if (rm.id === targetMilestoneId) {
           const rmRefs = extractIssueReferences(rm.title || '');

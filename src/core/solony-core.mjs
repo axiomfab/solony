@@ -56,11 +56,22 @@ export {
 export { cleanPromptText, clearBrainInspectorCache, stripLauncherMetadataTags } from './brain-inspector.mjs';
 export {
   ARCHIVE_WRAP_UP_STEP_IDS,
+  resolveTargetMilestoneId,
+  collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
   executeArchiveWrapUpPipeline
 } from './archive-pipeline.mjs';
+export {
+  sanitizeArchiveWrapUpOptions,
+  executeArchiveWrapUpPipelineAsync,
+  startArchiveWrapUpJob,
+  getArchiveWrapUpJob,
+  getWorkspaceArchiveWrapUpJobs,
+  dismissArchiveWrapUpJob,
+  clearArchiveWrapUpJobs
+} from './archive-job-runner.mjs';
 export { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
 
 export {
@@ -97,7 +108,8 @@ export {
   enrichMilestonesWithIssues,
   refreshGitHubIssuesInBackground,
   clearGitHubIssuesCache,
-  closeGitHubIssue
+  closeGitHubIssue,
+  closeGitHubIssueAsync
 } from './github-issues.mjs';
 
 export {

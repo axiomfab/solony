@@ -500,14 +500,7 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
   });
 }
 
-/**
- * Closes a linked GitHub issue via `gh issue close <number>` (with optional `--comment`)
- * and updates both the in-memory `issuesCache` and `.solony/issues.json` (when present).
- * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, comment?: string | null, execFn?: Function }} params
- * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
- */
-export function closeGitHubIssue(canonicalRoot, params) {
+function validateCloseGitHubIssueInput(canonicalRoot, params) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -527,6 +520,9 @@ export function closeGitHubIssue(canonicalRoot, params) {
   if (params.execFn !== undefined && typeof params.execFn !== 'function') {
     throw new TypeError('CRITICAL: params.execFn must be a function when provided.');
   }
+  if (params.execAsyncFn !== undefined && typeof params.execAsyncFn !== 'function') {
+    throw new TypeError('CRITICAL: params.execAsyncFn must be a function when provided.');
+  }
 
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
@@ -539,20 +535,10 @@ export function closeGitHubIssue(canonicalRoot, params) {
     args.push('--comment', cleanComment);
   }
 
-  const exec = params.execFn || execFileSync;
-  let ghClosed = false;
-  try {
-    exec('gh', args, {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 5000,
-      stdio: ['ignore', 'pipe', 'ignore']
-    });
-    ghClosed = true;
-  } catch {
-    ghClosed = false;
-  }
+  return { root, parsedNum, cleanComment, args };
+}
 
+function applyClosedIssueCacheUpdate(root, parsedNum) {
   const cached = issuesCache.get(root);
   if (cached && Array.isArray(cached.value)) {
     cached.value = cached.value.map((iss) => (iss && iss.number === parsedNum ? { ...iss, state: 'CLOSED' } : iss));
@@ -570,6 +556,75 @@ export function closeGitHubIssue(canonicalRoot, params) {
       writeJsonAtomic(localFile, updatedLocal);
     }
   }
+}
 
+/**
+ * Closes a linked GitHub issue via `gh issue close <number>` (with optional `--comment`)
+ * and updates both the in-memory `issuesCache` and `.solony/issues.json` (when present).
+ * @param {string} canonicalRoot
+ * @param {{ issueNumber: number | string, comment?: string | null, execFn?: Function }} params
+ * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
+ */
+export function closeGitHubIssue(canonicalRoot, params) {
+  const { root, parsedNum, cleanComment, args } = validateCloseGitHubIssueInput(canonicalRoot, params);
+
+  const exec = params.execFn || execFileSync;
+  let ghClosed = false;
+  try {
+    exec('gh', args, {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    ghClosed = true;
+  } catch {
+    ghClosed = false;
+  }
+
+  applyClosedIssueCacheUpdate(root, parsedNum);
+  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
+}
+
+/**
+ * Asynchronously closes a linked GitHub issue via `gh issue close <number>` without blocking
+ * the Node event loop, updating both `issuesCache` and `.solony/issues.json`.
+ * @param {string} canonicalRoot
+ * @param {{ issueNumber: number | string, comment?: string | null, execAsyncFn?: Function, execFn?: Function }} params
+ * @returns {Promise<{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }>}
+ */
+export async function closeGitHubIssueAsync(canonicalRoot, params) {
+  const { root, parsedNum, cleanComment, args } = validateCloseGitHubIssueInput(canonicalRoot, params);
+
+  let ghClosed = false;
+  try {
+    if (params.execAsyncFn) {
+      await params.execAsyncFn('gh', args, { cwd: root, timeout: 5000 });
+    } else if (params.execFn) {
+      await params.execFn('gh', args, {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+    } else {
+      await new Promise((resolve, reject) => {
+        execFile(
+          'gh',
+          args,
+          { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true },
+          (err, stdout) => {
+            if (err) reject(err);
+            else resolve(stdout);
+          }
+        );
+      });
+    }
+    ghClosed = true;
+  } catch {
+    ghClosed = false;
+  }
+
+  applyClosedIssueCacheUpdate(root, parsedNum);
   return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
 }

@@ -21,6 +21,7 @@ const {
   stripLauncherMetadata,
   resolveSessionNarrative,
   resolveArchiveProgressNarrative,
+  hasActiveArchiveWrapUpInState,
   resolveSessionNarrativeTooltip,
   formatNarrativeHtml,
   renderWorkspaceTabs,
@@ -3362,7 +3363,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
   assert.match(failedCardHtml, /class="card-narrative is-stalled is-archive-error"/);
   assert.ok(failedCardHtml.includes(errMsg));
 
-  // Verify buildClientArchiveWrapUpPlan & extractArchiveErrorMessage & promptArchiveSession stepByStep: true
+  // Verify buildClientArchiveWrapUpPlan & extractArchiveErrorMessage & promptArchiveSession single-POST dispatch (no client step loop)
   const clientPlan = buildClientArchiveWrapUpPlan({
     conversationId: 'conv-step-ui',
     commitChanges: true,
@@ -3385,7 +3386,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     '⚠️ Wrap-up failed (3/6 — Pushing main to origin): Push rejected • Completed: Committed changes, Merged into main'
   );
 
-  // Test promptArchiveSession stepByStep orchestration & failure callback
+  // Test promptArchiveSession single-POST dispatch & failure callback
   const elements = {
     'modal-title': { textContent: '' },
     'modal-body': { innerHTML: '' },
@@ -3406,11 +3407,11 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
   };
 
   const progressUpdates = [];
-  const calledSteps = [];
+  const dispatchedPayloads = [];
   let capturedErr = null;
   let capturedErrInfo = null;
 
-  const confirmStepByStep = promptArchiveSession({
+  const confirmSinglePost = promptArchiveSession({
     doc: mockDoc,
     sess: {
       conversationId: 'conv-step-ui',
@@ -3420,34 +3421,32 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
       git: { branch: 'feat/r12', isMerged: false, uncommittedFiles: 0 }
     },
     roadmap: [{ id: 'R12', title: 'Live Progress', status: 'IN_PROGRESS', subTasks: [] }],
-    stepByStep: true,
-    yieldFrame: async () => {},
-    apiCall: async (_url, _method, body) => {
-      calledSteps.push(body.onlyStep);
-      if (body.onlyStep === 'ship_milestone') {
-        throw new Error(JSON.stringify({ error: 'CRITICAL: Roadmap locked' }));
-      }
-      return { mode: 'WORKSPACE', atomicProjects: [] };
+    apiCall: async (url, method, body) => {
+      assert.equal(url, '/api/archive-session');
+      assert.equal(method, 'POST');
+      assert.equal(body.onlyStep, undefined);
+      dispatchedPayloads.push(body);
+      throw new Error(JSON.stringify({ error: 'CRITICAL: Roadmap locked' }));
     },
     onArchiveStart: (_id, initProg) => progressUpdates.push(initProg.message),
-    onArchiveProgress: (_id, prog) => progressUpdates.push(prog.message),
     onArchiveError: (err, _id, errInfo) => {
       capturedErr = err;
       capturedErrInfo = errInfo;
     },
     onCompleted: () => {
-      throw new Error('onCompleted must not fire after step failure');
+      throw new Error('onCompleted must not fire after API failure');
     }
   });
 
-  await confirmStepByStep();
-  assert.deepEqual(calledSteps, ['merge', 'ship_milestone']);
+  await confirmSinglePost();
+  assert.equal(dispatchedPayloads.length, 1);
+  assert.equal(dispatchedPayloads[0].mergeWorktree, true);
+  assert.equal(dispatchedPayloads[0].shipMilestone, true);
   assert.ok(progressUpdates.some((m) => m.includes('⏳ Wrap-up (1/3): Merging branch into main…')));
-  assert.ok(progressUpdates.some((m) => m.includes('⏳ Wrap-up (2/3): Shipping milestone R12… • ✓ Merged into main')));
   assert.ok(capturedErr);
   assert.equal(
     capturedErrInfo.message,
-    '⚠️ Wrap-up failed (2/3 — Shipping milestone R12): Roadmap locked • Completed: Merged into main'
+    '⚠️ Wrap-up failed (1/3 — Merging branch into main): Roadmap locked'
   );
 
   // Failure paths for new helpers
@@ -4273,4 +4272,180 @@ test('R17.2 (#47) isNarrativeStalled & resolveSessionCheckpointStatus - Failure 
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null plain object\./
   });
+});
+
+test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry/dismiss UI, and single-POST wiring - Happy Path & Failure Paths', () => {
+  // 1. hasActiveArchiveWrapUpInState covers WORKSPACE, PROGRAM, and idle states
+  assert.equal(hasActiveArchiveWrapUpInState(null), false);
+  assert.equal(hasActiveArchiveWrapUpInState({ mode: 'WORKSPACE', atomicProjects: [], archiveJobs: {} }), false);
+  assert.equal(
+    hasActiveArchiveWrapUpInState({
+      mode: 'WORKSPACE',
+      archiveJobs: { 'c-1': { active: true, status: 'RUNNING' } }
+    }),
+    true
+  );
+  assert.equal(
+    hasActiveArchiveWrapUpInState({
+      mode: 'PROGRAM',
+      workspaces: [
+        {
+          reachable: true,
+          board: {
+            clusters: [{ clusterId: 'cl-1', sessions: [{ conversationId: 'c-2', archiveWrapUp: { active: true } }] }],
+            atomicProjects: []
+          }
+        }
+      ]
+    }),
+    true
+  );
+
+  // Failure paths on hasActiveArchiveWrapUpInState
+  assert.throws(() => hasActiveArchiveWrapUpInState('invalid'), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a plain object, null, or undefined\./
+  });
+  assert.throws(() => hasActiveArchiveWrapUpInState([]), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a plain object, null, or undefined\./
+  });
+
+  // 2. Server archiveWrapUp overrides stale client Step 1 placeholder in archiveProgressMap
+  const staleClientProgress = new Map([
+    [
+      'conv-r21-live',
+      {
+        active: true,
+        currentStepIndex: 1,
+        totalSteps: 7,
+        currentLabel: 'Committing uncommitted changes…',
+        message: '⏳ Wrap-up (1/7): Committing uncommitted changes…'
+      }
+    ]
+  ]);
+  const liveNarrative = resolveArchiveProgressNarrative(
+    {
+      conversationId: 'conv-r21-live',
+      archiveWrapUp: {
+        active: true,
+        currentStepId: 'push',
+        currentStepIndex: 4,
+        totalSteps: 7,
+        completedSteps: ['Committed changes', 'Merged into main', 'Pruned worktree'],
+        currentLabel: 'Pushing main to origin…',
+        message: '⏳ Wrap-up (4/7): Pushing main to origin… • ✓ Committed changes · ✓ Merged into main · ✓ Pruned worktree'
+      }
+    },
+    { isArchiving: true, archiveProgressMap: staleClientProgress }
+  );
+  assert.equal(liveNarrative.tone, 'archiving');
+  assert.match(liveNarrative.text, /^⏳ Wrap-up \(4\/7\): Pushing main to origin…/);
+
+  // 3. Server FAILED archiveWrapUp renders Retry & Dismiss action buttons on card without masking error
+  const failedCardHtml = renderSessionCard(
+    {
+      conversationId: 'conv-r21-err',
+      title: '[R21][#51] Async Wrap-Up',
+      roadmapItemId: 'R21',
+      issue: '#51',
+      progress: { percent: 100 },
+      git: { branch: 'main', isMerged: true, uncommittedFiles: 0 },
+      archiveWrapUp: {
+        active: false,
+        status: 'FAILED',
+        failedStepId: 'push',
+        currentStepIndex: 1,
+        totalSteps: 3,
+        currentLabel: 'Pushing main to origin…',
+        error: 'Failed to push main',
+        message: '⚠️ Wrap-up failed (1/3 — Pushing main to origin): Failed to push main',
+        requestOptions: {
+          commitChanges: true,
+          mergeWorktree: true,
+          pruneWorktree: true,
+          pushRemote: true,
+          shipMilestone: true,
+          closeIssue: true,
+          issueComment: 'Retry remark'
+        }
+      }
+    },
+    false,
+    { pendingArchiveIds: new Set(['conv-r21-err']) }
+  );
+  assert.match(failedCardHtml, /class="card-narrative is-stalled is-archive-error"/);
+  assert.match(failedCardHtml, /class="card-archive-error-actions" data-archive-error-actions="conv-r21-err"/);
+  assert.match(failedCardHtml, /data-retry-archive="conv-r21-err"[^>]*>Retry wrap-up<\/button>/);
+  assert.match(failedCardHtml, /data-dismiss-archive-error="conv-r21-err"[^>]*>Dismiss<\/button>/);
+
+  // 4. Retry modal prefills error banner and saved requestOptions while skipping already-merged Git steps
+  const retrySess = {
+    conversationId: 'conv-r21-retry',
+    tier: 'ATOMIC',
+    title: '[R21][#51] Retry Session',
+    roadmapItemId: 'R21',
+    issue: '#51',
+    isLinkedWorktree: false,
+    progress: { percent: 100 },
+    git: { branch: 'main', isMerged: true, uncommittedFiles: 0 },
+    archiveWrapUp: {
+      active: false,
+      status: 'FAILED',
+      failedStepId: 'push',
+      error: 'Push rejected',
+      message: '⚠️ Wrap-up failed (1/3 — Pushing main to origin): Push rejected',
+      requestOptions: {
+        commitChanges: true,
+        mergeWorktree: true,
+        pruneWorktree: true,
+        pushRemote: true,
+        shipMilestone: false,
+        closeIssue: true,
+        issueComment: 'Preserved closing note'
+      }
+    }
+  };
+  const retryDefaults = resolveArchiveWrapUpDefaults(retrySess, [{ id: 'R21', title: 'Async Job [#51]', status: 'IN_PROGRESS', subTasks: [] }]);
+  assert.equal(retryDefaults.defaultCommitChanges, false);
+  assert.equal(retryDefaults.defaultMergeWorktree, false);
+  assert.equal(retryDefaults.defaultPushRemote, true);
+  assert.equal(retryDefaults.defaultShipMilestone, false);
+  assert.equal(retryDefaults.defaultCloseIssue, true);
+  assert.equal(retryDefaults.defaultComment, 'Preserved closing note');
+
+  const retryModalElements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove: () => {}, add: () => {} } }
+  };
+  promptArchiveSession({
+    doc: {
+      getElementById: (id) => retryModalElements[id] || null,
+      querySelector: () => null
+    },
+    sess: retrySess,
+    roadmap: [{ id: 'R21', title: 'Async Job [#51]', status: 'IN_PROGRESS', subTasks: [] }],
+    apiCall: async () => ({}),
+    onCompleted: () => {}
+  });
+  assert.match(retryModalElements['modal-body'].innerHTML, /id="archive-modal-error"[^>]*>⚠️ Wrap-up failed \(1\/3 — Pushing main to origin\): Push rejected<\/div>/);
+  assert.match(retryModalElements['modal-body'].innerHTML, /Preserved closing note<\/textarea>/);
+
+  // 5. Source wiring checks across modals.js, server.mjs, app.js, and styles.css
+  const modalsSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/modals.js'), 'utf8');
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  assert.doesNotMatch(modalsSrc, /requestAnimationFrame/);
+  assert.doesNotMatch(modalsSrc, /onlyStep/);
+  assert.match(serverSrc, /startArchiveWrapUpJob\(/);
+  assert.match(serverSrc, /app\.api\('\/api\/dismiss-archive-wrapup'/);
+  assert.match(serverSrc, /dismissArchiveWrapUpJob\(/);
+  assert.match(appSrc, /hasActiveArchiveWrapUpInState/);
+  assert.match(appSrc, /\[data-retry-archive\]/);
+  assert.match(appSrc, /\[data-dismiss-archive-error\]/);
+  assert.match(appSrc, /\/api\/dismiss-archive-wrapup/);
+  assert.match(cssSrc, /\.card-archive-error-actions\s*\{/);
 });

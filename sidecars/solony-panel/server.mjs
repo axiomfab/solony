@@ -10,6 +10,7 @@ import {
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
+  dismissArchiveWrapUpJob,
   elevateSession,
   enrollWorkspaceInProgram,
   executeArchiveWrapUpPipeline,
@@ -23,6 +24,7 @@ import {
   readJsonSafe,
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
+  startArchiveWrapUpJob,
   unbundleSession,
   updateSessionInline,
   setSessionAlertSilence,
@@ -40,7 +42,7 @@ import {
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
-export { executeArchiveWrapUpPipeline };
+export { executeArchiveWrapUpPipeline, startArchiveWrapUpJob, dismissArchiveWrapUpJob };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
@@ -203,12 +205,16 @@ app.api('/api/session-update', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  if (data.clearArchiveWrapUp === true) {
+    dismissArchiveWrapUpJob(canonicalRoot, data.conversationId.trim());
+  }
   const updated = updateSessionInline(canonicalRoot, data.conversationId, {
     title: data.title,
     issue: data.issue,
     issues: data.issues,
     roadmapItemId: data.roadmapItemId,
     progress: data.progress,
+    ...(data.clearArchiveWrapUp === true ? { clearArchiveWrapUp: true } : {}),
     ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {})
   });
   if (updated.title || updated.roadmapItemId || data.issue !== undefined || data.issues !== undefined) {
@@ -444,15 +450,19 @@ app.api('/api/link-issue', (data) => {
 }, 'POST');
 
 app.api('/api/archive-session', (data) => {
-  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to archive a session.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   try {
-    executeArchiveWrapUpPipeline(canonicalRoot, data);
+    const { job, alreadyRunning } = startArchiveWrapUpJob(canonicalRoot, data);
     clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
+    return {
+      ...getWorkspaceBoardState(canonicalRoot),
+      archiveJob: job,
+      alreadyRunning
+    };
   } catch (err) {
     const payload = {
       error: err?.message || 'Archive wrap-up failed',
@@ -460,6 +470,29 @@ app.api('/api/archive-session', (data) => {
       ...(err && typeof err.failedStepId === 'string' ? { failedStepId: err.failedStepId } : {}),
       ...(err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object' ? { archiveWrapUp: err.archiveWrapUp } : {}),
       ...(err && err.details && typeof err.details === 'object' ? err.details : {})
+    };
+    return new Response(JSON.stringify(payload), {
+      status: 409,
+      contentType: 'application/json; charset=utf-8',
+      headers: NO_CACHE_HEADERS
+    });
+  }
+}, 'POST');
+
+app.api('/api/dismiss-archive-wrapup', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to dismiss an archive wrap-up error.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  try {
+    dismissArchiveWrapUpJob(canonicalRoot, data.conversationId.trim());
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
+  } catch (err) {
+    const payload = {
+      error: err?.message || 'Failed to dismiss archive wrap-up error',
+      errorCode: 'ARCHIVE_WRAP_UP_ACTIVE'
     };
     return new Response(JSON.stringify(payload), {
       status: 409,

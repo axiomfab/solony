@@ -630,12 +630,19 @@
       }
     }
 
+    const savedOpts = (sess.archiveWrapUp && sess.archiveWrapUp.requestOptions && typeof sess.archiveWrapUp.requestOptions === 'object' && !Array.isArray(sess.archiveWrapUp.requestOptions))
+      ? sess.archiveWrapUp.requestOptions
+      : null;
+
     const issueNumbers = [...issueNums].sort((a, b) => a - b);
     const rawTitle = (sess.title || sess.annotationTitle || sess.summary || `Session ${String(sess.conversationId || '').slice(0, 8)}`)
       .replace(/^(?:\[[^\]]+\]\s*)+/, '')
       .trim() || 'session changes';
     const scopePrefix = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
-    const defaultCommitMessage = `${scopePrefix}: wrap up ${rawTitle}`;
+    const computedCommitMessage = `${scopePrefix}: wrap up ${rawTitle}`;
+    const defaultCommitMessage = (savedOpts && typeof savedOpts.commitMessage === 'string' && savedOpts.commitMessage.trim())
+      ? savedOpts.commitMessage.trim()
+      : computedCommitMessage;
     const uncommittedFiles = Math.max(0, Math.trunc(Number(sess.git?.uncommittedFiles) || 0));
     const aheadCount = Math.max(0, Math.trunc(Number(sess.git?.aheadCount) || 0));
     const isLinkedWorktree = Boolean(sess.isLinkedWorktree && !worktreeCleaned);
@@ -643,10 +650,28 @@
       ? sess.git.branch.trim()
       : 'main';
     const hasGitWork = uncommittedFiles > 0 || aheadCount > 0 || isMerged || worktreeCleaned;
-    const defaultCommitChanges = uncommittedFiles > 0;
-    const defaultMergeWorktree = Boolean(isLinkedWorktree && !isMerged);
-    const defaultPruneWorktree = Boolean(isLinkedWorktree && (isMerged || defaultMergeWorktree));
-    const defaultPushRemote = Boolean(!isScratch && (isWorkCompleted || hasGitWork || defaultMergeWorktree));
+    const defaultCommitChanges = uncommittedFiles > 0
+      ? (savedOpts && typeof savedOpts.commitChanges === 'boolean' ? savedOpts.commitChanges : true)
+      : false;
+    const defaultMergeWorktree = (isLinkedWorktree && !isMerged)
+      ? (savedOpts && typeof savedOpts.mergeWorktree === 'boolean' ? savedOpts.mergeWorktree : true)
+      : false;
+    const defaultPruneWorktree = (isLinkedWorktree && (isMerged || defaultMergeWorktree))
+      ? (savedOpts && typeof savedOpts.pruneWorktree === 'boolean' ? savedOpts.pruneWorktree : true)
+      : false;
+    const computedPushRemote = Boolean(!isScratch && (isWorkCompleted || hasGitWork || defaultMergeWorktree));
+    const defaultPushRemote = (savedOpts && typeof savedOpts.pushRemote === 'boolean')
+      ? savedOpts.pushRemote
+      : computedPushRemote;
+    const defaultShipMilestone = (milestoneId && !isScratch)
+      ? (savedOpts && typeof savedOpts.shipMilestone === 'boolean' ? savedOpts.shipMilestone : Boolean(isWorkCompleted || milestoneAlreadyShipped))
+      : false;
+    const defaultCloseIssue = issueNumbers.length > 0
+      ? (savedOpts && typeof savedOpts.closeIssue === 'boolean' ? savedOpts.closeIssue : Boolean(isWorkCompleted))
+      : false;
+    const defaultComment = (savedOpts && typeof savedOpts.issueComment === 'string' && savedOpts.issueComment.trim())
+      ? savedOpts.issueComment.trim()
+      : '';
 
     return {
       isScratch,
@@ -666,8 +691,9 @@
       milestoneTitle,
       milestoneAlreadyShipped,
       issueNumbers,
-      defaultShipMilestone: Boolean(milestoneId && !isScratch && (isWorkCompleted || milestoneAlreadyShipped)),
-      defaultCloseIssue: Boolean(issueNumbers.length > 0 && isWorkCompleted)
+      defaultShipMilestone,
+      defaultCloseIssue,
+      ...(defaultComment ? { defaultComment } : {})
     };
   }
 
@@ -944,8 +970,8 @@
 
   /**
    * Opens the Archive & Wrap-Up modal for a worker session card.
-   * Supports both single-request execution (default) and sequential `stepByStep: true` orchestration
-   * with live `onArchiveProgress` callbacks and structured failure feedback.
+   * Submits the wrap-up configuration once to `/api/archive-session` so the server executes
+   * the full wrap-up pipeline asynchronously and surfaces live step progress via `/api/state`.
    * @param {object} ctx
    * @returns {Function | null}
    */
@@ -970,6 +996,9 @@
     const convId = sess.conversationId.trim();
     const sessionTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
     const defaults = resolveArchiveWrapUpDefaults(sess, roadmap || []);
+    const retryErrorMessage = (sess.archiveWrapUp && sess.archiveWrapUp.active !== true && typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())
+      ? ((typeof sess.archiveWrapUp.message === 'string' && sess.archiveWrapUp.message.trim()) ? sess.archiveWrapUp.message.trim() : sess.archiveWrapUp.error.trim())
+      : '';
     const html = buildArchiveSessionForm({
       sessionTitle,
       isWorking: Boolean(sess.isWorking),
@@ -988,7 +1017,9 @@
       milestoneAlreadyShipped: defaults.milestoneAlreadyShipped,
       issueNumbers: defaults.issueNumbers,
       defaultShipMilestone: defaults.defaultShipMilestone,
-      defaultCloseIssue: defaults.defaultCloseIssue
+      defaultCloseIssue: defaults.defaultCloseIssue,
+      ...(defaults.defaultComment ? { defaultComment: defaults.defaultComment } : {}),
+      ...(retryErrorMessage ? { errorMessage: retryErrorMessage } : {})
     });
 
     const confirmAction = openModal(doc, 'Archive & Wrap-Up Session', html, async () => {
@@ -1045,61 +1076,11 @@
         ctx.onArchiveStart(convId, initialProgress);
       }
 
-      const yieldStepPaint = async () => {
-        if (typeof ctx.yieldFrame === 'function') {
-          await ctx.yieldFrame();
-        } else if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-          await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
-        } else {
-          await Promise.resolve();
-        }
-      };
-
-      let activeStep = plan[0];
-      const completedSteps = [];
-
       try {
-        if (!ctx.stepByStep) {
-          const nextState = await apiCall('/api/archive-session', 'POST', basePayload);
-          onCompleted(nextState);
-          return;
-        }
-
-        let latestState = null;
-        for (const step of plan) {
-          activeStep = step;
-          const stepProgress = {
-            active: true,
-            currentStepId: step.id,
-            currentStepIndex: step.index,
-            totalSteps: step.total,
-            completedSteps: [...completedSteps],
-            currentLabel: step.activeLabel,
-            message: formatClientArchiveStepMessage(step, completedSteps),
-            error: null
-          };
-          if (typeof ctx.onArchiveProgress === 'function') {
-            ctx.onArchiveProgress(convId, stepProgress, latestState);
-          }
-          await yieldStepPaint();
-          latestState = await apiCall('/api/archive-session', 'POST', {
-            ...basePayload,
-            onlyStep: step.id,
-            stepIndex: step.index,
-            totalSteps: step.total,
-            completedSteps: [...completedSteps]
-          });
-          completedSteps.push(step.doneLabel);
-          if (step.id !== 'archive' && typeof ctx.onArchiveProgress === 'function') {
-            ctx.onArchiveProgress(convId, {
-              ...stepProgress,
-              completedSteps: [...completedSteps]
-            }, latestState);
-          }
-        }
-        onCompleted(latestState);
+        const nextState = await apiCall('/api/archive-session', 'POST', basePayload);
+        onCompleted(nextState);
       } catch (err) {
-        const errorInfo = extractArchiveErrorMessage(err, activeStep, completedSteps);
+        const errorInfo = extractArchiveErrorMessage(err, plan[0], []);
         if (typeof ctx.onArchiveError === 'function') {
           ctx.onArchiveError(err, convId, errorInfo);
         } else {

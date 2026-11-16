@@ -647,6 +647,30 @@ body {
   font-weight: 500;
 }
 
+.card-archive-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.card-archive-error-actions .btn {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.card-archive-error-actions .archive-retry-btn {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.card-archive-error-actions .archive-retry-btn:hover {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.24);
+  color: #fff;
+}
+
 .card-narrative .narrative-file {
   color: #93c5fd;
 }
