@@ -559,6 +559,16 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
   });
 }
 
+function isExecTimeout(err) {
+  if (!err || typeof err !== 'object' || Array.isArray(err)) return false;
+  if (err.code === 'ABORT_ERR' || err.name === 'AbortError') return false;
+  if (err.code === 'ETIMEDOUT' || err.code === 'SUBPROCESS_TIMEOUT') return true;
+  if (err.killed === true && (err.signal === 'SIGTERM' || err.signal === 'SIGKILL' || err.code === null || err.code === undefined || typeof err.code === 'number')) {
+    return true;
+  }
+  return typeof err.message === 'string' && /\b(?:ETIMEDOUT|timed?\s*out)\b/i.test(err.message);
+}
+
 function validateCloseGitHubIssueInput(canonicalRoot, params) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
@@ -582,6 +592,13 @@ function validateCloseGitHubIssueInput(canonicalRoot, params) {
   if (params.execAsyncFn !== undefined && typeof params.execAsyncFn !== 'function') {
     throw new TypeError('CRITICAL: params.execAsyncFn must be a function when provided.');
   }
+  let timeoutMs = 5000;
+  if (params.timeoutMs !== undefined) {
+    if (typeof params.timeoutMs !== 'number' || !Number.isFinite(params.timeoutMs) || params.timeoutMs <= 0) {
+      throw new TypeError('CRITICAL: params.timeoutMs must be a positive finite number when provided.');
+    }
+    timeoutMs = Math.max(1, Math.floor(params.timeoutMs));
+  }
 
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
@@ -594,7 +611,7 @@ function validateCloseGitHubIssueInput(canonicalRoot, params) {
     args.push('--comment', cleanComment);
   }
 
-  return { root, parsedNum, cleanComment, args };
+  return { root, parsedNum, cleanComment, args, timeoutMs };
 }
 
 function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
@@ -713,11 +730,11 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
  * Closes a linked GitHub issue via `gh issue close <number>` (with optional `--comment`)
  * and updates both the in-memory `issuesCache` and `.solony/issues.json` (when present).
  * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, comment?: string | null, execFn?: Function }} params
+ * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, execFn?: Function }} params
  * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
  */
 export function closeGitHubIssue(canonicalRoot, params) {
-  const { root, parsedNum, cleanComment, args } = validateCloseGitHubIssueInput(canonicalRoot, params);
+  const { root, parsedNum, cleanComment, args, timeoutMs } = validateCloseGitHubIssueInput(canonicalRoot, params);
 
   const exec = params.execFn || execFileSync;
   let ghClosed = false;
@@ -725,11 +742,17 @@ export function closeGitHubIssue(canonicalRoot, params) {
     exec('gh', args, {
       cwd: root,
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: timeoutMs,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore']
     });
     ghClosed = true;
-  } catch {
+  } catch (err) {
+    if (isExecTimeout(err)) {
+      const timeoutErr = new Error(`CRITICAL: Timed out after ${timeoutMs}ms while closing GitHub issue #${parsedNum}.`);
+      timeoutErr.code = 'SUBPROCESS_TIMEOUT';
+      throw timeoutErr;
+    }
     ghClosed = false;
   }
 
@@ -741,21 +764,22 @@ export function closeGitHubIssue(canonicalRoot, params) {
  * Asynchronously closes a linked GitHub issue via `gh issue close <number>` without blocking
  * the Node event loop, updating both `issuesCache` and `.solony/issues.json`.
  * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, comment?: string | null, execAsyncFn?: Function, execFn?: Function }} params
+ * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, execAsyncFn?: Function, execFn?: Function }} params
  * @returns {Promise<{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }>}
  */
 export async function closeGitHubIssueAsync(canonicalRoot, params) {
-  const { root, parsedNum, cleanComment, args } = validateCloseGitHubIssueInput(canonicalRoot, params);
+  const { root, parsedNum, cleanComment, args, timeoutMs } = validateCloseGitHubIssueInput(canonicalRoot, params);
 
   let ghClosed = false;
   try {
     if (params.execAsyncFn) {
-      await params.execAsyncFn('gh', args, { cwd: root, timeout: 5000 });
+      await params.execAsyncFn('gh', args, { cwd: root, timeout: timeoutMs });
     } else if (params.execFn) {
       await params.execFn('gh', args, {
         cwd: root,
         encoding: 'utf8',
-        timeout: 5000,
+        timeout: timeoutMs,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'ignore']
       });
     } else {
@@ -763,7 +787,7 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
         execFile(
           'gh',
           args,
-          { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true },
+          { cwd: root, encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
           (err, stdout) => {
             if (err) reject(err);
             else resolve(stdout);
@@ -772,7 +796,12 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
       });
     }
     ghClosed = true;
-  } catch {
+  } catch (err) {
+    if (isExecTimeout(err)) {
+      const timeoutErr = new Error(`CRITICAL: Timed out after ${timeoutMs}ms while closing GitHub issue #${parsedNum}.`);
+      timeoutErr.code = 'SUBPROCESS_TIMEOUT';
+      throw timeoutErr;
+    }
     ghClosed = false;
   }
 

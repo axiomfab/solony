@@ -83,7 +83,13 @@ export {
 
 export { cleanPromptText, clearBrainInspectorCache, stripLauncherMetadataTags } from './brain-inspector.mjs';
 export {
+  DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   ARCHIVE_WRAP_UP_STEP_IDS,
+  resolveArchiveSubprocessTimeoutMs,
+  isSubprocessTimeoutError,
+  createSubprocessTimeoutError,
+  resolveArchiveCommitTarget,
+  refreshSessionGitAfterCommit,
   resolveTargetMilestoneId,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
@@ -92,7 +98,11 @@ export {
   executeArchiveWrapUpPipeline
 } from './archive-pipeline.mjs';
 export {
+  DEFAULT_ARCHIVE_JOB_STALE_MS,
+  ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE,
   sanitizeArchiveWrapUpOptions,
+  execArchiveCommandAsync,
+  recoverOrphanedArchiveWrapUpJobs,
   executeArchiveWrapUpPipelineAsync,
   startArchiveWrapUpJob,
   getArchiveWrapUpJob,

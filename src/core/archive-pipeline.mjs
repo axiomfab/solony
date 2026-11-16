@@ -9,6 +9,8 @@ import { clearSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './cluster-manager.mjs';
 
+export const DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS = 30_000;
+
 export const ARCHIVE_WRAP_UP_STEP_IDS = Object.freeze([
   'commit',
   'merge',
@@ -20,6 +22,68 @@ export const ARCHIVE_WRAP_UP_STEP_IDS = Object.freeze([
 ]);
 
 const VALID_STEP_SET = new Set(ARCHIVE_WRAP_UP_STEP_IDS);
+
+/**
+ * Validates and normalizes an archive subprocess timeout duration in milliseconds.
+ * @param {number} [timeoutMs=DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS]
+ * @returns {number}
+ */
+export function resolveArchiveSubprocessTimeoutMs(timeoutMs = DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS) {
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new TypeError('CRITICAL: subprocessTimeoutMs must be a positive finite number when provided.');
+  }
+  return Math.max(1, Math.floor(timeoutMs));
+}
+
+/**
+ * Determines whether a thrown Error or error object represents a subprocess timeout (`ETIMEDOUT` or killed on timeout).
+ * @param {Error|object} err
+ * @returns {boolean}
+ */
+export function isSubprocessTimeoutError(err) {
+  if (!err || typeof err !== 'object' || Array.isArray(err)) {
+    throw new TypeError('CRITICAL: err must be a non-null Error or plain object.');
+  }
+  if (err.code === 'ABORT_ERR' || err.name === 'AbortError') {
+    return false;
+  }
+  if (err.code === 'ETIMEDOUT' || err.code === 'SUBPROCESS_TIMEOUT') {
+    return true;
+  }
+  if (
+    err.killed === true &&
+    (err.signal === 'SIGTERM' || err.signal === 'SIGKILL' || err.code === null || err.code === undefined || typeof err.code === 'number')
+  ) {
+    return true;
+  }
+  return typeof err.message === 'string' && /\b(?:ETIMEDOUT|timed?\s*out)\b/i.test(err.message);
+}
+
+function buildGitSyncExecOptions(timeoutMs) {
+  return {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+  };
+}
+
+/**
+ * Creates a standardized `SUBPROCESS_TIMEOUT` error for timed-out archive `git` or `gh` invocations.
+ * @param {string} actionDescription
+ * @param {number} timeoutMs
+ * @returns {Error}
+ */
+export function createSubprocessTimeoutError(actionDescription, timeoutMs) {
+  if (typeof actionDescription !== 'string' || !actionDescription.trim()) {
+    throw new TypeError('CRITICAL: actionDescription must be a non-empty string.');
+  }
+  const resolvedMs = resolveArchiveSubprocessTimeoutMs(timeoutMs);
+  const err = new Error(`CRITICAL: Timed out after ${resolvedMs}ms while ${actionDescription.trim()}.`);
+  err.code = 'SUBPROCESS_TIMEOUT';
+  return err;
+}
 
 function parsePositiveIssueNumber(raw) {
   const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
@@ -285,25 +349,129 @@ export function writeSessionArchiveProgress(canonicalRoot, conversationId, archi
   return updated;
 }
 
-function runCommitStep(root, convId, data, exec) {
-  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+const OPTIONAL_BOOL_KEYS = [
+  'commitChanges',
+  'mergeWorktree',
+  'pruneWorktree',
+  'pushRemote',
+  'shipMilestone',
+  'closeIssue'
+];
+
+const OPTIONAL_STRING_KEYS = [
+  'commitMessage',
+  'milestoneId',
+  'issueComment'
+];
+
+/**
+ * Validates and normalizes archive & wrap-up request options into a strict payload.
+ * @param {object} data
+ * @returns {{
+ *   conversationId: string,
+ *   commitChanges: boolean,
+ *   commitMessage: string,
+ *   mergeWorktree: boolean,
+ *   pruneWorktree: boolean,
+ *   pushRemote: boolean,
+ *   milestoneId: string|null,
+ *   shipMilestone: boolean,
+ *   closeIssue: boolean,
+ *   issueNumbers: number[],
+ *   issueComment: string
+ * }}
+ */
+export function sanitizeArchiveWrapUpOptions(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: data must be a non-null plain object with a non-empty conversationId.');
+  }
+  for (const key of OPTIONAL_BOOL_KEYS) {
+    if (data[key] !== undefined && typeof data[key] !== 'boolean') {
+      throw new TypeError(`CRITICAL: data.${key} must be a boolean when provided.`);
+    }
+  }
+  for (const key of OPTIONAL_STRING_KEYS) {
+    if (data[key] !== undefined && data[key] !== null && typeof data[key] !== 'string') {
+      throw new TypeError(`CRITICAL: data.${key} must be a string or null when provided.`);
+    }
+  }
+  if (data.issueNumbers !== undefined && data.issueNumbers !== null && !Array.isArray(data.issueNumbers)) {
+    throw new TypeError('CRITICAL: data.issueNumbers must be an Array when provided.');
+  }
+
+  const issueNumbers = [];
+  const seenNums = new Set();
+  if (Array.isArray(data.issueNumbers)) {
+    for (const raw of data.issueNumbers) {
+      const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
+      if (Number.isInteger(parsed) && parsed > 0 && !seenNums.has(parsed)) {
+        seenNums.add(parsed);
+        issueNumbers.push(parsed);
+      }
+    }
+  }
+
+  return {
+    conversationId: data.conversationId.trim(),
+    commitChanges: Boolean(data.commitChanges),
+    commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage.trim() : '',
+    mergeWorktree: Boolean(data.mergeWorktree),
+    pruneWorktree: Boolean(data.pruneWorktree),
+    pushRemote: Boolean(data.pushRemote),
+    milestoneId: typeof data.milestoneId === 'string' && data.milestoneId.trim() ? data.milestoneId.trim() : null,
+    shipMilestone: Boolean(data.shipMilestone),
+    closeIssue: Boolean(data.closeIssue),
+    issueNumbers: issueNumbers.sort((a, b) => a - b),
+    issueComment: typeof data.issueComment === 'string' ? data.issueComment.trim() : ''
+  };
+}
+
+/**
+ * Resolves the target checkout directory, session file path, and commit message for the archive commit step.
+ * @param {string} root
+ * @param {string} convId
+ * @param {string} [commitMessage='']
+ * @returns {{ sessionFile: string, targetDir: string, commitMessage: string }}
+ */
+export function resolveArchiveCommitTarget(root, convId, commitMessage = '') {
+  if (typeof root !== 'string' || !root.trim()) {
+    throw new TypeError('CRITICAL: root must be a non-empty string.');
+  }
+  if (typeof convId !== 'string' || !convId.trim()) {
+    throw new TypeError('CRITICAL: convId must be a non-empty string.');
+  }
+  if (commitMessage !== undefined && commitMessage !== null && typeof commitMessage !== 'string') {
+    throw new TypeError('CRITICAL: commitMessage must be a string when provided.');
+  }
+  const cleanRoot = normalizePath(root);
+  const cleanConvId = convId.trim();
+  const sessionFile = join(cleanRoot, '.solony', 'sessions', `${cleanConvId}.json`);
   const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
   const rawTargetDir = (latestSession && latestSession.isLinkedWorktree && typeof latestSession.worktreePath === 'string' && latestSession.worktreePath.trim())
     ? latestSession.worktreePath.trim()
-    : root;
+    : cleanRoot;
   const targetDir = normalizePath(rawTargetDir);
   if (!existsSync(targetDir)) {
     throw new Error(`CRITICAL: Cannot commit changes because target directory does not exist: '${targetDir}'.`);
   }
-  const rawMsg = typeof data.commitMessage === 'string' && data.commitMessage.trim()
-    ? data.commitMessage.trim()
-    : `feat: wrap up ${latestSession?.title || convId.slice(0, 8)}`;
-  try {
-    exec('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    exec('git', ['-C', targetDir, 'commit', '-m', rawMsg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (err) {
-    const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
-    throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
+  const resolvedMessage = (typeof commitMessage === 'string' && commitMessage.trim())
+    ? commitMessage.trim()
+    : `feat: wrap up ${latestSession?.title || cleanConvId.slice(0, 8)}`;
+  return { sessionFile, targetDir, commitMessage: resolvedMessage };
+}
+
+/**
+ * Refreshes cached Git metadata inside a session JSON file after a commit step and clears board Git caches.
+ * @param {string} sessionFile
+ * @param {string} targetDir
+ * @returns {void}
+ */
+export function refreshSessionGitAfterCommit(sessionFile, targetDir) {
+  if (typeof sessionFile !== 'string' || !sessionFile.trim()) {
+    throw new TypeError('CRITICAL: sessionFile must be a non-empty string.');
+  }
+  if (typeof targetDir !== 'string' || !targetDir.trim()) {
+    throw new TypeError('CRITICAL: targetDir must be a non-empty string.');
   }
   if (existsSync(sessionFile)) {
     try {
@@ -323,32 +491,52 @@ function runCommitStep(root, convId, data, exec) {
   clearSessionGitStateCache();
 }
 
-function runPushStep(root, exec) {
+function runCommitStep(root, convId, data, exec, timeoutMs) {
+  const { sessionFile, targetDir, commitMessage } = resolveArchiveCommitTarget(root, convId, data.commitMessage || '');
+  const execOpts = buildGitSyncExecOptions(timeoutMs);
   try {
-    exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    exec('git', ['-C', targetDir, 'add', '-A'], execOpts);
+    exec('git', ['-C', targetDir, 'commit', '-m', commitMessage], execOpts);
   } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError(`committing changes in '${targetDir}'`, timeoutMs);
+    }
+    const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
+    throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
+  }
+  refreshSessionGitAfterCommit(sessionFile, targetDir);
+}
+
+function runPushStep(root, exec, timeoutMs) {
+  try {
+    exec('git', ['-C', root, 'push', 'origin', 'main'], buildGitSyncExecOptions(timeoutMs));
+  } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError("pushing 'main' to 'origin'", timeoutMs);
+    }
     const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
     throw new Error(`CRITICAL: Failed to push 'main' to 'origin': ${detail}`);
   }
 }
 
-function runCloseIssueStep(root, data, existingSession, targetMilestoneId, closeIssueFn) {
+function runCloseIssueStep(root, data, existingSession, targetMilestoneId, closeIssueFn, timeoutMs) {
   const issueNums = collectIssueNumbersForClose(root, data, existingSession, targetMilestoneId);
   const comment = typeof data.issueComment === 'string' && data.issueComment.trim()
     ? data.issueComment.trim()
     : '';
   for (const num of issueNums) {
-    closeIssueFn(root, { issueNumber: num, comment });
+    closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
   }
 }
 
-function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec) {
+function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs) {
   upsertRoadmapFn(root, {
     id: targetMilestoneId,
     title: targetMilestoneId,
     status: 'SHIPPED'
   });
   if (existsSync(join(root, '.git'))) {
+    const execOpts = buildGitSyncExecOptions(timeoutMs);
     try {
       const wsFile = join(root, '.solony', 'workspace.json');
       const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
@@ -357,20 +545,23 @@ function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, ex
         : '.solony/ROADMAP.md';
       const dirtyTracked = [];
       for (const rel of [roadmapRel, '.solony/workspace.json']) {
-        const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+        const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], execOpts) || '').trim();
         if (!tracked) continue;
-        const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) || '').trim();
+        const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], execOpts) || '').trim();
         if (dirty) dirtyTracked.push(rel);
       }
       if (dirtyTracked.length > 0) {
-        exec('git', ['-C', root, 'add', '--', ...dirtyTracked], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-        exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        exec('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
+        exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
         clearSessionGitStateCache();
         if (data.pushRemote) {
-          exec('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          exec('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
         }
       }
-    } catch {
+    } catch (err) {
+      if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+        throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
+      }
       // Ignore auto-commit issues in non-standard repos or test stubs
     }
   }
@@ -393,7 +584,8 @@ function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, ex
  *   closeIssueFn?: Function,
  *   upsertRoadmapFn?: Function,
  *   archiveFn?: Function,
- *   onStepProgress?: Function
+ *   onStepProgress?: Function,
+ *   subprocessTimeoutMs?: number
  * }} [deps={}]
  * @returns {object}
  */
@@ -411,6 +603,9 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   if (data.onlyStep !== undefined && data.onlyStep !== null && !VALID_STEP_SET.has(onlyStep)) {
     throw new TypeError(`CRITICAL: data.onlyStep must be one of: ${ARCHIVE_WRAP_UP_STEP_IDS.join(', ')}.`);
   }
+  const timeoutMs = deps.subprocessTimeoutMs !== undefined
+    ? resolveArchiveSubprocessTimeoutMs(deps.subprocessTimeoutMs)
+    : DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS;
 
   const root = normalizePath(canonicalRoot);
   const convId = data.conversationId.trim();
@@ -473,6 +668,9 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       completedSteps.push(stepMeta.doneLabel);
       return result;
     } catch (err) {
+      const errorCode = (err && typeof err.code === 'string' && err.code.trim())
+        ? err.code.trim()
+        : 'ARCHIVE_WRAP_UP_FAILED';
       const failedState = emitAndPersist({
         active: false,
         failedStepId: stepMeta.id,
@@ -480,7 +678,8 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
         totalSteps,
         completedSteps: [...completedSteps],
         currentLabel: stepMeta.activeLabel,
-        error: stripCriticalPrefix(err?.message || String(err || 'Wrap-up step failed'))
+        error: stripCriticalPrefix(err?.message || String(err || 'Wrap-up step failed')),
+        errorCode
       });
       if (err && typeof err === 'object' && Object.isExtensible(err)) {
         err.failedStepId = stepMeta.id;
@@ -502,7 +701,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   // Step 1: Commit uncommitted changes in worktree (or canonical checkout)
   if (shouldRun('commit', data.commitChanges)) {
     const meta = stepMetaFor('commit', 'Committing uncommitted changes…', 'Committed changes');
-    runTrackedStep(meta, () => runCommitStep(root, convId, data, exec));
+    runTrackedStep(meta, () => runCommitStep(root, convId, data, exec, timeoutMs));
     if (onlyStep === 'commit') return { ok: true, step: 'commit', completedSteps: [...completedSteps] };
   }
 
@@ -529,7 +728,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   // Step 4: Push main to origin
   if (shouldRun('push', data.pushRemote)) {
     const meta = stepMetaFor('push', 'Pushing main to origin…', 'Pushed main');
-    runTrackedStep(meta, () => runPushStep(root, exec));
+    runTrackedStep(meta, () => runPushStep(root, exec, timeoutMs));
     if (onlyStep === 'push') return { ok: true, step: 'push', completedSteps: [...completedSteps] };
   }
 
@@ -538,7 +737,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     const meta = stepMetaFor('close_issue', 'Closing linked GitHub issue(s)…', 'Closed issue(s)');
     runTrackedStep(meta, () => {
       const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-      runCloseIssueStep(root, data, latestSession, targetMilestoneId, closeIssueFn);
+      runCloseIssueStep(root, data, latestSession, targetMilestoneId, closeIssueFn, timeoutMs);
     });
     if (onlyStep === 'close_issue') return { ok: true, step: 'close_issue', completedSteps: [...completedSteps] };
   }
@@ -549,7 +748,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       return { ok: true, step: 'ship_milestone', skipped: true, completedSteps: [...completedSteps] };
     }
     const meta = stepMetaFor('ship_milestone', `Shipping milestone ${targetMilestoneId}…`, `Shipped ${targetMilestoneId}`);
-    runTrackedStep(meta, () => runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec));
+    runTrackedStep(meta, () => runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs));
     if (onlyStep === 'ship_milestone') return { ok: true, step: 'ship_milestone', completedSteps: [...completedSteps] };
   }
 
