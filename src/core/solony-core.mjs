@@ -11,7 +11,9 @@ export {
   findBaseBranch,
   detectBranchMergeConflict,
   getGitMetadata,
+  getGitMetadataAsync,
   resolveSessionGitState,
+  resolveSessionGitStateAsync,
   ensureGitExclude,
   ensureRoadmapWorktree,
   commitSessionChanges,
@@ -132,6 +134,18 @@ export {
 } from './portfolio-aggregator.mjs';
 
 export {
+  scheduleHydrationTask,
+  setHydrationConcurrency,
+  getHydrationStatus,
+  waitForHydrationIdle,
+  resetHydrationState,
+  buildSessionGitKey,
+  buildProvisionalGitState,
+  resolveSessionGitForRead,
+  getModelCatalogForState
+} from './state-hydration.mjs';
+
+export {
   parseRoadmapMarkdown,
   serializeRoadmapMarkdown,
   loadWorkspaceRoadmap
@@ -144,6 +158,7 @@ export {
   normalizeSessionIssues,
   categorizeIssue,
   fetchGitHubIssues,
+  hasCachedGitHubIssues,
   linkIssueToMilestone,
   enrichMilestonesWithIssues,
   refreshGitHubIssuesInBackground,
@@ -156,6 +171,7 @@ export {
 
 export {
   DEFAULT_AGY_MODELS,
+  DEFAULT_ACTIVE_MODEL_ID,
   discoverAvailableModels,
   resolveMilestoneLinkedIssue,
   resolveMilestoneLinkedIssues,

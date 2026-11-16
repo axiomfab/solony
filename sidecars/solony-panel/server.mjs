@@ -15,6 +15,7 @@ import {
   enrollWorkspaceInProgram,
   executeArchiveWrapUpPipeline,
   getProgramPortfolioState,
+  getModelCatalogForState,
   getWorkspaceBoardState,
   initProgram,
   initWorkspace,
@@ -88,26 +89,36 @@ function resolveTargetWorkspace(data) {
 
 app.api('/api/models', () => discoverAvailableModels(), 'GET');
 
-app.api('/api/state', (data) => {
-  const wsPath = resolveTargetWorkspace(data);
+/**
+ * Builds the `/api/state` payload without blocking on `git`, `gh`, or model discovery (R33 / #66):
+ * cached/stored data is returned immediately and live values hydrate in the background,
+ * surfacing on the next poll. `hydrating: true` tells the UI to poll again sooner.
+ * @param {string} wsPath
+ * @returns {object}
+ */
+function buildStateSnapshot(wsPath) {
   const modeInfo = detectWorkspaceMode(wsPath);
 
   if (modeInfo.mode === 'PROGRAM') {
-    const modelCatalog = discoverAvailableModels();
+    const modelCatalog = getModelCatalogForState();
+    const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background' });
     return {
-      ...getProgramPortfolioState(modeInfo.canonicalRoot),
+      ...portfolio,
       availableModels: modelCatalog.models,
-      activeModelId: modelCatalog.activeModelId
+      activeModelId: modelCatalog.activeModelId,
+      hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating)
     };
   }
   if (modeInfo.mode === 'WORKSPACE') {
-    const modelCatalog = discoverAvailableModels();
+    const modelCatalog = getModelCatalogForState();
+    const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background' });
     return {
-      ...getWorkspaceBoardState(modeInfo.canonicalRoot),
+      ...board,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       worktreePath: modeInfo.worktreePath,
-      isLinkedWorktree: modeInfo.isLinkedWorktree
+      isLinkedWorktree: modeInfo.isLinkedWorktree,
+      hydrating: Boolean(board.hydrating || modelCatalog.hydrating)
     };
   }
   return {
@@ -117,7 +128,9 @@ app.api('/api/state', (data) => {
     isLinkedWorktree: modeInfo.isLinkedWorktree,
     suggestedName: basename(modeInfo.canonicalRoot)
   };
-}, 'GET');
+}
+
+app.api('/api/state', (data) => buildStateSnapshot(resolveTargetWorkspace(data)), 'GET');
 
 app.api('/api/init-workspace', (data) => {
   const wsPath = resolveTargetWorkspace(data);
@@ -618,6 +631,15 @@ function runStartupArchiveRecovery(workspacePath) {
 }
 
 runStartupArchiveRecovery(DEFAULT_WORKSPACE);
+
+// Pre-warm (R33): kick off background git/gh/model hydration before the panel's first poll.
+setImmediate(() => {
+  try {
+    buildStateSnapshot(DEFAULT_WORKSPACE);
+  } catch (err) {
+    console.warn(`[solony] startup state pre-warm skipped for '${DEFAULT_WORKSPACE}': ${err?.message || err}`);
+  }
+});
 
 app.run();
 

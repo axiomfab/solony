@@ -40,6 +40,9 @@ export const DEFAULT_AGY_MODELS = [
   { id: 'openai/gpt-oss-120b-maas', label: 'GPT-OSS 120B (Medium)', badge: 'Notice' }
 ];
 
+/** Fallback active model id used when no `Model Selection` change is found in brain logs. */
+export const DEFAULT_ACTIVE_MODEL_ID = 'gemini-4-hydrogen-medium';
+
 let cachedBinaryModels = { key: '', models: [] };
 let cachedActiveBrainModel = { key: '', model: null };
 let cachedResolvedProjectId = '';
@@ -173,7 +176,7 @@ export function discoverAvailableModels(options = {}) {
   if (detectedActive && !modelMap.has(detectedActive.id)) {
     modelMap.set(detectedActive.id, { id: detectedActive.id, label: detectedActive.label });
   }
-  const activeModelId = (detectedActive && detectedActive.id) || 'gemini-4-hydrogen-medium';
+  const activeModelId = (detectedActive && detectedActive.id) || DEFAULT_ACTIVE_MODEL_ID;
 
   const catalog = { models: [...modelMap.values()], activeModelId };
   modelCatalogCache.set(catalogKey, { at: Date.now(), value: catalog });

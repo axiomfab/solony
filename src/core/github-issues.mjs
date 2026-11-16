@@ -19,6 +19,19 @@ export function clearGitHubIssuesCache() {
 }
 
 /**
+ * Reports whether an in-memory GitHub issue list (fresh or stale) exists for a workspace, i.e.
+ * whether {@link fetchGitHubIssues} can answer without a cold `gh` call.
+ * @param {string} canonicalRoot
+ * @returns {boolean}
+ */
+export function hasCachedGitHubIssues(canonicalRoot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  return issuesCache.has(normalizePath(canonicalRoot));
+}
+
+/**
  * Builds the sorted issue list from raw `gh issue list` JSON output plus the optional
  * `.solony/issues.json` fallback file.
  * @param {string} root Normalized canonical root.
@@ -375,6 +388,9 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs))) {
     throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
   }
+  if (options.nonBlocking !== undefined && typeof options.nonBlocking !== 'boolean') {
+    throw new TypeError('CRITICAL: options.nonBlocking must be a boolean when provided.');
+  }
   const useCache = !options.execFn && !options.forceRefresh;
   const now = options.nowMs !== undefined ? options.nowMs : Date.now();
   if (useCache) {
@@ -400,6 +416,15 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   let remoteInfo = options.remoteInfo || null;
   if (!remoteInfo) {
     try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+
+  if (useCache && options.nonBlocking === true) {
+    // Cold start (R33): serve `.solony/issues.json` now, hydrate from `gh` in the background.
+    refreshGitHubIssuesInBackground(root, {
+      remoteInfo,
+      ...(options.refreshExecFileFn ? { execFileFn: options.refreshExecFileFn } : {})
+    });
+    return collectIssues(root, remoteInfo, '');
   }
 
   let rawOut = '';

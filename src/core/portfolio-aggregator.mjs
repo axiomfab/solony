@@ -1,14 +1,15 @@
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { normalizePath, resolveCanonicalRootFast, resolveSessionGitState } from './git-resolver.mjs';
+import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
-import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, normalizeSessionIssues } from './github-issues.mjs';
+import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
+import { buildProvisionalGitState, clearSessionGitStateCache, resolveSessionGitForRead } from './state-hydration.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -61,27 +62,40 @@ function readJsonDirectory(dirPath) {
   return results;
 }
 
-// Tiered Git state TTLs: working sessions refresh near poll rate, idle sessions rarely
-// (each uncached resolution spawns 3-6 git processes, ~200ms on Windows).
-const SESSION_GIT_CACHE_TTL_ACTIVE_MS = 3500;
-const SESSION_GIT_CACHE_TTL_IDLE_MS = 30_000;
-const sessionGitStateCache = new Map();
+// Tiered Git state TTL cache + background hydration live in state-hydration.mjs
+// (each uncached resolution spawns 3-6 git processes, ~200-500ms on Windows).
+export { clearSessionGitStateCache };
 
 /**
- * Clears the in-memory session Git state cache.
- * @returns {void}
+ * Validates the optional board-read options and returns the hydration mode.
+ * - `'sync'` (default): probes live git / `gh` synchronously (mutation responses need fresh state).
+ * - `'background'`: returns cached/stored state immediately and refreshes live data asynchronously
+ *   (used by the `/api/state` poll so cold starts render without waiting on subprocesses).
+ * @param {object} options
+ * @returns {'sync' | 'background'}
  */
-export function clearSessionGitStateCache() {
-  sessionGitStateCache.clear();
+function resolveHydrationMode(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  if (options.hydration === undefined) return 'sync';
+  if (options.hydration !== 'sync' && options.hydration !== 'background') {
+    throw new TypeError("CRITICAL: options.hydration must be 'sync' or 'background'.");
+  }
+  return options.hydration;
 }
 
 /**
  * Enriches a session record on read with the latest Antigravity annotation title (`pbtxt`),
  * prompt summary, subagent status, and live Git worktree status.
  * @param {object} sess
+ * @param {Map|null} gitStateCache Per-request git result cache.
+ * @param {object|null} inMemoryArchiveJobs
+ * @param {'sync' | 'background'} hydration
+ * @param {{ cold: boolean }} hydrationTracker Set to `cold: true` when provisional git data is returned.
  * @returns {object}
  */
-function enrichSessionForRead(sess, gitStateCache = null, inMemoryArchiveJobs = null) {
+function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
   }
@@ -125,21 +139,23 @@ function enrichSessionForRead(sess, gitStateCache = null, inMemoryArchiveJobs = 
         ? (sess.status || 'IDLE')
         : (isWaitingForUser && resolvedCheckpointStatus === 'IN_PROGRESS' ? 'WAITING_FOR_USER' : resolvedCheckpointStatus));
 
-  const targetDir = sess.isLinkedWorktree ? (sess.worktreePath || '') : (sess.workspaceRoot || '');
-  const gitKey = `${Boolean(sess.isLinkedWorktree)}|${targetDir}|${sess.git?.branch || ''}|${sess.git?.lastCommit || ''}|${Boolean(sess.git?.worktreeCleaned)}|${sess.cleanedBranch || sess.git?.cleanedBranch || ''}`;
+  const isHiddenFromBoard = Boolean(
+    sess.isSubagent || brainInfo.isSubagent || brainInfo.archived || sess.archived || sess.tier === 'ARCHIVED'
+  );
   let liveGit;
-  if (gitStateCache instanceof Map && gitStateCache.has(gitKey)) {
-    liveGit = gitStateCache.get(gitKey);
+  if (isHiddenFromBoard) {
+    // Archived/subagent sessions are dropped from the board below; probing git for them
+    // dominated cold-start time (dozens of archived sessions × 3-6 git spawns each).
+    liveGit = buildProvisionalGitState(sess);
   } else {
-    const ttlEntry = sessionGitStateCache.get(gitKey);
-    const gitTtlMs = isWorking ? SESSION_GIT_CACHE_TTL_ACTIVE_MS : SESSION_GIT_CACHE_TTL_IDLE_MS;
-    if (ttlEntry && (nowMs - ttlEntry.ts < gitTtlMs)) {
-      liveGit = ttlEntry.value;
-    } else {
-      liveGit = resolveSessionGitState(sess);
-      sessionGitStateCache.set(gitKey, { ts: nowMs, value: liveGit });
-    }
-    if (gitStateCache instanceof Map) gitStateCache.set(gitKey, liveGit);
+    const gitRead = resolveSessionGitForRead(sess, {
+      isWorking,
+      hydration,
+      requestCache: gitStateCache instanceof Map ? gitStateCache : undefined,
+      nowMs
+    });
+    liveGit = gitRead.git;
+    if (gitRead.cold) hydrationTracker.cold = true;
   }
   const storedSummary = typeof sess.summary === 'string' ? cleanPromptText(sess.summary) : '';
   const healedSummary = (
@@ -194,12 +210,16 @@ function enrichSessionForRead(sess, gitStateCache = null, inMemoryArchiveJobs = 
  * Cluster Projects with bundled sessions, standalone Atomic Projects, and Scratch Sessions.
  * Automatically filters out child subagent sessions and removes stale subagent files.
  * @param {string} canonicalRoot
+ * @param {{ hydration?: 'sync' | 'background' }} [options={}] With `hydration: 'background'` the
+ *   result never waits on `git`/`gh` subprocesses and carries `hydrating: true` while live data is
+ *   still being fetched.
  * @returns {object}
  */
-export function getWorkspaceBoardState(canonicalRoot) {
+export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
+  const hydration = resolveHydrationMode(options);
   const root = normalizePath(canonicalRoot);
   const workspaceFile = join(root, '.solony', 'workspace.json');
   if (!existsSync(workspaceFile)) {
@@ -222,9 +242,10 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
+  const hydrationTracker = { cold: false };
   recoverOrphanedArchiveWrapUpJobs(root);
   const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
-  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs));
+  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker));
 
   const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
@@ -434,7 +455,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
 
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
-  const issues = fetchGitHubIssues(root, { remoteInfo });
+  const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
+  const issues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
   const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, issues, remoteInfo);
 
   return {
@@ -450,19 +472,22 @@ export function getWorkspaceBoardState(canonicalRoot) {
     clusters,
     atomicProjects,
     scratchSessions,
-    archiveJobs
+    archiveJobs,
+    ...(hydration === 'background' ? { hydrating: hydrationTracker.cold || issuesCold } : {})
   };
 }
 
 /**
  * Aggregates the Program HQ Portfolio State (Mode 2) across all enrolled Workspaces.
  * @param {string} programRoot
+ * @param {{ hydration?: 'sync' | 'background' }} [options={}] Forwarded to {@link getWorkspaceBoardState}.
  * @returns {object}
  */
-export function getProgramPortfolioState(programRoot) {
+export function getProgramPortfolioState(programRoot, options = {}) {
   if (typeof programRoot !== 'string' || !programRoot.trim()) {
     throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
   }
+  const hydration = resolveHydrationMode(options);
   const root = normalizePath(programRoot);
   const programFile = join(root, '.solony', 'program.json');
   if (!existsSync(programFile)) {
@@ -500,7 +525,7 @@ export function getProgramPortfolioState(programRoot) {
         board: null
       };
     }
-    const board = getWorkspaceBoardState(wsPath);
+    const board = getWorkspaceBoardState(wsPath, { hydration });
     const clustersCount = Array.isArray(board.clusters) ? board.clusters.length : 0;
     const atomicsCount = Array.isArray(board.atomicProjects) ? board.atomicProjects.length : 0;
     const activeWorkersCount = clustersCount + atomicsCount;
@@ -565,7 +590,10 @@ export function getProgramPortfolioState(programRoot) {
     crossWorkspaceDependencies: Array.isArray(program.crossWorkspaceDependencies)
       ? program.crossWorkspaceDependencies
       : [],
-    archiveJobs
+    archiveJobs,
+    ...(hydration === 'background'
+      ? { hydrating: workspaceRollups.some((w) => Boolean(w && w.board && w.board.hydrating)) }
+      : {})
   };
 }
 

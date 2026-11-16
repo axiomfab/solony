@@ -13,6 +13,7 @@ import {
   extractIssueReferences,
   fetchGitHubIssues,
   getRepoRemoteInfo,
+  hasCachedGitHubIssues,
   linkIssueToMilestone,
   normalizeSessionIssues,
   parseGitHubRemote
@@ -526,4 +527,44 @@ test('enrichMilestonesWithIssues (R13) - Happy Path & Failure Paths: flattens mu
     name: 'TypeError',
     message: /CRITICAL:/
   });
+});
+
+test('fetchGitHubIssues nonBlocking (R33 / #66) - Happy Path: cold cache serves .solony/issues.json immediately and hydrates gh in the background', async () => {
+  clearGitHubIssuesCache();
+  const root = createTempDir('solony-r33-issues-');
+  try {
+    mkdirSync(join(root, '.solony'), { recursive: true });
+    writeFileSync(join(root, '.solony', 'issues.json'), JSON.stringify([{ number: 66, title: 'Local cached issue', state: 'OPEN' }]));
+    let ghCallback = null;
+    const deferredGh = (_file, _args, _opts, cb) => { ghCallback = cb; };
+
+    assert.equal(hasCachedGitHubIssues(root), false);
+    const cold = fetchGitHubIssues(root, { nonBlocking: true, refreshExecFileFn: deferredGh });
+    assert.deepEqual(cold.map((i) => i.number), [66], 'returns the local snapshot without waiting on gh');
+    assert.equal(typeof ghCallback, 'function', 'gh refresh was started asynchronously');
+    assert.equal(hasCachedGitHubIssues(root), false);
+
+    const inflight = refreshGitHubIssuesInBackground(root);
+    ghCallback(null, JSON.stringify([{ number: 66, title: 'Live issue', state: 'OPEN' }, { number: 67, title: 'New issue', state: 'OPEN' }]));
+    await inflight;
+    assert.equal(hasCachedGitHubIssues(root), true);
+    assert.deepEqual(fetchGitHubIssues(root, { nonBlocking: true }).map((i) => i.number), [66, 67]);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('fetchGitHubIssues nonBlocking & hasCachedGitHubIssues (R33 / #66) - Failure Paths 1 & 2: invalid option and root types throw TypeError', () => {
+  const root = createTempDir('solony-r33-issues-fail-');
+  try {
+    assert.throws(() => fetchGitHubIssues(root, { nonBlocking: 'yes' }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.nonBlocking must be a boolean/
+    });
+    assert.throws(() => hasCachedGitHubIssues(''), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
+    assert.throws(() => hasCachedGitHubIssues(42), { name: 'TypeError' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
