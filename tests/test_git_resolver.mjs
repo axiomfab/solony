@@ -13,6 +13,7 @@ import {
   ensureGitExclude,
   ensureRoadmapWorktree,
   commitSessionChanges,
+  pushSessionBranch,
   mergeSessionBranch,
   cleanupSessionWorktree,
   findBaseBranch,
@@ -875,5 +876,172 @@ test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, 
     assert.equal(fs.readFileSync(path.join(tmpDir, 'r4.txt'), 'utf8').replace(/\r\n/g, '\n'), 'kept across failed merge\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R17.1 (#48) resolveSessionGitState, commitSessionChanges & pushSessionBranch - Happy Path: inspects live main post-prune, commits on main, tracks unpushed commits, and pushes to origin', async () => {
+  const coreMod = await import('../src/core/solony-core.mjs');
+  assert.equal(typeof coreMod.pushSessionBranch, 'function');
+
+  const tmpDir = initTempGitRepo('solony-r17-main-local-');
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r17-main-remote-'));
+  try {
+    execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: remoteDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', remoteDir], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const wt = ensureRoadmapWorktree(tmpDir, 'R17', 'Commit Push Main');
+    fs.writeFileSync(path.join(wt.worktreePath, 'feature.txt'), 'worktree change\n', 'utf8');
+    execFileSync('git', ['add', 'feature.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat(r17): add feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-r17-postprune';
+    fs.writeFileSync(path.join(sessionsDir, `${convId}.json`), JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      title: '[R17] Commit Push Main',
+      roadmapItemId: 'R17',
+      workspaceRoot: normalizePath(tmpDir),
+      worktreePath: wt.worktreePath,
+      isLinkedWorktree: true,
+      git: getGitMetadata(wt.worktreePath)
+    }, null, 2), 'utf8');
+
+    mergeSessionBranch(tmpDir, convId);
+    const cleaned = cleanupSessionWorktree(tmpDir, convId);
+    assert.equal(cleaned.session.git.worktreeCleaned, true);
+
+    // 1. Live post-prune state reflects unpushed commits on main relative to origin/main
+    const postPruneLive = resolveSessionGitState(cleaned.session);
+    assert.equal(postPruneLive.branch, 'main');
+    assert.equal(postPruneLive.worktreeCleaned, true);
+    assert.equal(postPruneLive.cleanedBranch, wt.branchName);
+    assert.equal(postPruneLive.uncommittedFiles, 0);
+    assert.ok(postPruneLive.aheadCount >= 1);
+    assert.equal(postPruneLive.unpushedCommits, postPruneLive.aheadCount);
+    const aheadAfterMerge = postPruneLive.aheadCount;
+
+    // 2. Uncommitted change on main is surfaced live even though worktreeCleaned is true
+    fs.writeFileSync(path.join(tmpDir, 'followup.txt'), 'main hotfix\n', 'utf8');
+    const dirtyLive = resolveSessionGitState(cleaned.session);
+    assert.equal(dirtyLive.worktreeCleaned, true);
+    assert.equal(dirtyLive.cleanedBranch, wt.branchName);
+    assert.equal(dirtyLive.uncommittedFiles, 1);
+    assert.ok(dirtyLive.dirtyFiles.some((df) => df.path === 'followup.txt'));
+
+    // 3. Committing on main preserves worktreeCleaned & cleanedBranch and increments aheadCount
+    const commitRes = commitSessionChanges(tmpDir, convId, { commitMessage: 'fix(r17): follow up on main' });
+    assert.equal(commitRes.branch, 'main');
+    assert.equal(commitRes.session.git.worktreeCleaned, true);
+    assert.equal(commitRes.session.git.cleanedBranch, wt.branchName);
+    assert.equal(commitRes.session.git.uncommittedFiles, 0);
+    assert.equal(commitRes.session.git.aheadCount, aheadAfterMerge + 1);
+    assert.equal(commitRes.session.git.unpushedCommits, aheadAfterMerge + 1);
+
+    // 4. Pushing main to origin resets unpushed count to 0 while preserving pruned state
+    const pushRes = pushSessionBranch(tmpDir, convId);
+    assert.equal(pushRes.conversationId, convId);
+    assert.equal(pushRes.branch, 'main');
+    assert.equal(pushRes.remote, 'origin');
+    assert.equal(pushRes.pushed, true);
+    assert.equal(pushRes.session.git.worktreeCleaned, true);
+    assert.equal(pushRes.session.git.cleanedBranch, wt.branchName);
+    assert.equal(pushRes.session.git.aheadCount, 0);
+    assert.equal(pushRes.session.git.unpushedCommits, 0);
+
+    const localHead = execFileSync('git', ['-C', tmpDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const remoteHead = execFileSync('git', ['-C', remoteDir, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim();
+    assert.equal(remoteHead, localHead);
+
+    const syncedState = resolveSessionGitState(pushRes.session);
+    assert.equal(syncedState.aheadCount, 0);
+    assert.equal(syncedState.unpushedCommits, 0);
+    assert.equal(syncedState.uncommittedFiles, 0);
+    assert.equal(syncedState.worktreeCleaned, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
+});
+
+test('R17.1 (#48) pushSessionBranch - Failure Path 1 & 2: validates input types, missing remote, and rejected push', () => {
+  assert.throws(() => pushSessionBranch('', 'sess-1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => pushSessionBranch('C:/tmp', ''), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+  assert.throws(() => pushSessionBranch('C:/tmp', 'sess-1', null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => pushSessionBranch('C:/tmp', 'sess-1', { remote: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.remote must be a non-empty string when provided\./
+  });
+  assert.throws(() => pushSessionBranch('C:/tmp', 'sess-1', { remote: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.remote must be a non-empty string when provided\./
+  });
+
+  const tmpDir = initTempGitRepo('solony-r17-push-fail-');
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r17-push-fail-remote-'));
+  const otherClone = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r17-push-fail-clone-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Main\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const convId = 'sess-r17-push-fail';
+    fs.writeFileSync(path.join(sessionsDir, `${convId}.json`), JSON.stringify({
+      conversationId: convId,
+      tier: 'ATOMIC',
+      workspaceRoot: normalizePath(tmpDir),
+      isLinkedWorktree: false,
+      git: getGitMetadata(tmpDir)
+    }, null, 2), 'utf8');
+
+    // Failure Path 1: Missing origin remote
+    assert.throws(() => pushSessionBranch(tmpDir, convId), (err) => {
+      assert.equal(err.code, GIT_ERROR_CODES.GIT_ERROR);
+      assert.match(err.message, /CRITICAL: Git remote 'origin' is not configured/);
+      return true;
+    });
+
+    // Failure Path 2: Non-fast-forward rejected push
+    execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: remoteDir, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', remoteDir], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+
+    execFileSync('git', ['clone', remoteDir, otherClone], { stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'other@example.com'], { cwd: otherClone, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Other User'], { cwd: otherClone, stdio: 'ignore' });
+    fs.writeFileSync(path.join(otherClone, 'upstream.txt'), 'remote ahead\n', 'utf8');
+    execFileSync('git', ['add', 'upstream.txt'], { cwd: otherClone, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'remote commit'], { cwd: otherClone, stdio: 'ignore' });
+    execFileSync('git', ['push', 'origin', 'main'], { cwd: otherClone, stdio: 'ignore' });
+
+    fs.writeFileSync(path.join(tmpDir, 'local.txt'), 'diverged local\n', 'utf8');
+    execFileSync('git', ['add', 'local.txt'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'local diverged commit'], { cwd: tmpDir, stdio: 'ignore' });
+
+    assert.throws(() => pushSessionBranch(tmpDir, convId), (err) => {
+      assert.equal(err.code, GIT_ERROR_CODES.GIT_ERROR);
+      assert.match(err.message, /CRITICAL: Failed to push 'main' to 'origin'/);
+      return true;
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+    fs.rmSync(otherClone, { recursive: true, force: true });
   }
 });

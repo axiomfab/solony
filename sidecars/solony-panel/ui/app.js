@@ -735,6 +735,30 @@
       };
     });
 
+    document.querySelectorAll('[data-push-branch]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-push-branch');
+        if (!convId || pendingGitIds.has(convId)) return;
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        gitActionErrors.delete(convId);
+        pendingGitIds.add(convId);
+        render(true);
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/git-push', 'POST', { conversationId: convId });
+          applyNextState(nextState);
+          openGitDropdownId = convId;
+        } catch (err) {
+          console.error('Push branch failed:', err);
+          gitActionErrors.set(convId, parseApiGitError(err, 'Push failed'));
+          openGitDropdownId = convId;
+        } finally {
+          pendingGitIds.delete(convId);
+          render(true);
+        }
+      };
+    });
+
     document.querySelectorAll('[data-merge-branch]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
