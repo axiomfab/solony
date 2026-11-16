@@ -1,0 +1,227 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_ACTIVE_MODEL_ID,
+  DEFAULT_AGY_MODELS,
+  buildProvisionalGitState,
+  buildSessionGitKey,
+  clearSessionGitStateCache,
+  getHydrationStatus,
+  getModelCatalogForState,
+  resetHydrationState,
+  resolveSessionGitForRead,
+  scheduleHydrationTask,
+  setHydrationConcurrency,
+  waitForHydrationIdle
+} from '../src/core/solony-core.mjs';
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+};
+
+const SESSION = Object.freeze({
+  conversationId: 'conv-hydrate-1',
+  isLinkedWorktree: true,
+  worktreePath: 'C:/does-not-matter/wt',
+  git: { branch: 'feat/x', uncommittedFiles: 2, dirtyFiles: [{ status: 'M', path: 'a.js' }], lastCommit: 'abc1234 init', aheadCount: 3 }
+});
+const LIVE_GIT = Object.freeze({ branch: 'feat/x', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'def5678 live', aheadCount: 4, isMerged: false });
+
+test('scheduleHydrationTask - Happy Path: dedupes by key and bounds concurrency', async () => {
+  resetHydrationState();
+  setHydrationConcurrency(2);
+  let active = 0;
+  let peak = 0;
+  const gate = deferred();
+  const makeTask = (value) => async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await gate.promise;
+    active -= 1;
+    return value;
+  };
+  const p1 = scheduleHydrationTask('k1', makeTask(1));
+  const p1Again = scheduleHydrationTask('k1', makeTask(99));
+  const p2 = scheduleHydrationTask('k2', makeTask(2));
+  const p3 = scheduleHydrationTask('k3', makeTask(3));
+  assert.equal(p1, p1Again, 'same key while queued/running returns the same promise');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(getHydrationStatus().running, 2);
+  assert.equal(getHydrationStatus().queued, 1);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([p1, p2, p3]), [1, 2, 3]);
+  await waitForHydrationIdle();
+  assert.equal(peak, 2);
+  assert.deepEqual(getHydrationStatus().failures, []);
+  resetHydrationState();
+});
+
+test('scheduleHydrationTask - Failure Path 1: invalid key, taskFn, or concurrency throws TypeError', () => {
+  assert.throws(() => scheduleHydrationTask('', () => 1), { name: 'TypeError', message: /CRITICAL: hydration task key/ });
+  assert.throws(() => scheduleHydrationTask('k', 'nope'), { name: 'TypeError', message: /CRITICAL: hydration taskFn/ });
+  assert.throws(() => setHydrationConcurrency(0), { name: 'TypeError', message: /CRITICAL: hydration concurrency/ });
+  assert.throws(() => setHydrationConcurrency(1.5), { name: 'TypeError' });
+});
+
+test('scheduleHydrationTask - Failure Path 2: failing task rejects, is recorded in status, and does not block the queue', async () => {
+  resetHydrationState();
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const failing = scheduleHydrationTask('boom', () => { throw new Error('git exploded'); });
+    await assert.rejects(failing, /git exploded/);
+    const failures = getHydrationStatus().failures;
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].key, 'boom');
+    assert.match(failures[0].message, /git exploded/);
+    assert.equal(await scheduleHydrationTask('after', () => 'ok'), 'ok');
+  } finally {
+    console.warn = originalWarn;
+    resetHydrationState();
+  }
+});
+
+test('buildProvisionalGitState - Happy Path: maps stored session git without spawning processes', () => {
+  const git = buildProvisionalGitState({ ...SESSION, cleanedBranch: 'feat/old', git: { ...SESSION.git, worktreeCleaned: true } });
+  assert.equal(git.branch, 'feat/x');
+  assert.equal(git.uncommittedFiles, 2);
+  assert.equal(git.aheadCount, 3);
+  assert.equal(git.unpushedCommits, 3);
+  assert.equal(git.isMerged, true);
+  assert.equal(git.worktreeCleaned, true);
+  assert.equal(git.cleanedBranch, 'feat/old');
+  assert.equal(git.provisional, true);
+  assert.deepEqual(git.conflictFiles, []);
+  const bare = buildProvisionalGitState({ conversationId: 'no-git' });
+  assert.equal(bare.branch, 'main');
+  assert.equal(bare.lastCommit, '');
+});
+
+test('buildProvisionalGitState & buildSessionGitKey - Failure Paths 1 & 2: null or array sessions throw TypeError', () => {
+  assert.throws(() => buildProvisionalGitState(null), { name: 'TypeError', message: /CRITICAL: sess must be a non-null object/ });
+  assert.throws(() => buildProvisionalGitState([]), { name: 'TypeError' });
+  assert.throws(() => buildSessionGitKey(undefined), { name: 'TypeError' });
+});
+
+test('resolveSessionGitForRead - Happy Path: background mode serves provisional state when cold, then hydrated state', async () => {
+  resetHydrationState();
+  let asyncCalls = 0;
+  let syncCalls = 0;
+  const opts = {
+    isWorking: false,
+    hydration: 'background',
+    resolveSync: () => { syncCalls += 1; return LIVE_GIT; },
+    resolveAsync: async () => { asyncCalls += 1; return LIVE_GIT; }
+  };
+  const cold = resolveSessionGitForRead(SESSION, opts);
+  assert.equal(cold.cold, true);
+  assert.equal(cold.git.provisional, true);
+  assert.equal(cold.git.uncommittedFiles, 2);
+  await waitForHydrationIdle();
+  const warm = resolveSessionGitForRead(SESSION, opts);
+  assert.equal(warm.cold, false);
+  assert.deepEqual(warm.git, LIVE_GIT);
+  assert.equal(asyncCalls, 1);
+  assert.equal(syncCalls, 0, 'background mode never probes git synchronously');
+
+  // Stale-while-revalidate: an expired entry is served immediately while refreshing.
+  const stale = resolveSessionGitForRead(SESSION, { ...opts, nowMs: Date.now() + 60_000 });
+  assert.equal(stale.cold, false);
+  assert.deepEqual(stale.git, LIVE_GIT);
+  await waitForHydrationIdle();
+  assert.equal(asyncCalls, 2);
+
+  // Sync mode probes synchronously on a miss (mutation responses need live state).
+  clearSessionGitStateCache();
+  const requestCache = new Map();
+  const sync = resolveSessionGitForRead(SESSION, { ...opts, hydration: 'sync', requestCache });
+  assert.equal(sync.cold, false);
+  assert.deepEqual(sync.git, LIVE_GIT);
+  assert.equal(syncCalls, 1);
+  assert.equal(resolveSessionGitForRead(SESSION, { ...opts, hydration: 'sync', requestCache, nowMs: Date.now() + 60_000 }), sync);
+  assert.equal(syncCalls, 1, 'per-request cache short-circuits repeated reads');
+  resetHydrationState();
+});
+
+test('resolveSessionGitForRead - Failure Path 1: invalid session, options, hydration mode, or isWorking throws TypeError', () => {
+  assert.throws(() => resolveSessionGitForRead(null, { isWorking: false, hydration: 'sync' }), { name: 'TypeError' });
+  assert.throws(() => resolveSessionGitForRead(SESSION, null), { name: 'TypeError', message: /CRITICAL: options/ });
+  assert.throws(() => resolveSessionGitForRead(SESSION, { isWorking: false, hydration: 'eager' }), { name: 'TypeError', message: /hydration must be 'sync' or 'background'/ });
+  assert.throws(() => resolveSessionGitForRead(SESSION, { isWorking: 'yes', hydration: 'sync' }), { name: 'TypeError', message: /isWorking must be a boolean/ });
+  assert.throws(() => resolveSessionGitForRead(SESSION, { isWorking: false, hydration: 'sync', requestCache: {} }), { name: 'TypeError', message: /requestCache must be a Map/ });
+});
+
+test('resolveSessionGitForRead - Failure Path 2: failed or invalidated background probes never overwrite fresher state', async () => {
+  resetHydrationState();
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    // Failure → recorded and backed off with the provisional state for one TTL window.
+    let calls = 0;
+    const failing = { isWorking: false, hydration: 'background', resolveAsync: async () => { calls += 1; throw new Error('worktree vanished'); } };
+    resolveSessionGitForRead(SESSION, failing);
+    await waitForHydrationIdle();
+    assert.equal(getHydrationStatus().failures.length, 1);
+    const backedOff = resolveSessionGitForRead(SESSION, failing);
+    assert.equal(backedOff.cold, false);
+    assert.equal(backedOff.git.provisional, true);
+    await waitForHydrationIdle();
+    assert.equal(calls, 1, 'no re-probe within the back-off window');
+
+    // A cache clear (e.g. after a commit) invalidates an in-flight probe started before it.
+    resetHydrationState();
+    const gate = deferred();
+    resolveSessionGitForRead(SESSION, { isWorking: false, hydration: 'background', resolveAsync: async () => { await gate.promise; return LIVE_GIT; } });
+    clearSessionGitStateCache();
+    gate.resolve();
+    await waitForHydrationIdle();
+    const afterClear = resolveSessionGitForRead(SESSION, { isWorking: false, hydration: 'background', resolveAsync: async () => LIVE_GIT });
+    assert.equal(afterClear.cold, true, 'pre-clear result was discarded');
+    await waitForHydrationIdle();
+  } finally {
+    console.warn = originalWarn;
+    resetHydrationState();
+  }
+});
+
+test('getModelCatalogForState - Happy Path: curated defaults on cold start, discovered catalog after background hydration', async () => {
+  resetHydrationState();
+  let discoverCalls = 0;
+  const discovered = { models: [{ id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' }], activeModelId: 'claude-opus-5-5-medium' };
+  const discoverFn = () => { discoverCalls += 1; return discovered; };
+  const cold = getModelCatalogForState({ discoverFn });
+  assert.equal(cold.hydrating, true);
+  assert.equal(cold.activeModelId, DEFAULT_ACTIVE_MODEL_ID);
+  assert.equal(cold.models.length, DEFAULT_AGY_MODELS.length);
+  assert.equal(discoverCalls, 0, 'discovery is deferred off the request path');
+  await waitForHydrationIdle();
+  const warm = getModelCatalogForState({ discoverFn });
+  assert.equal(warm.hydrating, false);
+  assert.equal(warm.activeModelId, 'claude-opus-5-5-medium');
+  assert.deepEqual(warm.models, discovered.models);
+  assert.notEqual(warm.models[0], discovered.models[0], 'returns defensive copies');
+  await waitForHydrationIdle();
+  assert.equal(discoverCalls, 1, 'fresh snapshot is not re-discovered');
+  resetHydrationState();
+});
+
+test('getModelCatalogForState - Failure Paths 1 & 2: invalid options throw; invalid discovery result is recorded and keeps defaults', async () => {
+  assert.throws(() => getModelCatalogForState(null), { name: 'TypeError' });
+  assert.throws(() => getModelCatalogForState({ discoverFn: 42 }), { name: 'TypeError', message: /discoverFn must be a function/ });
+  assert.throws(() => getModelCatalogForState({ nowMs: Number.NaN }), { name: 'TypeError', message: /nowMs/ });
+  resetHydrationState();
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    getModelCatalogForState({ discoverFn: () => ({ models: 'bad' }) });
+    await waitForHydrationIdle();
+    assert.match(getHydrationStatus().failures[0].message, /invalid catalog/);
+    assert.equal(getModelCatalogForState({ discoverFn: () => ({ models: 'bad' }) }).hydrating, true);
+    await waitForHydrationIdle();
+  } finally {
+    console.warn = originalWarn;
+    resetHydrationState();
+  }
+});

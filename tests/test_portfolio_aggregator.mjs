@@ -636,3 +636,56 @@ test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issue
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState & getProgramPortfolioState hydration: background (R33 / #66) - Happy Path: renders provisional state immediately, then hydrated state', async () => {
+  const { resetHydrationState, waitForHydrationIdle, clearGitHubIssuesCache } = await import('../src/core/solony-core.mjs');
+  resetHydrationState();
+  clearGitHubIssuesCache();
+  const progDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r33-prog-'));
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r33-ws-'));
+  try {
+    initWorkspace(wsDir, { workspaceId: 'r33-ws', name: 'R33 WS', description: '' });
+    elevateSession(wsDir, 'r33-atomic', { title: 'Cold start', roadmapItemId: null });
+    updateSessionInline(wsDir, 'r33-atomic', { title: 'Cold start' });
+
+    const cold = getWorkspaceBoardState(wsDir, { hydration: 'background' });
+    assert.equal(cold.hydrating, true);
+    assert.equal(cold.atomicProjects.length, 1);
+    assert.equal(cold.atomicProjects[0].git.provisional, true, 'git comes from the session file, not a live probe');
+
+    await waitForHydrationIdle();
+    // gh hydrates on its own deduped promise; wait for it via a second non-blocking read.
+    const { refreshGitHubIssuesInBackground } = await import('../src/core/solony-core.mjs');
+    await refreshGitHubIssuesInBackground(wsDir);
+    const warm = getWorkspaceBoardState(wsDir, { hydration: 'background' });
+    assert.equal(warm.hydrating, false);
+    assert.equal(warm.atomicProjects[0].git.provisional, undefined);
+
+    initProgram(progDir, { programId: 'r33-prog', name: 'R33 Program', objective: '' });
+    enrollWorkspaceInProgram(progDir, { path: wsDir });
+    const portfolio = getProgramPortfolioState(progDir, { hydration: 'background' });
+    assert.equal(portfolio.hydrating, false);
+    assert.equal(portfolio.workspaces[0].board.hydrating, false);
+    assert.equal('hydrating' in getWorkspaceBoardState(wsDir), false, 'default sync mode keeps the legacy payload shape');
+  } finally {
+    resetHydrationState();
+    clearGitHubIssuesCache();
+    fs.rmSync(progDir, { recursive: true, force: true });
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('getWorkspaceBoardState & getProgramPortfolioState hydration (R33 / #66) - Failure Paths 1 & 2: invalid options or hydration mode throw TypeError', () => {
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r33-ws-fail-'));
+  try {
+    initWorkspace(wsDir, { workspaceId: 'r33-fail', name: 'R33 Fail', description: '' });
+    assert.throws(() => getWorkspaceBoardState(wsDir, null), { name: 'TypeError', message: /CRITICAL: options must be a plain object/ });
+    assert.throws(() => getWorkspaceBoardState(wsDir, { hydration: 'lazy' }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.hydration must be 'sync' or 'background'/
+    });
+    assert.throws(() => getProgramPortfolioState(wsDir, { hydration: 42 }), { name: 'TypeError' });
+  } finally {
+    fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});

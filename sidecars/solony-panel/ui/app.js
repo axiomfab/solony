@@ -19,6 +19,7 @@
   let isRefreshing = false;
   let lastStateSignature = '';
   let archivePollTimer = null;
+  let hydrationPollTimer = null;
   const expandedMilestones = new Set();
   const collapsedWorkspaceIds = new Set();
   const expandedIdleWorkspaceIds = new Set();
@@ -102,6 +103,16 @@
     }
   }
 
+  // R33 (#66): while the server is still hydrating live git/gh/model data after a cold start,
+  // poll once more after ~1s instead of waiting for the regular 3s tick.
+  function scheduleHydrationPollIfNeeded() {
+    if (!currentState || currentState.hydrating !== true || hydrationPollTimer) return;
+    hydrationPollTimer = setTimeout(() => {
+      hydrationPollTimer = null;
+      refresh(true);
+    }, 1000);
+  }
+
   async function refresh(silent) {
     if (silent && isRefreshing) return;
     isRefreshing = true;
@@ -126,6 +137,7 @@
         }
       }
       scheduleArchivePollIfNeeded();
+      scheduleHydrationPollIfNeeded();
       const nextSig = computeStateSignature(nextState);
       if (silent && nextSig === lastStateSignature) return;
       lastStateSignature = nextSig;
