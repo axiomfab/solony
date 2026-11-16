@@ -1700,7 +1700,7 @@
    * Renders a single consolidated Git status chip combining branch name, merge/ahead state,
    * cleanliness, and an interactive dropdown for committing, merging, and worktree/branch cleanup.
    * @param {object} target Session object or Git metadata object
-   * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean, errorMessage?: string, errorCode?: string, errorDetails?: object | null }} [options={}]
+   * @param {{ isScratch?: boolean, isOpen?: boolean, compact?: boolean, isLoading?: boolean, loadingAction?: string, errorMessage?: string, errorCode?: string, errorDetails?: object | null }} [options={}]
    * @returns {string}
    */
   function renderGitStatusChip(target, options = {}) {
@@ -1720,6 +1720,9 @@
     }
     if (options.errorCode !== undefined && typeof options.errorCode !== 'string') {
       throw new TypeError('CRITICAL: options.errorCode must be a string when provided.');
+    }
+    if (options.loadingAction !== undefined && options.loadingAction !== null && typeof options.loadingAction !== 'string') {
+      throw new TypeError('CRITICAL: options.loadingAction must be a string when provided.');
     }
 
     const isSession = Boolean(target.conversationId || target.git);
@@ -1741,6 +1744,11 @@
     const cleanedWorktreePath = isSession && typeof target.cleanedWorktreePath === 'string' ? target.cleanedWorktreePath : '';
     const isOpen = Boolean(options.isOpen);
     const isLoading = Boolean(options.isLoading);
+    const loadingAction = isLoading
+      ? ((typeof options.loadingAction === 'string' && options.loadingAction.trim())
+        ? options.loadingAction.trim()
+        : 'Git operation in progress...')
+      : '';
     const errorMessage = typeof options.errorMessage === 'string' && options.errorMessage.trim()
       ? options.errorMessage.trim()
       : '';
@@ -1775,7 +1783,9 @@
     const conflictTooltip = hasPreflightConflict
       ? `Merge conflict detected with main${conflictFiles.length > 0 ? `: ${conflictFiles.join(', ')}` : ''}`
       : '';
-    const tooltip = hasError ? `Git error: ${errorMessage}` : (conflictTooltip || baseTooltip);
+    const tooltip = isLoading
+      ? loadingAction
+      : (hasError ? `Git error: ${errorMessage}` : (conflictTooltip || baseTooltip));
 
     const gitChipIconHtml = renderGitChipIcon(target);
     const pillLabelHtml = `<span class="git-chip-branch">${gitChipIconHtml}<span>Git</span></span>`;
@@ -1896,13 +1906,18 @@
       ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>${recoveryActionHtml}`
       : preflightWarningHtml;
     const opensDownCls = opensDown ? ' opens-down' : '';
+    const wrapTitleAttr = isLoading ? ` title="${escapeHtml(tooltip)}"` : '';
+    const loadingStatusHtml = isLoading
+      ? `<div class="git-loading-status${opensDownCls}" role="status" aria-live="polite"><span class="git-loading-status-dot" aria-hidden="true"></span><span>${escapeHtml(loadingAction)}</span></div>`
+      : '';
 
     return `
-      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}">
+      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}"${wrapTitleAttr}>
         <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
           ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
+        ${loadingStatusHtml}
         <div class="git-chip-dropdown${effectiveOpen ? '' : ' hidden'}${opensDownCls}" data-git-dropdown="${escapeHtml(convId)}">
           <div class="git-dropdown-meta">${dropdownMetaHtml}</div>
           ${errorHtml}
@@ -1986,16 +2001,18 @@
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+    const pendingGitActions = cardOpts && cardOpts.pendingGitActions instanceof Map ? cardOpts.pendingGitActions : new Map();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const memberHtml = (c.sessions || []).map((s) => {
       const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
       const isGitLoading = pendingGitIds.has(s.conversationId);
+      const gitLoadingAction = isGitLoading ? (pendingGitActions.get(s.conversationId) || '') : '';
       const rawGitErr = gitActionErrors.get(s.conversationId) || '';
       const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
       const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
       const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
       const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId });
-      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails }) : '';
+      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, loadingAction: gitLoadingAction, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails }) : '';
       const isMiniPopoverOpen = Boolean(
         (s.git && openGitDropdownId === s.conversationId && !isGitLoading)
         || (openOverflowMenuId && hasCardOpenPopover(s, { openOverflowMenuId }))
@@ -2046,6 +2063,7 @@
     const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
     const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
     const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
+    const pendingGitActions = cardOpts && cardOpts.pendingGitActions instanceof Map ? cardOpts.pendingGitActions : new Map();
     const pendingArchiveIds = cardOpts && cardOpts.pendingArchiveIds instanceof Set ? cardOpts.pendingArchiveIds : new Set();
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const archiveProgressMap = cardOpts && cardOpts.archiveProgressMap instanceof Map ? cardOpts.archiveProgressMap : new Map();
@@ -2053,13 +2071,14 @@
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
+    const gitLoadingAction = isGitLoading ? (pendingGitActions.get(s.conversationId) || '') : '';
     const isBackendArchiving = Boolean(s.archiveWrapUp && s.archiveWrapUp.active === true);
     const isArchiving = Boolean(pendingArchiveIds.has(s.conversationId) || isBackendArchiving);
     const rawGitErr = gitActionErrors.get(s.conversationId) || '';
     const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
     const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
     const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
-    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails });
+    const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, loadingAction: gitLoadingAction, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails });
     const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
     const isMilestoneDone = s.roadmapItemId ? isMilestoneShipped(s.roadmapItemId, roadmapList) : false;
     const isStale = isSessionStale(s);
@@ -2178,7 +2197,7 @@
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
-    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors } = viewOpts;
+    const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors } = viewOpts;
     if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
@@ -2215,6 +2234,7 @@
       openGitDropdownId: openGitDropdownId || null,
       openOverflowMenuId: openOverflowMenuId || null,
       pendingGitIds: pendingGitIds instanceof Set ? pendingGitIds : new Set(),
+      pendingGitActions: pendingGitActions instanceof Map ? pendingGitActions : new Map(),
       pendingArchiveIds: pendingArchiveIds instanceof Set ? pendingArchiveIds : new Set(),
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
       archiveProgressMap: archiveProgressMap instanceof Map ? archiveProgressMap : new Map(),
@@ -2380,6 +2400,7 @@
       openGitDropdownId: viewOpts.openGitDropdownId || null,
       openOverflowMenuId: viewOpts.openOverflowMenuId || null,
       pendingGitIds: viewOpts.pendingGitIds instanceof Set ? viewOpts.pendingGitIds : new Set(),
+      pendingGitActions: viewOpts.pendingGitActions instanceof Map ? viewOpts.pendingGitActions : new Map(),
       pendingArchiveIds: viewOpts.pendingArchiveIds instanceof Set ? viewOpts.pendingArchiveIds : new Set(),
       gitActionErrors: viewOpts.gitActionErrors instanceof Map ? viewOpts.gitActionErrors : new Map(),
       archiveProgressMap: viewOpts.archiveProgressMap instanceof Map ? viewOpts.archiveProgressMap : new Map(),

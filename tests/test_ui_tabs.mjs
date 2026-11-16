@@ -4477,3 +4477,84 @@ test('R22 (#52) Native Antigravity header and tab bar styling preserves DOM hook
   assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--accent-blue\)/);
   assert.doesNotMatch(tabsCss, /\.tab-btn\s*\{[^}]*flex:\s*1/);
 });
+
+test('R24 (#55) renderGitStatusChip & board wiring - Happy Path: displays active Git operation status when hovering a loading chip', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const sess = {
+    conversationId: 'sess-r24-1',
+    title: 'R24 Worker',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r24',
+    git: { branch: 'feat/r24', uncommittedFiles: 0, aheadCount: 2, isMerged: false }
+  };
+
+  // 1. Custom loadingAction appears in wrapper title, button title, and hoverable .git-loading-status while button stays disabled
+  const mergeLoadingHtml = renderGitStatusChip(sess, {
+    isScratch: false,
+    isOpen: true,
+    isLoading: true,
+    loadingAction: 'Merging into main...'
+  });
+  assert.match(mergeLoadingHtml, /class="git-chip-wrap is-loading"[^>]*title="Merging into main\.\.\."/);
+  assert.match(mergeLoadingHtml, /class="git-status-chip tone-ahead is-loading"[^>]*disabled[^>]*title="Merging into main\.\.\."/);
+  assert.match(mergeLoadingHtml, /class="git-loading-status"[^>]*role="status"[^>]*>.*<span>Merging into main\.\.\.<\/span><\/div>/);
+  assert.match(mergeLoadingHtml, /class="git-chip-dropdown hidden"/);
+
+  // 2. Fallback label when isLoading is true without loadingAction
+  const defaultLoadingHtml = renderGitStatusChip(sess, { isLoading: true });
+  assert.match(defaultLoadingHtml, /title="Git operation in progress\.\.\."/);
+  assert.match(defaultLoadingHtml, /<span>Git operation in progress\.\.\.<\/span>/);
+
+  // 3. renderSessionCard, renderClusterCard, and renderWorkspaceTabPanel forward pendingGitActions Map
+  const pendingGitIds = new Set(['sess-r24-1']);
+  const pendingGitActions = new Map([['sess-r24-1', 'Committing changes...']]);
+
+  const cardHtml = renderSessionCard(sess, false, { pendingGitIds, pendingGitActions });
+  assert.match(cardHtml, /title="Committing changes\.\.\."/);
+  assert.match(cardHtml, /<span>Committing changes\.\.\.<\/span>/);
+
+  const clusterHtml = renderClusterCard({
+    clusterId: 'c-r24',
+    title: 'Cluster R24',
+    sessions: [sess],
+    progress: { percent: 50 }
+  }, { pendingGitIds, pendingGitActions });
+  assert.match(clusterHtml, /title="Committing changes\.\.\."/);
+  assert.match(clusterHtml, /<span>Committing changes\.\.\.<\/span>/);
+
+  const panelHtml = renderWorkspaceTabPanel({
+    workspace: { workspaceId: 'ws-r24', name: 'Solony', roadmap: [], issues: [] },
+    clusters: [],
+    atomicProjects: [sess],
+    scratchSessions: []
+  }, {
+    activeTab: 'workers',
+    scratchExpanded: false,
+    pendingGitIds,
+    pendingGitActions
+  });
+  assert.match(panelHtml, /<span>Committing changes\.\.\.<\/span>/);
+
+  // 4. app.js and styles.css wiring checks
+  const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(appSrc, /const pendingGitActions = new Map\(\);/);
+  assert.match(appSrc, /setPendingGitAction\(convId,\s*'Committing changes\.\.\.'\)/);
+  assert.match(appSrc, /setPendingGitAction\(convId,\s*'Merging into main\.\.\.'\)/);
+  assert.match(appSrc, /setPendingGitAction\(convId,\s*'Pruning worktree & branch\.\.\.'\)/);
+  assert.match(cssSrc, /\.git-chip-wrap\.is-loading:hover\s+\.git-loading-status\s*\{[^}]*display:\s*inline-flex;/s);
+});
+
+test('R24 (#55) renderGitStatusChip - Failure Paths: invalid loadingAction throws TypeError', () => {
+  const sess = { conversationId: 'sess-r24-err', git: { branch: 'main' } };
+  assert.throws(() => renderGitStatusChip(sess, { isLoading: true, loadingAction: 42 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.loadingAction must be a string when provided\./
+  });
+  assert.throws(() => renderGitStatusChip(sess, { isLoading: true, loadingAction: ['Merging'] }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.loadingAction must be a string when provided\./
+  });
+});
