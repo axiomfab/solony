@@ -59,3 +59,7 @@
   - [ ] **[R32.1]** Use three distinct green shades for active, inactive (<100%), and completed (100% idle) worker cards [#67]
   - [ ] **[R32.2]** Blink percentage and green fill on active >0% cards; show blinking green dot only at 0% [#68]
 - [x] **[R33]** Fast Cold-Start UI Render via Cached Initial `/api/state` and Background Hydration [#66]
+- [x] **[R34]** Pack Worker Cards with Greedy Masonry Layout and Fix Hover Popover Layering [#69] [#70]
+  - [ ] **[R34.1]** Fix hover-opened chip popovers rendering behind adjacent cards and workspace sections [#69]
+  - [ ] **[R34.2]** Pack worker cards via greedy shortest-column masonry with 36px anti-jitter hysteresis [#70]
+- [ ] **[R35]** Mandate `solony_set_progress` in Atomic Project Launch Prompt and `solony-manager` Skill [#71]
