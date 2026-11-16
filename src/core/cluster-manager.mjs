@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
-import { resolveRoadmapFilePath, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
+import { parseRoadmapMarkdown, resolveRoadmapFilePath, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
 import { elevateSession } from './session-manager.mjs';
 
 /**
@@ -262,4 +262,63 @@ export function upsertRoadmapItem(canonicalRoot, item) {
     writeJsonAtomic(workspaceFile, updatedWorkspace);
   }
   return updatedWorkspace;
+}
+
+export const ROADMAP_ITEM_STATUSES = Object.freeze(['PLANNED', 'IN_PROGRESS', 'SHIPPED']);
+
+/**
+ * Sets the status of an EXISTING roadmap milestone (`R1`) or sub-task (`R1.2`) to
+ * `PLANNED` (`[ ]`), `IN_PROGRESS` (`[/]`), or `SHIPPED` (`[x]`), preserving its title and the
+ * surrounding Markdown. Unlike `upsertRoadmapItem`, unknown ids are rejected instead of appended.
+ *
+ * @param {string} canonicalRoot
+ * @param {{ id: string, status: 'PLANNED' | 'IN_PROGRESS' | 'SHIPPED' }} params
+ * @returns {object} Updated workspace config (same shape as `upsertRoadmapItem`).
+ */
+export function setRoadmapItemStatus(canonicalRoot, params) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new TypeError('CRITICAL: params must be a non-null plain object.');
+  }
+  if (typeof params.id !== 'string' || !params.id.trim()) {
+    throw new TypeError('CRITICAL: params.id must be a non-empty string.');
+  }
+  const status = typeof params.status === 'string' ? params.status.trim().toUpperCase() : '';
+  if (!ROADMAP_ITEM_STATUSES.includes(status)) {
+    throw new TypeError(`CRITICAL: params.status must be one of: ${ROADMAP_ITEM_STATUSES.join(', ')}.`);
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const workspaceFile = join(root, '.solony', 'workspace.json');
+  if (!existsSync(workspaceFile)) {
+    throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
+  }
+  const workspace = readJsonSafe(workspaceFile, null);
+  if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
+    throw new Error(`CRITICAL: workspace.json at '${workspaceFile}' is not a valid JSON object.`);
+  }
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
+  if (!existsSync(roadmapMdPath)) {
+    throw new Error(`CRITICAL: roadmap file not found at '${roadmapMdPath}'.`);
+  }
+
+  const targetId = params.id.trim();
+  const roadmap = parseRoadmapMarkdown(readFileSync(roadmapMdPath, 'utf8').replace(/\0/g, ''));
+  let existing = null;
+  for (const item of roadmap) {
+    if (item && item.id === targetId) { existing = item; break; }
+    const sub = (item?.subTasks || []).find((st) => st && st.id === targetId);
+    if (sub) { existing = sub; break; }
+  }
+  if (!existing) {
+    throw new Error(`CRITICAL: roadmap item '${targetId}' does not exist in '${roadmapMdPath}'.`);
+  }
+
+  return upsertRoadmapItem(root, {
+    id: targetId,
+    title: typeof existing.title === 'string' && existing.title.trim() ? existing.title.trim() : targetId,
+    status
+  });
 }

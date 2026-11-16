@@ -65,8 +65,10 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
         `$1${newMark}$2`
       );
 
-      // Re-evaluate parent milestone status
-      const updatedSubTasks = parent.subTasks.map((st) => (st.id === targetId ? { ...st, done: newMark === 'x' } : st));
+      // Re-evaluate parent milestone status (the updated sub-task carries its NEW status so
+      // marking it `[/]` rolls the parent up to `[/]` even when no sibling has progress yet)
+      const newSubStatus = newMark === 'x' ? 'SHIPPED' : (newMark === '/' ? 'IN_PROGRESS' : 'PLANNED');
+      const updatedSubTasks = parent.subTasks.map((st) => (st.id === targetId ? { ...st, done: newMark === 'x', status: newSubStatus } : st));
       const allDone = updatedSubTasks.every((st) => st.done);
       const anyProgress = updatedSubTasks.some((st) => st.done || st.status === 'IN_PROGRESS');
 

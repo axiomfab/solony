@@ -21,6 +21,7 @@ import {
   writeJsonAtomic
 } from '../src/core/solony-core.mjs';
 import { processHookEvent } from '../hooks/solony-hook.mjs';
+import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/cards.js';
 
 const {

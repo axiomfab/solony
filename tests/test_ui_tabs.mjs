@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/reconciler.js';
 import '../sidecars/solony-panel/ui/modals.js';
@@ -763,7 +764,8 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Happy Path:
     false,
     { roadmap }
   );
-  assert.match(cardHtml, /title="Milestone R8\.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path"/);
+  // R23 (#54): milestone tooltip now lives on the roadmap chip toggle (suffixed with its status label)
+  assert.match(cardHtml, /title="Milestone R8\.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path \(/);
   assert.match(cardHtml, /title="Artifacts \(3\):\n• architecture_plan\.md\n• benchmark_results\.md\n• test_summary\.md"/);
 
   const panelHtml = renderWorkspaceTabPanel(
@@ -784,7 +786,7 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Happy Path:
     },
     { activeTab: 'workers', scratchExpanded: false }
   );
-  assert.match(panelHtml, /title="Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews"/);
+  assert.match(panelHtml, /title="Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews \(/);
   assert.match(panelHtml, /title="Artifacts \(2\):\n• implementation_plan\.md\n• walkthrough\.md"/);
 });
 
@@ -984,8 +986,9 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
     }
   );
   assert.match(shippedCardHtml, /class="[^"]*session-card[^"]*is-archiving[^"]*"/);
-  assert.match(shippedCardHtml, /<span class="inline-pill is-shipped"/);
-  assert.match(shippedCardHtml, /<a class="inline-pill inline-pill-link is-closed"/);
+  // R23 (#53, #54): shipped milestone / closed issue are reflected on the consolidated footer chips
+  assert.match(shippedCardHtml, /class="git-status-chip chip-kind-roadmap status-shipped is-shipped"/);
+  assert.match(shippedCardHtml, /class="git-status-chip chip-kind-issues is-closed"/);
 
   // isMilestoneShipped helper tests
   assert.equal(isMilestoneShipped('R12', [{ id: 'R12', status: 'SHIPPED' }]), true);
@@ -1674,8 +1677,8 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: r
   // Verify standardized right-hand pill order: Git -> Artifacts -> Issue -> Milestone
   const gitIdx = healthyCard.indexOf('data-git-chip-wrap="e169c9b2-1111-2222-3333-444444444444"');
   const docIdx = healthyCard.indexOf('Artifacts (8)');
-  const issIdx = healthyCard.indexOf('#11</a>');
-  const rmIdx = healthyCard.indexOf('R8.1</span>');
+  const issIdx = healthyCard.indexOf('data-git-chip-wrap="issues:e169c9b2-1111-2222-3333-444444444444"');
+  const rmIdx = healthyCard.indexOf('data-git-chip-wrap="roadmap:e169c9b2-1111-2222-3333-444444444444"');
   assert.ok(gitIdx > 0 && docIdx > gitIdx && issIdx > docIdx && rmIdx > issIdx, 'Bottom-right pills must be ordered: Git, Artifacts, Issue, Milestone');
 
   const stalledCard = renderSessionCard(
@@ -3939,7 +3942,8 @@ test('R15.1 (#43) renderSessionIssueLink omits redundant info-circle SVG icon ac
     false,
     { repoWebUrl: 'https://github.com/axiomfab/solony', issues: knownIssues }
   );
-  assert.match(cardHtml, /<a class="inline-pill inline-pill-link"[^>]*>#43<\/a>/);
+  // R23 (#53): footer issues render inside the consolidated issue chip popover
+  assert.match(cardHtml, /<a class="chip-issue-link" href="https:\/\/github\.com\/axiomfab\/solony\/issues\/43"[^>]*>#43<\/a>/);
   assert.doesNotMatch(cardHtml, /circle cx="12"/);
 });
 
