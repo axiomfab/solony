@@ -358,23 +358,10 @@ body {
   border-color: rgba(148, 163, 184, 0.44);
 }
 
-@keyframes solony-working-border-pulse {
-  0%, 100% {
-    border-color: rgba(74, 222, 128, 0.92);
-    box-shadow: 0 0 18px rgba(34, 197, 94, 0.34);
-  }
-  50% {
-    border-color: rgba(34, 197, 94, 0.36);
-    box-shadow: 0 0 6px rgba(34, 197, 94, 0.10);
-  }
-}
-
 .project-card[data-status-tone="working"],
 .project-card.is-working:not([data-status-tone="stalled"]):not(.is-stalled),
 .bundled-mini-card.is-working {
   border-color: rgba(34, 197, 94, 0.78);
-  box-shadow: 0 0 14px rgba(34, 197, 94, 0.24);
-  animation: solony-working-border-pulse 1.2s infinite ease-in-out;
 }
 
 .project-card[data-status-tone="working"]:hover,
@@ -509,6 +496,7 @@ body {
 }
 
 .card-progress-track {
+  position: relative;
   width: 68px;
   height: 6px;
   background: rgba(148, 163, 184, 0.22);
@@ -521,6 +509,26 @@ body {
   height: 100%;
   border-radius: 999px;
   transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+@keyframes solony-progress-dot-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.card-progress-dot {
+  position: absolute;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  pointer-events: none;
+  animation: solony-progress-dot-blink 1s steps(1, end) infinite;
 }
 
 .card-inline-progress.tone-healthy .card-progress-pct,
@@ -539,60 +547,6 @@ body {
 
 .card-inline-progress.tone-completed .card-progress-fill {
   background: #16a34a;
-}
-
-@keyframes solony-progress-bar-pulse {
-  0%, 100% {
-    opacity: 1;
-    filter: brightness(1.15);
-    box-shadow: 0 0 12px rgba(74, 222, 128, 0.85);
-  }
-  50% {
-    opacity: 0.22;
-    filter: brightness(0.85);
-    box-shadow: 0 0 2px rgba(34, 197, 94, 0.12);
-  }
-}
-
-@keyframes solony-track-pulse {
-  0%, 100% {
-    background-color: rgba(16, 185, 129, 0.44);
-    box-shadow: 0 0 10px rgba(16, 185, 129, 0.52);
-  }
-  50% {
-    background-color: rgba(16, 185, 129, 0.08);
-    box-shadow: none;
-  }
-}
-
-@keyframes solony-percentage-pulse {
-  0%, 100% {
-    opacity: 1;
-    text-shadow: 0 0 10px rgba(74, 222, 128, 0.78);
-  }
-  50% {
-    opacity: 0.32;
-    text-shadow: none;
-  }
-}
-
-.card-inline-progress.is-pulsing .card-progress-fill,
-.project-card.cluster-card.is-working .progress-fill {
-  background: var(--accent-green);
-  animation: solony-progress-bar-pulse 1.2s infinite ease-in-out;
-}
-
-.card-inline-progress.is-pulsing .card-progress-track,
-.project-card.cluster-card.is-working .progress-track {
-  overflow: visible;
-  background-color: rgba(16, 185, 129, 0.28);
-  animation: solony-track-pulse 1.2s infinite ease-in-out;
-}
-
-.card-inline-progress.is-pulsing .card-progress-pct,
-.project-card.cluster-card.is-working .cluster-progress-pct {
-  color: #4ade80;
-  animation: solony-percentage-pulse 1.2s infinite ease-in-out;
 }
 
 .card-inline-progress.tone-stalled .card-progress-pct {

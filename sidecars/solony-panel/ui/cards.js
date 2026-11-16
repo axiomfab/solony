@@ -2118,8 +2118,8 @@
     const cardHasPopover = hasCardOpenPopover(s, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
     const isStalled = progressTone === 'stalled' || hasArchiveError;
     const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId, isStalled });
-    const isPulsingProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
-    const progressLabel = progressTone === 'completed' ? '✓ 100%' : `${progressPct}%`;
+    const isActiveProgress = isSessionProgressPulsing(s, { errorMessage: gitErr });
+    const progressLabel = progressTone === 'completed' ? '100%' : `${progressPct}%`;
     const narrativeText = archiveNarrative
       ? archiveNarrative.text
       : (!isScratch ? resolveSessionNarrative(s) : '');
@@ -2174,9 +2174,9 @@
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
-              <div class="card-inline-progress tone-${progressTone}${isPulsingProgress ? ' is-pulsing' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeTooltip || `${progressPct}% complete`)}">
+              <div class="card-inline-progress tone-${progressTone}${isActiveProgress ? ' is-active' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeTooltip || `${progressPct}% complete`)}">
                 <span class="card-progress-pct">${progressLabel}</span>
-                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div></div>
+                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div>${isActiveProgress ? `<span class="card-progress-dot" style="left:clamp(0px, calc(${progressPct}% - 3px), calc(100% - 6px))" aria-hidden="true"></span>` : ''}</div>
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
