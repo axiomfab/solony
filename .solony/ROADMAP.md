@@ -37,7 +37,7 @@
 - [x] **[R20]** Introduce Solony MCP Service for Safe Session, Issue & Progress Mutations [#50]
 - [x] **[R21]** Move Archive Wrap-Up Pipeline to Server-Side Async Job with `/api/state` Progress [#51]
 - [x] **[R22]** Make Solony Board Header and Tab Bar Native to Antigravity (`agy`) [#52]
-- [ ] **[R23]** Add Interactive Hover Popovers for Consolidated Issue & Roadmap Footer Chips [#53] [#54]
+- [x] **[R23]** Add Interactive Hover Popovers for Consolidated Issue & Roadmap Footer Chips [#53] [#54]
   - [ ] **[R23.1]** Consolidate card issues into a single chip with hover popover to close/reopen issues [#53]
   - [ ] **[R23.2]** Add hover popover on consolidated roadmap chip to set Not Started / Working On It / Done [#54]
 - [x] **[R24]** Show Active Git Operation Status When Hovering a Loading Git Chip [#55]
