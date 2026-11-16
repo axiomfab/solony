@@ -26,6 +26,8 @@
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
   const pendingArchiveIds = new Set();
+  const ISSUE_REFRESH_COOLDOWN_MS = 10_000;
+  const lastIssueRefreshAt = new Map();
 
   function setPendingGitAction(convId, label) {
     pendingGitIds.add(convId);
@@ -162,6 +164,34 @@
       return null;
     }
     return (currentState.clusters || []).find((c) => c.clusterId === clusterId);
+  }
+
+  function maybeRefreshMissingIssues(chipKey, triggerEl) {
+    if (typeof chipKey !== 'string' || !chipKey.startsWith('issues:')) return;
+    const dropdown = document.querySelector(`[data-git-dropdown="${chipKey}"]`);
+    if (!dropdown || !dropdown.querySelector('[data-issue-missing-meta="true"]')) return;
+    const wsCtx = resolveCardWorkspaceContext(triggerEl || dropdown);
+    const cacheKey = wsCtx.workspacePath || '__default__';
+    const now = Date.now();
+    if (now - (lastIssueRefreshAt.get(cacheKey) || 0) < ISSUE_REFRESH_COOLDOWN_MS) return;
+    lastIssueRefreshAt.set(cacheKey, now);
+    const url = wsCtx.workspacePath
+      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(wsCtx.workspacePath)}`
+      : '/api/github-issues?refresh=1';
+    apiCall(url, 'GET')
+      .then((freshIssues) => {
+        if (!Array.isArray(freshIssues) || !currentState) return;
+        if (currentState.mode === 'PROGRAM' && wsCtx.workspacePath) {
+          const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsCtx.workspacePath);
+          if (wsEntry && wsEntry.board && wsEntry.board.workspace) {
+            wsEntry.board.workspace.issues = freshIssues;
+          }
+        } else if (currentState.workspace) {
+          currentState.workspace.issues = freshIssues;
+        }
+        render(true);
+      })
+      .catch(() => { /* best-effort background refresh */ });
   }
 
   function resolveCardWorkspaceContext(el) {
@@ -612,6 +642,7 @@
           if (pendingGitIds.has(convId)) return;
           openOverflowMenuId = null;
           openGitDropdownId = convId;
+          maybeRefreshMissingIssues(convId, wrap);
           render(true);
           if (typeof adjustGitDropdownPlacement === 'function') {
             adjustGitDropdownPlacement(document);
@@ -654,6 +685,9 @@
         if (!convId || pendingGitIds.has(convId)) return;
         openOverflowMenuId = null;
         openGitDropdownId = openGitDropdownId === convId ? null : convId;
+        if (openGitDropdownId) {
+          maybeRefreshMissingIssues(openGitDropdownId, btn);
+        }
         render(true);
         if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
           adjustGitDropdownPlacement(document);

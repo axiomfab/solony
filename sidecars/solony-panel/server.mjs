@@ -32,6 +32,7 @@ import {
   upsertRoadmapItem,
   setRoadmapItemStatus,
   fetchGitHubIssues,
+  refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync,
   linkIssueToMilestone,
   formatWorkerSessionTitle,
@@ -446,9 +447,12 @@ app.api('/api/cluster-deliverable', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-app.api('/api/github-issues', (data) => {
+app.api('/api/github-issues', async (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  if (data && (data.refresh === '1' || data.refresh === 'true' || data.refresh === true)) {
+    return refreshGitHubIssuesInBackground(canonicalRoot);
+  }
   return fetchGitHubIssues(canonicalRoot);
 }, 'GET');
 

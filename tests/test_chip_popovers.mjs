@@ -7,6 +7,7 @@ import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/cards.js';
 import {
   clearGitHubIssuesCache,
+  closeGitHubIssue,
   fetchGitHubIssues,
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync
@@ -21,6 +22,7 @@ const {
   formatRoadmapChipLabel,
   resolveIssueEntries,
   resolveRoadmapItemInfo,
+  getNextRoadmapStatus,
   renderIssueChip,
   renderRoadmapChip,
   ROADMAP_STATUS_ACTIONS
@@ -133,16 +135,20 @@ test('resolveIssueEntries / resolveRoadmapItemInfo - Failure Path 2: blank refs 
 // Issue chip rendering
 // ---------------------------------------------------------------------------
 
-test('renderIssueChip - Happy Path: one consolidated chip with per-issue Close/Reopen rows reusing git popover contract', () => {
-  const html = renderIssueChip('conv-1', ['#53', '#54', '#55'], { issues: ISSUES, isOpen: true });
+test('renderIssueChip - Happy Path: one consolidated chip with per-issue open/close checkboxes and missing-meta placeholder', () => {
+  const html = renderIssueChip('conv-1', ['#53', '#54', '#55', '#99'], { issues: ISSUES, isOpen: true });
   assert.equal((html.match(/data-git-chip-toggle=/g) || []).length, 1);
   assert.match(html, /data-git-chip-wrap="issues:conv-1"/);
   assert.match(html, /class="git-chip-wrap chip-popover-wrap chip-kind-issues is-open"/);
-  assert.match(html, /<span class="chip-label">#53, #54 \(\+1\)<\/span>/);
+  assert.match(html, /<span class="chip-label">#53, #54 \(\+2\)<\/span>/);
   assert.match(html, /class="git-chip-dropdown chip-popover-dropdown" data-git-dropdown="issues:conv-1"/);
-  assert.match(html, /data-issue-state-set="53" data-issue-next-state="CLOSED" data-chip-key="issues:conv-1"\s*>Close</);
-  assert.match(html, /data-issue-state-set="54" data-issue-next-state="OPEN" data-chip-key="issues:conv-1"\s*>Reopen</);
+  assert.match(html, /role="checkbox" aria-checked="false"[^>]*data-issue-state-set="53" data-issue-next-state="CLOSED" data-chip-key="issues:conv-1"/);
+  assert.match(html, /role="checkbox" aria-checked="true"[^>]*class="roadmap-check chip-issue-check checked"[^>]*data-issue-state-set="54" data-issue-next-state="OPEN" data-chip-key="issues:conv-1"[^>]*>✓</);
   assert.match(html, /href="https:\/\/github.com\/o\/r\/issues\/55"/);
+  assert.match(html, /data-issue-row="99" data-issue-missing-meta="true"/);
+  assert.match(html, /class="chip-issue-title is-loading-title">Loading title…</);
+  assert.doesNotMatch(html, /chip-issue-state/);
+  assert.doesNotMatch(html, /chip-issue-action/);
 
   const closedHtml = renderIssueChip('conv-1', ['#54'], { issues: ISSUES });
   assert.match(closedHtml, /git-status-chip chip-kind-issues is-closed/);
@@ -171,18 +177,31 @@ test('renderIssueChip - Failure Path 2: invalid arguments throw TypeError', () =
 // Roadmap chip rendering
 // ---------------------------------------------------------------------------
 
-test('renderRoadmapChip - Happy Path: status popover with Not Started / Working On It / Done and current state pressed', () => {
-  assert.deepEqual(ROADMAP_STATUS_ACTIONS.map((a) => a.label), ['Not Started', 'Working On It', 'Done']);
+test('getNextRoadmapStatus - Happy Path & Failure Paths: cycles PLANNED -> IN_PROGRESS -> SHIPPED -> PLANNED and validates input', () => {
+  assert.equal(getNextRoadmapStatus('PLANNED'), 'IN_PROGRESS');
+  assert.equal(getNextRoadmapStatus('in_progress'), 'SHIPPED');
+  assert.equal(getNextRoadmapStatus('SHIPPED'), 'PLANNED');
+
+  assert.throws(() => getNextRoadmapStatus(''), { name: 'TypeError', message: /CRITICAL: currentStatus/ });
+  assert.throws(() => getNextRoadmapStatus(null), { name: 'TypeError', message: /CRITICAL: currentStatus/ });
+  assert.throws(() => getNextRoadmapStatus('DONE'), { name: 'TypeError', message: /CRITICAL: currentStatus must be one of/ });
+});
+
+test('renderRoadmapChip - Happy Path: compact 3-state checkbox rows supporting single and multiple items', () => {
+  assert.deepEqual(ROADMAP_STATUS_ACTIONS.map((a) => a.label), ['Open', 'In Progress', 'Done']);
   const html = renderRoadmapChip('conv-2', ['R23'], { roadmap: ROADMAP, isOpen: true });
   assert.match(html, /data-git-chip-wrap="roadmap:conv-2"/);
   assert.match(html, /<span class="chip-label">R23<\/span>/);
   assert.match(html, /Add Interactive Hover Popovers/);
-  assert.match(html, /data-roadmap-status-set="R23" data-roadmap-status="PLANNED"[^>]*aria-pressed="false"[^>]*>Not Started</);
-  assert.match(html, /status-in_progress is-active" data-roadmap-status-set="R23" data-roadmap-status="IN_PROGRESS"[^>]*aria-pressed="true"[^>]*disabled>Working On It</);
-  assert.match(html, /data-roadmap-status="SHIPPED"[^>]*>Done</);
+  assert.match(html, /role="checkbox" aria-checked="mixed"[^>]*class="roadmap-check chip-roadmap-check in-progress" data-roadmap-status-set="R23" data-roadmap-status="SHIPPED" data-chip-key="roadmap:conv-2" title="Status: In Progress — click to cycle"\s*>•</);
+
+  const multi = renderRoadmapChip('conv-2', ['R23.1', 'R23.2'], { roadmap: ROADMAP, isOpen: true });
+  assert.match(multi, /<span class="chip-label">R23\.1 \(\+1\)<\/span>/);
+  assert.match(multi, /data-roadmap-status-set="R23\.1" data-roadmap-status="IN_PROGRESS"/);
+  assert.match(multi, /data-roadmap-status-set="R23\.2" data-roadmap-status="PLANNED"[^>]*>✓</);
 
   const shipped = renderRoadmapChip('conv-2', ['R23.2', 'R1'], { roadmap: ROADMAP });
-  assert.match(shipped, /<span class="chip-label">R23.2 \(\+1\)<\/span>/);
+  assert.match(shipped, /<span class="chip-label">R23\.2 \(\+1\)<\/span>/);
   assert.match(shipped, /is-shipped/);
   assert.equal(renderRoadmapChip('conv-2', []), '');
 });
@@ -235,6 +254,30 @@ test('renderSessionCard (R23) - Failure Path 2: chip errors from gitActionErrors
 // ---------------------------------------------------------------------------
 // Core: setGitHubIssueStateAsync
 // ---------------------------------------------------------------------------
+
+test('renderIssueChip + closeGitHubIssue (#62) - Happy Path: closing an uncached issue immediately marks footer chip is-closed', async () => {
+  const root = createWorkspace();
+  try {
+    clearGitHubIssuesCache();
+    writeFileSync(join(root, '.solony', 'issues.json'), JSON.stringify([{ number: 53, title: 'Old issue', state: 'OPEN' }]));
+    await refreshGitHubIssuesInBackground(root, {
+      remoteInfo: { webUrl: 'https://github.com/o/r' },
+      execFileFn: (_f, _a, _o, cb) => cb(null, JSON.stringify([{ number: 53, title: 'Old issue', state: 'OPEN', labels: [] }]))
+    });
+
+    closeGitHubIssue(root, { issueNumber: '#62', execFn: () => '' });
+    const cachedIssues = fetchGitHubIssues(root);
+    const closedEntry = cachedIssues.find((i) => i.number === 62);
+    assert.ok(closedEntry);
+    assert.equal(closedEntry.state, 'CLOSED');
+
+    const chipHtml = renderIssueChip('conv-62', ['#62'], { issues: cachedIssues });
+    assert.match(chipHtml, /git-status-chip chip-kind-issues is-closed/);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('setGitHubIssueStateAsync - Happy Path: runs gh close/reopen and updates cache + .solony/issues.json', async () => {
   const root = createWorkspace();

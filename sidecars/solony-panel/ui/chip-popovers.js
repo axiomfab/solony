@@ -17,9 +17,9 @@
   const CHIP_POPOVER_KINDS = Object.freeze(['issues', 'roadmap']);
   const ISSUE_CHIP_MAX_LABELS = 2;
   const ROADMAP_STATUS_ACTIONS = Object.freeze([
-    Object.freeze({ status: 'PLANNED', label: 'Not Started', mark: '[ ]' }),
-    Object.freeze({ status: 'IN_PROGRESS', label: 'Working On It', mark: '[/]' }),
-    Object.freeze({ status: 'SHIPPED', label: 'Done', mark: '[x]' })
+    Object.freeze({ status: 'PLANNED', label: 'Open', symbol: '', mark: '[ ]' }),
+    Object.freeze({ status: 'IN_PROGRESS', label: 'In Progress', symbol: '•', mark: '[•]' }),
+    Object.freeze({ status: 'SHIPPED', label: 'Done', symbol: '✓', mark: '[✓]' })
   ]);
   const ISSUE_ICON = '⊙';
   const MILESTONE_SVG = '<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>';
@@ -221,18 +221,24 @@
     const isLoading = Boolean(options.isLoading);
 
     const rowsHtml = entries.map((e) => {
-      const stateCls = e.state === 'CLOSED' ? 'is-closed' : (e.state === 'OPEN' ? 'is-open' : 'is-unknown');
+      const isClosed = e.state === 'CLOSED';
+      const stateCls = isClosed ? 'is-closed' : (e.state === 'OPEN' ? 'is-open' : 'is-unknown');
+      const missingMeta = e.number !== null && (e.state === 'UNKNOWN' || !e.title);
       const linkHtml = e.url
         ? `<a class="chip-issue-link" href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(e.label)} on GitHub" onclick="event.stopPropagation()">${escapeHtml(e.label)}</a>`
         : `<span class="chip-issue-link">${escapeHtml(e.label)}</span>`;
-      const titleHtml = e.title ? `<span class="chip-issue-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</span>` : '<span class="chip-issue-title is-empty"></span>';
-      const stateHtml = e.number !== null ? `<span class="chip-issue-state ${stateCls}">${e.state === 'UNKNOWN' ? '?' : e.state}</span>` : '';
-      let actionHtml = '';
+      const titleHtml = e.title
+        ? `<span class="chip-issue-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</span>`
+        : (missingMeta
+            ? '<span class="chip-issue-title is-loading-title">Loading title…</span>'
+            : '<span class="chip-issue-title is-empty"></span>');
+      let checkHtml = '<span class="chip-issue-check-spacer" aria-hidden="true"></span>';
       if (e.number !== null) {
-        const nextState = e.state === 'CLOSED' ? 'REOPEN' : 'CLOSE';
-        actionHtml = `<button type="button" class="git-dropdown-action chip-issue-action${nextState === 'CLOSE' ? ' is-close' : ' is-reopen'}" data-issue-state-set="${e.number}" data-issue-next-state="${nextState === 'CLOSE' ? 'CLOSED' : 'OPEN'}" data-chip-key="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''}>${nextState === 'CLOSE' ? 'Close' : 'Reopen'}</button>`;
+        const nextState = isClosed ? 'OPEN' : 'CLOSED';
+        const toggleTitle = isClosed ? `Reopen ${e.label}` : `Close ${e.label}`;
+        checkHtml = `<button type="button" role="checkbox" aria-checked="${isClosed ? 'true' : 'false'}" aria-label="${escapeHtml(toggleTitle)}" class="roadmap-check chip-issue-check${isClosed ? ' checked' : ''}" data-issue-state-set="${e.number}" data-issue-next-state="${nextState}" data-chip-key="${escapeHtml(key)}" title="${escapeHtml(toggleTitle)}" ${isLoading ? 'disabled' : ''}>${isClosed ? '✓' : ''}</button>`;
       }
-      return `<li class="chip-issue-row ${stateCls}" data-issue-row="${e.number !== null ? e.number : escapeHtml(e.label)}">${linkHtml}${titleHtml}${stateHtml}${actionHtml}</li>`;
+      return `<li class="chip-issue-row ${stateCls}" data-issue-row="${e.number !== null ? e.number : escapeHtml(e.label)}"${missingMeta ? ' data-issue-missing-meta="true"' : ''}>${checkHtml}${linkHtml}${titleHtml}</li>`;
     }).join('');
 
     const bodyHtml = `
@@ -284,7 +290,24 @@
   }
 
   /**
-   * Renders the Roadmap Item chip (with Not Started / Working On It / Done popover) for a worker card.
+   * Cycles a roadmap status through PLANNED -> IN_PROGRESS -> SHIPPED -> PLANNED.
+   * @param {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} currentStatus
+   * @returns {'PLANNED'|'IN_PROGRESS'|'SHIPPED'}
+   */
+  function getNextRoadmapStatus(currentStatus) {
+    if (typeof currentStatus !== 'string' || !currentStatus.trim()) {
+      throw new TypeError('CRITICAL: currentStatus must be a non-empty string.');
+    }
+    const normalized = currentStatus.trim().toUpperCase();
+    const idx = ROADMAP_STATUS_ACTIONS.findIndex((a) => a.status === normalized);
+    if (idx === -1) {
+      throw new TypeError(`CRITICAL: currentStatus must be one of: ${ROADMAP_STATUS_ACTIONS.map((a) => a.status).join(', ')}.`);
+    }
+    return ROADMAP_STATUS_ACTIONS[(idx + 1) % ROADMAP_STATUS_ACTIONS.length].status;
+  }
+
+  /**
+   * Renders the Roadmap Item chip (with compact 3-state checkbox popover) for a worker card.
    * @param {string} conversationId
    * @param {string[]} roadmapItemIds First id is the primary item; extras surface as `(+N)`.
    * @param {{ roadmap?: Array<object>, isOpen?: boolean, isLoading?: boolean, opensDown?: boolean, errorMessage?: string }} [options={}]
@@ -307,31 +330,42 @@
     const infos = roadmapItemIds.map((id) => resolveRoadmapItemInfo(id, roadmap));
     const primary = infos[0];
     const isLoading = Boolean(options.isLoading);
+    const statusMeta = (status) => ROADMAP_STATUS_ACTIONS.find((a) => a.status === status) || null;
     const statusLabel = (status) => {
-      const action = ROADMAP_STATUS_ACTIONS.find((a) => a.status === status);
+      const action = statusMeta(status);
       return action ? action.label : 'Not in roadmap';
     };
     const tooltip = `Milestone ${primary.id}${primary.title ? `: ${primary.title}` : ''} (${statusLabel(primary.status)})`;
 
-    const sectionsHtml = infos.map((info) => {
-      const known = info.status !== 'UNKNOWN';
-      const actionsHtml = known
-        ? ROADMAP_STATUS_ACTIONS.map((a) => {
-            const isCurrent = a.status === info.status;
-            return `<button type="button" class="git-dropdown-action chip-roadmap-action status-${a.status.toLowerCase()}${isCurrent ? ' is-active' : ''}" data-roadmap-status-set="${escapeHtml(info.id)}" data-roadmap-status="${a.status}" data-chip-key="${escapeHtml(key)}" aria-pressed="${isCurrent ? 'true' : 'false'}" title="Mark ${escapeHtml(info.id)} as ${a.label} (${a.mark})" ${(isCurrent || isLoading) ? 'disabled' : ''}>${a.label}</button>`;
-          }).join('')
-        : '<div class="chip-popover-hint">This item is not in the workspace roadmap.</div>';
+    const rowsHtml = infos.map((info) => {
+      const meta = statusMeta(info.status);
+      if (!meta) {
+        return `
+          <li class="chip-roadmap-row is-unknown" data-roadmap-item="${escapeHtml(info.id)}">
+            <span class="roadmap-check chip-roadmap-check is-unknown" aria-hidden="true">?</span>
+            <code class="chip-roadmap-id">${escapeHtml(info.id)}</code>
+            <span class="chip-roadmap-title chip-popover-hint">This item is not in the workspace roadmap.</span>
+          </li>
+        `;
+      }
+      const nextStatus = getNextRoadmapStatus(info.status);
+      const checkCls = info.status === 'SHIPPED' ? 'checked' : (info.status === 'IN_PROGRESS' ? 'in-progress' : '');
+      const ariaChecked = info.status === 'SHIPPED' ? 'true' : (info.status === 'IN_PROGRESS' ? 'mixed' : 'false');
+      const checkTitle = `Status: ${meta.label} — click to cycle`;
+      const titleText = info.title || info.id;
       return `
-          <div class="chip-roadmap-item" data-roadmap-item="${escapeHtml(info.id)}">
-            <div class="git-dropdown-meta">
-              <div class="git-dropdown-row"><span>Item</span><code>${escapeHtml(info.id)}${info.isSubTask ? ' (sub-task)' : ''}</code></div>
-              ${info.title ? `<div class="chip-roadmap-title" title="${escapeHtml(info.title)}">${escapeHtml(info.title)}</div>` : ''}
-              <div class="git-dropdown-row"><span>Status</span><span class="chip-roadmap-status status-${info.status.toLowerCase()}">${escapeHtml(statusLabel(info.status))}</span></div>
-            </div>
-            <div class="chip-roadmap-actions" role="group" aria-label="Set ${escapeHtml(info.id)} status">${actionsHtml}</div>
-          </div>
+        <li class="chip-roadmap-row status-${info.status.toLowerCase()}" data-roadmap-item="${escapeHtml(info.id)}">
+          <button type="button" role="checkbox" aria-checked="${ariaChecked}" aria-label="${escapeHtml(`${info.id}: ${checkTitle}`)}" class="roadmap-check chip-roadmap-check${checkCls ? ` ${checkCls}` : ''}" data-roadmap-status-set="${escapeHtml(info.id)}" data-roadmap-status="${nextStatus}" data-chip-key="${escapeHtml(key)}" title="${escapeHtml(checkTitle)}" ${isLoading ? 'disabled' : ''}>${meta.symbol}</button>
+          <code class="chip-roadmap-id">${escapeHtml(info.id)}</code>
+          <span class="chip-roadmap-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</span>
+        </li>
       `;
     }).join('');
+
+    const bodyHtml = `
+      <div class="chip-popover-header">Roadmap <span class="chip-popover-count">${infos.length}</span></div>
+      <ul class="chip-roadmap-list">${rowsHtml}</ul>
+    `;
 
     return renderChipShell({
       key,
@@ -339,7 +373,7 @@
       toneCls: ` status-${primary.status.toLowerCase()}${primary.status === 'SHIPPED' ? ' is-shipped' : ''}`,
       tooltip,
       labelHtml: `${MILESTONE_SVG}<span class="chip-label">${escapeHtml(label)}</span>`,
-      bodyHtml: sectionsHtml,
+      bodyHtml,
       ariaLabel: `Roadmap item ${primary.id}`,
       options
     });
@@ -355,6 +389,7 @@
     formatRoadmapChipLabel,
     resolveIssueEntries,
     resolveRoadmapItemInfo,
+    getNextRoadmapStatus,
     renderIssueChip,
     renderRoadmapChip
   };

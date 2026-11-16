@@ -391,6 +391,43 @@ test('closeGitHubIssue (R12 / #11) - Happy Path: executes gh issue close with op
   }
 });
 
+test('closeGitHubIssue (#62) - Happy Path: upserts uncached issue into issuesCache and issues.json', async () => {
+  const { readFileSync } = await import('node:fs');
+  const dir = createTempDir('solony-close-uncached-');
+  clearGitHubIssuesCache();
+  try {
+    const solonyDir = join(dir, '.solony');
+    mkdirSync(solonyDir, { recursive: true });
+    writeFileSync(
+      join(solonyDir, 'issues.json'),
+      JSON.stringify([{ number: 11, title: 'Existing issue', state: 'OPEN' }]),
+      'utf8'
+    );
+    // Populate issuesCache without #62
+    fetchGitHubIssues(dir, { execFn: () => JSON.stringify([{ number: 11, title: 'Existing issue', state: 'OPEN', labels: [] }]) });
+    // Now warm cache via normal path so issuesCache is populated
+    const { refreshGitHubIssuesInBackground } = await import('../src/core/github-issues.mjs');
+    await refreshGitHubIssuesInBackground(dir, {
+      execFileFn: (_f, _a, _o, cb) => cb(null, JSON.stringify([{ number: 11, title: 'Existing issue', state: 'OPEN', labels: [] }]))
+    });
+
+    closeGitHubIssue(dir, { issueNumber: 62, execFn: () => '' });
+
+    const cachedList = fetchGitHubIssues(dir);
+    const upserted = cachedList.find((i) => i.number === 62);
+    assert.ok(upserted);
+    assert.equal(upserted.state, 'CLOSED');
+
+    const localList = JSON.parse(readFileSync(join(solonyDir, 'issues.json'), 'utf8'));
+    const upsertedLocal = localList.find((i) => i.number === 62);
+    assert.ok(upsertedLocal);
+    assert.equal(upsertedLocal.state, 'CLOSED');
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('closeGitHubIssue (R12 / #11) - Failure Path 1 & 2: invalid arguments throw TypeError and missing root throws Error', () => {
   assert.throws(() => closeGitHubIssue('', { issueNumber: 11 }), {
     name: 'TypeError',
