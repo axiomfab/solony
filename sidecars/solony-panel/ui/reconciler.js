@@ -60,6 +60,11 @@
       }
     }
 
+    const isMasonryGrid = Boolean(
+      gridElement.classList &&
+      typeof gridElement.classList.contains === 'function' &&
+      gridElement.classList.contains('is-masonry')
+    );
     const seenKeys = new Set();
 
     for (let i = 0; i < items.length; i += 1) {
@@ -99,6 +104,7 @@
               const staleNames = [];
               for (let a = 0; a < existingNode.attributes.length; a += 1) {
                 const existingName = existingNode.attributes[a].name;
+                if (isMasonryGrid && existingName === 'style') continue;
                 if (!freshAttrNames.has(existingName)) {
                   staleNames.push(existingName);
                 }

@@ -48,6 +48,28 @@
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
+  const { layoutAllCardGrids } = window.SolonyMasonry || {};
+  let masonryRafId = null;
+
+  function applyMasonryLayout(opts = {}) {
+    if (isDragging || typeof layoutAllCardGrids !== 'function') return;
+    layoutAllCardGrids(document, opts);
+  }
+
+  function scheduleMasonryLayout(opts = {}) {
+    if (isDragging || typeof layoutAllCardGrids !== 'function') return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (masonryRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(masonryRafId);
+      }
+      masonryRafId = requestAnimationFrame(() => {
+        masonryRafId = null;
+        applyMasonryLayout(opts);
+      });
+    } else {
+      applyMasonryLayout(opts);
+    }
+  }
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -374,6 +396,7 @@
           portfolioViewOpts
         );
         if (reconciled) {
+          applyMasonryLayout();
           bindWorkspaceEvents();
           return;
         }
@@ -381,6 +404,7 @@
       sortableInstances = destroySortables(sortableInstances);
       main.innerHTML = renderProgramPortfolioPanel(currentState, portfolioViewOpts);
       if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
+      applyMasonryLayout();
       bindWorkspaceEvents();
       if (typeof initProgramDragAndDrop === 'function') {
         sortableInstances = initProgramDragAndDrop({
@@ -417,6 +441,7 @@
             tabsNav.innerHTML = temp.firstElementChild.innerHTML;
           }
         }
+        applyMasonryLayout();
         bindWorkspaceEvents();
         return;
       }
@@ -441,6 +466,7 @@
     const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
+    if (activeTab === 'workers') applyMasonryLayout();
 
     bindWorkspaceEvents();
     if (activeTab === 'workers') {
@@ -1344,6 +1370,7 @@
 
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('resize', () => {
+      scheduleMasonryLayout();
       if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
         adjustGitDropdownPlacement(document);
       }

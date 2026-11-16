@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/cards.js';
+import '../sidecars/solony-panel/ui/masonry.js';
 import '../sidecars/solony-panel/ui/reconciler.js';
 import '../sidecars/solony-panel/ui/modals.js';
 import '../sidecars/solony-panel/ui/drag-drop.js';
@@ -4812,4 +4813,192 @@ test('R32 (#67, #68) syncBlinkPhase & inactive progress indicators - Failure Pat
     progress: { percent: 50, status: 'IN_PROGRESS' }
   }, false);
   assert.doesNotMatch(idleHtml, /is-active|card-progress-dot/);
+});
+
+test('R34 (#69) Hover and focus-within popovers elevate z-index and opacity on cards, mini-cards, and workspace sections', () => {
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  // .project-card elevates z-index: 60 and opacity: 1 for hover, focus-within, and .is-open
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.project-card:has\(\.card-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+
+  // Masonry-positioned cards keep position: absolute while elevating z-index: 60
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*60;/s);
+
+  // .bundled-mini-card and .program-ws-section also elevate for hovered/focused-within popovers
+  assert.match(css, /\.bundled-mini-card:has\(\.git-chip-wrap:hover\)[^}]*z-index:\s*55;/s);
+  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;/s);
+  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
+  assert.match(css, /\.program-ws-section:has\(\.overflow-menu-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
+});
+
+test('R34 (#70) computeColumnCount & computeGreedyMasonry - Happy Path: packs into shortest column with >=36px anti-jitter hysteresis', () => {
+  const { computeColumnCount, computeGreedyMasonry } = globalThis.SolonyMasonry;
+
+  assert.equal(computeColumnCount(360), 1);
+  assert.equal(computeColumnCount(779), 1);
+  assert.equal(computeColumnCount(780), 2);
+  assert.equal(computeColumnCount(1180), 3);
+
+  // 2 columns, gap 12: card1=200 (col0), card2=100 (col1), card3=120 (col1 -> 232), card4=80 (col0 -> 292)
+  const initial = computeGreedyMasonry([
+    { id: 'c1', height: 200 },
+    { id: 'c2', height: 100 },
+    { id: 'c3', height: 120 },
+    { id: 'c4', height: 80 }
+  ], 2, 12);
+
+  assert.equal(initial.recolumnized, true);
+  assert.deepEqual(initial.columnById, { c1: 0, c2: 1, c3: 1, c4: 0 });
+  assert.deepEqual(initial.placements.map((p) => ({ id: p.id, col: p.col, top: p.top })), [
+    { id: 'c1', col: 0, top: 0 },
+    { id: 'c2', col: 1, top: 0 },
+    { id: 'c3', col: 1, top: 112 },
+    { id: 'c4', col: 0, top: 212 }
+  ]);
+  assert.equal(initial.totalHeight, 292);
+
+  // Small 1-line height change (+20px on c2): greedy would move c3 to col0 saving 20px (< 36px), so keep columns!
+  const minorChange = computeGreedyMasonry([
+    { id: 'c1', height: 200 },
+    { id: 'c2', height: 120 },
+    { id: 'c3', height: 120 },
+    { id: 'c4', height: 80 }
+  ], 2, 12, { prevPlacement: initial, minSavingsPx: 36 });
+
+  assert.equal(minorChange.recolumnized, false);
+  assert.deepEqual(minorChange.columnById, initial.columnById);
+  // Same-column y-offset for c3 still adjusts smoothly from 112 -> 132
+  assert.equal(minorChange.placements[2].top, 132);
+
+  // Large height change (c2 grows to 250): kept col1=382, greedy moves c3->col0 (332) & c4->col1 (342), saving 40px >= 36px!
+  const majorChange = computeGreedyMasonry([
+    { id: 'c1', height: 200 },
+    { id: 'c2', height: 250 },
+    { id: 'c3', height: 120 },
+    { id: 'c4', height: 80 }
+  ], 2, 12, { prevPlacement: initial, minSavingsPx: 36 });
+
+  assert.equal(majorChange.recolumnized, true);
+  assert.equal(majorChange.columnById.c3, 0);
+  assert.equal(majorChange.columnById.c4, 1);
+});
+
+test('R34 (#70) layoutCardGrid, layoutAllCardGrids & masonry reconciliation - Happy Path & Failure Paths', () => {
+  const { computeColumnCount, computeGreedyMasonry, layoutCardGrid, layoutAllCardGrids } = globalThis.SolonyMasonry;
+  const { reconcileCardGrid } = globalThis.SolonyReconciler;
+
+  const makeMockCard = (id, height) => {
+    const attrs = new Map([['data-session-id', id], ['class', 'project-card']]);
+    return {
+      style: { left: '', top: '', width: '' },
+      offsetHeight: height,
+      className: 'project-card',
+      innerHTML: `<span>${id}</span>`,
+      get attributes() {
+        return Array.from(attrs.entries()).map(([name, value]) => ({ name, value }));
+      },
+      getAttribute: (name) => attrs.get(name) ?? null,
+      setAttribute: (name, value) => attrs.set(name, String(value)),
+      removeAttribute: (name) => attrs.delete(name)
+    };
+  };
+
+  const c1 = makeMockCard('s1', 200);
+  const c2 = makeMockCard('s2', 90);
+  const c3 = makeMockCard('s3', 90);
+  const c4 = makeMockCard('s4', 90);
+  const gridClasses = new Set(['card-grid']);
+  const mockGrid = {
+    clientWidth: 800,
+    style: { height: '' },
+    children: [c1, c2, c3, c4],
+    classList: {
+      add: (cls) => gridClasses.add(cls),
+      remove: (cls) => gridClasses.delete(cls),
+      contains: (cls) => gridClasses.has(cls)
+    },
+    appendChild: () => {},
+    insertBefore: () => {},
+    removeChild: () => {},
+    ownerDocument: {
+      createElement: () => {
+        const el = makeMockCard('tmp', 90);
+        return {
+          set innerHTML(html) {
+            const m = html.match(/data-session-id="([^"]+)"/);
+            if (m) el.setAttribute('data-session-id', m[1]);
+          },
+          get firstElementChild() { return el; }
+        };
+      }
+    }
+  };
+
+  const res = layoutCardGrid(mockGrid);
+  assert.equal(res.columnCount, 2);
+  assert.equal(gridClasses.has('is-masonry'), true);
+  // Content width = 800 - 16 = 784; colWidth = (784 - 12) / 2 = 386px
+  assert.equal(c1.style.width, '386px');
+  assert.equal(c1.style.left, '8px');
+  assert.equal(c1.style.top, '8px');
+  assert.equal(c2.style.left, '406px');
+  assert.equal(c2.style.top, '8px');
+  // c3 and c4 both pack into shorter column 1 (top: 110px and 212px < col0's 220px)
+  assert.equal(c3.style.left, '406px');
+  assert.equal(c3.style.top, '110px');
+  assert.equal(c4.style.left, '406px');
+  assert.equal(c4.style.top, '212px');
+
+  // Reconciling an .is-masonry grid preserves inline style positioning on existing cards
+  c1.setAttribute('style', 'width: 386px; left: 8px; top: 8px;');
+  reconcileCardGrid(
+    mockGrid,
+    [{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 's4' }],
+    (item) => `<div class="project-card" data-session-id="${item.id}"><span>${item.id}</span></div>`,
+    (item) => item.id
+  );
+  assert.equal(c1.getAttribute('style'), 'width: 386px; left: 8px; top: 8px;');
+
+  // Collapsing to 1 column clears masonry class and inline card positions
+  mockGrid.clientWidth = 420;
+  const singleRes = layoutCardGrid(mockGrid);
+  assert.equal(singleRes.columnCount, 1);
+  assert.equal(gridClasses.has('is-masonry'), false);
+  assert.equal(c1.style.left, '');
+  assert.equal(mockGrid.style.height, '');
+
+  // layoutAllCardGrids counts laid-out grids
+  mockGrid.clientWidth = 800;
+  const laidOut = layoutAllCardGrids({ querySelectorAll: () => [mockGrid] });
+  assert.equal(laidOut, 1);
+
+  // Failure paths
+  assert.throws(() => computeColumnCount(-1), {
+    name: 'TypeError',
+    message: /CRITICAL: contentWidth must be a non-negative finite number\./
+  });
+  assert.throws(() => computeColumnCount(500, { minColWidth: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.minColWidth must be a positive finite number\./
+  });
+  assert.throws(() => computeGreedyMasonry(null, 2), {
+    name: 'TypeError',
+    message: /CRITICAL: items must be an Array\./
+  });
+  assert.throws(() => computeGreedyMasonry([{ id: '', height: 50 }], 2), {
+    name: 'TypeError',
+    message: /CRITICAL: items\[0\]\.id must be a non-empty string\./
+  });
+  assert.throws(() => layoutCardGrid(null), {
+    name: 'TypeError',
+    message: /CRITICAL: gridEl must be a valid DOM element with a style object\./
+  });
+  assert.throws(() => layoutAllCardGrids(null), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a valid DOM Document with querySelectorAll\./
+  });
 });

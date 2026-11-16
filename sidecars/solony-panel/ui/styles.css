@@ -298,6 +298,17 @@ body {
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
+.card-grid.is-masonry {
+  position: relative;
+  display: block;
+}
+
+.card-grid.is-masonry > .project-card {
+  position: absolute;
+  margin: 0;
+  box-sizing: border-box;
+}
+
 .card-grid:empty::after {
   content: attr(data-empty-hint);
   color: var(--text-muted);
@@ -381,9 +392,24 @@ body {
   z-index: 60;
 }
 
-.project-card:has(.git-chip-wrap.is-loading:hover) {
-  opacity: 1;
+.project-card:has(.git-chip-wrap:hover),
+.project-card:has(.git-chip-wrap:focus-within),
+.project-card:has(.overflow-menu-wrap:hover),
+.project-card:has(.overflow-menu-wrap:focus-within),
+.project-card:has(.card-menu-wrap:hover) {
+  opacity: 1 !important;
   position: relative;
+  z-index: 60;
+}
+
+.card-grid.is-masonry > .project-card.has-open-popover,
+.card-grid.is-masonry > .project-card:has(.is-open),
+.card-grid.is-masonry > .project-card:has(.git-chip-wrap:hover),
+.card-grid.is-masonry > .project-card:has(.git-chip-wrap:focus-within),
+.card-grid.is-masonry > .project-card:has(.overflow-menu-wrap:hover),
+.card-grid.is-masonry > .project-card:has(.overflow-menu-wrap:focus-within),
+.card-grid.is-masonry > .project-card:has(.card-menu-wrap:hover) {
+  position: absolute;
   z-index: 60;
 }
 
@@ -1591,7 +1617,11 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   z-index: 55;
 }
 
-.bundled-mini-card:has(.git-chip-wrap.is-loading:hover) {
+.bundled-mini-card:has(.git-chip-wrap:hover),
+.bundled-mini-card:has(.git-chip-wrap:focus-within),
+.bundled-mini-card:has(.overflow-menu-wrap:hover),
+.bundled-mini-card:has(.overflow-menu-wrap:focus-within),
+.bundled-mini-card:has(.card-menu-wrap:hover) {
   opacity: 1;
   position: relative;
   z-index: 55;
@@ -1803,8 +1833,13 @@ body.is-program-mode .program-portfolio-bar {
 
 .program-ws-section.is-idle:hover,
 .program-ws-section.has-open-popover,
-.program-ws-section:has(.is-open) {
-  opacity: 1;
+.program-ws-section:has(.is-open),
+.program-ws-section:has(.git-chip-wrap:hover),
+.program-ws-section:has(.git-chip-wrap:focus-within),
+.program-ws-section:has(.overflow-menu-wrap:hover),
+.program-ws-section:has(.overflow-menu-wrap:focus-within),
+.program-ws-section:has(.card-menu-wrap:hover) {
+  opacity: 1 !important;
 }
 
 .program-ws-section.has-open-popover,
@@ -1813,7 +1848,11 @@ body.is-program-mode .program-portfolio-bar {
   z-index: 65;
 }
 
-.program-ws-section:has(.git-chip-wrap.is-loading:hover) {
+.program-ws-section:has(.git-chip-wrap:hover),
+.program-ws-section:has(.git-chip-wrap:focus-within),
+.program-ws-section:has(.overflow-menu-wrap:hover),
+.program-ws-section:has(.overflow-menu-wrap:focus-within),
+.program-ws-section:has(.card-menu-wrap:hover) {
   position: relative;
   z-index: 65;
 }
