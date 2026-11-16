@@ -50,7 +50,7 @@
   - [ ] **[R28.1]** Simplify Linked Issues popover with open/close checkboxes and auto-refresh missing titles [#60]
   - [ ] **[R28.2]** Replace Roadmap popover status buttons with compact 3-state checkbox [#61]
   - [ ] **[R28.3]** Sync uncached closed issues into `issuesCache` / `.solony/issues.json` so footer chips show strikethrough [#62]
-- [ ] **[R29]** Recover Orphaned `RUNNING` Archive Wrap-Up Jobs and Add Subprocess Timeouts [#58]
+- [x] **[R29]** Recover Orphaned `RUNNING` Archive Wrap-Up Jobs and Add Subprocess Timeouts [#58]
 - [ ] **[R30]** Fix Program Portfolio Section Dividers and Independent Worker Card Heights [#64] [#65]
   - [ ] **[R30.1]** Allow worker cards in `.card-grid` rows to have independent heights (`align-items: start`) [#64]
   - [ ] **[R30.2]** Move Program Portfolio horizontal divider from `.program-ws-header` to between `.program-ws-section` blocks [#65]
