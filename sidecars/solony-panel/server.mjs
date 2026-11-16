@@ -19,6 +19,7 @@ import {
   initWorkspace,
   mergeSessionBranch,
   normalizePath,
+  pushSessionBranch,
   readJsonSafe,
   removeWorkspaceFromProgram,
   unbundleSession,
@@ -264,6 +265,21 @@ app.api('/api/git-commit', (data) => {
     commitSessionChanges(canonicalRoot, data.conversationId.trim(), {
       commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
       pushRemote: Boolean(data.pushRemote)
+    });
+    clearSessionGitStateCache();
+    return getWorkspaceBoardState(canonicalRoot);
+  });
+}, 'POST');
+
+app.api('/api/git-push', (data) => {
+  if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId is required to push session changes.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return runGitApiWithStructuredErrors(() => {
+    pushSessionBranch(canonicalRoot, data.conversationId.trim(), {
+      remote: typeof data.remote === 'string' && data.remote.trim() ? data.remote.trim() : undefined
     });
     clearSessionGitStateCache();
     return getWorkspaceBoardState(canonicalRoot);

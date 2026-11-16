@@ -183,10 +183,10 @@ export function detectBranchMergeConflict(repoPath, baseBranch, branchName) {
 }
 
 /**
- * Reads Git branch, uncommitted file count, dirty file list, last commit summary, ahead count, merge status,
- * and pre-flight 3-way merge conflict state for a worktree.
+ * Reads Git branch, uncommitted file count, dirty file list, last commit summary, ahead count,
+ * unpushed commit count, merge status, and pre-flight 3-way merge conflict state for a worktree.
  * @param {string} worktreePath
- * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, hasMergeConflict: boolean, conflictFiles: string[] }}
+ * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, unpushedCommits: number, isMerged: boolean, hasMergeConflict: boolean, conflictFiles: string[] }}
  */
 export function getGitMetadata(worktreePath) {
   if (typeof worktreePath !== 'string' || !worktreePath.trim()) {
@@ -202,6 +202,7 @@ export function getGitMetadata(worktreePath) {
   let dirtyFiles = [];
   let lastCommit = '';
   let aheadCount = 0;
+  let unpushedCommits = 0;
   let isMerged = false;
   let hasMergeConflict = false;
   let conflictFiles = [];
@@ -260,16 +261,66 @@ export function getGitMetadata(worktreePath) {
         isMerged = false;
       }
     }
+  } else if (branch && branch !== 'HEAD') {
+    try {
+      let remoteAheadRaw = '';
+      try {
+        remoteAheadRaw = execFileSync(
+          'git',
+          ['-C', normalizedWorktree, 'rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`],
+          GIT_EXEC_OPTS
+        ).trim();
+      } catch {
+        try {
+          remoteAheadRaw = execFileSync(
+            'git',
+            ['-C', normalizedWorktree, 'rev-list', '--count', '@{u}..HEAD'],
+            GIT_EXEC_OPTS
+          ).trim();
+        } catch {
+          const originUrl = execFileSync(
+            'git',
+            ['-C', normalizedWorktree, 'config', '--get', 'remote.origin.url'],
+            GIT_EXEC_OPTS
+          ).trim();
+          if (originUrl) {
+            remoteAheadRaw = execFileSync(
+              'git',
+              ['-C', normalizedWorktree, 'rev-list', '--count', 'HEAD'],
+              GIT_EXEC_OPTS
+            ).trim();
+          }
+        }
+      }
+      aheadCount = Number(remoteAheadRaw) || 0;
+      unpushedCommits = aheadCount;
+    } catch {
+      aheadCount = 0;
+      unpushedCommits = 0;
+    }
   }
 
-  return { branch, uncommittedFiles, dirtyFiles, lastCommit, aheadCount, isMerged, hasMergeConflict, conflictFiles };
+  return { branch, uncommittedFiles, dirtyFiles, lastCommit, aheadCount, unpushedCommits, isMerged, hasMergeConflict, conflictFiles };
+}
+
+function resolveCleanedBranch(sess, storedGit) {
+  if (typeof sess.cleanedBranch === 'string' && sess.cleanedBranch.trim()) {
+    return sess.cleanedBranch.trim();
+  }
+  if (typeof storedGit?.cleanedBranch === 'string' && storedGit.cleanedBranch.trim()) {
+    return storedGit.cleanedBranch.trim();
+  }
+  if (storedGit?.branch && !DEFAULT_BASE_BRANCHES.has(storedGit.branch)) {
+    return storedGit.branch;
+  }
+  return null;
 }
 
 /**
  * Resolves live Git metadata for a session across active worktrees, canonical workspaces,
  * and post-merge deleted worktrees.
  * @param {object} sess
- * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles?: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, worktreeCleaned?: boolean, cleanedBranch?: string }}
+ * @returns {{ branch: string, uncommittedFiles: number, dirtyFiles?: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, unpushedCommits?: number, isMerged: boolean, worktreeCleaned?: boolean, cleanedBranch?: string }}
  */
 export function resolveSessionGitState(sess) {
   if (!sess || typeof sess !== 'object') {
@@ -284,18 +335,32 @@ export function resolveSessionGitState(sess) {
   const root = typeof sess.workspaceRoot === 'string' && sess.workspaceRoot.trim() ? normalizePath(sess.workspaceRoot) : '';
 
   if (storedGit.worktreeCleaned) {
-    const cleanedBranch = (typeof sess.cleanedBranch === 'string' && sess.cleanedBranch.trim())
-      ? sess.cleanedBranch.trim()
-      : ((typeof storedGit.cleanedBranch === 'string' && storedGit.cleanedBranch.trim())
-        ? storedGit.cleanedBranch.trim()
-        : (!DEFAULT_BASE_BRANCHES.has(storedGit.branch || '') ? storedGit.branch : null));
-    const activeBase = (root && existsSync(join(root, '.git')) && findBaseBranch(root)) || 'main';
+    const cleanedBranch = resolveCleanedBranch(sess, storedGit);
+    if (root && existsSync(join(root, '.git'))) {
+      const liveRootGit = getGitMetadata(root);
+      const activeBase = (liveRootGit.branch && liveRootGit.branch !== 'HEAD')
+        ? liveRootGit.branch
+        : (findBaseBranch(root) || 'main');
+      return {
+        ...liveRootGit,
+        branch: activeBase,
+        lastCommit: liveRootGit.lastCommit || storedGit.lastCommit || '',
+        isMerged: true,
+        hasMergeConflict: false,
+        conflictFiles: [],
+        worktreeCleaned: true,
+        ...(cleanedBranch ? { cleanedBranch } : {})
+      };
+    }
+    const storedAhead = Number(storedGit.aheadCount) || 0;
+    const storedUnpushed = Number(storedGit.unpushedCommits ?? storedAhead) || 0;
     return {
-      branch: activeBase,
-      uncommittedFiles: 0,
-      dirtyFiles: [],
+      branch: 'main',
+      uncommittedFiles: Number(storedGit.uncommittedFiles) || 0,
+      dirtyFiles: Array.isArray(storedGit.dirtyFiles) ? storedGit.dirtyFiles : [],
       lastCommit: storedGit.lastCommit || '',
-      aheadCount: 0,
+      aheadCount: storedAhead,
+      unpushedCommits: storedUnpushed,
       isMerged: true,
       worktreeCleaned: true,
       ...(cleanedBranch ? { cleanedBranch } : {})
@@ -440,15 +505,7 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
   }
 }
 
-/**
- * Stages and commits all uncommitted changes (`git add -A && git commit -m <msg>`) in a session's
- * linked worktree (or canonical checkout), optionally pushes to `origin`, and updates the session file.
- * @param {string} canonicalRoot
- * @param {string} conversationId
- * @param {{ commitMessage?: string, pushRemote?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, commitMessage: string, lastCommit: string, pushed: boolean, session: object }}
- */
-export function commitSessionChanges(canonicalRoot, conversationId, options = {}) {
+function resolveSessionCheckoutTarget(canonicalRoot, conversationId, options) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -457,12 +514,6 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
   }
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null plain object.');
-  }
-  if (options.commitMessage !== undefined && typeof options.commitMessage !== 'string') {
-    throw new TypeError('CRITICAL: options.commitMessage must be a string when provided.');
-  }
-  if (options.pushRemote !== undefined && typeof options.pushRemote !== 'boolean') {
-    throw new TypeError('CRITICAL: options.pushRemote must be a boolean when provided.');
   }
 
   const root = normalizePath(canonicalRoot);
@@ -481,13 +532,53 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
     throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
   }
 
-  const rawTargetDir = (sessionData.isLinkedWorktree && typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
+  const isPruned = Boolean(sessionData.git?.worktreeCleaned);
+  const rawTargetDir = (!isPruned && sessionData.isLinkedWorktree && typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
     ? sessionData.worktreePath.trim()
     : root;
   const targetDir = normalizePath(rawTargetDir);
   if (!existsSync(targetDir)) {
     throw new Error(`CRITICAL: Target checkout directory does not exist: '${targetDir}'.`);
   }
+
+  const cleanedBranch = resolveCleanedBranch(sessionData, sessionData.git);
+  return { root, convId, sessionFile, sessionData, targetDir, isPruned, cleanedBranch };
+}
+
+function preservePrunedGitState(refreshedGit, isPruned, cleanedBranch) {
+  if (!isPruned) {
+    return refreshedGit;
+  }
+  return {
+    ...refreshedGit,
+    isMerged: true,
+    hasMergeConflict: false,
+    conflictFiles: [],
+    worktreeCleaned: true,
+    ...(cleanedBranch ? { cleanedBranch } : {})
+  };
+}
+
+/**
+ * Stages and commits all uncommitted changes (`git add -A && git commit -m <msg>`) in a session's
+ * linked worktree (or canonical checkout), optionally pushes to `origin`, and updates the session file.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ commitMessage?: string, pushRemote?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, commitMessage: string, lastCommit: string, pushed: boolean, session: object }}
+ */
+export function commitSessionChanges(canonicalRoot, conversationId, options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.commitMessage !== undefined && typeof options.commitMessage !== 'string') {
+    throw new TypeError('CRITICAL: options.commitMessage must be a string when provided.');
+  }
+  if (options.pushRemote !== undefined && typeof options.pushRemote !== 'boolean') {
+    throw new TypeError('CRITICAL: options.pushRemote must be a boolean when provided.');
+  }
+  const { root, convId, sessionFile, sessionData, targetDir, isPruned, cleanedBranch } =
+    resolveSessionCheckoutTarget(canonicalRoot, conversationId, options);
 
   ensureGitExclude(root);
 
@@ -517,21 +608,23 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
   }
 
   let pushed = false;
-  const refreshedGit = getGitMetadata(targetDir);
+  let refreshedGit = getGitMetadata(targetDir);
   if (options.pushRemote) {
     const pushBranch = refreshedGit.branch && refreshedGit.branch !== 'HEAD' ? refreshedGit.branch : 'main';
     try {
       execFileSync('git', ['-C', targetDir, 'push', 'origin', pushBranch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       pushed = true;
+      refreshedGit = getGitMetadata(targetDir);
     } catch (err) {
       const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
       throw new Error(`CRITICAL: Committed changes in '${targetDir}', but failed to push '${pushBranch}' to 'origin': ${detail}`);
     }
   }
 
+  const nextGit = preservePrunedGitState(refreshedGit, isPruned, cleanedBranch);
   const updatedSession = {
     ...sessionData,
-    git: refreshedGit,
+    git: nextGit,
     updatedAt: new Date().toISOString()
   };
 
@@ -539,10 +632,75 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
 
   return {
     conversationId: convId,
-    branch: refreshedGit.branch,
+    branch: nextGit.branch,
     commitMessage: resolvedMessage,
-    lastCommit: refreshedGit.lastCommit,
+    lastCommit: nextGit.lastCommit,
     pushed,
+    session: updatedSession
+  };
+}
+
+/**
+ * Pushes local commits on a session's active branch (including post-prune `main` canonical root)
+ * to a configured Git remote (`origin` by default) and refreshes the persisted session Git metadata.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ remote?: string }} [options={}]
+ * @returns {{ conversationId: string, branch: string, remote: string, lastCommit: string, pushed: boolean, session: object }}
+ */
+export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.remote !== undefined && (typeof options.remote !== 'string' || !options.remote.trim())) {
+    throw new TypeError('CRITICAL: options.remote must be a non-empty string when provided.');
+  }
+  const { root, convId, sessionFile, sessionData, targetDir, isPruned, cleanedBranch } =
+    resolveSessionCheckoutTarget(canonicalRoot, conversationId, options);
+
+  ensureGitExclude(root);
+
+  const liveBefore = getGitMetadata(targetDir);
+  const pushBranch = (liveBefore.branch && liveBefore.branch !== 'HEAD')
+    ? liveBefore.branch
+    : (findBaseBranch(targetDir) || 'main');
+  const remoteName = options.remote ? options.remote.trim() : 'origin';
+
+  try {
+    execFileSync('git', ['-C', targetDir, 'remote', 'get-url', remoteName], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    const err = new Error(`CRITICAL: Git remote '${remoteName}' is not configured in '${targetDir}'.`);
+    err.code = 'GIT_ERROR';
+    err.details = { branch: pushBranch, remote: remoteName };
+    throw err;
+  }
+
+  try {
+    execFileSync('git', ['-C', targetDir, 'push', remoteName, pushBranch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
+    const pushErr = new Error(`CRITICAL: Failed to push '${pushBranch}' to '${remoteName}' in '${targetDir}': ${detail}`);
+    pushErr.code = 'GIT_ERROR';
+    pushErr.details = { branch: pushBranch, remote: remoteName };
+    throw pushErr;
+  }
+
+  const refreshedGit = getGitMetadata(targetDir);
+  const nextGit = preservePrunedGitState(refreshedGit, isPruned, cleanedBranch);
+  const updatedSession = {
+    ...sessionData,
+    git: nextGit,
+    updatedAt: new Date().toISOString()
+  };
+
+  writeJsonAtomic(sessionFile, updatedSession);
+
+  return {
+    conversationId: convId,
+    branch: nextGit.branch,
+    remote: remoteName,
+    lastCommit: nextGit.lastCommit,
+    pushed: true,
     session: updatedSession
   };
 }

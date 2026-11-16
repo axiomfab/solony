@@ -450,7 +450,8 @@
 
   /**
    * Evaluates whether a narrative string indicates an active stalled or blocked state.
-   * Prevents false-positive matches on positive resolution phrases (e.g., "Resolved merge conflict").
+   * Prevents false-positive matches on positive resolution phrases (e.g., "Resolved merge conflict",
+   * "merge conflict resolution", "handling merge conflict") and preventive/zero-failure phrasing.
    * @param {string} text
    * @returns {boolean}
    */
@@ -462,16 +463,34 @@
     if (!clean) {
       return false;
     }
-    // Check for hard stall indicators
-    if (/\b(stalled|blocked|failed|aborted)\b/i.test(clean)) {
-      return true;
+    if (/please\s+(?:resolve\s+this\s+merge\s+conflict|commit\s+your\s+worktree\s+changes)/i.test(clean)) {
+      return false;
     }
-    // Check for genuine git/merge/unresolved conflict indicators (avoid false positives on domain nouns like "conflict banners")
+    // Check for genuine hard stall indicators per clause
+    if (/\b(stalled|blocked|failed|aborted)\b/i.test(clean)) {
+      const clauses = clean.split(/[.!?;,]+/);
+      for (const clause of clauses) {
+        if (!/\b(stalled|blocked|failed|aborted)\b/i.test(clause)) continue;
+        const isNegatedCount = /\b(?:0|zero|no|not|never|without)\s+(?:\w+\s+)?(?:stalled|blocked|failed|aborted)\b/i.test(clause);
+        const isPreventiveOrFixed = /\b(fix(?:ed|es|ing)?|prevent(?:ed|s|ing)?|avoid(?:ed|s|ing)?|recover(?:ed|s|ing)?|clear(?:ed|s|ing)?|eliminat(?:e|ed|es|ing))\b[^.!?;,]{0,100}\b(stalled|blocked|failed|aborted)\b/i.test(clause);
+        if (!isNegatedCount && !isPreventiveOrFixed) {
+          return true;
+        }
+      }
+    }
+    // Check for genuine git/merge/unresolved conflict indicators (avoid false positives on conflict-resolution progress or domain nouns)
     if (/\b(merge|unresolved|git|rebase|cherry-pick)\s+conflicts?\b/i.test(clean)) {
-      const isResolved =
-        /\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?|without|no)\b[\w\s-]*\bconflicts?\b/i.test(clean) ||
-        /\bconflicts?\b[\w\s-]*\b(resolv(?:ed|ing|es?)|fix(?:ed|ing|es?)|clear(?:ed|ing|s)?)\b/i.test(clean);
-      return !isResolved;
+      const conflictClauses = clean.split(/[.!?;]+/);
+      for (const clause of conflictClauses) {
+        if (!/\b(merge|unresolved|git|rebase|cherry-pick)\s+conflicts?\b/i.test(clause)) continue;
+        const isResolvedOrHandling =
+          /(?:^|[\s(,;:])(resolv(?:e|ed|es|ing)|resolutions?|handl(?:e|ed|es|ing)|fix(?:ed|es|ing)?|clear(?:ed|s|ing)?|reconcil(?:e|ed|es|ing|iation)|address(?:ed|es|ing)|work(?:ed|s|ing)\s+on|investigat(?:e|ed|es|ing)|prevent(?:ed|s|ing)?|avoid(?:ed|s|ing)?|without|no|zero)\s+(?:[\w-]+\s+){0,4}conflicts?\b/i.test(clause) ||
+          /\bconflicts?\b(?:[-\s]+(?:was|were|is|are|has\s+been|have\s+been))?[-\s]+(?:resolv(?:e|ed|es|ing)|resolutions?|handl(?:ed|ing)|fix(?:ed|ing)|clear(?:ed|ing)|reconcil(?:ed|ing|iation)|address(?:ed|ing))\b(?![-/])/i.test(clause);
+        if (!isResolvedOrHandling) {
+          return true;
+        }
+      }
+      return false;
     }
     return false;
   }
@@ -537,8 +556,26 @@
       return 'COMPLETED';
     }
 
-    if (isNarrativeStalled(reasonStr) || isNarrativeStalled(summaryStr)) {
-      return 'BLOCKED';
+    if (
+      sess.lastEvent === 'Merge Conflict Resolution Requested' ||
+      sess.lastEvent === 'Resolving merge conflict' ||
+      sess.lastEvent === 'Dirty Worktree Commit Requested'
+    ) {
+      return 'IN_PROGRESS';
+    }
+
+    const cleanReason = reasonStr.trim();
+    if (cleanReason) {
+      if (isNarrativeStalled(cleanReason)) {
+        return 'BLOCKED';
+      }
+    } else {
+      const cleanSummary = summaryStr.trim();
+      const titleStr = typeof sess.title === 'string' ? sess.title.trim() : '';
+      const annotationTitleStr = typeof sess.annotationTitle === 'string' ? sess.annotationTitle.trim() : '';
+      if (cleanSummary && cleanSummary !== titleStr && cleanSummary !== annotationTitleStr && isNarrativeStalled(cleanSummary)) {
+        return 'BLOCKED';
+      }
     }
 
     return 'IN_PROGRESS';
@@ -1709,6 +1746,7 @@
       : null;
 
     const isBaseBranch = BASE_BRANCHES.has(branch);
+    const unpushedCount = isBaseBranch ? Math.max(Number(git.unpushedCommits) || 0, aheadCount) : 0;
     const hasPreflightConflict = Boolean(!classifiedError && !worktreeCleaned && !isMerged && !isBaseBranch && aheadCount > 0 && git.hasMergeConflict);
     const conflictFiles = Array.isArray(git.conflictFiles) ? git.conflictFiles : [];
 
@@ -1719,7 +1757,7 @@
         ? 'tone-dirty'
         : (hasPreflightConflict
           ? 'tone-conflict'
-          : ((isMerged || worktreeCleaned) ? 'tone-merged' : (aheadCount > 0 ? 'tone-ahead' : 'tone-clean'))));
+          : ((isMerged || worktreeCleaned) ? 'tone-merged' : ((aheadCount > 0 || unpushedCount > 0) ? 'tone-ahead' : 'tone-clean'))));
 
     const baseTooltip = worktreeCleaned
       ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
@@ -1744,7 +1782,7 @@
     else if (isLinkedWorktree) locationLabel = 'Isolated Worktree';
 
     let dirtyFilesHtml = '';
-    if (!worktreeCleaned && uncommitted > 0 && dirtyFiles.length > 0) {
+    if (uncommitted > 0 && dirtyFiles.length > 0) {
       const fileItemsHtml = dirtyFiles.slice(0, 15).map((df) => {
         const st = escapeHtml((df && df.status) ? df.status : 'M');
         const fp = escapeHtml((df && df.path) ? df.path : '');
@@ -1760,13 +1798,17 @@
       `;
     }
 
+    const pushBranchLabel = branch === 'HEAD' ? 'main' : branch;
+    const pushWord = unpushedCount === 1 ? 'commit' : 'commits';
+    const pushBtnHtml = (isBaseBranch && unpushedCount > 0)
+      ? `<button type="button" class="git-dropdown-action git-dropdown-push-btn" data-push-branch="${escapeHtml(convId)}">Push ${escapeHtml(pushBranchLabel)} to origin (${unpushedCount} ${pushWord})</button>`
+      : '';
+
     let actionHtml = '';
-    if (worktreeCleaned) {
-      actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
-    } else if (uncommitted > 0) {
+    if (uncommitted > 0) {
       const defaultMsg = resolveDefaultCommitMessage(target);
       const fileWord = uncommitted === 1 ? '1 file' : `${uncommitted} files`;
-      const secondaryHintHtml = !isBaseBranch && !isMerged
+      const secondaryHintHtml = !isBaseBranch && !isMerged && !worktreeCleaned
         ? `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`
         : '';
       actionHtml = `
@@ -1774,15 +1816,22 @@
           ${dirtyFilesHtml}
           <input type="text" class="git-commit-input" data-commit-msg-input="${escapeHtml(convId)}" value="${escapeHtml(defaultMsg)}" placeholder="Commit message..." aria-label="Commit message" />
           <button type="button" class="git-dropdown-action git-dropdown-commit-btn" data-commit-changes="${escapeHtml(convId)}">Commit changes (${fileWord})</button>
+          ${pushBtnHtml}
           ${secondaryHintHtml}
         </div>
       `;
+    } else if (isBaseBranch) {
+      if (unpushedCount > 0) {
+        actionHtml = pushBtnHtml;
+      } else if (worktreeCleaned) {
+        actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled>✓ Worktree &amp; branch cleaned</button>`;
+      } else {
+        actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled title="Working tree is clean on base branch">✓ Working tree clean (${escapeHtml(branch)})</button>`;
+      }
     } else if (!isMerged) {
       if (canMerge) {
         const commitWord = aheadCount === 1 ? 'commit' : 'commits';
         actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (${aheadCount} ${commitWord})</button>`;
-      } else if (isBaseBranch) {
-        actionHtml = `<button type="button" class="git-dropdown-action is-cleaned" disabled title="Working tree is clean on base branch">✓ Working tree clean (${escapeHtml(branch)})</button>`;
       } else {
         actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Commit changes on this feature branch before merging into main">Merge into main (no new commits)</button>`;
       }
@@ -1794,13 +1843,15 @@
     }
 
     const cleanedTargetLabel = cleanedBranch || cleanedWorktreePath || 'pruned';
-    const stateHead = isMerged ? '✓ Merged' : (aheadCount > 0 ? `↑${aheadCount} ahead` : 'Base');
+    const stateHead = isMerged ? '✓ Merged' : (isBaseBranch && unpushedCount > 0 ? `↑${unpushedCount} unpushed` : (aheadCount > 0 ? `↑${aheadCount} ahead` : 'Base'));
     const stateTail = uncommitted > 0 ? `● ${uncommitted} uncommitted` : '✓ Clean';
+    const prunedUnpushedLabel = unpushedCount > 0 ? ` • ↑${unpushedCount} unpushed` : '';
+    const prunedCleanLabel = uncommitted > 0 ? `● ${uncommitted} uncommitted` : 'Clean';
     const dropdownMetaHtml = worktreeCleaned
       ? `
             <div class="git-dropdown-row"><span>Active Checkout</span><code>${escapeHtml(branch)} (Canonical Root)</code></div>
             <div class="git-dropdown-row"><span>Cleaned Worktree</span><code>${escapeHtml(cleanedTargetLabel)}</code></div>
-            <div class="git-dropdown-row"><span>State</span><span>Merged &amp; Pruned (✓ Pruned) • Clean</span></div>
+            <div class="git-dropdown-row"><span>State</span><span>Merged &amp; Pruned (✓ Pruned)${prunedUnpushedLabel} • ${prunedCleanLabel}</span></div>
       `
       : `
             <div class="git-dropdown-row"><span>Branch</span><code class="git-branch-copy" data-copy-branch="${escapeHtml(branch)}" title="Click to copy branch: ${escapeHtml(branch)}">${escapeHtml(branch)}</code></div>

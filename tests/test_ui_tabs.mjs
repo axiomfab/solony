@@ -4041,3 +4041,148 @@ test('R16 (#42) stripLauncherMetadata - Failure Path 1 & 2: non-string inputs th
     message: /CRITICAL: rawText must be a string\./
   });
 });
+
+test('R17.1 (#48) renderGitStatusChip & server/app wiring - Happy Path: exposes live commit and push actions on main (including post-prune)', () => {
+  // 1. Post-prune main with uncommitted changes keeps Merged & Pruned badge AND exposes Commit workflow
+  const prunedDirtyMain = {
+    conversationId: 'sess-r17-pruned-dirty',
+    title: '[R17] Follow-up on main',
+    roadmapItemId: 'R17',
+    isLinkedWorktree: false,
+    cleanedBranch: 'feat/r17-feature',
+    git: {
+      branch: 'main',
+      cleanedBranch: 'feat/r17-feature',
+      uncommittedFiles: 2,
+      dirtyFiles: [
+        { status: 'M', path: 'src/core/git-resolver.mjs' },
+        { status: '??', path: 'tests/new.mjs' }
+      ],
+      aheadCount: 1,
+      unpushedCommits: 1,
+      isMerged: true,
+      worktreeCleaned: true
+    }
+  };
+  const prunedDirtyHtml = renderGitStatusChip(prunedDirtyMain, { isScratch: false, isOpen: true });
+  assert.match(prunedDirtyHtml, /class="git-status-chip tone-dirty/);
+  assert.match(prunedDirtyHtml, /Merged &amp; Pruned \(✓ Pruned\) • ↑1 unpushed • ● 2 uncommitted/);
+  assert.match(prunedDirtyHtml, /Review 2 uncommitted files/);
+  assert.match(prunedDirtyHtml, /data-commit-msg-input="sess-r17-pruned-dirty"/);
+  assert.match(prunedDirtyHtml, /data-commit-changes="sess-r17-pruned-dirty"/);
+  assert.match(prunedDirtyHtml, /Commit changes \(2 files\)/);
+  assert.match(prunedDirtyHtml, /data-push-branch="sess-r17-pruned-dirty"/);
+  assert.match(prunedDirtyHtml, /Push main to origin \(1 commit\)/);
+  assert.doesNotMatch(prunedDirtyHtml, /✓ Worktree &amp; branch cleaned/);
+
+  // 2. Post-prune clean main with unpushed commits keeps Merged & Pruned badge AND exposes Push to origin
+  const prunedAheadMain = {
+    conversationId: 'sess-r17-pruned-ahead',
+    isLinkedWorktree: false,
+    cleanedBranch: 'feat/r17-feature',
+    git: {
+      branch: 'main',
+      cleanedBranch: 'feat/r17-feature',
+      uncommittedFiles: 0,
+      dirtyFiles: [],
+      aheadCount: 2,
+      unpushedCommits: 2,
+      isMerged: true,
+      worktreeCleaned: true
+    }
+  };
+  const prunedAheadHtml = renderGitStatusChip(prunedAheadMain, { isScratch: false, isOpen: true });
+  assert.match(prunedAheadHtml, /Merged &amp; Pruned \(✓ Pruned\) • ↑2 unpushed • Clean/);
+  assert.match(prunedAheadHtml, /data-push-branch="sess-r17-pruned-ahead"/);
+  assert.match(prunedAheadHtml, /Push main to origin \(2 commits\)/);
+  assert.doesNotMatch(prunedAheadHtml, /✓ Worktree &amp; branch cleaned/);
+
+  // 3. Regular non-pruned main checkout with unpushed commit renders tone-ahead and Push button
+  const regularAheadMain = {
+    conversationId: 'sess-r17-main-ahead',
+    isLinkedWorktree: false,
+    git: {
+      branch: 'main',
+      uncommittedFiles: 0,
+      dirtyFiles: [],
+      aheadCount: 1,
+      unpushedCommits: 1,
+      isMerged: false
+    }
+  };
+  const regularAheadHtml = renderGitStatusChip(regularAheadMain, { isScratch: false, isOpen: true });
+  assert.match(regularAheadHtml, /class="git-status-chip tone-ahead/);
+  assert.match(regularAheadHtml, /<span>State<\/span><span>↑1 unpushed • ✓ Clean<\/span>/);
+  assert.match(regularAheadHtml, /data-push-branch="sess-r17-main-ahead"/);
+  assert.match(regularAheadHtml, /Push main to origin \(1 commit\)/);
+
+  // 4. Verify server.mjs exposes /api/git-push and app.js binds [data-push-branch]
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(serverSrc, /app\.api\('\/api\/git-push'/);
+  assert.match(serverSrc, /pushSessionBranch\(/);
+  assert.match(appSrc, /\[data-push-branch\]/);
+  assert.match(appSrc, /\/api\/git-push/);
+});
+
+test('R17.2 (#47) isNarrativeStalled, resolveSessionCheckpointStatus & renderSessionCard - Happy Path: conflict-resolution narratives never paint worker cards red (BLOCKED)', () => {
+  // Active conflict-resolution / handling phrases are NOT stalled
+  assert.equal(isNarrativeStalled('Re-running full npm test suite after merge conflict resolution.'), false);
+  assert.equal(isNarrativeStalled('Handling merge conflict in sidecars/solony-panel/ui/cards.js'), false);
+  assert.equal(isNarrativeStalled('Addressing merge conflicts with main'), false);
+  assert.equal(isNarrativeStalled('Reconciling git conflicts on feat/r17'), false);
+  assert.equal(isNarrativeStalled('Working on merge conflict in src/core/git-resolver.mjs'), false);
+  assert.equal(isNarrativeStalled('Merge conflict resolution in progress'), false);
+  assert.equal(isNarrativeStalled('Prevent active conflict-resolution narratives from turning worker cards red (BLOCKED)'), false);
+  assert.equal(isNarrativeStalled('320 pass, 0 failed'), false);
+
+  // Genuine unresolved conflicts or failures remain stalled
+  assert.equal(isNarrativeStalled('Merge conflict in sidecars/cards.js'), true);
+  assert.equal(isNarrativeStalled('Unresolved conflict on feat/branch'), true);
+  assert.equal(isNarrativeStalled('Failed to resolve merge conflict'), true);
+  assert.equal(isNarrativeStalled('Resolved merge conflict. Build failed with exit code 1'), true);
+  assert.equal(isNarrativeStalled('Resolved merge conflict, then build failed'), true);
+
+  // Worker session in brief inter-turn pause after conflict resolution keeps healthy IN_PROGRESS tone
+  const resolvingSession = {
+    conversationId: 'sess-r17-conflict-res',
+    title: '[R17] Support Commit & Push on main',
+    isWorking: false,
+    progress: {
+      percent: 85,
+      reason: 'Re-running full npm test suite after merge conflict resolution.'
+    },
+    git: { branch: 'feat/r17', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  assert.equal(resolveSessionCheckpointStatus(resolvingSession), 'IN_PROGRESS');
+  assert.equal(resolveSessionProgressTone(resolvingSession), 'healthy');
+  assert.equal(resolveCardStatusTone(resolvingSession), 'healthy');
+
+  const cardHtml = renderSessionCard(resolvingSession, false, {});
+  assert.match(cardHtml, /data-checkpoint-status="IN_PROGRESS"/);
+  assert.match(cardHtml, /data-status-tone="healthy"/);
+  assert.match(cardHtml, /class="card-inline-progress tone-healthy"/);
+  assert.doesNotMatch(cardHtml, /BLOCKED|is-stalled|tone-stalled/);
+
+  // Session with Merge Conflict Resolution Requested event also remains IN_PROGRESS during dispatch
+  const dispatchedResolution = {
+    conversationId: 'sess-r17-dispatched',
+    title: '[R17] Fix Merge Conflict',
+    isWorking: false,
+    lastEvent: 'Merge Conflict Resolution Requested',
+    progress: { percent: 50, reason: 'Merge conflict in src/core/git-resolver.mjs' }
+  };
+  assert.equal(resolveSessionCheckpointStatus(dispatchedResolution), 'IN_PROGRESS');
+  assert.equal(resolveSessionProgressTone(dispatchedResolution), 'healthy');
+});
+
+test('R17.2 (#47) isNarrativeStalled & resolveSessionCheckpointStatus - Failure Path 1 & 2: invalid types throw TypeError', () => {
+  assert.throws(() => isNarrativeStalled(undefined), {
+    name: 'TypeError',
+    message: /CRITICAL: text must be a string\./
+  });
+  assert.throws(() => resolveSessionCheckpointStatus('not-an-object'), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+});

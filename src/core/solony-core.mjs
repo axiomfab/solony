@@ -15,6 +15,7 @@ export {
   ensureGitExclude,
   ensureRoadmapWorktree,
   commitSessionChanges,
+  pushSessionBranch,
   GIT_ERROR_CODES,
   createGitActionError,
   classifyGitActionError,
