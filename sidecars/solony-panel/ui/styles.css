@@ -534,7 +534,6 @@ body {
   animation-delay: var(--solony-blink-delay, 0ms);
 }
 
-.card-inline-progress.is-active .card-progress-pct,
 .card-inline-progress.is-active .card-progress-fill {
   animation: solony-progress-dot-blink 1s steps(1, end) infinite;
   animation-delay: var(--solony-blink-delay, 0ms);

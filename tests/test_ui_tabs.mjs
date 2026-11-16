@@ -4776,7 +4776,8 @@ test('R32 (#67, #68) Three green shades, 0%-only blinking dot, and synchronized 
   }, false);
   assert.match(active0Html, /<span class="card-progress-dot" style="left:0" aria-hidden="true"><\/span>/);
 
-  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-pct,\s*\.card-inline-progress\.is-active \.card-progress-fill\s*\{[^}]*animation:\s*solony-progress-dot-blink\s+1s\s+steps\(1,\s*end\)\s+infinite;\s*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{[^}]*animation:\s*solony-progress-dot-blink\s+1s\s+steps\(1,\s*end\)\s+infinite;\s*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
+  assert.doesNotMatch(css, /\.card-inline-progress\.is-active\s+\.card-progress-pct\s*,\s*\.card-inline-progress\.is-active\s+\.card-progress-fill/s);
   assert.match(css, /\.card-progress-dot\s*\{[^}]*left:\s*0;[^}]*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
 
   // #68: syncBlinkPhase sets deterministic negative delay on .card-inline-progress.is-active
