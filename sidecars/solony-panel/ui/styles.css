@@ -393,6 +393,12 @@ body {
   z-index: 60;
 }
 
+.project-card:has(.git-chip-wrap.is-loading:hover) {
+  opacity: 1;
+  position: relative;
+  z-index: 60;
+}
+
 .project-card.is-archiving {
   opacity: 0.78 !important;
   border-color: rgba(56, 189, 248, 0.45);
@@ -1296,6 +1302,44 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   height: 10px;
 }
 
+.git-loading-status {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.68);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 75;
+}
+
+.git-loading-status.opens-down {
+  bottom: auto;
+  top: calc(100% + 8px);
+}
+
+.git-chip-wrap.is-loading:hover .git-loading-status {
+  display: inline-flex;
+}
+
+.git-loading-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-blue);
+  flex-shrink: 0;
+}
+
 .git-chip-dropdown::-webkit-scrollbar,
 .git-dirty-files-list::-webkit-scrollbar {
   width: 6px;
@@ -1575,6 +1619,12 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   z-index: 55;
 }
 
+.bundled-mini-card:has(.git-chip-wrap.is-loading:hover) {
+  opacity: 1;
+  position: relative;
+  z-index: 55;
+}
+
 .btn {
   cursor: pointer;
   border: 1px solid var(--border-subtle);
@@ -1782,6 +1832,11 @@ body.is-program-mode .program-portfolio-bar {
 
 .program-ws-section.has-open-popover,
 .program-ws-section:has(.is-open) {
+  position: relative;
+  z-index: 65;
+}
+
+.program-ws-section:has(.git-chip-wrap.is-loading:hover) {
   position: relative;
   z-index: 65;
 }
