@@ -4274,3 +4274,31 @@ test('R17.2 (#47) isNarrativeStalled & resolveSessionCheckpointStatus - Failure 
     message: /CRITICAL: sess must be a non-null plain object\./
   });
 });
+
+test('R22 (#52) Native Antigravity header and tab bar styling preserves DOM hooks without brand-dot or boxed tabs', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const uiDir = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'sidecars', 'solony-panel', 'ui');
+
+  const indexHtml = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  const tabsCss = fs.readFileSync(path.join(uiDir, 'tabs.css'), 'utf8');
+
+  // Required DOM hooks preserved
+  assert.match(indexHtml, /id="header-title"/);
+  assert.match(indexHtml, /id="mode-badge"/);
+  assert.match(indexHtml, /id="btn-refresh"/);
+  // Glowing brand-dot removed
+  assert.doesNotMatch(indexHtml, /brand-dot/);
+  assert.doesNotMatch(stylesCss, /\.brand-dot\b/);
+
+  // Compact native header styling
+  assert.match(stylesCss, /\.top-bar\s*\{[^}]*min-height:\s*36px/);
+  assert.match(stylesCss, /\.top-bar\s+\.btn-ghost\s*\{[^}]*border-color:\s*transparent/);
+
+  // Flat inline underline tab styling without heavy boxed container
+  assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*border-bottom:\s*1px solid/);
+  assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*background:\s*transparent/);
+  assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--accent-blue\)/);
+  assert.doesNotMatch(tabsCss, /\.tab-btn\s*\{[^}]*flex:\s*1/);
+});
