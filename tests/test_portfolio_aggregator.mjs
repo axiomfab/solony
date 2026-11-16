@@ -487,3 +487,72 @@ test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issues when issuesExplicit is true, while suppressing fallback when issuesExplicit is true and issues is empty', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-agg-r19-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'r19-ws',
+      name: 'R19 Issue Persistence',
+      description: 'Test issuesExplicit with empty and non-empty issues',
+      type: 'web'
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '- [ ] [R1] Milestone One [#99]'
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 1. Session with issuesExplicit: true AND non-empty issues -> must preserve #1 and #8
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'sess-explicit-nonempty.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'sess-explicit-nonempty',
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        roadmapItemId: 'R1',
+        issue: null,
+        issues: ['#8', '#1'],
+        issuesExplicit: true,
+        title: '[R1][#1][#8] Fix Persistence',
+        progress: { percent: 25, status: 'IN_PROGRESS' },
+        git: { branch: 'feat/r1', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    // 2. Session with issuesExplicit: true AND empty issues -> must suppress #99 milestone fallback
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'sess-explicit-empty.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'sess-explicit-empty',
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        roadmapItemId: 'R1',
+        issue: null,
+        issues: [],
+        issuesExplicit: true,
+        title: '[R1][#77] Explicitly Cleared',
+        progress: { percent: 10, status: 'IN_PROGRESS' },
+        git: { branch: 'feat/r1-cleared', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    const board = getWorkspaceBoardState(tmpDir);
+    const byId = new Map(board.atomicProjects.map((a) => [a.conversationId, a]));
+
+    assert.equal(byId.get('sess-explicit-nonempty').issue, '#1');
+    assert.deepEqual(byId.get('sess-explicit-nonempty').issues, ['#1', '#8']);
+
+    assert.equal(byId.get('sess-explicit-empty').issue, null);
+    assert.deepEqual(byId.get('sess-explicit-empty').issues, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

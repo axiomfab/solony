@@ -103,14 +103,12 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
   let resolvedIssues = [];
-  if (!session.issuesExplicit) {
-    try {
-      const fromArray = Array.isArray(session.issues) ? normalizeSessionIssues(session.issues) : [];
-      const fromScalar = session.issue ? normalizeSessionIssues(session.issue) : [];
-      resolvedIssues = normalizeSessionIssues([...fromArray, ...fromScalar]);
-    } catch {
-      resolvedIssues = session.issue ? [String(session.issue)] : [];
-    }
+  try {
+    const fromArray = Array.isArray(session.issues) ? normalizeSessionIssues(session.issues) : [];
+    const fromScalar = session.issue ? normalizeSessionIssues(session.issue) : [];
+    resolvedIssues = normalizeSessionIssues([...fromArray, ...fromScalar]);
+  } catch {
+    resolvedIssues = session.issue ? [String(session.issue)] : [];
   }
   const issueAssignment = resolvedIssues.length > 1
     ? `Issues: ${resolvedIssues.join(', ')}`

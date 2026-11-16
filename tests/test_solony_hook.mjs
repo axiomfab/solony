@@ -495,3 +495,57 @@ test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('R19 (#49) buildActiveProjectContextMessage & Stop hook - Happy Path & Failure Paths: preserves non-empty issues when issuesExplicit is true', () => {
+  const ctxNonEmpty = buildActiveProjectContextMessage(
+    { conversationId: 'conv-r19-1', title: 'R19', issue: null, issues: ['#8', '#1'], issuesExplicit: true },
+    'C:/repo'
+  );
+  assert.match(ctxNonEmpty, /- Issues: #1, #8/);
+
+  const ctxEmpty = buildActiveProjectContextMessage(
+    { conversationId: 'conv-r19-2', title: 'R19 Cleared', issue: null, issues: [], issuesExplicit: true },
+    'C:/repo'
+  );
+  assert.doesNotMatch(ctxEmpty, /Issue/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-r19-'));
+  const convId = `r19-hook-${Date.now()}`;
+  const pbtxtPath = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${convId}.pbtxt`);
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, { workspaceId: 'hook-r19', name: 'Hook R19', description: 'Hook R19 test', type: 'web' });
+
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: convId,
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        roadmapItemId: 'R1',
+        title: 'Fix Persistence',
+        issue: null,
+        issues: ['#1', '#8'],
+        issuesExplicit: true,
+        git: { branch: 'main', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+
+    processHookEvent('Stop', {
+      conversationId: convId,
+      workspacePaths: [tmpDir]
+    });
+
+    const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterStop.issue, '#1');
+    assert.deepEqual(afterStop.issues, ['#1', '#8']);
+    assert.equal(afterStop.issuesExplicit, false);
+  } finally {
+    if (fs.existsSync(pbtxtPath)) fs.rmSync(pbtxtPath, { force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

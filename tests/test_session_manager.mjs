@@ -1046,3 +1046,48 @@ test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Failure Path 1 & 2
     message: /CRITICAL: maxLen must be a finite number greater than 1, null, or undefined\./
   });
 });
+
+test('evaluateAutoElevation (R19 / #49) - Happy Path & Failure Paths: preserves non-empty stored issues even when issuesExplicit is true, and validates inputs', () => {
+  const preserved = evaluateAutoElevation(
+    {
+      conversationId: 'conv-r19-explicit-nonempty',
+      tier: 'ATOMIC',
+      issue: null,
+      issues: ['#8', '#1'],
+      issuesExplicit: true,
+      annotationTitle: '[R1][#99] Stale Title',
+      git: { branch: 'feat/issue-77', uncommittedFiles: 0 },
+      artifacts: {}
+    },
+    []
+  );
+  assert.equal(preserved.issue, '#1');
+  assert.deepEqual(preserved.issues, ['#1', '#8']);
+  assert.equal(preserved.issuesExplicit, false);
+
+  const cleared = evaluateAutoElevation(
+    {
+      conversationId: 'conv-r19-explicit-empty',
+      tier: 'ATOMIC',
+      issue: null,
+      issues: [],
+      issuesExplicit: true,
+      annotationTitle: '[R1][#99] Ignored Title',
+      git: { branch: 'feat/issue-77', uncommittedFiles: 0 },
+      artifacts: {}
+    },
+    []
+  );
+  assert.equal(cleared.issue, null);
+  assert.deepEqual(cleared.issues, []);
+  assert.equal(cleared.issuesExplicit, true);
+
+  assert.throws(() => evaluateAutoElevation(null, []), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a non-null object\./
+  });
+  assert.throws(() => evaluateAutoElevation({ conversationId: 'c1' }, 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: clusters must be an Array\./
+  });
+});
