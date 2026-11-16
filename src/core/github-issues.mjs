@@ -598,9 +598,25 @@ function validateCloseGitHubIssueInput(canonicalRoot, params) {
 }
 
 function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
+  let remoteInfo = null;
+  try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  const fallbackUrl = remoteInfo ? `${remoteInfo.webUrl}/issues/${parsedNum}` : '';
+
   const cached = issuesCache.get(root);
   if (cached && Array.isArray(cached.value)) {
-    cached.value = cached.value.map((iss) => (iss && iss.number === parsedNum ? { ...iss, state: nextState } : iss));
+    let found = false;
+    const nextList = cached.value.map((iss) => {
+      if (iss && iss.number === parsedNum) {
+        found = true;
+        return { ...iss, state: nextState };
+      }
+      return iss;
+    });
+    if (!found) {
+      nextList.push(categorizeIssue({ number: parsedNum, title: `#${parsedNum}`, state: nextState, url: fallbackUrl }));
+      nextList.sort((a, b) => a.number - b.number);
+    }
+    cached.value = nextList;
     cached.at = Date.now();
   }
 
@@ -608,10 +624,23 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
   if (existsSync(localFile)) {
     const localData = readJsonSafe(localFile, null);
     if (Array.isArray(localData)) {
+      let foundLocal = false;
       const updatedLocal = localData.map((iss) => {
         const num = typeof iss?.number === 'string' ? parseInt(iss.number.replace(/\D/g, ''), 10) : iss?.number;
-        return num === parsedNum ? { ...iss, state: nextState } : iss;
+        if (num === parsedNum) {
+          foundLocal = true;
+          return { ...iss, state: nextState };
+        }
+        return iss;
       });
+      if (!foundLocal) {
+        updatedLocal.push({ number: parsedNum, title: `#${parsedNum}`, state: nextState, ...(fallbackUrl ? { url: fallbackUrl } : {}) });
+        updatedLocal.sort((a, b) => {
+          const na = typeof a?.number === 'string' ? parseInt(a.number.replace(/\D/g, ''), 10) : Number(a?.number || 0);
+          const nb = typeof b?.number === 'string' ? parseInt(b.number.replace(/\D/g, ''), 10) : Number(b?.number || 0);
+          return na - nb;
+        });
+      }
       writeJsonAtomic(localFile, updatedLocal);
     }
   }
