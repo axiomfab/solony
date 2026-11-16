@@ -44,7 +44,7 @@
 - [x] **[R25]** Expand Solony MCP Server with Roadmap and GitHub Issue Tools [#56]
   - [ ] **[R25.1]** Add `solony_get_roadmap`, `solony_set_roadmap_status`, and `solony_add_roadmap_item` / `solony_link_roadmap_issue` MCP tools [#56]
   - [ ] **[R25.2]** Add `solony_list_issues`, `solony_close_issue`, and `solony_reopen_issue` MCP tools with issue cache refresh [#56]
-- [ ] **[R26]** Speed Up UI Git Operations via Non-Blocking Execution and Scoped Cache Invalidation [#59]
+- [x] **[R26]** Speed Up UI Git Operations via Non-Blocking Execution and Scoped Cache Invalidation [#59]
 - [x] **[R27]** Replace Active Session Pulse with Blinking Progress-Bar Dot and Remove 100% Checkmark [#57]
 - [x] **[R28]** Simplify Issue & Roadmap Popovers with Checkboxes and Fix Issue Cache Sync [#60] [#61] [#62]
   - [ ] **[R28.1]** Simplify Linked Issues popover with open/close checkboxes and auto-refresh missing titles [#60]
