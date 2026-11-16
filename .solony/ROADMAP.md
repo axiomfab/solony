@@ -55,3 +55,7 @@
   - [ ] **[R30.1]** Allow worker cards in `.card-grid` rows to have independent heights (`align-items: start`) [#64]
   - [ ] **[R30.2]** Move Program Portfolio horizontal divider from `.program-ws-header` to between `.program-ws-section` blocks [#65]
 - [ ] **[R31]** Make Worker Launch Non-Blocking and Fix Intermittent `plugin unavailable` Errors [#63]
+- [x] **[R32]** Refine Worker Card Green Shades and Active Progress-Bar Blinking Dot [#67] [#68]
+  - [ ] **[R32.1]** Use three distinct green shades for active, inactive (<100%), and completed (100% idle) worker cards [#67]
+  - [ ] **[R32.2]** Blink percentage and green fill on active >0% cards; show blinking green dot only at 0% [#68]
+- [x] **[R33]** Fast Cold-Start UI Render via Cached Initial `/api/state` and Background Hydration [#66]
