@@ -388,3 +388,35 @@ test('setRoadmapItemStatus - Failure Path 2: unknown roadmap item or missing roa
     rmSync(missing, { recursive: true, force: true });
   }
 });
+
+test('applyFreshIssuesToState - Happy Path: updates board.issues in PROGRAM mode and workspace.issues in WORKSPACE mode', () => {
+  const { applyFreshIssuesToState } = globalThis.SolonyChipPopovers;
+  const fresh = [{ number: 64, title: 'Independent heights', state: 'OPEN' }];
+  const programState = {
+    mode: 'PROGRAM',
+    workspaces: [
+      { path: 'C:/repo/solony', board: { issues: [], workspace: { issues: [] } } },
+      { path: 'C:/repo/other', board: { issues: [] } }
+    ]
+  };
+  assert.equal(applyFreshIssuesToState(programState, 'C:/repo/solony', fresh), true);
+  assert.deepEqual(programState.workspaces[0].board.issues, fresh);
+  assert.deepEqual(programState.workspaces[0].board.workspace.issues, fresh);
+  assert.deepEqual(programState.workspaces[1].board.issues, []);
+
+  const wsState = { mode: 'WORKSPACE', workspace: { issues: [] } };
+  assert.equal(applyFreshIssuesToState(wsState, null, fresh), true);
+  assert.deepEqual(wsState.workspace.issues, fresh);
+});
+
+test('applyFreshIssuesToState - Failure Path 1: invalid state or freshIssues throws TypeError', () => {
+  const { applyFreshIssuesToState } = globalThis.SolonyChipPopovers;
+  assert.throws(() => applyFreshIssuesToState(null, null, []), { name: 'TypeError', message: /CRITICAL: state/ });
+  assert.throws(() => applyFreshIssuesToState({}, null, 'not-an-array'), { name: 'TypeError', message: /CRITICAL: freshIssues/ });
+});
+
+test('applyFreshIssuesToState - Failure Path 2: invalid workspacePath throws TypeError and unknown workspace returns false', () => {
+  const { applyFreshIssuesToState } = globalThis.SolonyChipPopovers;
+  assert.throws(() => applyFreshIssuesToState({ mode: 'PROGRAM' }, 123, []), { name: 'TypeError', message: /CRITICAL: workspacePath/ });
+  assert.equal(applyFreshIssuesToState({ mode: 'PROGRAM', workspaces: [] }, 'C:/missing', []), false);
+});

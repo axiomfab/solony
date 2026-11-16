@@ -181,15 +181,11 @@
     apiCall(url, 'GET')
       .then((freshIssues) => {
         if (!Array.isArray(freshIssues) || !currentState) return;
-        if (currentState.mode === 'PROGRAM' && wsCtx.workspacePath) {
-          const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsCtx.workspacePath);
-          if (wsEntry && wsEntry.board && wsEntry.board.workspace) {
-            wsEntry.board.workspace.issues = freshIssues;
-          }
-        } else if (currentState.workspace) {
-          currentState.workspace.issues = freshIssues;
+        const updated = window.SolonyChipPopovers.applyFreshIssuesToState(currentState, wsCtx.workspacePath, freshIssues);
+        if (updated) {
+          lastStateSignature = computeStateSignature(currentState);
+          render(true);
         }
-        render(true);
       })
       .catch(() => { /* best-effort background refresh */ });
   }

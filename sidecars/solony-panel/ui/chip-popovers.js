@@ -379,6 +379,48 @@
     });
   }
 
+  /**
+   * Applies freshly fetched GitHub issues onto the client board state for either
+   * Program Portfolio (`wsEntry.board.issues`) or Workspace (`state.workspace.issues`) mode.
+   * @param {object} state
+   * @param {string|null|undefined} workspacePath
+   * @param {Array<object>} freshIssues
+   * @returns {boolean} True when state was updated
+   */
+  function applyFreshIssuesToState(state, workspacePath, freshIssues) {
+    assertPlainObject(state, 'state');
+    if (workspacePath !== undefined && workspacePath !== null && typeof workspacePath !== 'string') {
+      throw new TypeError('CRITICAL: workspacePath must be a string or null when provided.');
+    }
+    if (!Array.isArray(freshIssues)) {
+      throw new TypeError('CRITICAL: freshIssues must be an Array.');
+    }
+
+    if (state.mode === 'PROGRAM' && typeof workspacePath === 'string' && workspacePath.trim()) {
+      const targetPath = workspacePath.trim();
+      const wsEntry = (Array.isArray(state.workspaces) ? state.workspaces : []).find((w) => w && w.path === targetPath);
+      if (!wsEntry || !wsEntry.board || typeof wsEntry.board !== 'object') {
+        return false;
+      }
+      wsEntry.board.issues = freshIssues;
+      if (wsEntry.board.workspace && typeof wsEntry.board.workspace === 'object') {
+        wsEntry.board.workspace.issues = freshIssues;
+      }
+      return true;
+    }
+
+    let updated = false;
+    if (state.workspace && typeof state.workspace === 'object') {
+      state.workspace.issues = freshIssues;
+      updated = true;
+    }
+    if (Array.isArray(state.issues)) {
+      state.issues = freshIssues;
+      updated = true;
+    }
+    return updated;
+  }
+
   root.SolonyChipPopovers = {
     CHIP_POPOVER_KINDS,
     ISSUE_CHIP_MAX_LABELS,
@@ -390,6 +432,7 @@
     resolveIssueEntries,
     resolveRoadmapItemInfo,
     getNextRoadmapStatus,
+    applyFreshIssuesToState,
     renderIssueChip,
     renderRoadmapChip
   };
