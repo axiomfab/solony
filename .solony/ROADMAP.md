@@ -29,7 +29,7 @@
   - [ ] **[R15.2]** Differentiate Git chip icon between isolated worktree and main repository [#44]
   - [ ] **[R15.3]** Eliminate spurious ~8px vertical scrollbar in Git popover [#45]
 - [x] **[R16]** Strip Launcher Metadata Brackets from Worker Card Narratives [#42]
-- [ ] **[R17]** Support Commit & Push on `main` and Fix Conflict-Resolution Card Status [#47] [#48]
+- [x] **[R17]** Support Commit & Push on `main` and Fix Conflict-Resolution Card Status [#47] [#48]
   - [ ] **[R17.1]** Expose live commit and push-to-remote actions in Git popover after switching back to `main` [#48]
   - [ ] **[R17.2]** Prevent active conflict-resolution narratives from turning worker cards red (`BLOCKED`) [#47]
 - [x] **[R18]** Support Drag-and-Drop Workspace Reordering in Program Portfolio [#46]
