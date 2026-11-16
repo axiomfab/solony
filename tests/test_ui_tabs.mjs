@@ -4203,7 +4203,7 @@ test('R17.1 (#48) renderGitStatusChip & server/app wiring - Happy Path: exposes 
   const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
   const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
   assert.match(serverSrc, /app\.api\('\/api\/git-push'/);
-  assert.match(serverSrc, /pushSessionBranch\(/);
+  assert.match(serverSrc, /pushSessionBranch(?:Async)?\(|GIT_UI_ACTIONS\.PUSH/);
   assert.match(appSrc, /\[data-push-branch\]/);
   assert.match(appSrc, /\/api\/git-push/);
 });

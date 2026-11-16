@@ -2,9 +2,9 @@ import { execFile } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe } from './fs-atomic.mjs';
-import { cleanupSessionWorktree, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
+import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssueAsync } from './github-issues.mjs';
-import { clearSessionGitStateCache } from './portfolio-aggregator.mjs';
+import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './cluster-manager.mjs';
 import {
@@ -14,7 +14,7 @@ import {
   createSubprocessTimeoutError,
   formatArchiveWrapUpProgressMessage,
   isSubprocessTimeoutError,
-  refreshSessionGitAfterCommit,
+  refreshSessionGitAfterCommitAsync,
   resolveArchiveCommitTarget,
   resolveArchiveSubprocessTimeoutMs,
   resolveTargetMilestoneId,
@@ -189,7 +189,7 @@ function serializeJob(entry) {
   };
 }
 
-async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeoutMs, signal }) {
+async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeoutMs, signal }, hasCustomExec) {
   const { sessionFile, targetDir, commitMessage } = resolveArchiveCommitTarget(root, convId, cleanData.commitMessage || '');
   const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
   try {
@@ -202,7 +202,17 @@ async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeout
     const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
     throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
   }
-  refreshSessionGitAfterCommit(sessionFile, targetDir);
+  const refreshOpts = hasCustomExec
+    ? {
+        execFileFn: (cmd, args, opts, cb) => {
+          Promise.resolve(execRunner(cmd, args, opts)).then(
+            (stdout) => cb(null, String(stdout || ''), ''),
+            (err) => cb(err, '', '')
+          );
+        }
+      }
+    : {};
+  await refreshSessionGitAfterCommitAsync(sessionFile, targetDir, refreshOpts);
 }
 
 async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
@@ -221,7 +231,7 @@ async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
     pushErr.code = 'GIT_ERROR';
     throw pushErr;
   }
-  clearSessionGitStateCache();
+  invalidateSessionGitStateCache({ workspaceRoot: root });
 }
 
 async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMilestoneId, deps, timeoutMs) {
@@ -266,7 +276,7 @@ async function runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, ups
       if (dirtyTracked.length > 0) {
         await execRunner('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
         await execRunner('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
-        clearSessionGitStateCache();
+        invalidateSessionGitStateCache({ workspaceRoot: root });
         if (cleanData.pushRemote) {
           await execRunner('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
         }
@@ -299,8 +309,8 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
     : DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS;
   const ownerPid = deps.ownerPid !== undefined ? deps.ownerPid : process.pid;
   const execRunner = resolveExecRunner(deps);
-  const mergeFn = deps.mergeFn || mergeSessionBranch;
-  const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
+  const mergeFn = deps.mergeFn || mergeSessionBranchAsync;
+  const cleanupFn = deps.cleanupFn || cleanupSessionWorktreeAsync;
   const upsertRoadmapFn = deps.upsertRoadmapFn || upsertRoadmapItem;
   const archiveFn = deps.archiveFn || archiveSession;
   const yieldFn = deps.yieldFn || defaultYieldTurn;
@@ -390,13 +400,14 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
 
       try {
         if (stepMeta.id === 'commit') {
-          await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts);
+          const hasCustomExec = typeof deps.execAsyncFn === 'function' || typeof deps.execFn === 'function';
+          await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
           await mergeFn(root, convId);
-          clearSessionGitStateCache();
+          invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'prune') {
           await cleanupFn(root, convId, { deleteBranch: true });
-          clearSessionGitStateCache();
+          invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
         } else if (stepMeta.id === 'push') {
           await runPushStepAsync(root, execRunner, stepExecOpts);
         } else if (stepMeta.id === 'close_issue') {
@@ -407,7 +418,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
         } else if (stepMeta.id === 'archive') {
           if (isAborted()) throw makeAbortedError();
           const archiveRes = await archiveFn(root, convId);
-          clearSessionGitStateCache();
+          invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
           completedSteps.push(stepMeta.doneLabel);
           return archiveRes;
         }
@@ -581,7 +592,7 @@ export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
   }
 
   if (recovered.length > 0) {
-    clearSessionGitStateCache();
+    invalidateSessionGitStateCache({ workspaceRoot: root });
   }
   return { recoveredCount: recovered.length, recovered };
 }
@@ -680,7 +691,7 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
         if (current && current.jobId === jobId) {
           archiveJobs.delete(key);
         }
-        clearSessionGitStateCache();
+        invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
         resolve({ ok: true, status: 'COMPLETED', jobId, conversationId: convId, result });
       } catch (err) {
         const current = archiveJobs.get(key);
@@ -701,7 +712,7 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
             current.updatedAt = new Date().toISOString();
           }
         }
-        clearSessionGitStateCache();
+        invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
         resolve({
           ok: false,
           status: 'FAILED',
@@ -783,7 +794,7 @@ export function dismissArchiveWrapUpJob(canonicalRoot, conversationId) {
   if (existsSync(sessionFile)) {
     writeSessionArchiveProgress(root, convId, null);
   }
-  clearSessionGitStateCache();
+  invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
   return { dismissed: true, conversationId: convId };
 }
 

@@ -17,7 +17,9 @@ export {
   ensureGitExclude,
   ensureRoadmapWorktree,
   commitSessionChanges,
+  commitSessionChangesAsync,
   pushSessionBranch,
+  pushSessionBranchAsync,
   GIT_ERROR_CODES,
   createGitActionError,
   classifyGitActionError,
@@ -26,8 +28,16 @@ export {
   listBranchModifiedPaths,
   reconcileSolonyRoadmapMergeConflict,
   mergeSessionBranch,
-  cleanupSessionWorktree
+  mergeSessionBranchAsync,
+  cleanupSessionWorktree,
+  cleanupSessionWorktreeAsync
 } from './git-resolver.mjs';
+
+export {
+  GIT_UI_ACTIONS,
+  applyScopedGitActionCacheInvalidation,
+  runScopedGitBoardMutationAsync
+} from './git-ui-actions.mjs';
 
 export {
   initWorkspace,
@@ -97,6 +107,7 @@ export {
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
+  refreshSessionGitAfterCommitAsync,
   executeArchiveWrapUpPipeline
 } from './archive-pipeline.mjs';
 export {
@@ -130,7 +141,9 @@ export {
   enrollWorkspaceInProgram,
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
-  clearSessionGitStateCache
+  clearSessionGitStateCache,
+  invalidateSessionGitStateCache,
+  primeSessionGitStateCache
 } from './portfolio-aggregator.mjs';
 
 export {

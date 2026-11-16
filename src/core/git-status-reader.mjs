@@ -12,13 +12,20 @@ import { DEFAULT_BASE_BRANCHES, normalizePath } from './git-resolver.mjs';
  * receives stdout (or a thrown error) back, so both drivers share identical logic.
  */
 
-const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
-const GIT_PIPE_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
 const ASYNC_GIT_TIMEOUT_MS = 20_000;
+const SYNC_GIT_TIMEOUT_MS = 30_000;
 const ASYNC_GIT_MAX_BUFFER = 16 * 1024 * 1024;
 
+function buildGitEnv() {
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never'
+  };
+}
+
 /**
- * @typedef {{ args: string[], pipeStderr?: boolean }} GitStep
+ * @typedef {{ args: string[], pipeStderr?: boolean, timeoutMs?: number }} GitStep
  * @typedef {(file: string, args: string[], opts: object, cb: (err: Error|null, stdout: string, stderr: string) => void) => void} ExecFileFn
  */
 
@@ -27,7 +34,7 @@ const ASYNC_GIT_MAX_BUFFER = 16 * 1024 * 1024;
  * @param {Generator<GitStep, any, string>} gen
  * @returns {any}
  */
-function runGitStepsSync(gen) {
+export function runGitStepsSync(gen) {
   let input;
   let error = null;
   for (;;) {
@@ -35,7 +42,16 @@ function runGitStepsSync(gen) {
     if (step.done) return step.value;
     error = null;
     try {
-      input = execFileSync('git', step.value.args, step.value.pipeStderr ? GIT_PIPE_OPTS : GIT_EXEC_OPTS);
+      const timeout = (typeof step.value.timeoutMs === 'number' && step.value.timeoutMs > 0)
+        ? step.value.timeoutMs
+        : SYNC_GIT_TIMEOUT_MS;
+      input = execFileSync('git', step.value.args, {
+        encoding: 'utf8',
+        timeout,
+        windowsHide: true,
+        stdio: step.value.pipeStderr ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'pipe', 'ignore'],
+        env: buildGitEnv()
+      });
     } catch (err) {
       error = err || new Error('git failed');
     }
@@ -44,23 +60,28 @@ function runGitStepsSync(gen) {
 
 /**
  * Runs one git step via a callback-style `execFile`, normalizing failures to the
- * `execFileSync` error shape (`status` = exit code, `stdout` = captured stdout).
+ * `execFileSync` error shape (`status` = exit code, `stdout` and `stderr` captured).
  * @param {ExecFileFn} runner
  * @param {GitStep} step
  * @returns {Promise<string>}
  */
 function execGitStepAsync(runner, step) {
+  const timeout = (typeof step.timeoutMs === 'number' && step.timeoutMs > 0)
+    ? step.timeoutMs
+    : ASYNC_GIT_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     runner('git', step.args, {
       encoding: 'utf8',
       windowsHide: true,
-      timeout: ASYNC_GIT_TIMEOUT_MS,
-      maxBuffer: ASYNC_GIT_MAX_BUFFER
-    }, (err, stdout) => {
+      timeout,
+      maxBuffer: ASYNC_GIT_MAX_BUFFER,
+      env: buildGitEnv()
+    }, (err, stdout, stderr) => {
       if (err) {
         const normalized = err instanceof Error ? err : new Error(String(err));
         normalized.status = typeof normalized.code === 'number' ? normalized.code : (normalized.status ?? null);
-        normalized.stdout = String(stdout || '');
+        normalized.stdout = (stdout !== undefined && stdout !== '') ? String(stdout) : String(normalized.stdout || '');
+        normalized.stderr = (stderr !== undefined && stderr !== '') ? String(stderr) : String(normalized.stderr || '');
         reject(normalized);
         return;
       }
@@ -75,7 +96,7 @@ function execGitStepAsync(runner, step) {
  * @param {ExecFileFn} runner
  * @returns {Promise<any>}
  */
-async function runGitStepsAsync(gen, runner) {
+export async function runGitStepsAsync(gen, runner) {
   let input;
   let error = null;
   for (;;) {
@@ -90,7 +111,12 @@ async function runGitStepsAsync(gen, runner) {
   }
 }
 
-function resolveExecFileFn(options) {
+/**
+ * Validates optional `{ execFileFn }` options and returns the async runner function.
+ * @param {object} [options={}]
+ * @returns {ExecFileFn}
+ */
+export function resolveExecFileFn(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a plain object when provided.');
   }
@@ -111,7 +137,11 @@ function requireExistingDir(rawPath, label) {
   return normalized;
 }
 
-function* findBaseBranchSteps(normalized) {
+/**
+ * Generator yielding git steps to locate `main` or `master`.
+ * @param {string} normalized
+ */
+export function* findBaseBranchSteps(normalized) {
   for (const candidate of ['main', 'master']) {
     try {
       yield { args: ['-C', normalized, 'rev-parse', '--verify', candidate] };
@@ -154,7 +184,11 @@ function* mergeConflictSteps(root, baseBranch, branchName) {
   }
 }
 
-function* gitMetadataSteps(normalizedWorktree) {
+/**
+ * Generator yielding git steps to collect full worktree/repo metadata.
+ * @param {string} normalizedWorktree
+ */
+export function* gitMetadataSteps(normalizedWorktree) {
   let branch = 'HEAD';
   let uncommittedFiles = 0;
   let dirtyFiles = [];
@@ -264,7 +298,11 @@ export function resolveCleanedBranch(sess, storedGit) {
   return null;
 }
 
-function* sessionGitStateSteps(sess) {
+/**
+ * Generator yielding git steps to resolve live Git state for a Solony session record.
+ * @param {object} sess
+ */
+export function* sessionGitStateSteps(sess) {
   if (sess.isLinkedWorktree && typeof sess.worktreePath === 'string' && sess.worktreePath.trim() && existsSync(sess.worktreePath)) {
     return yield* gitMetadataSteps(requireExistingDir(sess.worktreePath, 'worktreePath'));
   }

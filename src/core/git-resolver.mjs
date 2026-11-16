@@ -2,7 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
-import { findBaseBranch, getGitMetadata, resolveCleanedBranch } from './git-status-reader.mjs';
+import {
+  findBaseBranch,
+  findBaseBranchSteps,
+  getGitMetadata,
+  gitMetadataSteps,
+  resolveCleanedBranch,
+  resolveExecFileFn,
+  runGitStepsAsync,
+  runGitStepsSync
+} from './git-status-reader.mjs';
 
 // Read-only status probes live in git-status-reader.mjs (shared sync/async drivers);
 // re-exported here so existing `git-resolver.mjs` importers keep working.
@@ -262,15 +271,7 @@ function preservePrunedGitState(refreshedGit, isPruned, cleanedBranch) {
   };
 }
 
-/**
- * Stages and commits all uncommitted changes (`git add -A && git commit -m <msg>`) in a session's
- * linked worktree (or canonical checkout), optionally pushes to `origin`, and updates the session file.
- * @param {string} canonicalRoot
- * @param {string} conversationId
- * @param {{ commitMessage?: string, pushRemote?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, commitMessage: string, lastCommit: string, pushed: boolean, session: object }}
- */
-export function commitSessionChanges(canonicalRoot, conversationId, options = {}) {
+function* commitSessionChangesSteps(canonicalRoot, conversationId, options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null plain object.');
   }
@@ -285,8 +286,14 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
 
   ensureGitExclude(root);
 
-  const liveGitBefore = getGitMetadata(targetDir);
-  if ((Number(liveGitBefore.uncommittedFiles) || 0) <= 0) {
+  let uncommittedBefore = 0;
+  try {
+    const statusOut = String(yield { args: ['-C', targetDir, 'status', '--porcelain'], timeoutMs: 30_000 });
+    uncommittedBefore = statusOut ? statusOut.split(/\r?\n/).filter((line) => line.trim().length > 0).length : 0;
+  } catch {
+    uncommittedBefore = 0;
+  }
+  if (uncommittedBefore <= 0) {
     throw new Error(`CRITICAL: Cannot commit changes for session '${convId}' because working tree '${targetDir}' has 0 uncommitted files.`);
   }
 
@@ -303,27 +310,32 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
     : `${defaultScope}: ${defaultSummary}`;
 
   try {
-    execFileSync('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    execFileSync('git', ['-C', targetDir, 'commit', '-m', resolvedMessage], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    yield { args: ['-C', targetDir, 'add', '-A'], pipeStderr: true, timeoutMs: 30_000 };
+    yield { args: ['-C', targetDir, 'commit', '-m', resolvedMessage], pipeStderr: true, timeoutMs: 30_000 };
   } catch (err) {
     const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
     throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
   }
 
   let pushed = false;
-  let refreshedGit = getGitMetadata(targetDir);
   if (options.pushRemote) {
-    const pushBranch = refreshedGit.branch && refreshedGit.branch !== 'HEAD' ? refreshedGit.branch : 'main';
+    let currentBranch = '';
     try {
-      execFileSync('git', ['-C', targetDir, 'push', 'origin', pushBranch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      currentBranch = String(yield { args: ['-C', targetDir, 'branch', '--show-current'], timeoutMs: 20_000 }).trim();
+    } catch {
+      currentBranch = '';
+    }
+    const pushBranch = currentBranch && currentBranch !== 'HEAD' ? currentBranch : 'main';
+    try {
+      yield { args: ['-C', targetDir, 'push', 'origin', pushBranch], pipeStderr: true, timeoutMs: 30_000 };
       pushed = true;
-      refreshedGit = getGitMetadata(targetDir);
     } catch (err) {
       const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
       throw new Error(`CRITICAL: Committed changes in '${targetDir}', but failed to push '${pushBranch}' to 'origin': ${detail}`);
     }
   }
 
+  const refreshedGit = yield* gitMetadataSteps(targetDir);
   const nextGit = preservePrunedGitState(refreshedGit, isPruned, cleanedBranch);
   const updatedSession = {
     ...sessionData,
@@ -344,14 +356,30 @@ export function commitSessionChanges(canonicalRoot, conversationId, options = {}
 }
 
 /**
- * Pushes local commits on a session's active branch (including post-prune `main` canonical root)
- * to a configured Git remote (`origin` by default) and refreshes the persisted session Git metadata.
+ * Stages and commits all uncommitted changes (`git add -A && git commit -m <msg>`) in a session's
+ * linked worktree (or canonical checkout), optionally pushes to `origin`, and updates the session file.
  * @param {string} canonicalRoot
  * @param {string} conversationId
- * @param {{ remote?: string }} [options={}]
- * @returns {{ conversationId: string, branch: string, remote: string, lastCommit: string, pushed: boolean, session: object }}
+ * @param {{ commitMessage?: string, pushRemote?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, commitMessage: string, lastCommit: string, pushed: boolean, session: object }}
  */
-export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
+export function commitSessionChanges(canonicalRoot, conversationId, options = {}) {
+  return runGitStepsSync(commitSessionChangesSteps(canonicalRoot, conversationId, options));
+}
+
+/**
+ * Non-blocking variant of {@link commitSessionChanges} executing git subprocesses via async `execFile`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ commitMessage?: string, pushRemote?: boolean, execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof commitSessionChanges>>}
+ */
+export async function commitSessionChangesAsync(canonicalRoot, conversationId, options = {}) {
+  const runner = resolveExecFileFn(options);
+  return runGitStepsAsync(commitSessionChangesSteps(canonicalRoot, conversationId, options), runner);
+}
+
+function* pushSessionBranchSteps(canonicalRoot, conversationId, options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null plain object.');
   }
@@ -363,14 +391,19 @@ export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
 
   ensureGitExclude(root);
 
-  const liveBefore = getGitMetadata(targetDir);
-  const pushBranch = (liveBefore.branch && liveBefore.branch !== 'HEAD')
-    ? liveBefore.branch
-    : (findBaseBranch(targetDir) || 'main');
+  let currentBranch = '';
+  try {
+    currentBranch = String(yield { args: ['-C', targetDir, 'branch', '--show-current'], timeoutMs: 20_000 }).trim();
+  } catch {
+    currentBranch = '';
+  }
+  const pushBranch = (currentBranch && currentBranch !== 'HEAD')
+    ? currentBranch
+    : ((yield* findBaseBranchSteps(targetDir)) || 'main');
   const remoteName = options.remote ? options.remote.trim() : 'origin';
 
   try {
-    execFileSync('git', ['-C', targetDir, 'remote', 'get-url', remoteName], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    yield { args: ['-C', targetDir, 'remote', 'get-url', remoteName], pipeStderr: true, timeoutMs: 20_000 };
   } catch {
     const err = new Error(`CRITICAL: Git remote '${remoteName}' is not configured in '${targetDir}'.`);
     err.code = 'GIT_ERROR';
@@ -379,7 +412,7 @@ export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
   }
 
   try {
-    execFileSync('git', ['-C', targetDir, 'push', remoteName, pushBranch], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    yield { args: ['-C', targetDir, 'push', remoteName, pushBranch], pipeStderr: true, timeoutMs: 30_000 };
   } catch (err) {
     const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
     const pushErr = new Error(`CRITICAL: Failed to push '${pushBranch}' to '${remoteName}' in '${targetDir}': ${detail}`);
@@ -388,7 +421,7 @@ export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
     throw pushErr;
   }
 
-  const refreshedGit = getGitMetadata(targetDir);
+  const refreshedGit = yield* gitMetadataSteps(targetDir);
   const nextGit = preservePrunedGitState(refreshedGit, isPruned, cleanedBranch);
   const updatedSession = {
     ...sessionData,
@@ -408,6 +441,30 @@ export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
   };
 }
 
+/**
+ * Pushes local commits on a session's active branch (including post-prune `main` canonical root)
+ * to a configured Git remote (`origin` by default) and refreshes the persisted session Git metadata.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ remote?: string }} [options={}]
+ * @returns {{ conversationId: string, branch: string, remote: string, lastCommit: string, pushed: boolean, session: object }}
+ */
+export function pushSessionBranch(canonicalRoot, conversationId, options = {}) {
+  return runGitStepsSync(pushSessionBranchSteps(canonicalRoot, conversationId, options));
+}
+
+/**
+ * Non-blocking variant of {@link pushSessionBranch} executing git subprocesses via async `execFile`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ remote?: string, execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof pushSessionBranch>>}
+ */
+export async function pushSessionBranchAsync(canonicalRoot, conversationId, options = {}) {
+  const runner = resolveExecFileFn(options);
+  return runGitStepsAsync(pushSessionBranchSteps(canonicalRoot, conversationId, options), runner);
+}
+
 export {
   GIT_ERROR_CODES,
   createGitActionError,
@@ -417,5 +474,7 @@ export {
   listBranchModifiedPaths,
   reconcileSolonyRoadmapMergeConflict,
   mergeSessionBranch,
-  cleanupSessionWorktree
+  mergeSessionBranchAsync,
+  cleanupSessionWorktree,
+  cleanupSessionWorktreeAsync
 } from './git-merge.mjs';
