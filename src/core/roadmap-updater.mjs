@@ -65,7 +65,8 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
         `$1${newMark}$2`
       );
 
-      // Re-evaluate parent milestone status
+      // Re-evaluate parent milestone status (the updated sub-task carries its NEW status so
+      // marking it `[/]` rolls the parent up to `[/]` even when no sibling has progress yet)
       const nextSubStatus = markToStatus(newMark);
       const updatedSubTasks = parent.subTasks.map((st) => (
         st.id === targetId ? { ...st, status: nextSubStatus, done: nextSubStatus === 'SHIPPED' } : st

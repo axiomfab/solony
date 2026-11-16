@@ -597,10 +597,10 @@ function validateCloseGitHubIssueInput(canonicalRoot, params) {
   return { root, parsedNum, cleanComment, args };
 }
 
-function applyClosedIssueCacheUpdate(root, parsedNum) {
+function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
   const cached = issuesCache.get(root);
   if (cached && Array.isArray(cached.value)) {
-    cached.value = cached.value.map((iss) => (iss && iss.number === parsedNum ? { ...iss, state: 'CLOSED' } : iss));
+    cached.value = cached.value.map((iss) => (iss && iss.number === parsedNum ? { ...iss, state: nextState } : iss));
     cached.at = Date.now();
   }
 
@@ -610,7 +610,7 @@ function applyClosedIssueCacheUpdate(root, parsedNum) {
     if (Array.isArray(localData)) {
       const updatedLocal = localData.map((iss) => {
         const num = typeof iss?.number === 'string' ? parseInt(iss.number.replace(/\D/g, ''), 10) : iss?.number;
-        return num === parsedNum ? { ...iss, state: 'CLOSED' } : iss;
+        return num === parsedNum ? { ...iss, state: nextState } : iss;
       });
       writeJsonAtomic(localFile, updatedLocal);
     }
@@ -618,6 +618,66 @@ function applyClosedIssueCacheUpdate(root, parsedNum) {
   if (cached) {
     cached.localMtimeMs = getLocalIssuesMtimeMs(root);
   }
+}
+
+function applyClosedIssueCacheUpdate(root, parsedNum) {
+  applyIssueStateCacheUpdate(root, parsedNum, 'CLOSED');
+}
+
+export const GITHUB_ISSUE_STATES = Object.freeze(['OPEN', 'CLOSED']);
+
+/**
+ * Closes or reopens a GitHub issue via `gh issue close|reopen <number>` without blocking the
+ * event loop. Unlike `closeGitHubIssueAsync` (best-effort, used by the archive wrap-up), this
+ * fails loud: a `gh` failure rejects and leaves the cached/local issue state untouched.
+ * On success, the in-memory `issuesCache` and `.solony/issues.json` (when present) are updated.
+ *
+ * @param {string} canonicalRoot
+ * @param {{ issueNumber: number | string, state: 'OPEN' | 'CLOSED', execFileFn?: Function }} params
+ *   `execFileFn` follows the `child_process.execFile(file, args, opts, callback)` signature.
+ * @returns {Promise<{ number: number, state: 'OPEN' | 'CLOSED' }>}
+ */
+export async function setGitHubIssueStateAsync(canonicalRoot, params) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new TypeError('CRITICAL: params must be a non-null plain object.');
+  }
+  const rawNum = params.issueNumber;
+  const parsedNum = typeof rawNum === 'string'
+    ? (/^(?:#|GH-|issue-)?\d+$/i.test(rawNum.trim()) ? parseInt(rawNum.trim().replace(/^(?:#|GH-|issue-)/i, ''), 10) : NaN)
+    : rawNum;
+  if (typeof parsedNum !== 'number' || !Number.isInteger(parsedNum) || parsedNum <= 0) {
+    throw new TypeError('CRITICAL: params.issueNumber must be a positive integer.');
+  }
+  const nextState = typeof params.state === 'string' ? params.state.trim().toUpperCase() : '';
+  if (!GITHUB_ISSUE_STATES.includes(nextState)) {
+    throw new TypeError(`CRITICAL: params.state must be one of: ${GITHUB_ISSUE_STATES.join(', ')}.`);
+  }
+  if (params.execFileFn !== undefined && typeof params.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: params.execFileFn must be a function when provided.');
+  }
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const verb = nextState === 'CLOSED' ? 'close' : 'reopen';
+  const runner = params.execFileFn || execFile;
+  await new Promise((resolve, reject) => {
+    runner('gh', ['issue', verb, String(parsedNum)], { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) {
+        const detail = String(stderr || '').trim() || err.message || 'unknown error';
+        reject(new Error(`CRITICAL: gh issue ${verb} #${parsedNum} failed: ${detail}`));
+        return;
+      }
+      resolve(stdout);
+    });
+  });
+
+  applyIssueStateCacheUpdate(root, parsedNum, nextState);
+  return { number: parsedNum, state: nextState };
 }
 
 /**

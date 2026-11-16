@@ -68,7 +68,7 @@ export {
   ROADMAP_STATUS_VALUES,
   resolveSolonyWorkspace,
   getWorkspaceRoadmap,
-  setRoadmapItemStatus,
+  setRoadmapItemStatus as setWorkspaceRoadmapStatus,
   addRoadmapItem,
   linkRoadmapIssues
 } from './roadmap-mutations.mjs';
@@ -106,7 +106,9 @@ export {
   bundleSessionsToCluster,
   unbundleSession,
   upsertClusterDeliverable,
-  upsertRoadmapItem
+  upsertRoadmapItem,
+  ROADMAP_ITEM_STATUSES,
+  setRoadmapItemStatus
 } from './cluster-manager.mjs';
 
 export {
@@ -137,7 +139,9 @@ export {
   refreshGitHubIssuesInBackground,
   clearGitHubIssuesCache,
   closeGitHubIssue,
-  closeGitHubIssueAsync
+  closeGitHubIssueAsync,
+  GITHUB_ISSUE_STATES,
+  setGitHubIssueStateAsync
 } from './github-issues.mjs';
 
 export {

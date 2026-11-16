@@ -24,7 +24,18 @@
   const expandedIdleWorkspaceIds = new Set();
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
+  const pendingGitActions = new Map();
   const pendingArchiveIds = new Set();
+
+  function setPendingGitAction(convId, label) {
+    pendingGitIds.add(convId);
+    pendingGitActions.set(convId, label);
+  }
+
+  function clearPendingGitAction(convId) {
+    pendingGitIds.delete(convId);
+    pendingGitActions.delete(convId);
+  }
   const gitActionErrors = new Map();
   const archiveProgressMap = new Map();
   const archiveActionErrors = new Map();
@@ -301,6 +312,7 @@
         openGitDropdownId,
         openOverflowMenuId,
         pendingGitIds,
+        pendingGitActions,
         pendingArchiveIds,
         gitActionErrors,
         archiveProgressMap,
@@ -342,7 +354,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -380,7 +392,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
 
     bindWorkspaceEvents();
@@ -704,6 +716,67 @@
         : { message };
     }
 
+    /**
+     * R23: Runs a footer chip popover mutation (issue close/reopen, roadmap status) with chip-level
+     * loading + error feedback, then re-opens the popover so the user sees the refreshed state.
+     * Chip keys (`issues:<cid>`, `roadmap:<cid>`) share the Git chip registry maps.
+     */
+    async function runChipPopoverAction(el, chipKey, path, body, failureLabel) {
+      const wsCtx = resolveCardWorkspaceContext(el);
+      gitActionErrors.delete(chipKey);
+      pendingGitIds.add(chipKey);
+      render(true);
+      try {
+        const nextState = await wsCtx.scopedApiCall(path, 'POST', body);
+        applyNextState(nextState);
+      } catch (err) {
+        console.error(`${failureLabel}:`, err);
+        gitActionErrors.set(chipKey, parseApiGitError(err, failureLabel));
+      } finally {
+        pendingGitIds.delete(chipKey);
+        openOverflowMenuId = null;
+        openGitDropdownId = chipKey;
+        render(true);
+        if (typeof adjustGitDropdownPlacement === 'function') {
+          adjustGitDropdownPlacement(document);
+        }
+      }
+    }
+
+    // R23 (#53): Close / reopen linked GitHub issues from the consolidated issue chip popover.
+    document.querySelectorAll('[data-issue-state-set]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const issueNumber = Number(btn.getAttribute('data-issue-state-set'));
+        const nextState = btn.getAttribute('data-issue-next-state');
+        const chipKey = btn.getAttribute('data-chip-key');
+        if (!chipKey || pendingGitIds.has(chipKey)) return;
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0 || (nextState !== 'OPEN' && nextState !== 'CLOSED')) {
+          gitActionErrors.set(chipKey, { message: 'Invalid issue action payload.' });
+          render(true);
+          return;
+        }
+        await runChipPopoverAction(btn, chipKey, '/api/issue-state', { issueNumber, state: nextState }, `Failed to ${nextState === 'CLOSED' ? 'close' : 'reopen'} #${issueNumber}`);
+      };
+    });
+
+    // R23 (#54): Set roadmap item status (Not Started / Working On It / Done) from the roadmap chip popover.
+    document.querySelectorAll('[data-roadmap-status-set]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const rmId = btn.getAttribute('data-roadmap-status-set');
+        const nextStatus = btn.getAttribute('data-roadmap-status');
+        const chipKey = btn.getAttribute('data-chip-key');
+        if (!chipKey || pendingGitIds.has(chipKey)) return;
+        if (!rmId || !['PLANNED', 'IN_PROGRESS', 'SHIPPED'].includes(nextStatus)) {
+          gitActionErrors.set(chipKey, { message: 'Invalid roadmap status payload.' });
+          render(true);
+          return;
+        }
+        await runChipPopoverAction(btn, chipKey, '/api/roadmap-status', { id: rmId, status: nextStatus }, `Failed to update ${rmId}`);
+      };
+    });
+
     document.querySelectorAll('[data-commit-msg-input]').forEach((inp) => {
       const convId = inp.getAttribute('data-commit-msg-input');
       if (convId && commitMessageDrafts.has(convId)) {
@@ -742,7 +815,7 @@
           ? msgInput.value.trim()
           : (commitMessageDrafts.get(convId) || '').trim();
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, 'Committing changes...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-commit', 'POST', {
@@ -757,7 +830,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Commit failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -769,8 +842,10 @@
         const convId = btn.getAttribute('data-push-branch');
         if (!convId || pendingGitIds.has(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
+        const sess = findSessionById(convId);
+        const pushBranchName = sess && sess.git && sess.git.branch && sess.git.branch !== 'HEAD' ? sess.git.branch : 'main';
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, `Pushing ${pushBranchName} to origin...`);
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-push', 'POST', { conversationId: convId });
@@ -781,7 +856,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Push failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -795,7 +870,7 @@
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, 'Merging into main...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId });
@@ -805,7 +880,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Merge failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -819,7 +894,7 @@
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, 'Stashing main & merging...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId, stashDirtyRoot: true });
@@ -829,7 +904,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Stash & merge failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -843,7 +918,7 @@
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, 'Switching base branch & merging...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId, checkoutBaseBranch: true });
@@ -853,7 +928,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Switch base & merge failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -867,7 +942,7 @@
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, 'Pruning worktree & branch...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-cleanup', 'POST', { conversationId: convId });
@@ -877,7 +952,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Worktree cleanup failed'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
@@ -907,7 +982,7 @@
         }
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
-        pendingGitIds.add(convId);
+        setPendingGitAction(convId, mode === 'commit_dirty' ? 'Asking worker to commit changes...' : 'Asking worker to resolve conflict...');
         render(true);
         try {
           const nextState = await wsCtx.scopedApiCall('/api/resolve-merge-conflict', 'POST', { conversationId: convId, errorMessage, mode });
@@ -920,7 +995,7 @@
           gitActionErrors.set(convId, parseApiGitError(err, 'Failed to message worker'));
           openGitDropdownId = convId;
         } finally {
-          pendingGitIds.delete(convId);
+          clearPendingGitAction(convId);
           render(true);
         }
       };
