@@ -4,9 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
   bundleSessionsToCluster,
-  cleanupSessionWorktree,
-  clearSessionGitStateCache,
-  commitSessionChanges,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
@@ -17,15 +14,16 @@ import {
   getProgramPortfolioState,
   getModelCatalogForState,
   getWorkspaceBoardState,
+  GIT_UI_ACTIONS,
   initProgram,
   initWorkspace,
-  mergeSessionBranch,
+  invalidateSessionGitStateCache,
   normalizePath,
-  pushSessionBranch,
   readJsonSafe,
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
   recoverOrphanedArchiveWrapUpJobs,
+  runScopedGitBoardMutationAsync,
   startArchiveWrapUpJob,
   unbundleSession,
   updateSessionInline,
@@ -260,9 +258,9 @@ app.api('/api/silence-session', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
-function runGitApiWithStructuredErrors(fn) {
+async function runGitApiWithStructuredErrors(fn) {
   try {
-    return fn();
+    return await fn();
   } catch (err) {
     if (err && typeof err.code === 'string' && err.code.trim()) {
       const payload = {
@@ -280,66 +278,54 @@ function runGitApiWithStructuredErrors(fn) {
   }
 }
 
-app.api('/api/git-commit', (data) => {
+app.api('/api/git-commit', async (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to commit session changes.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  return runGitApiWithStructuredErrors(() => {
-    commitSessionChanges(canonicalRoot, data.conversationId.trim(), {
-      commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
-      pushRemote: Boolean(data.pushRemote)
-    });
-    clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
-  });
+  return runGitApiWithStructuredErrors(() => runScopedGitBoardMutationAsync(canonicalRoot, GIT_UI_ACTIONS.COMMIT, {
+    conversationId: data.conversationId.trim(),
+    commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage : undefined,
+    pushRemote: Boolean(data.pushRemote)
+  }));
 }, 'POST');
 
-app.api('/api/git-push', (data) => {
+app.api('/api/git-push', async (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to push session changes.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  return runGitApiWithStructuredErrors(() => {
-    pushSessionBranch(canonicalRoot, data.conversationId.trim(), {
-      remote: typeof data.remote === 'string' && data.remote.trim() ? data.remote.trim() : undefined
-    });
-    clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
-  });
+  return runGitApiWithStructuredErrors(() => runScopedGitBoardMutationAsync(canonicalRoot, GIT_UI_ACTIONS.PUSH, {
+    conversationId: data.conversationId.trim(),
+    remote: typeof data.remote === 'string' && data.remote.trim() ? data.remote.trim() : undefined
+  }));
 }, 'POST');
 
-app.api('/api/git-merge', (data) => {
+app.api('/api/git-merge', async (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to merge a session branch.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  return runGitApiWithStructuredErrors(() => {
-    mergeSessionBranch(canonicalRoot, data.conversationId.trim(), {
-      stashDirtyRoot: Boolean(data.stashDirtyRoot),
-      checkoutBaseBranch: Boolean(data.checkoutBaseBranch)
-    });
-    clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
-  });
+  return runGitApiWithStructuredErrors(() => runScopedGitBoardMutationAsync(canonicalRoot, GIT_UI_ACTIONS.MERGE, {
+    conversationId: data.conversationId.trim(),
+    stashDirtyRoot: Boolean(data.stashDirtyRoot),
+    checkoutBaseBranch: Boolean(data.checkoutBaseBranch)
+  }));
 }, 'POST');
 
-app.api('/api/git-cleanup', (data) => {
+app.api('/api/git-cleanup', async (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to clean up a session worktree.');
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  return runGitApiWithStructuredErrors(() => {
-    cleanupSessionWorktree(canonicalRoot, data.conversationId.trim(), {
-      deleteBranch: data.deleteBranch !== false
-    });
-    clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
-  });
+  return runGitApiWithStructuredErrors(() => runScopedGitBoardMutationAsync(canonicalRoot, GIT_UI_ACTIONS.CLEANUP, {
+    conversationId: data.conversationId.trim(),
+    deleteBranch: data.deleteBranch !== false
+  }));
 }, 'POST');
 
 app.api('/api/resolve-merge-conflict', (data) => {
@@ -364,8 +350,8 @@ app.api('/api/resolve-merge-conflict', (data) => {
     canonicalRoot,
     lastEvent: mode === 'commit_dirty' ? 'Dirty Worktree Commit Requested' : 'Merge Conflict Resolution Requested'
   });
-  clearSessionGitStateCache();
-  return getWorkspaceBoardState(canonicalRoot);
+  invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: canonicalRoot });
+  return getWorkspaceBoardState(canonicalRoot, { hydration: 'background' });
 }, 'POST');
 
 app.api('/api/prepare-launch', (data) => {
@@ -507,11 +493,12 @@ app.api('/api/archive-session', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const convId = data.conversationId.trim();
   try {
     const { job, alreadyRunning } = startArchiveWrapUpJob(canonicalRoot, data);
-    clearSessionGitStateCache();
+    invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: canonicalRoot });
     return {
-      ...getWorkspaceBoardState(canonicalRoot),
+      ...getWorkspaceBoardState(canonicalRoot, { hydration: 'background' }),
       archiveJob: job,
       alreadyRunning
     };
@@ -537,10 +524,11 @@ app.api('/api/dismiss-archive-wrapup', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const convId = data.conversationId.trim();
   try {
-    dismissArchiveWrapUpJob(canonicalRoot, data.conversationId.trim());
-    clearSessionGitStateCache();
-    return getWorkspaceBoardState(canonicalRoot);
+    dismissArchiveWrapUpJob(canonicalRoot, convId);
+    invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: canonicalRoot });
+    return getWorkspaceBoardState(canonicalRoot, { hydration: 'background' });
   } catch (err) {
     const payload = {
       error: err?.message || 'Failed to dismiss archive wrap-up error',

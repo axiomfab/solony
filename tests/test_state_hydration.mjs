@@ -8,6 +8,8 @@ import {
   clearSessionGitStateCache,
   getHydrationStatus,
   getModelCatalogForState,
+  invalidateSessionGitStateCache,
+  primeSessionGitStateCache,
   resetHydrationState,
   resolveSessionGitForRead,
   scheduleHydrationTask,
@@ -224,4 +226,113 @@ test('getModelCatalogForState - Failure Paths 1 & 2: invalid options throw; inva
     console.warn = originalWarn;
     resetHydrationState();
   }
+});
+
+test('invalidateSessionGitStateCache - Happy Path: scopes invalidation to target worktree, session, or workspace without evicting unrelated caches or probes', async () => {
+  resetHydrationState();
+  const sessA1 = {
+    conversationId: 'conv-a1',
+    workspaceRoot: 'C:/repos/wsA',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repos/wsA/.solony/worktrees/wt1',
+    git: { branch: 'feat/wt1', lastCommit: 'aaa1111 wt1' }
+  };
+  const sessA2 = {
+    conversationId: 'conv-a2',
+    workspaceRoot: 'C:/repos/wsA',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repos/wsA/.solony/worktrees/wt2',
+    git: { branch: 'feat/wt2', lastCommit: 'aaa2222 wt2' }
+  };
+  const sessAMain = {
+    conversationId: 'conv-a-main',
+    workspaceRoot: 'C:/repos/wsA',
+    isLinkedWorktree: false,
+    git: { branch: 'main', lastCommit: 'aaa0000 main' }
+  };
+  const sessB1 = {
+    conversationId: 'conv-b1',
+    workspaceRoot: 'C:/repos/wsB',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repos/wsB/.solony/worktrees/wtB',
+    git: { branch: 'feat/wtb', lastCommit: 'bbb1111 wtb' }
+  };
+
+  const gitFor = (branch) => ({ ...LIVE_GIT, branch });
+  resolveSessionGitForRead(sessA1, { isWorking: false, hydration: 'sync', resolveSync: () => gitFor('feat/wt1') });
+  resolveSessionGitForRead(sessA2, { isWorking: false, hydration: 'sync', resolveSync: () => gitFor('feat/wt2') });
+  resolveSessionGitForRead(sessAMain, { isWorking: false, hydration: 'sync', resolveSync: () => gitFor('main') });
+  resolveSessionGitForRead(sessB1, { isWorking: false, hydration: 'sync', resolveSync: () => gitFor('feat/wtb') });
+
+  // 1. Worktree-scoped invalidation evicts only sessA1 (case-insensitive path matching).
+  const wtRes = invalidateSessionGitStateCache({ worktreePath: 'c:/repos/wsA/.solony/worktrees/wt1' });
+  assert.equal(wtRes.invalidatedCount, 1);
+  assert.equal(resolveSessionGitForRead(sessA1, { isWorking: false, hydration: 'background', resolveAsync: async () => gitFor('feat/wt1') }).cold, true);
+  assert.equal(resolveSessionGitForRead(sessA2, { isWorking: false, hydration: 'sync', resolveSync: () => { throw new Error('unexpected sync'); } }).cold, false);
+  assert.equal(resolveSessionGitForRead(sessB1, { isWorking: false, hydration: 'sync', resolveSync: () => { throw new Error('unexpected sync'); } }).cold, false);
+  await waitForHydrationIdle();
+
+  // 2. Workspace-scoped invalidation evicts all wsA sessions (root + worktrees) while keeping wsB warm.
+  const wsRes = invalidateSessionGitStateCache({ workspaceRoot: 'C:/repos/wsA' });
+  assert.equal(wsRes.invalidatedCount, 3);
+  assert.equal(resolveSessionGitForRead(sessB1, { isWorking: false, hydration: 'sync', resolveSync: () => { throw new Error('unexpected sync'); } }).cold, false);
+
+  // 3. In-flight background probes for the invalidated session are discarded while unrelated workspaces populate cache.
+  resetHydrationState();
+  const gateA = deferred();
+  const gateB = deferred();
+  resolveSessionGitForRead(sessA1, { isWorking: false, hydration: 'background', resolveAsync: async () => { await gateA.promise; return gitFor('feat/wt1'); } });
+  resolveSessionGitForRead(sessB1, { isWorking: false, hydration: 'background', resolveAsync: async () => { await gateB.promise; return gitFor('feat/wtb'); } });
+  invalidateSessionGitStateCache({ conversationId: 'conv-a1' });
+  gateA.resolve();
+  gateB.resolve();
+  await waitForHydrationIdle();
+
+  assert.equal(resolveSessionGitForRead(sessA1, { isWorking: false, hydration: 'background', resolveAsync: async () => gitFor('feat/wt1') }).cold, true);
+  assert.equal(resolveSessionGitForRead(sessB1, { isWorking: false, hydration: 'background', resolveAsync: async () => gitFor('feat/wtb') }).cold, false);
+  await waitForHydrationIdle();
+  resetHydrationState();
+});
+
+test('invalidateSessionGitStateCache - Failure Paths 1 & 2: invalid scope objects or empty/blank selectors throw TypeError', () => {
+  assert.throws(() => invalidateSessionGitStateCache(null), { name: 'TypeError', message: /CRITICAL: scope must be a non-null plain object/ });
+  assert.throws(() => invalidateSessionGitStateCache([]), { name: 'TypeError', message: /CRITICAL: scope must be a non-null plain object/ });
+  assert.throws(() => invalidateSessionGitStateCache({}), { name: 'TypeError', message: /CRITICAL: scope must specify at least one/ });
+  assert.throws(() => invalidateSessionGitStateCache({ conversationId: '   ' }), { name: 'TypeError', message: /CRITICAL: scope\.conversationId must be a non-empty string/ });
+  assert.throws(() => invalidateSessionGitStateCache({ worktreePath: 42 }), { name: 'TypeError', message: /CRITICAL: scope\.worktreePath must be a non-empty string/ });
+  assert.throws(() => invalidateSessionGitStateCache({ workspaceRoot: '' }), { name: 'TypeError', message: /CRITICAL: scope\.workspaceRoot must be a non-empty string/ });
+});
+
+test('primeSessionGitStateCache - Happy Path: primes authoritative live git state and avoids redundant sync/async probes', () => {
+  resetHydrationState();
+  const primed = primeSessionGitStateCache(SESSION, { ...LIVE_GIT, provisional: true }, { workspaceRoot: 'C:/does-not-matter' });
+  assert.equal('provisional' in primed.git, false);
+  assert.deepEqual(primed.git, LIVE_GIT);
+
+  const syncRead = resolveSessionGitForRead(SESSION, {
+    isWorking: false,
+    hydration: 'sync',
+    resolveSync: () => { throw new Error('must not call resolveSync after priming'); }
+  });
+  assert.equal(syncRead.cold, false);
+  assert.deepEqual(syncRead.git, LIVE_GIT);
+
+  const bgRead = resolveSessionGitForRead(SESSION, {
+    isWorking: false,
+    hydration: 'background',
+    resolveAsync: async () => { throw new Error('must not call resolveAsync after priming'); }
+  });
+  assert.equal(bgRead.cold, false);
+  assert.deepEqual(bgRead.git, LIVE_GIT);
+  resetHydrationState();
+});
+
+test('primeSessionGitStateCache - Failure Paths 1 & 2: invalid sess, gitState, or options throw TypeError', () => {
+  assert.throws(() => primeSessionGitStateCache(null, LIVE_GIT), { name: 'TypeError', message: /CRITICAL: sess must be a non-null plain object/ });
+  assert.throws(() => primeSessionGitStateCache([], LIVE_GIT), { name: 'TypeError', message: /CRITICAL: sess must be a non-null plain object/ });
+  assert.throws(() => primeSessionGitStateCache(SESSION, null), { name: 'TypeError', message: /CRITICAL: gitState must be a non-null plain object/ });
+  assert.throws(() => primeSessionGitStateCache(SESSION, []), { name: 'TypeError', message: /CRITICAL: gitState must be a non-null plain object/ });
+  assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, null), { name: 'TypeError', message: /CRITICAL: options must be a plain object/ });
+  assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, { nowMs: Number.NaN }), { name: 'TypeError', message: /CRITICAL: options\.nowMs must be a finite number/ });
+  assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, { workspaceRoot: 123 }), { name: 'TypeError', message: /CRITICAL: options\.workspaceRoot must be a string/ });
 });

@@ -1,3 +1,4 @@
+import { normalizePath } from './git-resolver.mjs';
 import { resolveSessionGitState, resolveSessionGitStateAsync } from './git-status-reader.mjs';
 import { DEFAULT_ACTIVE_MODEL_ID, DEFAULT_AGY_MODELS, discoverAvailableModels } from './worker-launcher.mjs';
 
@@ -17,6 +18,7 @@ const SESSION_GIT_CACHE_TTL_ACTIVE_MS = 3500;
 const SESSION_GIT_CACHE_TTL_IDLE_MS = 30_000;
 const MODEL_CATALOG_SNAPSHOT_TTL_MS = 30_000;
 const MAX_RECORDED_FAILURES = 50;
+const MAX_INVALIDATION_LOG = 128;
 
 let concurrency = DEFAULT_CONCURRENCY;
 let running = 0;
@@ -27,10 +29,14 @@ const inflight = new Map();
 /** @type {Map<string, { message: string, at: number }>} */
 const failures = new Map();
 
-// Session git: gitKey -> { ts, value }. `generation` invalidates in-flight results after a clear
-// (e.g. after a commit/merge) so a slow pre-mutation probe cannot overwrite fresher state.
+// Session git: gitKey -> { ts, value, conversationId, workspaceRoot, worktreePath, targetDir }.
+// `gitCacheGeneration` + `invalidationLog` invalidate in-flight probes for cleared/scoped targets
+// so a slow pre-mutation probe cannot overwrite fresher post-mutation state.
 const sessionGitStateCache = new Map();
 let gitCacheGeneration = 0;
+let invalidationSeq = 0;
+/** @type {Array<{ seq: number, conversationId: string, worktreePathLower: string, workspaceRootLower: string }>} */
+const invalidationLog = [];
 
 /** @type {{ at: number, value: { models: Array<object>, activeModelId: string } } | null} */
 let modelCatalogSnapshot = null;
@@ -132,6 +138,59 @@ export async function waitForHydrationIdle() {
   }
 }
 
+function extractSessionCacheMeta(sess, fallbackWorkspaceRoot = '') {
+  const conversationId = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
+  const rawWs = (typeof sess.workspaceRoot === 'string' && sess.workspaceRoot.trim())
+    ? sess.workspaceRoot.trim()
+    : (typeof fallbackWorkspaceRoot === 'string' && fallbackWorkspaceRoot.trim() ? fallbackWorkspaceRoot.trim() : '');
+  const workspaceRoot = rawWs ? normalizePath(rawWs) : '';
+  const worktreePath = (sess.isLinkedWorktree && typeof sess.worktreePath === 'string' && sess.worktreePath.trim())
+    ? normalizePath(sess.worktreePath.trim())
+    : '';
+  const targetDir = worktreePath || workspaceRoot;
+  return { conversationId, workspaceRoot, worktreePath, targetDir };
+}
+
+function isPathEqualOrInside(candidatePath, rootLower) {
+  if (!candidatePath || !rootLower) return false;
+  const candLower = candidatePath.toLowerCase();
+  return candLower === rootLower || candLower.startsWith(`${rootLower}/`);
+}
+
+function matchesInvalidationRule(meta, rule) {
+  if (rule.conversationId && meta.conversationId === rule.conversationId) {
+    return true;
+  }
+  if (rule.worktreePathLower) {
+    if (meta.worktreePath && meta.worktreePath.toLowerCase() === rule.worktreePathLower) {
+      return true;
+    }
+    if (meta.targetDir && meta.targetDir.toLowerCase() === rule.worktreePathLower) {
+      return true;
+    }
+  }
+  if (rule.workspaceRootLower) {
+    if (
+      isPathEqualOrInside(meta.workspaceRoot, rule.workspaceRootLower) ||
+      isPathEqualOrInside(meta.targetDir, rule.workspaceRootLower) ||
+      isPathEqualOrInside(meta.worktreePath, rule.workspaceRootLower)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function latestMatchingInvalidationSeq(meta) {
+  let latest = 0;
+  for (const rule of invalidationLog) {
+    if (rule.seq > latest && matchesInvalidationRule(meta, rule)) {
+      latest = rule.seq;
+    }
+  }
+  return latest;
+}
+
 /**
  * Clears the in-memory session Git state cache and invalidates in-flight background probes.
  * @returns {void}
@@ -139,6 +198,88 @@ export async function waitForHydrationIdle() {
 export function clearSessionGitStateCache() {
   sessionGitStateCache.clear();
   gitCacheGeneration += 1;
+  invalidationLog.length = 0;
+}
+
+/**
+ * Invalidates cached and in-flight session Git state entries matching a specific session,
+ * worktree, or workspace root while leaving unrelated sessions and workspaces warm.
+ * @param {{ conversationId?: string, worktreePath?: string, workspaceRoot?: string }} scope
+ * @returns {{ invalidatedCount: number }}
+ */
+export function invalidateSessionGitStateCache(scope) {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) {
+    throw new TypeError('CRITICAL: scope must be a non-null plain object.');
+  }
+  for (const field of ['conversationId', 'worktreePath', 'workspaceRoot']) {
+    if (scope[field] !== undefined && (typeof scope[field] !== 'string' || !scope[field].trim())) {
+      throw new TypeError(`CRITICAL: scope.${field} must be a non-empty string when provided.`);
+    }
+  }
+  const conversationId = scope.conversationId ? scope.conversationId.trim() : '';
+  const worktreePathLower = scope.worktreePath ? normalizePath(scope.worktreePath.trim()).toLowerCase() : '';
+  const workspaceRootLower = scope.workspaceRoot ? normalizePath(scope.workspaceRoot.trim()).toLowerCase() : '';
+
+  if (!conversationId && !worktreePathLower && !workspaceRootLower) {
+    throw new TypeError('CRITICAL: scope must specify at least one of conversationId, worktreePath, or workspaceRoot.');
+  }
+
+  const rule = {
+    seq: ++invalidationSeq,
+    conversationId,
+    worktreePathLower,
+    workspaceRootLower
+  };
+
+  let invalidatedCount = 0;
+  for (const [key, entry] of sessionGitStateCache.entries()) {
+    if (matchesInvalidationRule(entry, rule)) {
+      sessionGitStateCache.delete(key);
+      invalidatedCount += 1;
+    }
+  }
+
+  if (invalidationLog.length >= MAX_INVALIDATION_LOG) {
+    gitCacheGeneration += 1;
+    invalidationLog.length = 0;
+  } else {
+    invalidationLog.push(rule);
+  }
+
+  return { invalidatedCount };
+}
+
+/**
+ * Primes the in-memory session Git state cache with fresh post-mutation Git metadata
+ * so the immediate board read returns authoritative live state with zero extra git spawns.
+ * @param {object} sess
+ * @param {object} gitState
+ * @param {{ nowMs?: number, workspaceRoot?: string }} [options={}]
+ * @returns {{ gitKey: string, git: object }}
+ */
+export function primeSessionGitStateCache(sess, gitState, options = {}) {
+  if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+    throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+  }
+  if (!gitState || typeof gitState !== 'object' || Array.isArray(gitState)) {
+    throw new TypeError('CRITICAL: gitState must be a non-null plain object.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  if (options.workspaceRoot !== undefined && typeof options.workspaceRoot !== 'string') {
+    throw new TypeError('CRITICAL: options.workspaceRoot must be a string when provided.');
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
+  }
+
+  const gitKey = buildSessionGitKey(sess);
+  const meta = extractSessionCacheMeta(sess, options.workspaceRoot || '');
+  const { provisional: _ignored, ...cleanGit } = gitState;
+  sessionGitStateCache.set(gitKey, { ts: nowMs, value: cleanGit, ...meta });
+  return { gitKey, git: cleanGit };
 }
 
 /**
@@ -231,6 +372,9 @@ export function resolveSessionGitForRead(sess, options) {
   if (options.requestCache !== undefined && !(options.requestCache instanceof Map)) {
     throw new TypeError('CRITICAL: options.requestCache must be a Map when provided.');
   }
+  if (options.workspaceRoot !== undefined && typeof options.workspaceRoot !== 'string') {
+    throw new TypeError('CRITICAL: options.workspaceRoot must be a string when provided.');
+  }
   const resolveSync = options.resolveSync || resolveSessionGitState;
   const resolveAsync = options.resolveAsync || resolveSessionGitStateAsync;
   if (typeof resolveSync !== 'function' || typeof resolveAsync !== 'function') {
@@ -242,6 +386,7 @@ export function resolveSessionGitForRead(sess, options) {
   }
 
   const gitKey = buildSessionGitKey(sess);
+  const meta = extractSessionCacheMeta(sess, options.workspaceRoot || '');
   const requestCache = options.requestCache;
   if (requestCache && requestCache.has(gitKey)) {
     return requestCache.get(gitKey);
@@ -254,22 +399,28 @@ export function resolveSessionGitForRead(sess, options) {
     result = { git: ttlEntry.value, cold: false };
   } else if (options.hydration === 'sync') {
     const value = resolveSync(sess);
-    sessionGitStateCache.set(gitKey, { ts: nowMs, value });
+    sessionGitStateCache.set(gitKey, { ts: nowMs, value, ...meta });
     result = { git: value, cold: false };
   } else {
     const generation = gitCacheGeneration;
+    const startSeq = invalidationSeq;
+    const matchedSeq = latestMatchingInvalidationSeq(meta);
     const snapshot = { ...sess };
-    scheduleHydrationTask(`git:${gitKey}`, async () => {
+    const isStillValid = () =>
+      generation === gitCacheGeneration &&
+      !invalidationLog.some((r) => r.seq > startSeq && matchesInvalidationRule(meta, r));
+
+    scheduleHydrationTask(`git:${generation}:${matchedSeq}:${gitKey}`, async () => {
       try {
         const value = await resolveAsync(snapshot);
-        if (generation === gitCacheGeneration) {
-          sessionGitStateCache.set(gitKey, { ts: Date.now(), value });
+        if (isStillValid()) {
+          sessionGitStateCache.set(gitKey, { ts: Date.now(), value, ...meta });
         }
         return value;
       } catch (err) {
         // Back off: remember the provisional state for one TTL window instead of re-probing every poll.
-        if (generation === gitCacheGeneration && !sessionGitStateCache.has(gitKey)) {
-          sessionGitStateCache.set(gitKey, { ts: Date.now(), value: buildProvisionalGitState(snapshot) });
+        if (isStillValid() && !sessionGitStateCache.has(gitKey)) {
+          sessionGitStateCache.set(gitKey, { ts: Date.now(), value: buildProvisionalGitState(snapshot), ...meta });
         }
         throw err;
       }

@@ -9,7 +9,13 @@ import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckp
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
-import { buildProvisionalGitState, clearSessionGitStateCache, resolveSessionGitForRead } from './state-hydration.mjs';
+import {
+  buildProvisionalGitState,
+  clearSessionGitStateCache,
+  invalidateSessionGitStateCache,
+  primeSessionGitStateCache,
+  resolveSessionGitForRead
+} from './state-hydration.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -64,7 +70,7 @@ function readJsonDirectory(dirPath) {
 
 // Tiered Git state TTL cache + background hydration live in state-hydration.mjs
 // (each uncached resolution spawns 3-6 git processes, ~200-500ms on Windows).
-export { clearSessionGitStateCache };
+export { clearSessionGitStateCache, invalidateSessionGitStateCache, primeSessionGitStateCache };
 
 /**
  * Validates the optional board-read options and returns the hydration mode.
@@ -95,7 +101,7 @@ function resolveHydrationMode(options) {
  * @param {{ cold: boolean }} hydrationTracker Set to `cold: true` when provisional git data is returned.
  * @returns {object}
  */
-function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker) {
+function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, workspaceRoot) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
   }
@@ -152,7 +158,8 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
       isWorking,
       hydration,
       requestCache: gitStateCache instanceof Map ? gitStateCache : undefined,
-      nowMs
+      nowMs,
+      workspaceRoot
     });
     liveGit = gitRead.git;
     if (gitRead.cold) hydrationTracker.cold = true;
@@ -245,7 +252,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const hydrationTracker = { cold: false };
   recoverOrphanedArchiveWrapUpJobs(root);
   const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
-  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker));
+  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, root));
 
   const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);

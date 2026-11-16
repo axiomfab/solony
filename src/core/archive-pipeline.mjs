@@ -2,10 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { cleanupSessionWorktree, getGitMetadata, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
+import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
 import { loadWorkspaceRoadmap } from './roadmap-markdown.mjs';
-import { clearSessionGitStateCache } from './portfolio-aggregator.mjs';
+import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './cluster-manager.mjs';
 
@@ -460,8 +460,36 @@ export function resolveArchiveCommitTarget(root, convId, commitMessage = '') {
   return { sessionFile, targetDir, commitMessage: resolvedMessage };
 }
 
+function readRefreshTargetSession(sessionFile) {
+  if (!existsSync(sessionFile)) return null;
+  const fresh = readJsonSafe(sessionFile, null);
+  return (fresh && typeof fresh === 'object') ? fresh : null;
+}
+
+function resolveConvIdFromSession(fresh) {
+  return (fresh && typeof fresh.conversationId === 'string' && fresh.conversationId.trim())
+    ? fresh.conversationId.trim()
+    : '';
+}
+
+function persistAndPrimeRefreshedGit(sessionFile, targetDir, fresh, refreshedGit) {
+  const convId = resolveConvIdFromSession(fresh);
+  const updatedSession = {
+    ...fresh,
+    git: refreshedGit,
+    updatedAt: new Date().toISOString()
+  };
+  writeJsonAtomic(sessionFile, updatedSession);
+  invalidateSessionGitStateCache({
+    worktreePath: targetDir,
+    ...(convId ? { conversationId: convId } : {})
+  });
+  primeSessionGitStateCache(updatedSession, refreshedGit);
+}
+
 /**
- * Refreshes cached Git metadata inside a session JSON file after a commit step and clears board Git caches.
+ * Refreshes cached Git metadata inside a session JSON file after a commit step,
+ * applies scoped cache invalidation, and primes the updated session Git state.
  * @param {string} sessionFile
  * @param {string} targetDir
  * @returns {void}
@@ -473,22 +501,59 @@ export function refreshSessionGitAfterCommit(sessionFile, targetDir) {
   if (typeof targetDir !== 'string' || !targetDir.trim()) {
     throw new TypeError('CRITICAL: targetDir must be a non-empty string.');
   }
-  if (existsSync(sessionFile)) {
-    try {
-      const fresh = readJsonSafe(sessionFile, null);
-      if (fresh && typeof fresh === 'object') {
-        const refreshedGit = getGitMetadata(targetDir);
-        writeJsonAtomic(sessionFile, {
-          ...fresh,
-          git: refreshedGit,
-          updatedAt: new Date().toISOString()
-        });
-      }
-    } catch {
-      // ignore optional metadata refresh if mocked in tests
+  let convId = '';
+  try {
+    const fresh = readRefreshTargetSession(sessionFile);
+    convId = resolveConvIdFromSession(fresh);
+    if (fresh) {
+      persistAndPrimeRefreshedGit(sessionFile, targetDir, fresh, getGitMetadata(targetDir));
+      return;
     }
+  } catch {
+    // ignore optional metadata refresh if mocked in tests
   }
-  clearSessionGitStateCache();
+  invalidateSessionGitStateCache({
+    worktreePath: targetDir,
+    ...(convId ? { conversationId: convId } : {})
+  });
+}
+
+/**
+ * Non-blocking variant of {@link refreshSessionGitAfterCommit} using `getGitMetadataAsync`.
+ * @param {string} sessionFile
+ * @param {string} targetDir
+ * @param {{ execFileFn?: Function }} [options={}]
+ * @returns {Promise<void>}
+ */
+export async function refreshSessionGitAfterCommitAsync(sessionFile, targetDir, options = {}) {
+  if (typeof sessionFile !== 'string' || !sessionFile.trim()) {
+    throw new TypeError('CRITICAL: sessionFile must be a non-empty string.');
+  }
+  if (typeof targetDir !== 'string' || !targetDir.trim()) {
+    throw new TypeError('CRITICAL: targetDir must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
+  }
+  let convId = '';
+  try {
+    const fresh = readRefreshTargetSession(sessionFile);
+    convId = resolveConvIdFromSession(fresh);
+    if (fresh) {
+      const refreshedGit = await getGitMetadataAsync(targetDir, options);
+      persistAndPrimeRefreshedGit(sessionFile, targetDir, fresh, refreshedGit);
+      return;
+    }
+  } catch {
+    // ignore optional metadata refresh if mocked in tests
+  }
+  invalidateSessionGitStateCache({
+    worktreePath: targetDir,
+    ...(convId ? { conversationId: convId } : {})
+  });
 }
 
 function runCommitStep(root, convId, data, exec, timeoutMs) {
@@ -553,7 +618,7 @@ function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, ex
       if (dirtyTracked.length > 0) {
         exec('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
         exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
-        clearSessionGitStateCache();
+        invalidateSessionGitStateCache({ workspaceRoot: root });
         if (data.pushRemote) {
           exec('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
         }
@@ -710,7 +775,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     const meta = stepMetaFor('merge', 'Merging branch into main…', 'Merged into main');
     runTrackedStep(meta, () => {
       mergeFn(root, convId);
-      clearSessionGitStateCache();
+      invalidateSessionGitStateCache({ workspaceRoot: root });
     });
     if (onlyStep === 'merge') return { ok: true, step: 'merge', completedSteps: [...completedSteps] };
   }
@@ -720,7 +785,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     const meta = stepMetaFor('prune', 'Pruning worktree & feature branch…', 'Pruned worktree');
     runTrackedStep(meta, () => {
       cleanupFn(root, convId, { deleteBranch: true });
-      clearSessionGitStateCache();
+      invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
     });
     if (onlyStep === 'prune') return { ok: true, step: 'prune', completedSteps: [...completedSteps] };
   }

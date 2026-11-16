@@ -242,9 +242,16 @@
 
   function applyNextState(nextState) {
     if (!nextState || typeof nextState !== 'object') return;
-    currentState = { ...currentState, ...nextState, availableModels: nextState.availableModels || currentState?.availableModels || [], activeModelId: nextState.activeModelId || currentState?.activeModelId || '' };
+    currentState = {
+      ...currentState,
+      ...nextState,
+      hydrating: Boolean(nextState.hydrating),
+      availableModels: nextState.availableModels || currentState?.availableModels || [],
+      activeModelId: nextState.activeModelId || currentState?.activeModelId || ''
+    };
     lastStateSignature = computeStateSignature(currentState);
     scheduleArchivePollIfNeeded();
+    scheduleHydrationPollIfNeeded();
   }
 
   function onModalStateCompleted(nextState) {

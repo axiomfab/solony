@@ -1,484 +1,46 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
+import { DEFAULT_BASE_BRANCHES, ensureGitExclude, normalizePath } from './git-resolver.mjs';
 import {
-  DEFAULT_BASE_BRANCHES,
-  ensureGitExclude,
-  findBaseBranch,
-  getGitMetadata,
-  normalizePath,
-  resolveSessionGitState
-} from './git-resolver.mjs';
-import { parseRoadmapMarkdown, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
+  findBaseBranchSteps,
+  gitMetadataSteps,
+  resolveExecFileFn,
+  runGitStepsAsync,
+  runGitStepsSync,
+  sessionGitStateSteps
+} from './git-status-reader.mjs';
+import {
+  GIT_ERROR_CODES,
+  applyStashSteps,
+  classifyGitActionError,
+  createGitActionError,
+  dropStashIfTopSteps,
+  getStashTopShaSteps,
+  isSolonyMetadataPath,
+  listBranchModifiedPaths,
+  listBranchModifiedPathsSteps,
+  listDirtyRepoPaths,
+  listDirtyRepoPathsSteps,
+  listUnmergedPathsSteps,
+  reconcileSolonyRoadmapMergeConflict,
+  reconcileSolonyRoadmapMergeConflictSteps,
+  resetAndCleanUntrackedFromStashSteps,
+  runNonFatalPluginSync,
+  scheduleNonFatalPluginSync
+} from './git-merge-helpers.mjs';
 
-const GIT_EXEC_OPTS = { encoding: 'utf8', timeout: 30_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
-const GIT_PIPE_OPTS = { encoding: 'utf8', timeout: 30_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+export {
+  GIT_ERROR_CODES,
+  createGitActionError,
+  classifyGitActionError,
+  isSolonyMetadataPath,
+  listDirtyRepoPaths,
+  listBranchModifiedPaths,
+  reconcileSolonyRoadmapMergeConflict
+};
 
-/**
- * Structured error codes for Solony Git operations.
- */
-export const GIT_ERROR_CODES = Object.freeze({
-  MERGE_CONFLICT: 'MERGE_CONFLICT',
-  DIRTY_CANONICAL_ROOT: 'DIRTY_CANONICAL_ROOT',
-  DIRTY_WORKER_WORKTREE: 'DIRTY_WORKER_WORKTREE',
-  WRONG_BASE_BRANCH: 'WRONG_BASE_BRANCH',
-  ALREADY_MERGED: 'ALREADY_MERGED',
-  NO_AHEAD_COMMITS: 'NO_AHEAD_COMMITS',
-  NOT_FEATURE_BRANCH: 'NOT_FEATURE_BRANCH',
-  NO_BASE_BRANCH: 'NO_BASE_BRANCH',
-  GIT_ERROR: 'GIT_ERROR'
-});
-
-const VALID_GIT_ERROR_CODE_SET = new Set(Object.values(GIT_ERROR_CODES));
-
-const STATUS_RANK = Object.freeze({
-  PLANNED: 0,
-  IN_PROGRESS: 1,
-  SHIPPED: 2
-});
-
-/**
- * Creates an Error instance tagged with a structured `GIT_ERROR_CODES` code and metadata.
- * @param {string} code
- * @param {string} message
- * @param {object} [details={}]
- * @returns {Error}
- */
-export function createGitActionError(code, message, details = {}) {
-  if (typeof code !== 'string' || !VALID_GIT_ERROR_CODE_SET.has(code)) {
-    throw new TypeError(`CRITICAL: code must be a valid GIT_ERROR_CODES value (received '${code}').`);
-  }
-  if (typeof message !== 'string' || !message.trim()) {
-    throw new TypeError('CRITICAL: message must be a non-empty string.');
-  }
-  if (!details || typeof details !== 'object' || Array.isArray(details)) {
-    throw new TypeError('CRITICAL: details must be a non-null plain object.');
-  }
-  const err = new Error(message);
-  err.code = code;
-  err.details = { ...details };
-  return err;
-}
-
-/**
- * Classifies a raw Error, JSON response string, or error object into a structured Git error descriptor.
- * @param {string | object | Error} errorInput
- * @returns {{ code: string, message: string, overlappingFiles: string[], baseBranch: string | null, currentBranch: string | null }}
- */
-export function classifyGitActionError(errorInput) {
-  if (
-    errorInput === null ||
-    errorInput === undefined ||
-    Array.isArray(errorInput) ||
-    (typeof errorInput !== 'string' && typeof errorInput !== 'object')
-  ) {
-    throw new TypeError('CRITICAL: errorInput must be a non-empty string or Error/object.');
-  }
-  if (typeof errorInput === 'string' && !errorInput.trim()) {
-    throw new TypeError('CRITICAL: errorInput must be a non-empty string or Error/object.');
-  }
-
-  let rawMessage = '';
-  let explicitCode = '';
-  let overlappingFiles = [];
-  let baseBranch = null;
-  let currentBranch = null;
-
-  if (typeof errorInput === 'string') {
-    const trimmed = errorInput.trim();
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          rawMessage = String(parsed.error || parsed.message || trimmed).trim();
-          explicitCode = typeof parsed.errorCode === 'string' ? parsed.errorCode.trim() : (typeof parsed.code === 'string' ? parsed.code.trim() : '');
-          if (Array.isArray(parsed.overlappingFiles)) overlappingFiles = parsed.overlappingFiles.filter((f) => typeof f === 'string');
-          if (typeof parsed.baseBranch === 'string' && parsed.baseBranch.trim()) baseBranch = parsed.baseBranch.trim();
-          if (typeof parsed.currentBranch === 'string' && parsed.currentBranch.trim()) currentBranch = parsed.currentBranch.trim();
-        } else {
-          rawMessage = trimmed;
-        }
-      } catch {
-        rawMessage = trimmed;
-      }
-    } else {
-      rawMessage = trimmed;
-    }
-  } else {
-    const details = errorInput.details && typeof errorInput.details === 'object' ? errorInput.details : {};
-    rawMessage = String(errorInput.error || errorInput.message || '').trim();
-    if (!rawMessage) {
-      throw new TypeError('CRITICAL: errorInput must include a non-empty error or message.');
-    }
-    explicitCode = typeof errorInput.errorCode === 'string'
-      ? errorInput.errorCode.trim()
-      : (typeof errorInput.code === 'string' ? errorInput.code.trim() : '');
-    const rawOverlap = Array.isArray(errorInput.overlappingFiles) ? errorInput.overlappingFiles : details.overlappingFiles;
-    if (Array.isArray(rawOverlap)) overlappingFiles = rawOverlap.filter((f) => typeof f === 'string');
-    const rawBase = errorInput.baseBranch || details.baseBranch;
-    if (typeof rawBase === 'string' && rawBase.trim()) baseBranch = rawBase.trim();
-    const rawCurrent = errorInput.currentBranch || details.currentBranch;
-    if (typeof rawCurrent === 'string' && rawCurrent.trim()) currentBranch = rawCurrent.trim();
-  }
-
-  const message = rawMessage.replace(/^CRITICAL:\s*/i, '').trim();
-  let code = VALID_GIT_ERROR_CODE_SET.has(explicitCode) ? explicitCode : '';
-
-  if (!code) {
-    if (/CONFLICT|merge conflict|Automatic merge failed|Merge of .* failed and was aborted/i.test(message)) {
-      code = GIT_ERROR_CODES.MERGE_CONFLICT;
-    } else if (/canonical root .* has (?:\d+ )?uncommitted|overlapping incoming branch file|stashed canonical root changes/i.test(message)) {
-      code = GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT;
-    } else if (/Cannot merge branch .* because it has \d+ uncommitted file|Commit working tree changes first/i.test(message)) {
-      code = GIT_ERROR_CODES.DIRTY_WORKER_WORKTREE;
-    } else if (/canonical root .* is currently checked out on/i.test(message)) {
-      code = GIT_ERROR_CODES.WRONG_BASE_BRANCH;
-    } else if (/already merged/i.test(message)) {
-      code = GIT_ERROR_CODES.ALREADY_MERGED;
-    } else if (/no new commits ahead/i.test(message)) {
-      code = GIT_ERROR_CODES.NO_AHEAD_COMMITS;
-    } else if (/is not a feature branch/i.test(message)) {
-      code = GIT_ERROR_CODES.NOT_FEATURE_BRANCH;
-    } else if (/Could not locate a base branch/i.test(message)) {
-      code = GIT_ERROR_CODES.NO_BASE_BRANCH;
-    } else {
-      code = GIT_ERROR_CODES.GIT_ERROR;
-    }
-  }
-
-  if (!baseBranch) {
-    const baseMatch = message.match(/Cannot merge into '([^']+)'/i);
-    if (baseMatch) baseBranch = baseMatch[1];
-  }
-  if (!currentBranch) {
-    const curMatch = message.match(/currently checked out on '([^']+)'/i);
-    if (curMatch) currentBranch = curMatch[1];
-  }
-
-  return {
-    code,
-    message,
-    overlappingFiles,
-    baseBranch,
-    currentBranch
-  };
-}
-
-/**
- * Returns true if a repo-relative path belongs to Solony workspace metadata (`.solony/*`),
- * excluding runtime worktrees and session files.
- * @param {string} relPath
- * @returns {boolean}
- */
-export function isSolonyMetadataPath(relPath) {
-  if (typeof relPath !== 'string' || !relPath.trim()) {
-    throw new TypeError('CRITICAL: relPath must be a non-empty string.');
-  }
-  const norm = relPath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
-  if (!norm) {
-    throw new TypeError('CRITICAL: relPath must be a non-empty string.');
-  }
-  return norm.startsWith('.solony/') &&
-    !norm.startsWith('.solony/worktrees/') &&
-    !norm.startsWith('.solony/sessions/');
-}
-
-/**
- * Lists all dirty (modified, staged, deleted, renamed, or untracked) repo-relative paths via `git status --porcelain=v1 -z -uall`.
- * @param {string} repoPath
- * @returns {string[]}
- */
-export function listDirtyRepoPaths(repoPath) {
-  if (typeof repoPath !== 'string' || !repoPath.trim()) {
-    throw new TypeError('CRITICAL: repoPath must be a non-empty string.');
-  }
-  const root = normalizePath(repoPath);
-  if (!existsSync(root)) {
-    throw new Error(`CRITICAL: repoPath does not exist on disk: '${root}'.`);
-  }
-
-  const raw = execFileSync('git', ['-C', root, 'status', '--porcelain=v1', '-z', '-uall'], GIT_PIPE_OPTS);
-  if (!raw) return [];
-
-  const tokens = raw.split('\0');
-  const paths = new Set();
-  for (let i = 0; i < tokens.length; i += 1) {
-    const entry = tokens[i];
-    if (!entry) continue;
-    const xy = entry.slice(0, 2);
-    const filePath = entry.slice(3).replace(/\\/g, '/');
-    if (filePath) paths.add(filePath);
-    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
-      i += 1;
-      const origPath = tokens[i] ? tokens[i].replace(/\\/g, '/') : '';
-      if (origPath) paths.add(origPath);
-    }
-  }
-  return Array.from(paths);
-}
-
-/**
- * Lists repo-relative file paths modified on `branchName` relative to its merge base with `baseBranch`.
- * @param {string} repoPath
- * @param {string} baseBranch
- * @param {string} branchName
- * @returns {string[]}
- */
-export function listBranchModifiedPaths(repoPath, baseBranch, branchName) {
-  if (typeof repoPath !== 'string' || !repoPath.trim()) {
-    throw new TypeError('CRITICAL: repoPath must be a non-empty string.');
-  }
-  if (typeof baseBranch !== 'string' || !baseBranch.trim()) {
-    throw new TypeError('CRITICAL: baseBranch must be a non-empty string.');
-  }
-  if (typeof branchName !== 'string' || !branchName.trim()) {
-    throw new TypeError('CRITICAL: branchName must be a non-empty string.');
-  }
-  const root = normalizePath(repoPath);
-  if (!existsSync(root)) {
-    throw new Error(`CRITICAL: repoPath does not exist on disk: '${root}'.`);
-  }
-
-  const raw = execFileSync(
-    'git',
-    ['-C', root, 'diff', '--name-only', '-z', `${baseBranch.trim()}...${branchName.trim()}`],
-    GIT_PIPE_OPTS
-  );
-  if (!raw) return [];
-  return Array.from(new Set(raw.split('\0').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean)));
-}
-
-function listUnmergedPaths(repoPath) {
-  try {
-    const out = execFileSync('git', ['-C', repoPath, 'diff', '--name-only', '--diff-filter=U', '-z'], GIT_PIPE_OPTS);
-    if (!out) return [];
-    return Array.from(new Set(out.split('\0').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean)));
-  } catch {
-    return [];
-  }
-}
-
-function readGitIndexStage(repoPath, stage, relPath) {
-  try {
-    return execFileSync('git', ['-C', repoPath, 'show', `:${stage}:${relPath}`], GIT_PIPE_OPTS);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Semantically reconciles merge conflicts that are strictly limited to `.solony/ROADMAP.md`
- * and/or `.solony/workspace.json` during an active Git merge.
- * Preserves completed/shipped milestone checkboxes across both branches and commits the merge.
- * @param {string} canonicalRoot
- * @param {string[]} unmergedPaths
- * @returns {boolean} True if all conflicts were Solony roadmap metadata and were resolved & committed.
- */
-export function reconcileSolonyRoadmapMergeConflict(canonicalRoot, unmergedPaths) {
-  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
-    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
-  }
-  if (!Array.isArray(unmergedPaths) || unmergedPaths.length === 0 || unmergedPaths.some((p) => typeof p !== 'string' || !p.trim())) {
-    throw new TypeError('CRITICAL: unmergedPaths must be a non-empty Array of non-empty strings.');
-  }
-
-  const root = normalizePath(canonicalRoot);
-  if (!existsSync(root)) {
-    throw new Error(`CRITICAL: canonicalRoot does not exist on disk: '${root}'.`);
-  }
-
-  const allowed = new Set(['.solony/ROADMAP.md', '.solony/workspace.json']);
-  const normalizedPaths = unmergedPaths.map((p) => p.trim().replace(/\\/g, '/'));
-  if (!normalizedPaths.every((p) => allowed.has(p))) {
-    return false;
-  }
-
-  const roadmapRel = '.solony/ROADMAP.md';
-  const roadmapFull = join(root, '.solony', 'ROADMAP.md');
-
-  if (normalizedPaths.includes(roadmapRel)) {
-    const baseRaw = readGitIndexStage(root, 1, roadmapRel) || '';
-    const oursRaw = readGitIndexStage(root, 2, roadmapRel);
-    const theirsRaw = readGitIndexStage(root, 3, roadmapRel);
-    if (oursRaw === null || theirsRaw === null) {
-      return false;
-    }
-
-    writeFileAtomic(roadmapFull, oursRaw);
-    const baseMap = new Map(parseRoadmapMarkdown(baseRaw).map((item) => [item.id, item]));
-    const oursMap = new Map(parseRoadmapMarkdown(oursRaw).map((item) => [item.id, item]));
-    const theirsItems = parseRoadmapMarkdown(theirsRaw);
-
-    for (const tItem of theirsItems) {
-      const baseItem = baseMap.get(tItem.id);
-      const oursItem = oursMap.get(tItem.id);
-      const tHasSubTasks = Array.isArray(tItem.subTasks) && tItem.subTasks.length > 0;
-
-      if (!oursItem || !tHasSubTasks) {
-        const tChanged = !baseItem || tItem.status !== baseItem.status;
-        if (!oursItem || tChanged) {
-          const oursRank = oursItem ? (STATUS_RANK[oursItem.status] ?? 0) : -1;
-          const theirsRank = STATUS_RANK[tItem.status] ?? 0;
-          const winningStatus = oursRank >= theirsRank ? oursItem.status : tItem.status;
-          updateRoadmapMarkdownInPlace(roadmapFull, {
-            id: tItem.id,
-            title: tItem.title,
-            status: winningStatus,
-            targetDate: tItem.targetDate,
-            timeframe: tItem.timeframe,
-            horizon: tItem.horizon
-          });
-        }
-      }
-
-      if (tHasSubTasks) {
-        const baseSubMap = new Map((baseItem?.subTasks || []).map((st) => [st.id, st]));
-        const oursSubMap = new Map((oursItem?.subTasks || []).map((st) => [st.id, st]));
-        for (const st of tItem.subTasks) {
-          const baseSub = baseSubMap.get(st.id);
-          const oursSub = oursSubMap.get(st.id);
-          if (!oursSub) continue;
-          if (st.done && !oursSub.done && (!baseSub || !baseSub.done)) {
-            updateRoadmapMarkdownInPlace(roadmapFull, {
-              id: st.id,
-              title: st.title,
-              status: 'SHIPPED'
-            });
-          }
-        }
-      }
-    }
-  }
-
-  const wsRel = '.solony/workspace.json';
-  const wsFull = join(root, '.solony', 'workspace.json');
-  if (normalizedPaths.includes(wsRel)) {
-    const oursWsRaw = readGitIndexStage(root, 2, wsRel);
-    const theirsWsRaw = readGitIndexStage(root, 3, wsRel);
-    const candidateRaw = oursWsRaw !== null ? oursWsRaw : theirsWsRaw;
-    if (candidateRaw === null) {
-      return false;
-    }
-    let parsedWs = null;
-    try {
-      parsedWs = JSON.parse(candidateRaw);
-    } catch {
-      return false;
-    }
-    if (!parsedWs || typeof parsedWs !== 'object' || Array.isArray(parsedWs)) {
-      return false;
-    }
-    if (existsSync(roadmapFull)) {
-      const mdContent = readFileSync(roadmapFull, 'utf8').replace(/\0/g, '');
-      parsedWs.roadmap = parseRoadmapMarkdown(mdContent);
-    }
-    writeJsonAtomic(wsFull, parsedWs);
-  }
-
-  execFileSync('git', ['-C', root, 'add', '--', ...normalizedPaths], GIT_PIPE_OPTS);
-  const remaining = listUnmergedPaths(root);
-  if (remaining.length > 0) {
-    return false;
-  }
-
-  execFileSync('git', ['-C', root, 'commit', '--no-edit'], GIT_PIPE_OPTS);
-  return true;
-}
-
-function getStashTopSha(repoPath) {
-  try {
-    return execFileSync('git', ['-C', repoPath, 'rev-parse', '--verify', '--quiet', 'refs/stash'], GIT_EXEC_OPTS).trim();
-  } catch {
-    return '';
-  }
-}
-
-function getStashUntrackedPaths(repoPath, stashSha) {
-  if (!stashSha) return [];
-  try {
-    execFileSync('git', ['-C', repoPath, 'rev-parse', '--verify', '--quiet', `${stashSha}^3`], GIT_EXEC_OPTS);
-    const out = execFileSync('git', ['-C', repoPath, 'ls-tree', '-r', '--name-only', '-z', `${stashSha}^3`], GIT_PIPE_OPTS);
-    return out ? out.split('\0').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean) : [];
-  } catch {
-    return [];
-  }
-}
-
-function isFileInCommit(repoPath, commitSha, relPath) {
-  try {
-    execFileSync('git', ['-C', repoPath, 'cat-file', '-e', `${commitSha}:${relPath}`], GIT_EXEC_OPTS);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function applyStash(repoPath, stashSha) {
-  try {
-    execFileSync('git', ['-C', repoPath, 'stash', 'apply', '--index', stashSha], GIT_PIPE_OPTS);
-    return true;
-  } catch {
-    try {
-      execFileSync('git', ['-C', repoPath, 'stash', 'apply', stashSha], GIT_PIPE_OPTS);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
-function dropStashIfTop(repoPath, stashSha) {
-  if (!stashSha) return;
-  if (getStashTopSha(repoPath) === stashSha) {
-    try {
-      execFileSync('git', ['-C', repoPath, 'stash', 'drop', 'stash@{0}'], GIT_PIPE_OPTS);
-    } catch {
-      // ignore if already dropped
-    }
-  }
-}
-
-function resetAndCleanUntrackedFromStash(repoPath, targetSha, stashSha) {
-  const untrackedInStash = getStashUntrackedPaths(repoPath, stashSha);
-  execFileSync('git', ['-C', repoPath, 'reset', '--hard', targetSha], GIT_PIPE_OPTS);
-  for (const rel of untrackedInStash) {
-    if (!isFileInCommit(repoPath, targetSha, rel)) {
-      const full = join(repoPath, rel);
-      if (existsSync(full)) {
-        rmSync(full, { recursive: true, force: true });
-      }
-    }
-  }
-}
-
-function runNonFatalPluginSync(root) {
-  try {
-    const pkgFile = join(root, 'package.json');
-    if (existsSync(pkgFile)) {
-      const pkg = readJsonSafe(pkgFile, {});
-      if (pkg?.name === 'solony') {
-        const syncScript = join(root, 'scripts', 'sync-plugin.mjs');
-        if (existsSync(syncScript)) {
-          execFileSync(process.execPath, [syncScript], { cwd: root, timeout: 15_000, windowsHide: true, stdio: 'ignore' });
-        }
-      }
-    }
-  } catch {
-    // Non-fatal background sync
-  }
-}
-
-/**
- * Merges a session's feature branch into the canonical repository's base branch (`main` / `master`).
- * Resilient to unrelated uncommitted files (auto-stash & pop), Solony metadata changes, and provides
- * explicit recovery options (`stashDirtyRoot`, `checkoutBaseBranch`) plus fail-fast rollback on conflicts.
- * @param {string} canonicalRoot
- * @param {string} conversationId
- * @param {{ stashDirtyRoot?: boolean, checkoutBaseBranch?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, baseBranch: string, merged: boolean, mergeCommit: string, autoStashed: boolean, stashPreserved: boolean, autoCommittedSolony: boolean, session: object }}
- */
-export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) {
+function validateMergeInputs(canonicalRoot, conversationId, options) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -511,9 +73,14 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
     throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
   }
 
+  return { root, convId, sessionFile, sessionData };
+}
+
+function* mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAsync }) {
+  const { root, convId, sessionFile, sessionData } = validateMergeInputs(canonicalRoot, conversationId, options);
   ensureGitExclude(root);
 
-  const liveGit = resolveSessionGitState(sessionData);
+  const liveGit = yield* sessionGitStateSteps(sessionData);
   const branchName = (liveGit.branch || sessionData.git?.branch || '').trim();
 
   if (!branchName || DEFAULT_BASE_BRANCHES.has(branchName)) {
@@ -545,7 +112,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
     );
   }
 
-  const baseBranch = findBaseBranch(root);
+  const baseBranch = yield* findBaseBranchSteps(root);
   if (!baseBranch) {
     throw createGitActionError(
       GIT_ERROR_CODES.NO_BASE_BRANCH,
@@ -558,60 +125,68 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
   let stashPreserved = false;
   let createdStashSha = '';
 
-  const createStash = () => {
-    const beforeSha = getStashTopSha(root);
-    execFileSync(
-      'git',
-      ['-C', root, 'stash', 'push', '--include-untracked', '-m', `solony-auto-merge:${convId}`],
-      GIT_PIPE_OPTS
-    );
-    const afterSha = getStashTopSha(root);
+  function* createStashSteps() {
+    const beforeSha = yield* getStashTopShaSteps(root);
+    yield {
+      args: ['-C', root, 'stash', 'push', '--include-untracked', '-m', `solony-auto-merge:${convId}`],
+      pipeStderr: true,
+      timeoutMs: 30_000
+    };
+    const afterSha = yield* getStashTopShaSteps(root);
     if (afterSha && afterSha !== beforeSha) {
       createdStashSha = afterSha;
       autoStashed = true;
     }
-  };
+  }
 
-  let rootGit = getGitMetadata(root);
-  if (rootGit.branch !== baseBranch) {
+  let currentRootBranch = 'main';
+  try {
+    const branchOut = String(yield { args: ['-C', root, 'branch', '--show-current'], timeoutMs: 20_000 }).trim();
+    currentRootBranch = branchOut || 'HEAD';
+  } catch {
+    currentRootBranch = 'main';
+  }
+
+  if (currentRootBranch !== baseBranch) {
     if (!options.checkoutBaseBranch) {
       throw createGitActionError(
         GIT_ERROR_CODES.WRONG_BASE_BRANCH,
-        `CRITICAL: Cannot merge into '${baseBranch}' because canonical root '${root}' is currently checked out on '${rootGit.branch}'.`,
-        { baseBranch, currentBranch: rootGit.branch }
+        `CRITICAL: Cannot merge into '${baseBranch}' because canonical root '${root}' is currently checked out on '${currentRootBranch}'.`,
+        { baseBranch, currentBranch: currentRootBranch }
       );
     }
 
-    const preSwitchDirty = listDirtyRepoPaths(root);
+    const preSwitchDirty = yield* listDirtyRepoPathsSteps(root);
     if (preSwitchDirty.length > 0 && !options.stashDirtyRoot) {
       throw createGitActionError(
         GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT,
-        `CRITICAL: Cannot switch canonical root '${root}' from '${rootGit.branch}' to '${baseBranch}' because it has ${preSwitchDirty.length} uncommitted file(s).`,
-        { baseBranch, currentBranch: rootGit.branch, dirtyFiles: preSwitchDirty }
+        `CRITICAL: Cannot switch canonical root '${root}' from '${currentRootBranch}' to '${baseBranch}' because it has ${preSwitchDirty.length} uncommitted file(s).`,
+        { baseBranch, currentBranch: currentRootBranch, dirtyFiles: preSwitchDirty }
       );
     }
     if (preSwitchDirty.length > 0 && options.stashDirtyRoot) {
-      createStash();
+      yield* createStashSteps();
     }
     try {
-      execFileSync('git', ['-C', root, 'checkout', baseBranch], GIT_PIPE_OPTS);
+      yield { args: ['-C', root, 'checkout', baseBranch], pipeStderr: true, timeoutMs: 30_000 };
     } catch (err) {
       if (createdStashSha) {
-        if (applyStash(root, createdStashSha)) dropStashIfTop(root, createdStashSha);
+        if (yield* applyStashSteps(root, createdStashSha)) {
+          yield* dropStashIfTopSteps(root, createdStashSha);
+        }
       }
       const detail = (err?.stderr || err?.stdout || err?.message || 'checkout failed').toString().trim().split(/\r?\n/)[0];
       throw createGitActionError(
         GIT_ERROR_CODES.GIT_ERROR,
         `CRITICAL: Failed to switch canonical root '${root}' to '${baseBranch}': ${detail}`,
-        { baseBranch, currentBranch: rootGit.branch }
+        { baseBranch, currentBranch: currentRootBranch }
       );
     }
-    rootGit = getGitMetadata(root);
   }
 
-  let dirtyPaths = listDirtyRepoPaths(root);
+  let dirtyPaths = yield* listDirtyRepoPathsSteps(root);
   if (dirtyPaths.length > 0) {
-    const incomingSet = new Set(listBranchModifiedPaths(root, baseBranch, branchName));
+    const incomingSet = new Set(yield* listBranchModifiedPathsSteps(root, baseBranch, branchName));
     const overlapping = dirtyPaths.filter((p) => incomingSet.has(p));
     const overlappingUser = overlapping.filter((p) => !isSolonyMetadataPath(p));
     const overlappingSolony = overlapping.filter((p) => isSolonyMetadataPath(p));
@@ -627,32 +202,32 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
     if (overlappingSolony.length > 0 && !options.stashDirtyRoot) {
       const allDirtySolony = dirtyPaths.filter((p) => isSolonyMetadataPath(p));
       if (allDirtySolony.length > 0) {
-        execFileSync('git', ['-C', root, 'add', '--', ...allDirtySolony], GIT_PIPE_OPTS);
-        execFileSync('git', ['-C', root, 'commit', '-m', 'chore(solony): sync workspace metadata before merge'], GIT_PIPE_OPTS);
+        yield { args: ['-C', root, 'add', '--', ...allDirtySolony], pipeStderr: true, timeoutMs: 30_000 };
+        yield { args: ['-C', root, 'commit', '-m', 'chore(solony): sync workspace metadata before merge'], pipeStderr: true, timeoutMs: 30_000 };
         autoCommittedSolony = true;
-        dirtyPaths = listDirtyRepoPaths(root);
+        dirtyPaths = yield* listDirtyRepoPathsSteps(root);
       }
     }
 
     if (dirtyPaths.length > 0) {
-      createStash();
+      yield* createStashSteps();
     }
   }
 
-  const headBeforeMerge = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], GIT_EXEC_OPTS).trim();
+  const headBeforeMerge = String(yield { args: ['-C', root, 'rev-parse', 'HEAD'], timeoutMs: 30_000 }).trim();
 
   try {
-    execFileSync(
-      'git',
-      ['-C', root, 'merge', '--no-ff', '-m', `Merge branch '${branchName}' into ${baseBranch}`, branchName],
-      GIT_PIPE_OPTS
-    );
+    yield {
+      args: ['-C', root, 'merge', '--no-ff', '-m', `Merge branch '${branchName}' into ${baseBranch}`, branchName],
+      pipeStderr: true,
+      timeoutMs: 30_000
+    };
   } catch (err) {
-    const unmergedPaths = listUnmergedPaths(root);
+    const unmergedPaths = yield* listUnmergedPathsSteps(root);
     let reconciled = false;
     if (unmergedPaths.length > 0) {
       try {
-        reconciled = reconcileSolonyRoadmapMergeConflict(root, unmergedPaths);
+        reconciled = yield* reconcileSolonyRoadmapMergeConflictSteps(root, unmergedPaths);
       } catch {
         reconciled = false;
       }
@@ -660,14 +235,14 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
 
     if (!reconciled) {
       try {
-        execFileSync('git', ['-C', root, 'merge', '--abort'], GIT_EXEC_OPTS);
+        yield { args: ['-C', root, 'merge', '--abort'], timeoutMs: 30_000 };
       } catch {
         // ignore if no merge state to abort
       }
-      resetAndCleanUntrackedFromStash(root, headBeforeMerge, '');
+      yield* resetAndCleanUntrackedFromStashSteps(root, headBeforeMerge, '');
       if (createdStashSha) {
-        if (applyStash(root, createdStashSha)) {
-          dropStashIfTop(root, createdStashSha);
+        if (yield* applyStashSteps(root, createdStashSha)) {
+          yield* dropStashIfTopSteps(root, createdStashSha);
         }
       }
       const rawOut = `${err?.stderr || ''}\n${err?.stdout || ''}\n${err?.message || ''}`.trim();
@@ -683,18 +258,18 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
   }
 
   if (createdStashSha) {
-    const applied = applyStash(root, createdStashSha);
+    const applied = yield* applyStashSteps(root, createdStashSha);
     if (applied) {
-      dropStashIfTop(root, createdStashSha);
+      yield* dropStashIfTopSteps(root, createdStashSha);
     } else {
-      const headAfterMerge = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], GIT_EXEC_OPTS).trim();
+      const headAfterMerge = String(yield { args: ['-C', root, 'rev-parse', 'HEAD'], timeoutMs: 30_000 }).trim();
       if (options.stashDirtyRoot) {
-        resetAndCleanUntrackedFromStash(root, headAfterMerge, createdStashSha);
+        yield* resetAndCleanUntrackedFromStashSteps(root, headAfterMerge, createdStashSha);
         stashPreserved = true;
       } else {
-        resetAndCleanUntrackedFromStash(root, headBeforeMerge, createdStashSha);
-        if (applyStash(root, createdStashSha)) {
-          dropStashIfTop(root, createdStashSha);
+        yield* resetAndCleanUntrackedFromStashSteps(root, headBeforeMerge, createdStashSha);
+        if (yield* applyStashSteps(root, createdStashSha)) {
+          yield* dropStashIfTopSteps(root, createdStashSha);
         }
         throw createGitActionError(
           GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT,
@@ -707,7 +282,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
 
   let mergeCommit = '';
   try {
-    mergeCommit = execFileSync('git', ['-C', root, 'log', '-1', '--oneline'], GIT_EXEC_OPTS).trim();
+    mergeCommit = String(yield { args: ['-C', root, 'log', '-1', '--oneline'], timeoutMs: 20_000 }).trim();
   } catch {
     mergeCommit = liveGit.lastCommit || '';
   }
@@ -716,7 +291,7 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
     ? normalizePath(sessionData.worktreePath)
     : '';
   const refreshedGit = (sessionData.isLinkedWorktree && wtPath && existsSync(wtPath))
-    ? getGitMetadata(wtPath)
+    ? (yield* gitMetadataSteps(wtPath))
     : { ...liveGit, aheadCount: 0, isMerged: true, uncommittedFiles: 0, dirtyFiles: [], hasMergeConflict: false, conflictFiles: [] };
 
   const updatedSession = {
@@ -735,7 +310,11 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
   };
 
   writeJsonAtomic(sessionFile, updatedSession);
-  runNonFatalPluginSync(root);
+  if (isAsync) {
+    scheduleNonFatalPluginSync(root);
+  } else {
+    runNonFatalPluginSync(root);
+  }
 
   return {
     conversationId: convId,
@@ -751,14 +330,31 @@ export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) 
 }
 
 /**
- * Prunes/deletes a session's linked Git worktree and merged feature branch once the branch
- * is merged and the working tree is clean.
+ * Merges a session's feature branch into the canonical repository's base branch (`main` / `master`).
+ * Resilient to unrelated uncommitted files (auto-stash & pop), Solony metadata changes, and provides
+ * explicit recovery options (`stashDirtyRoot`, `checkoutBaseBranch`) plus fail-fast rollback on conflicts.
  * @param {string} canonicalRoot
  * @param {string} conversationId
- * @param {{ deleteBranch?: boolean }} [options={}]
- * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ * @param {{ stashDirtyRoot?: boolean, checkoutBaseBranch?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, baseBranch: string, merged: boolean, mergeCommit: string, autoStashed: boolean, stashPreserved: boolean, autoCommittedSolony: boolean, session: object }}
  */
-export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
+export function mergeSessionBranch(canonicalRoot, conversationId, options = {}) {
+  return runGitStepsSync(mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAsync: false }));
+}
+
+/**
+ * Non-blocking variant of {@link mergeSessionBranch} executing git subprocesses via async `execFile`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ stashDirtyRoot?: boolean, checkoutBaseBranch?: boolean, execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof mergeSessionBranch>>}
+ */
+export async function mergeSessionBranchAsync(canonicalRoot, conversationId, options = {}) {
+  const runner = resolveExecFileFn(options);
+  return runGitStepsAsync(mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAsync: true }), runner);
+}
+
+function validateCleanupInputs(canonicalRoot, conversationId, options) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -787,7 +383,13 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   if (!sessionData || typeof sessionData !== 'object') {
     throw new Error(`CRITICAL: Session file is corrupted or unreadable: '${sessionFile}'.`);
   }
-  const liveGit = resolveSessionGitState(sessionData);
+
+  return { root, convId, sessionFile, sessionData };
+}
+
+function* cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { isAsync }) {
+  const { root, convId, sessionFile, sessionData } = validateCleanupInputs(canonicalRoot, conversationId, options);
+  const liveGit = yield* sessionGitStateSteps(sessionData);
 
   if ((Number(liveGit.uncommittedFiles) || 0) > 0) {
     throw new Error(`CRITICAL: Cannot clean up worktree for session '${convId}' because it has ${liveGit.uncommittedFiles} uncommitted file(s).`);
@@ -804,12 +406,12 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   if (wtPath && wtPath.toLowerCase() !== root.toLowerCase()) {
     if (existsSync(wtPath)) {
       try {
-        execFileSync('git', ['-C', root, 'worktree', 'remove', wtPath], GIT_EXEC_OPTS);
+        yield { args: ['-C', root, 'worktree', 'remove', wtPath], timeoutMs: 30_000 };
         worktreeRemoved = true;
       } catch {
         rmSync(wtPath, { recursive: true, force: true });
         try {
-          execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+          yield { args: ['-C', root, 'worktree', 'prune'], timeoutMs: 30_000 };
         } catch {
           // ignore prune failure if not a git repo
         }
@@ -817,7 +419,7 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
       }
     } else {
       try {
-        execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+        yield { args: ['-C', root, 'worktree', 'prune'], timeoutMs: 30_000 };
       } catch {
         // ignore
       }
@@ -831,10 +433,10 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
 
   if (shouldDeleteBranch && branchName && !DEFAULT_BASE_BRANCHES.has(branchName)) {
     try {
-      const currentRootBranch = execFileSync('git', ['-C', root, 'branch', '--show-current'], GIT_EXEC_OPTS).trim();
+      const currentRootBranch = String(yield { args: ['-C', root, 'branch', '--show-current'], timeoutMs: 20_000 }).trim();
       if (currentRootBranch !== branchName) {
-        execFileSync('git', ['-C', root, 'show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], GIT_EXEC_OPTS);
-        execFileSync('git', ['-C', root, 'branch', '-d', branchName], GIT_EXEC_OPTS);
+        yield { args: ['-C', root, 'show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], timeoutMs: 20_000 };
+        yield { args: ['-C', root, 'branch', '-d', branchName], timeoutMs: 30_000 };
         branchDeleted = true;
       }
     } catch {
@@ -842,7 +444,9 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
     }
   }
 
-  const baseBranch = findBaseBranch(root) || 'main';
+  const baseBranch = (yield* findBaseBranchSteps(root)) || 'main';
+  const rootGit = existsSync(join(root, '.git')) ? (yield* gitMetadataSteps(root)) : null;
+  const resolvedBranch = (rootGit && rootGit.branch && rootGit.branch !== 'HEAD') ? rootGit.branch : baseBranch;
   const cleanedBranch = branchName;
 
   const updatedSession = {
@@ -853,12 +457,14 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
     cleanedBranch,
     worktreePrunedNoticePending: true,
     git: {
-      ...liveGit,
-      branch: baseBranch,
+      ...(rootGit || liveGit),
+      branch: resolvedBranch,
       cleanedBranch,
-      uncommittedFiles: 0,
-      dirtyFiles: [],
-      aheadCount: 0,
+      lastCommit: (rootGit && rootGit.lastCommit) || liveGit.lastCommit || '',
+      uncommittedFiles: Number(rootGit?.uncommittedFiles) || 0,
+      dirtyFiles: Array.isArray(rootGit?.dirtyFiles) ? rootGit.dirtyFiles : [],
+      aheadCount: Number(rootGit?.aheadCount) || 0,
+      unpushedCommits: Number(rootGit?.unpushedCommits ?? rootGit?.aheadCount) || 0,
       isMerged: true,
       hasMergeConflict: false,
       conflictFiles: [],
@@ -868,14 +474,45 @@ export function cleanupSessionWorktree(canonicalRoot, conversationId, options = 
   };
 
   writeJsonAtomic(sessionFile, updatedSession);
-  runNonFatalPluginSync(root);
+  if (isAsync) {
+    scheduleNonFatalPluginSync(root);
+  } else {
+    runNonFatalPluginSync(root);
+  }
 
   return {
     conversationId: convId,
-    branch: baseBranch,
+    branch: resolvedBranch,
     cleanedBranch,
     worktreeRemoved,
     branchDeleted,
     session: updatedSession
   };
+}
+
+/**
+ * Prunes/deletes a session's linked Git worktree and merged feature branch once the branch
+ * is merged and the working tree is clean.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ deleteBranch?: boolean }} [options={}]
+ * @returns {{ conversationId: string, branch: string, cleanedBranch: string, worktreeRemoved: boolean, branchDeleted: boolean, session: object }}
+ */
+export function cleanupSessionWorktree(canonicalRoot, conversationId, options = {}) {
+  return runGitStepsSync(cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { isAsync: false }));
+}
+
+/**
+ * Non-blocking variant of {@link cleanupSessionWorktree} executing git subprocesses via async `execFile`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ deleteBranch?: boolean, execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof cleanupSessionWorktree>>}
+ */
+export async function cleanupSessionWorktreeAsync(canonicalRoot, conversationId, options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-array object.');
+  }
+  const runner = resolveExecFileFn(options);
+  return runGitStepsAsync(cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { isAsync: true }), runner);
 }
