@@ -30,7 +30,9 @@ import {
   setSessionAlertSilence,
   upsertClusterDeliverable,
   upsertRoadmapItem,
+  setRoadmapItemStatus,
   fetchGitHubIssues,
+  setGitHubIssueStateAsync,
   linkIssueToMilestone,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
@@ -59,6 +61,7 @@ const NO_CACHE_HEADERS = {
 
 app.page('/', () => new Response(readLocal('ui/index.html'), { contentType: 'text/html; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/sortable.min.js', () => new Response(readLocal('ui/sortable.min.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/chip-popovers.js', () => new Response(readLocal('ui/chip-popovers.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/cards.js', () => new Response(readLocal('ui/cards.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/reconciler.js', () => new Response(readLocal('ui/reconciler.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/modals.js', () => new Response(readLocal('ui/modals.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
@@ -415,6 +418,20 @@ app.api('/api/roadmap', (data) => {
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
+// R23 (#54): Worker-card roadmap chip popover — Not Started / Working On It / Done.
+app.api('/api/roadmap-status', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.id !== 'string' || !data.id.trim()) {
+    throw new TypeError('CRITICAL: Roadmap item id is required to set its status.');
+  }
+  if (typeof data.status !== 'string' || !data.status.trim()) {
+    throw new TypeError('CRITICAL: status is required to set a roadmap item status.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  setRoadmapItemStatus(canonicalRoot, { id: data.id.trim(), status: data.status.trim() });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
 app.api('/api/cluster-deliverable', (data) => {
   if (!data || typeof data.clusterId !== 'string' || typeof data.id !== 'string') {
     throw new TypeError('CRITICAL: clusterId and deliverable id are required.');
@@ -434,6 +451,23 @@ app.api('/api/github-issues', (data) => {
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   return fetchGitHubIssues(canonicalRoot);
 }, 'GET');
+
+// R23 (#53): Worker-card issue chip popover — close / reopen linked GitHub issues.
+app.api('/api/issue-state', async (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: request body must be a JSON object.');
+  }
+  if (data.issueNumber === undefined || data.issueNumber === null || data.issueNumber === '') {
+    throw new TypeError('CRITICAL: issueNumber is required to change a GitHub issue state.');
+  }
+  if (typeof data.state !== 'string' || !data.state.trim()) {
+    throw new TypeError('CRITICAL: state ("OPEN" or "CLOSED") is required to change a GitHub issue state.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  await setGitHubIssueStateAsync(canonicalRoot, { issueNumber: data.issueNumber, state: data.state });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
 
 app.api('/api/link-issue', (data) => {
   if (!data || typeof data.milestoneId !== 'string' || (!data.issueNumber && data.issueNumber !== 0)) {

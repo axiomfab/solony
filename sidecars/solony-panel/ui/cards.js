@@ -364,6 +364,19 @@
   }
 
   /**
+   * Resolves the footer chip popover module (`ui/chip-popovers.js`), which must load before `cards.js`.
+   * @returns {object} `window.SolonyChipPopovers`
+   */
+  function requireChipPopovers() {
+    const fromWindow = typeof window !== 'undefined' && window ? window.SolonyChipPopovers : undefined;
+    const api = fromWindow || globalThis.SolonyChipPopovers;
+    if (!api || typeof api.renderIssueChip !== 'function' || typeof api.renderRoadmapChip !== 'function') {
+      throw new Error('CRITICAL: SolonyChipPopovers is not loaded; include ui/chip-popovers.js before ui/cards.js.');
+    }
+    return api;
+  }
+
+  /**
    * Shortens and normalizes local filesystem paths (`~/Desktop/solony` or `.../Projects/thetunemachine_agy`)
    * while returning the full normalized canonical path for tooltips.
    * @param {string} rawPath
@@ -831,6 +844,10 @@
         if (!requireGitObject || Boolean(sess.git)) {
           return true;
         }
+      }
+      // R23: footer Issue / Roadmap chip popovers (`issues:<cid>`, `roadmap:<cid>`)
+      if (!requireGitObject && openGitId && (openGitId === `issues:${cid}` || openGitId === `roadmap:${cid}`) && !pendingGitIds.has(openGitId)) {
+        return true;
       }
       if (openMenuId && openMenuId === `sess:${cid}`) {
         return true;
@@ -2080,7 +2097,6 @@
     const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
     const gitChipHtml = renderGitStatusChip(s, { isScratch: Boolean(isScratch), isOpen, isLoading: isGitLoading, loadingAction: gitLoadingAction, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails });
     const roadmapList = cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : [];
-    const isMilestoneDone = s.roadmapItemId ? isMilestoneShipped(s.roadmapItemId, roadmapList) : false;
     const isStale = isSessionStale(s);
     const artifactList = Array.isArray(s.artifacts)
       ? s.artifacts
@@ -2130,6 +2146,29 @@
       issues: sessIssues
     });
 
+    // R23 (#53, #54): consolidated Issue chip + Roadmap chip with hover/click popovers. Their open,
+    // loading, and error state share the Git chip registry under `<kind>:<conversationId>` keys.
+    const chipApi = requireChipPopovers();
+    const resolveChipState = (key) => {
+      const rawErr = gitActionErrors.get(key) || '';
+      return {
+        isOpen: Boolean(openGitDropdownId && openGitDropdownId === key),
+        isLoading: pendingGitIds.has(key),
+        errorMessage: typeof rawErr === 'string' ? rawErr : (rawErr && typeof rawErr.message === 'string' ? rawErr.message : '')
+      };
+    };
+    const issueChipHtml = chipApi.renderIssueChip(s.conversationId, sessIssues, {
+      ...resolveChipState(chipApi.buildChipPopoverKey('issues', s.conversationId)),
+      issues: cardOpts && Array.isArray(cardOpts.issues) ? cardOpts.issues : [],
+      repoWebUrl: cardOpts && typeof cardOpts.repoWebUrl === 'string' ? cardOpts.repoWebUrl : null
+    });
+    const roadmapChipHtml = (typeof s.roadmapItemId === 'string' && s.roadmapItemId.trim())
+      ? chipApi.renderRoadmapChip(s.conversationId, [s.roadmapItemId.trim()], {
+        ...resolveChipState(chipApi.buildChipPopoverKey('roadmap', s.conversationId)),
+        roadmap: roadmapList
+      })
+      : '';
+
     return `
       <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}">
         <div class="card-header">
@@ -2163,8 +2202,8 @@
           <div class="card-meta-right inline-controls-row">
             ${gitChipHtml}
             ${resolvedArtifactCount > 0 ? `<span class="inline-pill" title="${escapeHtml(formatArtifactsTooltip(resolvedArtifactCount, artifactList))}">${DOC_SVG} ${resolvedArtifactCount}</span>` : ''}
-            ${renderSessionIssueLinks(s, cardOpts)}
-            ${s.roadmapItemId ? `<span class="inline-pill${isMilestoneDone ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(s.roadmapItemId, roadmapList))}">${MILESTONE_SVG} ${escapeHtml(s.roadmapItemId)}</span>` : ''}
+            ${issueChipHtml}
+            ${roadmapChipHtml}
           </div>
         </div>
       </div>

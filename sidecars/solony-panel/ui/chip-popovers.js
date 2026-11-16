@@ -1,0 +1,361 @@
+/**
+ * Solony Worker-Card Footer Chip Popovers (R23 / #53, #54).
+ *
+ * Renders the consolidated GitHub Issue chip and the Roadmap Item chip in the worker card footer,
+ * each with a hover/click popover that reuses the Git chip popover contract:
+ *   - `.git-chip-wrap` / `.git-status-chip` / `.git-chip-dropdown` CSS (z-index, hover bridge, edge flipping),
+ *   - `data-git-chip-wrap` / `data-git-chip-toggle` / `data-git-dropdown` attributes, so `app.js` hover timers,
+ *     click-to-pin, outside-click dismissal, and `adjustGitDropdownPlacement` work unchanged.
+ * Non-Git chips are keyed `<kind>:<conversationId>` (e.g. `issues:abc123`) so they never collide with the
+ * Git chip's plain `<conversationId>` key in `openGitDropdownId` / `pendingGitIds` / `gitActionErrors`.
+ *
+ * Pure HTML string builders, Node-testable via the `globalThis` IIFE pattern.
+ */
+(function () {
+  const root = typeof window !== 'undefined' ? window : globalThis;
+
+  const CHIP_POPOVER_KINDS = Object.freeze(['issues', 'roadmap']);
+  const ISSUE_CHIP_MAX_LABELS = 2;
+  const ROADMAP_STATUS_ACTIONS = Object.freeze([
+    Object.freeze({ status: 'PLANNED', label: 'Not Started', mark: '[ ]' }),
+    Object.freeze({ status: 'IN_PROGRESS', label: 'Working On It', mark: '[/]' }),
+    Object.freeze({ status: 'SHIPPED', label: 'Done', mark: '[x]' })
+  ]);
+  const ISSUE_ICON = '⊙';
+  const MILESTONE_SVG = '<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>';
+  const LOADER_HTML = '<span class="working-dots" title="Updating..."><span></span><span></span><span></span><span></span></span>';
+
+  function escapeHtml(str) {
+    return String(str === null || str === undefined ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function assertPlainObject(value, name) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new TypeError(`CRITICAL: ${name} must be a non-null plain object.`);
+    }
+  }
+
+  function assertNonEmptyString(value, name) {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new TypeError(`CRITICAL: ${name} must be a non-empty string.`);
+    }
+  }
+
+  /**
+   * Builds the popover registry key for a non-Git footer chip.
+   * @param {'issues'|'roadmap'} kind
+   * @param {string} conversationId
+   * @returns {string} `<kind>:<conversationId>`
+   */
+  function buildChipPopoverKey(kind, conversationId) {
+    if (!CHIP_POPOVER_KINDS.includes(kind)) {
+      throw new TypeError(`CRITICAL: kind must be one of: ${CHIP_POPOVER_KINDS.join(', ')}.`);
+    }
+    assertNonEmptyString(conversationId, 'conversationId');
+    return `${kind}:${conversationId.trim()}`;
+  }
+
+  /**
+   * Parses a popover registry key. Plain Git chip keys (bare conversation ids) return `null`.
+   * @param {string} key
+   * @returns {{ kind: 'issues'|'roadmap', conversationId: string } | null}
+   */
+  function parseChipPopoverKey(key) {
+    if (typeof key !== 'string') {
+      throw new TypeError('CRITICAL: key must be a string.');
+    }
+    const sepIdx = key.indexOf(':');
+    if (sepIdx <= 0) return null;
+    const kind = key.slice(0, sepIdx);
+    const conversationId = key.slice(sepIdx + 1).trim();
+    if (!CHIP_POPOVER_KINDS.includes(kind) || !conversationId) return null;
+    return { kind, conversationId };
+  }
+
+  /**
+   * Formats the compact consolidated issue chip label: `#12`, `#12, #13`, or `#12, #13 (+N)`.
+   * @param {string[]} labels Display labels (e.g. `#12`), already de-duplicated and ordered.
+   * @returns {string}
+   */
+  function formatIssueChipLabel(labels) {
+    if (!Array.isArray(labels) || labels.length === 0) {
+      throw new TypeError('CRITICAL: labels must be a non-empty Array of strings.');
+    }
+    if (labels.some((l) => typeof l !== 'string' || !l.trim())) {
+      throw new TypeError('CRITICAL: every issue label must be a non-empty string.');
+    }
+    const shown = labels.slice(0, ISSUE_CHIP_MAX_LABELS).map((l) => l.trim()).join(', ');
+    const hidden = labels.length - ISSUE_CHIP_MAX_LABELS;
+    return hidden > 0 ? `${shown} (+${hidden})` : shown;
+  }
+
+  /**
+   * Formats the compact roadmap chip label: `R1` or `R1 (+N)` when several items are associated.
+   * @param {string[]} roadmapItemIds
+   * @returns {string}
+   */
+  function formatRoadmapChipLabel(roadmapItemIds) {
+    if (!Array.isArray(roadmapItemIds) || roadmapItemIds.length === 0) {
+      throw new TypeError('CRITICAL: roadmapItemIds must be a non-empty Array of strings.');
+    }
+    if (roadmapItemIds.some((id) => typeof id !== 'string' || !id.trim())) {
+      throw new TypeError('CRITICAL: every roadmap item id must be a non-empty string.');
+    }
+    const first = roadmapItemIds[0].trim();
+    return roadmapItemIds.length > 1 ? `${first} (+${roadmapItemIds.length - 1})` : first;
+  }
+
+  /**
+   * Resolves session issue references (`#12`, GitHub issue URLs, opaque labels) into display entries
+   * enriched with title/state/url from the workspace issue list.
+   * @param {string[]} issueRefs
+   * @param {{ issues?: Array<object>, repoWebUrl?: string|null }} [options={}]
+   * @returns {Array<{ number: number|null, label: string, title: string, state: 'OPEN'|'CLOSED'|'UNKNOWN', url: string, type: string }>}
+   */
+  function resolveIssueEntries(issueRefs, options = {}) {
+    if (!Array.isArray(issueRefs)) {
+      throw new TypeError('CRITICAL: issueRefs must be an Array.');
+    }
+    assertPlainObject(options, 'options');
+    if (options.issues !== undefined && options.issues !== null && !Array.isArray(options.issues)) {
+      throw new TypeError('CRITICAL: options.issues must be an Array when provided.');
+    }
+    const knownIssues = Array.isArray(options.issues) ? options.issues : [];
+    const repoWebUrl = typeof options.repoWebUrl === 'string' && /^https?:\/\//i.test(options.repoWebUrl.trim())
+      ? options.repoWebUrl.trim().replace(/\/+$/, '')
+      : '';
+
+    return issueRefs.map((ref) => {
+      if (typeof ref !== 'string' || !ref.trim()) {
+        throw new TypeError('CRITICAL: every issue reference must be a non-empty string.');
+      }
+      const raw = ref.trim();
+      const urlMatch = raw.match(/^https?:\/\/github\.com\/[^/]+\/[^/]+\/issues\/([1-9]\d*)\b/i);
+      const numMatch = urlMatch || raw.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+      if (!numMatch) {
+        const isLink = /^https?:\/\//i.test(raw);
+        return { number: null, label: raw, title: '', state: 'UNKNOWN', url: isLink ? raw : '', type: 'task' };
+      }
+      const number = parseInt(numMatch[1], 10);
+      const known = knownIssues.find((i) => i && Number(i.number) === number) || null;
+      let url = '';
+      if (urlMatch) url = raw;
+      else if (known && typeof known.url === 'string' && /^https?:\/\//i.test(known.url)) url = known.url;
+      else if (repoWebUrl) url = `${repoWebUrl}/issues/${number}`;
+      const rawState = known && typeof known.state === 'string' ? known.state.toUpperCase() : '';
+      const state = rawState === 'CLOSED' ? 'CLOSED' : (rawState === 'OPEN' ? 'OPEN' : 'UNKNOWN');
+      const title = known && typeof known.title === 'string' && known.title !== `#${number}` ? known.title : '';
+      const type = known && (known.type === 'bug' || known.type === 'feature') ? known.type : 'task';
+      return { number, label: `#${number}`, title, state, url, type };
+    });
+  }
+
+  function renderErrorBanner(errorMessage) {
+    return errorMessage ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>` : '';
+  }
+
+  function validateChipRenderOptions(options) {
+    assertPlainObject(options, 'options');
+    for (const flag of ['isOpen', 'isLoading', 'opensDown']) {
+      if (options[flag] !== undefined && typeof options[flag] !== 'boolean') {
+        throw new TypeError(`CRITICAL: options.${flag} must be a boolean when provided.`);
+      }
+    }
+    if (options.errorMessage !== undefined && options.errorMessage !== null && typeof options.errorMessage !== 'string') {
+      throw new TypeError('CRITICAL: options.errorMessage must be a string when provided.');
+    }
+  }
+
+  function renderChipShell({ key, kind, toneCls, tooltip, labelHtml, bodyHtml, ariaLabel, options }) {
+    const isLoading = Boolean(options.isLoading);
+    const isOpen = Boolean(options.isOpen) && !isLoading;
+    const errorMessage = typeof options.errorMessage === 'string' ? options.errorMessage.trim() : '';
+    const hasError = Boolean(errorMessage);
+    const opensDownCls = options.opensDown ? ' opens-down' : '';
+    const indicatorHtml = isLoading
+      ? LOADER_HTML
+      : (hasError ? '<span class="git-chip-error-dot" aria-label="Action failed"></span>' : '');
+    return `
+      <div class="git-chip-wrap chip-popover-wrap chip-kind-${kind}${isOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(key)}" data-chip-kind="${kind}">
+        <button type="button" class="git-status-chip chip-kind-${kind}${toneCls}${hasError ? ' tone-error has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(hasError ? `Error: ${errorMessage}` : tooltip)}" aria-haspopup="dialog" aria-expanded="${isOpen ? 'true' : 'false'}">
+          <span class="git-chip-branch">${labelHtml}</span>
+          ${indicatorHtml}
+        </button>
+        <div class="git-chip-dropdown chip-popover-dropdown${isOpen ? '' : ' hidden'}${opensDownCls}" data-git-dropdown="${escapeHtml(key)}" role="dialog" aria-label="${escapeHtml(ariaLabel)}">
+          ${renderErrorBanner(errorMessage)}
+          ${bodyHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * Renders the single consolidated GitHub Issue chip (with close/reopen popover) for a worker card.
+   * @param {string} conversationId
+   * @param {string[]} issueRefs Normalized session issue refs (see `SolonyCards.resolveSessionIssues`).
+   * @param {{ issues?: Array<object>, repoWebUrl?: string|null, isOpen?: boolean, isLoading?: boolean, opensDown?: boolean, errorMessage?: string }} [options={}]
+   * @returns {string} HTML ('' when no issues are linked)
+   */
+  function renderIssueChip(conversationId, issueRefs, options = {}) {
+    assertNonEmptyString(conversationId, 'conversationId');
+    if (!Array.isArray(issueRefs)) {
+      throw new TypeError('CRITICAL: issueRefs must be an Array.');
+    }
+    validateChipRenderOptions(options);
+    if (issueRefs.length === 0) return '';
+
+    const key = buildChipPopoverKey('issues', conversationId);
+    const entries = resolveIssueEntries(issueRefs, { issues: options.issues, repoWebUrl: options.repoWebUrl });
+    const actionable = entries.filter((e) => e.number !== null);
+    const allClosed = actionable.length > 0 && actionable.every((e) => e.state === 'CLOSED');
+    const openCount = actionable.filter((e) => e.state !== 'CLOSED').length;
+    const label = formatIssueChipLabel(entries.map((e) => e.label));
+    const tooltip = entries.length === 1
+      ? `Issue ${entries[0].label}${entries[0].state === 'CLOSED' ? ' [CLOSED]' : ''}${entries[0].title ? `: ${entries[0].title}` : ''}`
+      : `${entries.length} linked issues (${openCount} open) — hover to manage`;
+    const isLoading = Boolean(options.isLoading);
+
+    const rowsHtml = entries.map((e) => {
+      const stateCls = e.state === 'CLOSED' ? 'is-closed' : (e.state === 'OPEN' ? 'is-open' : 'is-unknown');
+      const linkHtml = e.url
+        ? `<a class="chip-issue-link" href="${escapeHtml(e.url)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(e.label)} on GitHub" onclick="event.stopPropagation()">${escapeHtml(e.label)}</a>`
+        : `<span class="chip-issue-link">${escapeHtml(e.label)}</span>`;
+      const titleHtml = e.title ? `<span class="chip-issue-title" title="${escapeHtml(e.title)}">${escapeHtml(e.title)}</span>` : '<span class="chip-issue-title is-empty"></span>';
+      const stateHtml = e.number !== null ? `<span class="chip-issue-state ${stateCls}">${e.state === 'UNKNOWN' ? '?' : e.state}</span>` : '';
+      let actionHtml = '';
+      if (e.number !== null) {
+        const nextState = e.state === 'CLOSED' ? 'REOPEN' : 'CLOSE';
+        actionHtml = `<button type="button" class="git-dropdown-action chip-issue-action${nextState === 'CLOSE' ? ' is-close' : ' is-reopen'}" data-issue-state-set="${e.number}" data-issue-next-state="${nextState === 'CLOSE' ? 'CLOSED' : 'OPEN'}" data-chip-key="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''}>${nextState === 'CLOSE' ? 'Close' : 'Reopen'}</button>`;
+      }
+      return `<li class="chip-issue-row ${stateCls}" data-issue-row="${e.number !== null ? e.number : escapeHtml(e.label)}">${linkHtml}${titleHtml}${stateHtml}${actionHtml}</li>`;
+    }).join('');
+
+    const bodyHtml = `
+          <div class="chip-popover-header">Linked Issues <span class="chip-popover-count">${entries.length}</span></div>
+          <ul class="chip-issue-list">${rowsHtml}</ul>
+    `;
+    return renderChipShell({
+      key,
+      kind: 'issues',
+      toneCls: allClosed ? ' is-closed' : '',
+      tooltip,
+      labelHtml: `<span class="chip-icon" aria-hidden="true">${ISSUE_ICON}</span><span class="chip-label">${escapeHtml(label)}</span>`,
+      bodyHtml,
+      ariaLabel: 'Linked GitHub issues',
+      options
+    });
+  }
+
+  /**
+   * Resolves a roadmap milestone or sub-task (`R1`, `R1.2`) into `{ id, title, status, isSubTask }`.
+   * Unknown ids resolve to `{ title: '', status: 'UNKNOWN' }`.
+   * @param {string} roadmapItemId
+   * @param {Array<object>} roadmap
+   * @returns {{ id: string, title: string, status: 'PLANNED'|'IN_PROGRESS'|'SHIPPED'|'UNKNOWN', isSubTask: boolean }}
+   */
+  function resolveRoadmapItemInfo(roadmapItemId, roadmap) {
+    assertNonEmptyString(roadmapItemId, 'roadmapItemId');
+    if (!Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array.');
+    }
+    const id = roadmapItemId.trim();
+    const normalize = (status, done) => {
+      if (done) return 'SHIPPED';
+      const s = typeof status === 'string' ? status.toUpperCase() : '';
+      return (s === 'SHIPPED' || s === 'IN_PROGRESS' || s === 'PLANNED') ? s : 'PLANNED';
+    };
+    for (const item of roadmap) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.id === id) {
+        return { id, title: typeof item.title === 'string' ? item.title : '', status: normalize(item.status, false), isSubTask: false };
+      }
+      for (const st of Array.isArray(item.subTasks) ? item.subTasks : []) {
+        if (st && st.id === id) {
+          return { id, title: typeof st.title === 'string' ? st.title : '', status: normalize(st.status, Boolean(st.done)), isSubTask: true };
+        }
+      }
+    }
+    return { id, title: '', status: 'UNKNOWN', isSubTask: false };
+  }
+
+  /**
+   * Renders the Roadmap Item chip (with Not Started / Working On It / Done popover) for a worker card.
+   * @param {string} conversationId
+   * @param {string[]} roadmapItemIds First id is the primary item; extras surface as `(+N)`.
+   * @param {{ roadmap?: Array<object>, isOpen?: boolean, isLoading?: boolean, opensDown?: boolean, errorMessage?: string }} [options={}]
+   * @returns {string} HTML ('' when no roadmap item is linked)
+   */
+  function renderRoadmapChip(conversationId, roadmapItemIds, options = {}) {
+    assertNonEmptyString(conversationId, 'conversationId');
+    if (!Array.isArray(roadmapItemIds)) {
+      throw new TypeError('CRITICAL: roadmapItemIds must be an Array.');
+    }
+    validateChipRenderOptions(options);
+    if (options.roadmap !== undefined && options.roadmap !== null && !Array.isArray(options.roadmap)) {
+      throw new TypeError('CRITICAL: options.roadmap must be an Array when provided.');
+    }
+    if (roadmapItemIds.length === 0) return '';
+
+    const key = buildChipPopoverKey('roadmap', conversationId);
+    const roadmap = Array.isArray(options.roadmap) ? options.roadmap : [];
+    const label = formatRoadmapChipLabel(roadmapItemIds);
+    const infos = roadmapItemIds.map((id) => resolveRoadmapItemInfo(id, roadmap));
+    const primary = infos[0];
+    const isLoading = Boolean(options.isLoading);
+    const statusLabel = (status) => {
+      const action = ROADMAP_STATUS_ACTIONS.find((a) => a.status === status);
+      return action ? action.label : 'Not in roadmap';
+    };
+    const tooltip = `Milestone ${primary.id}${primary.title ? `: ${primary.title}` : ''} (${statusLabel(primary.status)})`;
+
+    const sectionsHtml = infos.map((info) => {
+      const known = info.status !== 'UNKNOWN';
+      const actionsHtml = known
+        ? ROADMAP_STATUS_ACTIONS.map((a) => {
+            const isCurrent = a.status === info.status;
+            return `<button type="button" class="git-dropdown-action chip-roadmap-action status-${a.status.toLowerCase()}${isCurrent ? ' is-active' : ''}" data-roadmap-status-set="${escapeHtml(info.id)}" data-roadmap-status="${a.status}" data-chip-key="${escapeHtml(key)}" aria-pressed="${isCurrent ? 'true' : 'false'}" title="Mark ${escapeHtml(info.id)} as ${a.label} (${a.mark})" ${(isCurrent || isLoading) ? 'disabled' : ''}>${a.label}</button>`;
+          }).join('')
+        : '<div class="chip-popover-hint">This item is not in the workspace roadmap.</div>';
+      return `
+          <div class="chip-roadmap-item" data-roadmap-item="${escapeHtml(info.id)}">
+            <div class="git-dropdown-meta">
+              <div class="git-dropdown-row"><span>Item</span><code>${escapeHtml(info.id)}${info.isSubTask ? ' (sub-task)' : ''}</code></div>
+              ${info.title ? `<div class="chip-roadmap-title" title="${escapeHtml(info.title)}">${escapeHtml(info.title)}</div>` : ''}
+              <div class="git-dropdown-row"><span>Status</span><span class="chip-roadmap-status status-${info.status.toLowerCase()}">${escapeHtml(statusLabel(info.status))}</span></div>
+            </div>
+            <div class="chip-roadmap-actions" role="group" aria-label="Set ${escapeHtml(info.id)} status">${actionsHtml}</div>
+          </div>
+      `;
+    }).join('');
+
+    return renderChipShell({
+      key,
+      kind: 'roadmap',
+      toneCls: ` status-${primary.status.toLowerCase()}${primary.status === 'SHIPPED' ? ' is-shipped' : ''}`,
+      tooltip,
+      labelHtml: `${MILESTONE_SVG}<span class="chip-label">${escapeHtml(label)}</span>`,
+      bodyHtml: sectionsHtml,
+      ariaLabel: `Roadmap item ${primary.id}`,
+      options
+    });
+  }
+
+  root.SolonyChipPopovers = {
+    CHIP_POPOVER_KINDS,
+    ISSUE_CHIP_MAX_LABELS,
+    ROADMAP_STATUS_ACTIONS,
+    buildChipPopoverKey,
+    parseChipPopoverKey,
+    formatIssueChipLabel,
+    formatRoadmapChipLabel,
+    resolveIssueEntries,
+    resolveRoadmapItemInfo,
+    renderIssueChip,
+    renderRoadmapChip
+  };
+})();
