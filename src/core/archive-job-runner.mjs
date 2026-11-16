@@ -1,37 +1,35 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { cleanupSessionWorktree, getGitMetadata, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
+import { readJsonSafe } from './fs-atomic.mjs';
+import { cleanupSessionWorktree, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssueAsync } from './github-issues.mjs';
 import { clearSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './cluster-manager.mjs';
 import {
+  DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,
   collectIssueNumbersForClose,
+  createSubprocessTimeoutError,
   formatArchiveWrapUpProgressMessage,
+  isSubprocessTimeoutError,
+  refreshSessionGitAfterCommit,
+  resolveArchiveCommitTarget,
+  resolveArchiveSubprocessTimeoutMs,
   resolveTargetMilestoneId,
+  sanitizeArchiveWrapUpOptions,
   writeSessionArchiveProgress
 } from './archive-pipeline.mjs';
 
+export { sanitizeArchiveWrapUpOptions };
+
+export const DEFAULT_ARCHIVE_JOB_STALE_MS = 120_000;
+export const ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE =
+  'Wrap-up interrupted (sidecar restarted or timed out) — click Retry or Archive';
+
 const archiveJobs = new Map();
 let jobSequence = 0;
-
-const OPTIONAL_BOOL_KEYS = [
-  'commitChanges',
-  'mergeWorktree',
-  'pruneWorktree',
-  'pushRemote',
-  'shipMilestone',
-  'closeIssue'
-];
-
-const OPTIONAL_STRING_KEYS = [
-  'commitMessage',
-  'milestoneId',
-  'issueComment'
-];
 
 const OPTIONAL_DEP_FUNCTIONS = [
   'execAsyncFn',
@@ -72,6 +70,12 @@ function assertValidDeps(deps) {
   if (deps.startedAt !== undefined && typeof deps.startedAt !== 'string') {
     throw new TypeError('CRITICAL: deps.startedAt must be a string when provided.');
   }
+  if (deps.subprocessTimeoutMs !== undefined) {
+    resolveArchiveSubprocessTimeoutMs(deps.subprocessTimeoutMs);
+  }
+  if (deps.ownerPid !== undefined && (typeof deps.ownerPid !== 'number' || !Number.isInteger(deps.ownerPid) || deps.ownerPid <= 0)) {
+    throw new TypeError('CRITICAL: deps.ownerPid must be a positive integer when provided.');
+  }
 }
 
 function stripCriticalPrefix(rawMessage) {
@@ -80,16 +84,50 @@ function stripCriticalPrefix(rawMessage) {
     .trim();
 }
 
-function defaultExecAsync(cmd, args, opts = {}) {
+/**
+ * Executes an async archive subprocess (`git` / `gh`) with a bounded timeout and
+ * non-interactive Git environment variables so hung remotes never freeze the sidecar.
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {object} [options={}]
+ * @returns {Promise<string>}
+ */
+export async function execArchiveCommandAsync(cmd, args, options = {}) {
+  if (typeof cmd !== 'string' || !cmd.trim()) {
+    throw new TypeError('CRITICAL: cmd must be a non-empty string.');
+  }
+  if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) {
+    throw new TypeError('CRITICAL: args must be an Array of strings.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const timeoutMs = options.timeout !== undefined
+    ? resolveArchiveSubprocessTimeoutMs(options.timeout)
+    : DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS;
+  const cleanCmd = cmd.trim();
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+    ...(options.env && typeof options.env === 'object' ? options.env : {})
+  };
+
   return new Promise((resolve, reject) => {
     execFile(
-      cmd,
+      cleanCmd,
       args,
-      { encoding: 'utf8', windowsHide: true, ...opts },
+      { encoding: 'utf8', windowsHide: true, ...options, timeout: timeoutMs, env },
       (err, stdout, stderr) => {
         if (err) {
           err.stdout = stdout;
           err.stderr = stderr;
+          if (!(err.code === 'ABORT_ERR' || err.name === 'AbortError') && isSubprocessTimeoutError(err)) {
+            err.code = 'SUBPROCESS_TIMEOUT';
+            if (typeof err.message !== 'string' || !/\btimed?\s*out\b/i.test(err.message)) {
+              err.message = `CRITICAL: Subprocess '${cleanCmd}' timed out after ${timeoutMs}ms.`;
+            }
+          }
           reject(err);
         } else {
           resolve(stdout || '');
@@ -106,7 +144,7 @@ function resolveExecRunner(deps) {
   if (typeof deps.execFn === 'function') {
     return (cmd, args, opts) => Promise.resolve(deps.execFn(cmd, args, opts));
   }
-  return defaultExecAsync;
+  return execArchiveCommandAsync;
 }
 
 function defaultYieldTurn() {
@@ -125,6 +163,7 @@ function serializeJob(entry) {
   if (!entry || typeof entry !== 'object') return null;
   return {
     jobId: entry.jobId,
+    ...(typeof entry.ownerPid === 'number' ? { ownerPid: entry.ownerPid } : {}),
     conversationId: entry.conversationId,
     active: Boolean(entry.active),
     status: entry.status,
@@ -150,110 +189,33 @@ function serializeJob(entry) {
   };
 }
 
-/**
- * Validates and normalizes archive & wrap-up request options into a strict payload.
- * @param {object} data
- * @returns {{
- *   conversationId: string,
- *   commitChanges: boolean,
- *   commitMessage: string,
- *   mergeWorktree: boolean,
- *   pruneWorktree: boolean,
- *   pushRemote: boolean,
- *   milestoneId: string|null,
- *   shipMilestone: boolean,
- *   closeIssue: boolean,
- *   issueNumbers: number[],
- *   issueComment: string
- * }}
- */
-export function sanitizeArchiveWrapUpOptions(data) {
-  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
-    throw new TypeError('CRITICAL: data must be a non-null plain object with a non-empty conversationId.');
-  }
-  for (const key of OPTIONAL_BOOL_KEYS) {
-    if (data[key] !== undefined && typeof data[key] !== 'boolean') {
-      throw new TypeError(`CRITICAL: data.${key} must be a boolean when provided.`);
-    }
-  }
-  for (const key of OPTIONAL_STRING_KEYS) {
-    if (data[key] !== undefined && data[key] !== null && typeof data[key] !== 'string') {
-      throw new TypeError(`CRITICAL: data.${key} must be a string or null when provided.`);
-    }
-  }
-  if (data.issueNumbers !== undefined && data.issueNumbers !== null && !Array.isArray(data.issueNumbers)) {
-    throw new TypeError('CRITICAL: data.issueNumbers must be an Array when provided.');
-  }
-
-  const issueNumbers = [];
-  const seenNums = new Set();
-  if (Array.isArray(data.issueNumbers)) {
-    for (const raw of data.issueNumbers) {
-      const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
-      if (Number.isInteger(parsed) && parsed > 0 && !seenNums.has(parsed)) {
-        seenNums.add(parsed);
-        issueNumbers.push(parsed);
-      }
-    }
-  }
-
-  return {
-    conversationId: data.conversationId.trim(),
-    commitChanges: Boolean(data.commitChanges),
-    commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage.trim() : '',
-    mergeWorktree: Boolean(data.mergeWorktree),
-    pruneWorktree: Boolean(data.pruneWorktree),
-    pushRemote: Boolean(data.pushRemote),
-    milestoneId: typeof data.milestoneId === 'string' && data.milestoneId.trim() ? data.milestoneId.trim() : null,
-    shipMilestone: Boolean(data.shipMilestone),
-    closeIssue: Boolean(data.closeIssue),
-    issueNumbers: issueNumbers.sort((a, b) => a - b),
-    issueComment: typeof data.issueComment === 'string' ? data.issueComment.trim() : ''
-  };
-}
-
-async function runCommitStepAsync(root, convId, cleanData, execRunner) {
-  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
-  const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
-  const rawTargetDir = (latestSession && latestSession.isLinkedWorktree && typeof latestSession.worktreePath === 'string' && latestSession.worktreePath.trim())
-    ? latestSession.worktreePath.trim()
-    : root;
-  const targetDir = normalizePath(rawTargetDir);
-  if (!existsSync(targetDir)) {
-    throw new Error(`CRITICAL: Cannot commit changes because target directory does not exist: '${targetDir}'.`);
-  }
-  const rawMsg = cleanData.commitMessage
-    ? cleanData.commitMessage
-    : `feat: wrap up ${latestSession?.title || convId.slice(0, 8)}`;
+async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeoutMs, signal }) {
+  const { sessionFile, targetDir, commitMessage } = resolveArchiveCommitTarget(root, convId, cleanData.commitMessage || '');
+  const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
   try {
-    await execRunner('git', ['-C', targetDir, 'add', '-A'], { encoding: 'utf8' });
-    await execRunner('git', ['-C', targetDir, 'commit', '-m', rawMsg], { encoding: 'utf8' });
+    await execRunner('git', ['-C', targetDir, 'add', '-A'], execOpts);
+    await execRunner('git', ['-C', targetDir, 'commit', '-m', commitMessage], execOpts);
   } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError(`committing changes in '${targetDir}'`, timeoutMs);
+    }
     const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
     throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
   }
-  if (existsSync(sessionFile)) {
-    try {
-      const fresh = readJsonSafe(sessionFile, null);
-      if (fresh && typeof fresh === 'object') {
-        const refreshedGit = getGitMetadata(targetDir);
-        writeJsonAtomic(sessionFile, {
-          ...fresh,
-          git: refreshedGit,
-          updatedAt: new Date().toISOString()
-        });
-      }
-    } catch {
-      // ignore optional metadata refresh if mocked in tests
-    }
-  }
-  clearSessionGitStateCache();
+  refreshSessionGitAfterCommit(sessionFile, targetDir);
 }
 
-async function runPushStepAsync(root, execRunner) {
+async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
   try {
-    await execRunner('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8' });
+    await execRunner('git', ['-C', root, 'push', 'origin', 'main'], {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      ...(signal ? { signal } : {})
+    });
   } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError("pushing 'main' to 'origin'", timeoutMs);
+    }
     const detail = (err?.stderr || err?.stdout || err?.message || 'git push failed').toString().trim().split(/\r?\n/)[0];
     const pushErr = new Error(`CRITICAL: Failed to push 'main' to 'origin': ${detail}`);
     pushErr.code = 'GIT_ERROR';
@@ -262,16 +224,17 @@ async function runPushStepAsync(root, execRunner) {
   clearSessionGitStateCache();
 }
 
-async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMilestoneId, deps) {
+async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMilestoneId, deps, timeoutMs) {
   const issueNums = collectIssueNumbersForClose(root, cleanData, existingSession, targetMilestoneId);
   const comment = cleanData.issueComment || '';
   for (const num of issueNums) {
     if (deps.closeIssueFn) {
-      await deps.closeIssueFn(root, { issueNumber: num, comment });
+      await deps.closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
     } else {
       await closeGitHubIssueAsync(root, {
         issueNumber: num,
         comment,
+        timeoutMs,
         ...(deps.execAsyncFn ? { execAsyncFn: deps.execAsyncFn } : {}),
         ...(deps.execFn ? { execFn: deps.execFn } : {})
       });
@@ -279,13 +242,14 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMi
   }
 }
 
-async function runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner) {
+async function runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner, { timeoutMs, signal }) {
   await upsertRoadmapFn(root, {
     id: targetMilestoneId,
     title: targetMilestoneId,
     status: 'SHIPPED'
   });
   if (existsSync(join(root, '.git'))) {
+    const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
     try {
       const wsFile = join(root, '.solony', 'workspace.json');
       const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
@@ -294,20 +258,23 @@ async function runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, ups
         : '.solony/ROADMAP.md';
       const dirtyTracked = [];
       for (const rel of [roadmapRel, '.solony/workspace.json']) {
-        const tracked = String((await execRunner('git', ['-C', root, 'ls-files', '--', rel], { encoding: 'utf8' })) || '').trim();
+        const tracked = String((await execRunner('git', ['-C', root, 'ls-files', '--', rel], execOpts)) || '').trim();
         if (!tracked) continue;
-        const dirty = String((await execRunner('git', ['-C', root, 'status', '--porcelain', '--', rel], { encoding: 'utf8' })) || '').trim();
+        const dirty = String((await execRunner('git', ['-C', root, 'status', '--porcelain', '--', rel], execOpts)) || '').trim();
         if (dirty) dirtyTracked.push(rel);
       }
       if (dirtyTracked.length > 0) {
-        await execRunner('git', ['-C', root, 'add', '--', ...dirtyTracked], { encoding: 'utf8' });
-        await execRunner('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], { encoding: 'utf8' });
+        await execRunner('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
+        await execRunner('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
         clearSessionGitStateCache();
         if (cleanData.pushRemote) {
-          await execRunner('git', ['-C', root, 'push', 'origin', 'main'], { encoding: 'utf8' });
+          await execRunner('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
         }
       }
-    } catch {
+    } catch (err) {
+      if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+        throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
+      }
       // Ignore auto-commit issues in non-standard repos or test stubs
     }
   }
@@ -327,6 +294,10 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   assertValidDeps(deps);
 
   const convId = cleanData.conversationId;
+  const timeoutMs = deps.subprocessTimeoutMs !== undefined
+    ? resolveArchiveSubprocessTimeoutMs(deps.subprocessTimeoutMs)
+    : DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS;
+  const ownerPid = deps.ownerPid !== undefined ? deps.ownerPid : process.pid;
   const execRunner = resolveExecRunner(deps);
   const mergeFn = deps.mergeFn || mergeSessionBranch;
   const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
@@ -347,9 +318,42 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   const shouldPersistProgress = () => existsSync(sessionFile) || existsSync(join(root, '.solony', 'sessions'));
   const completedSteps = [];
 
+  const key = `${root}::${convId}`;
+  let trackedEntry = archiveJobs.get(key);
+  let ownsJobEntry = false;
+  if (!trackedEntry || trackedEntry.jobId !== jobId) {
+    trackedEntry = {
+      jobId,
+      ownerPid,
+      active: true,
+      status: 'RUNNING',
+      canonicalRoot: root,
+      conversationId: convId,
+      aborted: false,
+      abortController: new AbortController(),
+      startedAt,
+      updatedAt: startedAt
+    };
+    const existingForKey = archiveJobs.get(key);
+    if (!existingForKey || existingForKey.active !== true) {
+      archiveJobs.set(key, trackedEntry);
+      ownsJobEntry = true;
+    }
+  }
+
+  const isAborted = () => Boolean(trackedEntry && trackedEntry.aborted === true);
+  const makeAbortedError = () => {
+    const abortErr = new Error(`CRITICAL: ${ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE}`);
+    abortErr.code = trackedEntry?.errorCode || 'ARCHIVE_WRAP_UP_ABORTED';
+    abortErr.aborted = true;
+    return abortErr;
+  };
+  const stepExecOpts = { timeoutMs, signal: trackedEntry?.abortController?.signal };
+
   const emitAndPersist = (progressState) => {
     const withMsg = {
       jobId,
+      ownerPid,
       ...progressState,
       requestOptions,
       message: formatArchiveWrapUpProgressMessage(progressState),
@@ -365,71 +369,221 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
     return withMsg;
   };
 
-  for (const stepMeta of plan) {
-    emitAndPersist({
-      active: true,
-      status: 'RUNNING',
-      currentStepId: stepMeta.id,
-      failedStepId: null,
-      currentStepIndex: stepMeta.index,
-      totalSteps: plan.length,
-      completedSteps: [...completedSteps],
-      currentLabel: stepMeta.activeLabel,
-      error: null,
-      errorCode: null
-    });
-
-    await yieldFn(stepMeta);
-
-    try {
-      if (stepMeta.id === 'commit') {
-        await runCommitStepAsync(root, convId, cleanData, execRunner);
-      } else if (stepMeta.id === 'merge') {
-        await mergeFn(root, convId);
-        clearSessionGitStateCache();
-      } else if (stepMeta.id === 'prune') {
-        await cleanupFn(root, convId, { deleteBranch: true });
-        clearSessionGitStateCache();
-      } else if (stepMeta.id === 'push') {
-        await runPushStepAsync(root, execRunner);
-      } else if (stepMeta.id === 'close_issue') {
-        const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-        await runCloseIssueStepAsync(root, cleanData, latestSession, targetMilestoneId, deps);
-      } else if (stepMeta.id === 'ship_milestone') {
-        await runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner);
-      } else if (stepMeta.id === 'archive') {
-        const archiveRes = await archiveFn(root, convId);
-        clearSessionGitStateCache();
-        completedSteps.push(stepMeta.doneLabel);
-        return archiveRes;
-      }
-      completedSteps.push(stepMeta.doneLabel);
-    } catch (err) {
-      const cleanErr = stripCriticalPrefix(err?.message || String(err || 'Wrap-up step failed')) || 'Wrap-up step failed';
-      const errorCode = (err && typeof err.code === 'string' && err.code.trim())
-        ? err.code.trim()
-        : 'ARCHIVE_WRAP_UP_FAILED';
-      const failedState = emitAndPersist({
-        active: false,
-        status: 'FAILED',
-        currentStepId: null,
-        failedStepId: stepMeta.id,
+  try {
+    for (const stepMeta of plan) {
+      if (isAborted()) throw makeAbortedError();
+      emitAndPersist({
+        active: true,
+        status: 'RUNNING',
+        currentStepId: stepMeta.id,
+        failedStepId: null,
         currentStepIndex: stepMeta.index,
         totalSteps: plan.length,
         completedSteps: [...completedSteps],
         currentLabel: stepMeta.activeLabel,
-        error: cleanErr,
-        errorCode
+        error: null,
+        errorCode: null
       });
-      if (err && typeof err === 'object' && Object.isExtensible(err)) {
-        err.failedStepId = stepMeta.id;
-        err.archiveWrapUp = failedState;
+
+      await yieldFn(stepMeta);
+      if (isAborted()) throw makeAbortedError();
+
+      try {
+        if (stepMeta.id === 'commit') {
+          await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts);
+        } else if (stepMeta.id === 'merge') {
+          await mergeFn(root, convId);
+          clearSessionGitStateCache();
+        } else if (stepMeta.id === 'prune') {
+          await cleanupFn(root, convId, { deleteBranch: true });
+          clearSessionGitStateCache();
+        } else if (stepMeta.id === 'push') {
+          await runPushStepAsync(root, execRunner, stepExecOpts);
+        } else if (stepMeta.id === 'close_issue') {
+          const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+          await runCloseIssueStepAsync(root, cleanData, latestSession, targetMilestoneId, deps, timeoutMs);
+        } else if (stepMeta.id === 'ship_milestone') {
+          await runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner, stepExecOpts);
+        } else if (stepMeta.id === 'archive') {
+          if (isAborted()) throw makeAbortedError();
+          const archiveRes = await archiveFn(root, convId);
+          clearSessionGitStateCache();
+          completedSteps.push(stepMeta.doneLabel);
+          return archiveRes;
+        }
+        if (isAborted()) throw makeAbortedError();
+        completedSteps.push(stepMeta.doneLabel);
+      } catch (err) {
+        if (isAborted() || err?.aborted === true) {
+          throw err?.aborted === true ? err : makeAbortedError();
+        }
+        const cleanErr = stripCriticalPrefix(err?.message || String(err || 'Wrap-up step failed')) || 'Wrap-up step failed';
+        const errorCode = (err && typeof err.code === 'string' && err.code.trim())
+          ? err.code.trim()
+          : 'ARCHIVE_WRAP_UP_FAILED';
+        const failedState = emitAndPersist({
+          active: false,
+          status: 'FAILED',
+          currentStepId: null,
+          failedStepId: stepMeta.id,
+          currentStepIndex: stepMeta.index,
+          totalSteps: plan.length,
+          completedSteps: [...completedSteps],
+          currentLabel: stepMeta.activeLabel,
+          error: cleanErr,
+          errorCode
+        });
+        if (err && typeof err === 'object' && Object.isExtensible(err)) {
+          err.failedStepId = stepMeta.id;
+          err.archiveWrapUp = failedState;
+        }
+        throw err;
       }
-      throw err;
+    }
+    return { ok: true, completedSteps: [...completedSteps] };
+  } finally {
+    if (ownsJobEntry && archiveJobs.get(key)?.jobId === jobId) {
+      archiveJobs.delete(key);
+    }
+  }
+}
+
+function isProcessRunning(pid) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function buildRecoveredWrapUpState(baseWrapUp, errorCode, nowIso) {
+  const failedBase = {
+    jobId: baseWrapUp.jobId || null,
+    ...(typeof baseWrapUp.ownerPid === 'number' ? { ownerPid: baseWrapUp.ownerPid } : {}),
+    active: false,
+    status: 'FAILED',
+    currentStepId: null,
+    failedStepId: baseWrapUp.currentStepId || baseWrapUp.failedStepId || null,
+    currentStepIndex: baseWrapUp.currentStepIndex,
+    totalSteps: baseWrapUp.totalSteps,
+    completedSteps: Array.isArray(baseWrapUp.completedSteps) ? [...baseWrapUp.completedSteps] : [],
+    currentLabel: baseWrapUp.currentLabel,
+    error: ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE,
+    errorCode,
+    ...(baseWrapUp.requestOptions ? { requestOptions: baseWrapUp.requestOptions } : {}),
+    startedAt: baseWrapUp.startedAt || nowIso,
+    updatedAt: nowIso
+  };
+  return {
+    ...failedBase,
+    message: formatArchiveWrapUpProgressMessage(failedBase)
+  };
+}
+
+/**
+ * Recovers orphaned or stale `RUNNING` archive wrap-up jobs (from sidecar restarts, crashes,
+ * or stalled subprocesses) by transitioning them to `FAILED` so cards remain actionable for Retry/Dismiss.
+ * @param {string} canonicalRoot
+ * @param {{ nowMs?: number, staleThresholdMs?: number, startupRecovery?: boolean, isPidAliveFn?: Function }} [options={}]
+ * @returns {{ recoveredCount: number, recovered: Array<{ conversationId: string, reason: string, archiveWrapUp: object }> }}
+ */
+export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
+  const root = assertValidRoot(canonicalRoot);
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: options.nowMs must be a positive finite number when provided.');
+  }
+  const staleThresholdMs = options.staleThresholdMs !== undefined ? options.staleThresholdMs : DEFAULT_ARCHIVE_JOB_STALE_MS;
+  if (typeof staleThresholdMs !== 'number' || !Number.isFinite(staleThresholdMs) || staleThresholdMs <= 0) {
+    throw new TypeError('CRITICAL: options.staleThresholdMs must be a positive finite number when provided.');
+  }
+  if (options.startupRecovery !== undefined && typeof options.startupRecovery !== 'boolean') {
+    throw new TypeError('CRITICAL: options.startupRecovery must be a boolean when provided.');
+  }
+  if (options.isPidAliveFn !== undefined && typeof options.isPidAliveFn !== 'function') {
+    throw new TypeError('CRITICAL: options.isPidAliveFn must be a function when provided.');
+  }
+
+  const startupRecovery = Boolean(options.startupRecovery);
+  const isPidAliveFn = options.isPidAliveFn || isProcessRunning;
+  const nowIso = new Date(nowMs).toISOString();
+  const recovered = [];
+  const recoveredIds = new Set();
+
+  for (const entry of archiveJobs.values()) {
+    if (entry.canonicalRoot !== root || entry.active !== true) continue;
+    const lastMs = Date.parse(entry.updatedAt || entry.startedAt || '');
+    if (!Number.isFinite(lastMs) || (nowMs - lastMs) <= staleThresholdMs) continue;
+
+    entry.aborted = true;
+    entry.abortController?.abort();
+    Object.assign(entry, buildRecoveredWrapUpState(entry, 'ARCHIVE_WRAP_UP_TIMEOUT', nowIso));
+    const serialized = serializeJob(entry);
+    const sessionFile = join(root, '.solony', 'sessions', `${entry.conversationId}.json`);
+    if (existsSync(sessionFile)) {
+      writeSessionArchiveProgress(root, entry.conversationId, serialized);
+    }
+    recovered.push({ conversationId: entry.conversationId, reason: 'STALE_TIMEOUT', archiveWrapUp: serialized });
+    recoveredIds.add(entry.conversationId);
+  }
+
+  const sessionsDir = join(root, '.solony', 'sessions');
+  if (existsSync(sessionsDir)) {
+    for (const file of readdirSync(sessionsDir)) {
+      if (!file.endsWith('.json') || file.startsWith('.') || file.endsWith('.tmp')) continue;
+      const sess = readJsonSafe(join(sessionsDir, file), null);
+      if (!sess || typeof sess !== 'object' || Array.isArray(sess) || sess.archived === true) continue;
+      const convId = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
+      if (!convId || recoveredIds.has(convId)) continue;
+
+      const wrap = sess.archiveWrapUp;
+      if (!wrap || typeof wrap !== 'object' || Array.isArray(wrap)) continue;
+      const isRunningStatus = wrap.status === 'RUNNING';
+      const isActiveFlag = wrap.active === true;
+      if (!isRunningStatus && !isActiveFlag) continue;
+
+      const liveEntry = archiveJobs.get(`${root}::${convId}`);
+      if (liveEntry && liveEntry.active === true && (!wrap.jobId || liveEntry.jobId === wrap.jobId)) {
+        continue;
+      }
+
+      const tsMs = Date.parse(wrap.updatedAt || wrap.startedAt || sess.updatedAt || '');
+      const isStaleOnDisk = Number.isFinite(tsMs) && (nowMs - tsMs) > staleThresholdMs;
+      const hasOwnerPid = typeof wrap.ownerPid === 'number' && Number.isInteger(wrap.ownerPid) && wrap.ownerPid > 0;
+      const isForeignLivePid = hasOwnerPid && wrap.ownerPid !== process.pid && !startupRecovery && Boolean(isPidAliveFn(wrap.ownerPid));
+
+      let reason = null;
+      let errorCode = null;
+      if (isStaleOnDisk) {
+        reason = 'STALE_TIMEOUT';
+        errorCode = 'ARCHIVE_WRAP_UP_TIMEOUT';
+      } else if (isRunningStatus && !isForeignLivePid) {
+        reason = 'ORPHANED_PROCESS';
+        errorCode = 'ARCHIVE_WRAP_UP_ORPHANED';
+      } else if (startupRecovery && isActiveFlag) {
+        reason = 'ORPHANED_PROCESS';
+        errorCode = 'ARCHIVE_WRAP_UP_ORPHANED';
+      }
+      if (!reason) continue;
+
+      const nextWrapUp = buildRecoveredWrapUpState(wrap, errorCode, nowIso);
+      writeSessionArchiveProgress(root, convId, nextWrapUp);
+      if (liveEntry && liveEntry.active !== true) {
+        Object.assign(liveEntry, nextWrapUp);
+      }
+      recovered.push({ conversationId: convId, reason, archiveWrapUp: nextWrapUp });
     }
   }
 
-  return { ok: true, completedSteps: [...completedSteps] };
+  if (recovered.length > 0) {
+    clearSessionGitStateCache();
+  }
+  return { recoveredCount: recovered.length, recovered };
 }
 
 /**
@@ -444,6 +598,7 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
   const root = assertValidRoot(canonicalRoot);
   const cleanData = sanitizeArchiveWrapUpOptions(data);
   assertValidDeps(deps);
+  recoverOrphanedArchiveWrapUpJobs(root);
 
   const convId = cleanData.conversationId;
   const key = `${root}::${convId}`;
@@ -463,10 +618,12 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
   const jobId = typeof deps.jobId === 'string' && deps.jobId.trim()
     ? deps.jobId.trim()
     : `wrapup-${convId}-${Date.now()}-${++jobSequence}`;
+  const ownerPid = deps.ownerPid !== undefined ? deps.ownerPid : process.pid;
   const nowIso = deps.startedAt || new Date().toISOString();
 
   const initialBase = {
     jobId,
+    ownerPid,
     active: true,
     status: 'RUNNING',
     currentStepId: plan[0].id,
@@ -494,6 +651,8 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
     ...initialState,
     canonicalRoot: root,
     conversationId: convId,
+    aborted: false,
+    abortController: new AbortController(),
     promise: null
   };
   archiveJobs.set(key, entry);
@@ -505,10 +664,11 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
         const result = await executeArchiveWrapUpPipelineAsync(root, cleanData, {
           ...deps,
           jobId,
+          ownerPid,
           startedAt: nowIso,
           onStepProgress: (stepState) => {
             const current = archiveJobs.get(key);
-            if (current && current.jobId === jobId) {
+            if (current && current.jobId === jobId && current.aborted !== true) {
               Object.assign(current, stepState);
             }
             if (typeof deps.onStepProgress === 'function') {
@@ -524,8 +684,13 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
         resolve({ ok: true, status: 'COMPLETED', jobId, conversationId: convId, result });
       } catch (err) {
         const current = archiveJobs.get(key);
+        let resolvedError = err?.archiveWrapUp?.error || stripCriticalPrefix(err?.message || 'Wrap-up failed');
         if (current && current.jobId === jobId) {
-          if (err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object') {
+          if (current.aborted === true) {
+            current.active = false;
+            current.status = 'FAILED';
+            resolvedError = current.error || ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE;
+          } else if (err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object') {
             Object.assign(current, err.archiveWrapUp, { active: false, status: 'FAILED' });
           } else {
             current.active = false;
@@ -542,8 +707,8 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
           status: 'FAILED',
           jobId,
           conversationId: convId,
-          error: err?.archiveWrapUp?.error || stripCriticalPrefix(err?.message || 'Wrap-up failed'),
-          archiveWrapUp: current ? serializeJob(current) : null
+          error: resolvedError,
+          archiveWrapUp: (current && current.jobId === jobId) ? serializeJob(current) : null
         });
       }
     });
@@ -605,6 +770,7 @@ export function dismissArchiveWrapUpJob(canonicalRoot, conversationId) {
   if (typeof conversationId !== 'string' || !conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
   }
+  recoverOrphanedArchiveWrapUpJobs(root);
   const convId = conversationId.trim();
   const key = `${root}::${convId}`;
   const existing = archiveJobs.get(key);

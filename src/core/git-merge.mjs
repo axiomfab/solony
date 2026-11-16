@@ -12,8 +12,8 @@ import {
 } from './git-resolver.mjs';
 import { parseRoadmapMarkdown, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
 
-const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
-const GIT_PIPE_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
+const GIT_EXEC_OPTS = { encoding: 'utf8', timeout: 30_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+const GIT_PIPE_OPTS = { encoding: 'utf8', timeout: 30_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
 
 /**
  * Structured error codes for Solony Git operations.
@@ -460,7 +460,7 @@ function runNonFatalPluginSync(root) {
       if (pkg?.name === 'solony') {
         const syncScript = join(root, 'scripts', 'sync-plugin.mjs');
         if (existsSync(syncScript)) {
-          execFileSync(process.execPath, [syncScript], { cwd: root, stdio: 'ignore' });
+          execFileSync(process.execPath, [syncScript], { cwd: root, timeout: 15_000, windowsHide: true, stdio: 'ignore' });
         }
       }
     }

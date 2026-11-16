@@ -8,7 +8,7 @@ import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
-import { getWorkspaceArchiveWrapUpJobs } from './archive-job-runner.mjs';
+import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -222,6 +222,7 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
+  recoverOrphanedArchiveWrapUpJobs(root);
   const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
   const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs));
 

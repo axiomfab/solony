@@ -4,15 +4,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
+  DEFAULT_ARCHIVE_JOB_STALE_MS,
+  ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE,
   ARCHIVE_WRAP_UP_STEP_IDS,
+  resolveArchiveSubprocessTimeoutMs,
+  isSubprocessTimeoutError,
+  createSubprocessTimeoutError,
+  resolveArchiveCommitTarget,
+  refreshSessionGitAfterCommit,
   resolveTargetMilestoneId,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
   executeArchiveWrapUpPipeline,
+  closeGitHubIssue,
   closeGitHubIssueAsync,
   sanitizeArchiveWrapUpOptions,
+  execArchiveCommandAsync,
+  recoverOrphanedArchiveWrapUpJobs,
   executeArchiveWrapUpPipelineAsync,
   startArchiveWrapUpJob,
   getArchiveWrapUpJob,
@@ -766,6 +777,459 @@ test('startArchiveWrapUpJob & dismissArchiveWrapUpJob (R21 / #51) - Failure Path
     });
   } finally {
     clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveArchiveSubprocessTimeoutMs, isSubprocessTimeoutError & createSubprocessTimeoutError (R29 / #58) - Happy Path & Failure Paths', () => {
+  assert.equal(DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS, 30_000);
+  assert.equal(resolveArchiveSubprocessTimeoutMs(), 30_000);
+  assert.equal(resolveArchiveSubprocessTimeoutMs(1234.9), 1234);
+  assert.equal(resolveArchiveSubprocessTimeoutMs(0.5), 1);
+
+  assert.equal(isSubprocessTimeoutError({ code: 'ETIMEDOUT' }), true);
+  assert.equal(isSubprocessTimeoutError({ code: 'SUBPROCESS_TIMEOUT' }), true);
+  assert.equal(isSubprocessTimeoutError({ killed: true, signal: 'SIGTERM', code: null }), true);
+  assert.equal(isSubprocessTimeoutError(new Error('Command timed out after 30s')), true);
+  assert.equal(isSubprocessTimeoutError(new Error('Merge conflict in src/core/cards.js')), false);
+  assert.equal(isSubprocessTimeoutError({ code: 'ABORT_ERR', name: 'AbortError', killed: true }), false);
+
+  const timeoutErr = createSubprocessTimeoutError("pushing 'main' to 'origin'", 5000);
+  assert.equal(timeoutErr.code, 'SUBPROCESS_TIMEOUT');
+  assert.match(timeoutErr.message, /CRITICAL: Timed out after 5000ms while pushing 'main' to 'origin'\./);
+
+  // Failure paths (2+ per exported unit)
+  for (const badTimeout of [0, -100, '3000', NaN, Infinity, null]) {
+    assert.throws(() => resolveArchiveSubprocessTimeoutMs(badTimeout), {
+      name: 'TypeError',
+      message: /CRITICAL: subprocessTimeoutMs must be a positive finite number when provided\./
+    });
+  }
+  for (const badErr of [null, undefined, 'ETIMEDOUT', ['err']]) {
+    assert.throws(() => isSubprocessTimeoutError(badErr), {
+      name: 'TypeError',
+      message: /CRITICAL: err must be a non-null Error or plain object\./
+    });
+  }
+  assert.throws(() => createSubprocessTimeoutError('', 5000), {
+    name: 'TypeError',
+    message: /CRITICAL: actionDescription must be a non-empty string\./
+  });
+  assert.throws(() => createSubprocessTimeoutError('pushing', 0), {
+    name: 'TypeError',
+    message: /CRITICAL: subprocessTimeoutMs must be a positive finite number when provided\./
+  });
+});
+
+test('resolveArchiveCommitTarget & refreshSessionGitAfterCommit (R29 / #58) - Happy Path & Failure Paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-commit-ctx-'));
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-ctx', name: 'Commit Ctx', description: '' });
+    const wtDir = path.join(tmpDir, 'wt');
+    fs.mkdirSync(wtDir, { recursive: true });
+    elevateSession(tmpDir, 'conv-ctx-1', { title: 'Commit Context' });
+    const ctxSessionFile = path.join(tmpDir, '.solony', 'sessions', 'conv-ctx-1.json');
+    const ctxSession = JSON.parse(fs.readFileSync(ctxSessionFile, 'utf8'));
+    fs.writeFileSync(ctxSessionFile, JSON.stringify({ ...ctxSession, isLinkedWorktree: true, worktreePath: wtDir }), 'utf8');
+
+    const target = resolveArchiveCommitTarget(tmpDir, 'conv-ctx-1', '  feat(r29): custom  ');
+    assert.equal(target.targetDir.replace(/\\/g, '/'), wtDir.replace(/\\/g, '/'));
+    assert.equal(target.commitMessage, 'feat(r29): custom');
+
+    const defaultTarget = resolveArchiveCommitTarget(tmpDir, 'conv-ctx-1');
+    assert.equal(defaultTarget.commitMessage, 'feat: wrap up Commit Context');
+
+    refreshSessionGitAfterCommit(target.sessionFile, target.targetDir);
+    const persisted = JSON.parse(fs.readFileSync(target.sessionFile, 'utf8'));
+    assert.equal(persisted.conversationId, 'conv-ctx-1');
+
+    // Failure paths
+    assert.throws(() => resolveArchiveCommitTarget('', 'conv-ctx-1'), {
+      name: 'TypeError',
+      message: /CRITICAL: root must be a non-empty string\./
+    });
+    assert.throws(() => resolveArchiveCommitTarget(tmpDir, ''), {
+      name: 'TypeError',
+      message: /CRITICAL: convId must be a non-empty string\./
+    });
+    elevateSession(tmpDir, 'conv-ctx-missing', { title: 'Missing WT' });
+    const missingSessionFile = path.join(tmpDir, '.solony', 'sessions', 'conv-ctx-missing.json');
+    const missingSession = JSON.parse(fs.readFileSync(missingSessionFile, 'utf8'));
+    fs.writeFileSync(
+      missingSessionFile,
+      JSON.stringify({ ...missingSession, isLinkedWorktree: true, worktreePath: path.join(tmpDir, 'missing-wt') }),
+      'utf8'
+    );
+    assert.throws(() => resolveArchiveCommitTarget(tmpDir, 'conv-ctx-missing'), {
+      name: 'Error',
+      message: /CRITICAL: Cannot commit changes because target directory does not exist/
+    });
+    assert.throws(() => refreshSessionGitAfterCommit('', tmpDir), {
+      name: 'TypeError',
+      message: /CRITICAL: sessionFile must be a non-empty string\./
+    });
+    assert.throws(() => refreshSessionGitAfterCommit(target.sessionFile, ''), {
+      name: 'TypeError',
+      message: /CRITICAL: targetDir must be a non-empty string\./
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('execArchiveCommandAsync & subprocess timeouts across sync/async pipelines (R29 / #58) - Happy Path & Failure Paths', async () => {
+  const out = await execArchiveCommandAsync(process.execPath, ['-e', 'process.stdout.write("ok")']);
+  assert.equal(out, 'ok');
+
+  // Real subprocess timeout kills hung child quickly and surfaces SUBPROCESS_TIMEOUT
+  const startedAtMs = Date.now();
+  await assert.rejects(
+    () => execArchiveCommandAsync(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { timeout: 80 }),
+    (err) => {
+      assert.equal(err.code, 'SUBPROCESS_TIMEOUT');
+      assert.match(err.message, /timed out after 80ms/i);
+      return true;
+    }
+  );
+  assert.ok(Date.now() - startedAtMs < 3500, 'Timed-out subprocess should terminate well before 5s sleep');
+
+  // Input validation failure paths on execArchiveCommandAsync
+  await assert.rejects(() => execArchiveCommandAsync('', ['-v']), {
+    name: 'TypeError',
+    message: /CRITICAL: cmd must be a non-empty string\./
+  });
+  await assert.rejects(() => execArchiveCommandAsync(process.execPath, 'bad'), {
+    name: 'TypeError',
+    message: /CRITICAL: args must be an Array of strings\./
+  });
+  await assert.rejects(() => execArchiveCommandAsync(process.execPath, ['-v'], null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  await assert.rejects(() => execArchiveCommandAsync(process.execPath, ['-v'], { timeout: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: subprocessTimeoutMs must be a positive finite number when provided\./
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-subproc-timeout-'));
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-to', name: 'Timeout WS', description: '' });
+    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+
+    // 1. closeGitHubIssue & closeGitHubIssueAsync surface SUBPROCESS_TIMEOUT instead of swallowing it
+    await assert.rejects(
+      () => closeGitHubIssueAsync(tmpDir, {
+        issueNumber: 58,
+        timeoutMs: 120,
+        execAsyncFn: async () => {
+          const e = new Error('etimedout');
+          e.code = 'ETIMEDOUT';
+          throw e;
+        }
+      }),
+      (err) => err.code === 'SUBPROCESS_TIMEOUT' && /Timed out after 120ms while closing GitHub issue #58/.test(err.message)
+    );
+    assert.throws(
+      () => closeGitHubIssue(tmpDir, {
+        issueNumber: 58,
+        timeoutMs: 150,
+        execFn: () => {
+          const e = new Error('killed');
+          e.killed = true;
+          e.signal = 'SIGTERM';
+          throw e;
+        }
+      }),
+      (err) => err.code === 'SUBPROCESS_TIMEOUT' && /Timed out after 150ms while closing GitHub issue #58/.test(err.message)
+    );
+    await assert.rejects(() => closeGitHubIssueAsync(tmpDir, { issueNumber: 58, timeoutMs: -1 }), {
+      name: 'TypeError',
+      message: /CRITICAL: params\.timeoutMs must be a positive finite number when provided\./
+    });
+
+    // 2. Sync pipeline: stalled push and stalled ship_milestone auto-push abort with SUBPROCESS_TIMEOUT without archiving
+    elevateSession(tmpDir, 'conv-sync-to', { title: '[R29] Sync Timeout', roadmapItemId: 'R29', issue: '#58' });
+    let syncArchiveCalled = false;
+    assert.throws(
+      () => executeArchiveWrapUpPipeline(
+        tmpDir,
+        { conversationId: 'conv-sync-to', pushRemote: true },
+        {
+          subprocessTimeoutMs: 250,
+          execFn: (_cmd, _args, opts) => {
+            assert.equal(opts.timeout, 250);
+            assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
+            const err = new Error('timed out');
+            err.code = 'ETIMEDOUT';
+            throw err;
+          },
+          archiveFn: () => {
+            syncArchiveCalled = true;
+            return {};
+          }
+        }
+      ),
+      (err) => err.code === 'SUBPROCESS_TIMEOUT' && err.failedStepId === 'push'
+    );
+    assert.equal(syncArchiveCalled, false);
+
+    // Regression: ship_milestone auto-commit/push timeout MUST propagate rather than being silently ignored
+    assert.throws(
+      () => executeArchiveWrapUpPipeline(
+        tmpDir,
+        { conversationId: 'conv-sync-to', shipMilestone: true, pushRemote: true, milestoneId: 'R29', onlyStep: 'ship_milestone' },
+        {
+          subprocessTimeoutMs: 300,
+          upsertRoadmapFn: () => {},
+          execFn: (_cmd, args) => {
+            if (args.includes('ls-files')) return '.solony/ROADMAP.md\n';
+            if (args.includes('status')) return ' M .solony/ROADMAP.md\n';
+            if (args.includes('push')) {
+              const err = new Error('Command timed out');
+              err.code = 'ETIMEDOUT';
+              throw err;
+            }
+            return '';
+          }
+        }
+      ),
+      (err) => err.code === 'SUBPROCESS_TIMEOUT' && /shipping milestone R29/.test(err.message)
+    );
+
+    assert.throws(
+      () => executeArchiveWrapUpPipeline(tmpDir, { conversationId: 'conv-sync-to' }, { subprocessTimeoutMs: 0 }),
+      { name: 'TypeError', message: /CRITICAL: subprocessTimeoutMs must be a positive finite number when provided\./ }
+    );
+
+    // 3. Async background job: real subprocess kill via execArchiveCommandAsync transitions job to FAILED cleanly
+    elevateSession(tmpDir, 'conv-async-to', { title: '[R29] Async Timeout', roadmapItemId: 'R29', issue: '#58' });
+    let asyncArchiveCalled = false;
+    const { completionPromise } = startArchiveWrapUpJob(
+      tmpDir,
+      { conversationId: 'conv-async-to', pushRemote: true },
+      {
+        subprocessTimeoutMs: 80,
+        yieldFn: async () => {},
+        execAsyncFn: (_cmd, _args, opts) => execArchiveCommandAsync(
+          process.execPath,
+          ['-e', 'setTimeout(() => {}, 5000)'],
+          { timeout: opts.timeout, signal: opts.signal }
+        ),
+        archiveFn: async () => {
+          asyncArchiveCalled = true;
+          return {};
+        }
+      }
+    );
+    const outcome = await completionPromise;
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.status, 'FAILED');
+    assert.equal(asyncArchiveCalled, false);
+    assert.equal(outcome.archiveWrapUp.errorCode, 'SUBPROCESS_TIMEOUT');
+    assert.match(outcome.archiveWrapUp.message, /Timed out after 80ms while pushing 'main' to 'origin'/);
+
+    const boardAfterTimeout = getWorkspaceBoardState(tmpDir);
+    assert.equal(boardAfterTimeout.atomicProjects.length, 2);
+    const timedOutCard = boardAfterTimeout.atomicProjects.find((p) => p.conversationId === 'conv-async-to');
+    assert.ok(timedOutCard);
+    assert.equal(timedOutCard.archiveWrapUp.status, 'FAILED');
+    assert.equal(timedOutCard.archiveWrapUp.errorCode, 'SUBPROCESS_TIMEOUT');
+    assert.equal(boardAfterTimeout.archiveJobs['conv-async-to'].status, 'FAILED');
+    assert.equal(boardAfterTimeout.archiveJobs['conv-async-to'].errorCode, 'SUBPROCESS_TIMEOUT');
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('recoverOrphanedArchiveWrapUpJobs (R29 / #58) - Happy Path: recovers orphaned RUNNING jobs after restart, respects live foreign PIDs, aborts stale in-memory jobs, and unblocks Retry/Dismiss', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-orphan-rec-'));
+  const annotDir = path.join(tmpDir, 'mock-annotations');
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-orphan', name: 'Orphan Recovery', description: '' });
+
+    // 1. Orphaned RUNNING job on disk (pre-R29 without ownerPid & dead PID) recovers automatically on /api/state read
+    elevateSession(tmpDir, 'conv-orphan-legacy', { title: '[R29] Pre-R29 Orphan', roadmapItemId: 'R29', issue: '#58' });
+    writeSessionArchiveProgress(tmpDir, 'conv-orphan-legacy', {
+      jobId: 'wrapup-legacy-1',
+      active: true,
+      status: 'RUNNING',
+      currentStepId: 'push',
+      failedStepId: null,
+      currentStepIndex: 1,
+      totalSteps: 4,
+      completedSteps: [],
+      currentLabel: 'Pushing main to origin…',
+      message: '⏳ Wrap-up (1/4): Pushing main to origin…',
+      requestOptions: { pushRemote: true, closeIssue: true, shipMilestone: true, issueNumbers: [58] },
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    elevateSession(tmpDir, 'conv-orphan-deadpid', { title: '[R29] Dead PID Orphan', roadmapItemId: 'R29', issue: '#58' });
+    writeSessionArchiveProgress(tmpDir, 'conv-orphan-deadpid', {
+      jobId: 'wrapup-deadpid-1',
+      ownerPid: 99999999,
+      active: true,
+      status: 'RUNNING',
+      currentStepId: 'commit',
+      failedStepId: null,
+      currentStepIndex: 1,
+      totalSteps: 5,
+      completedSteps: [],
+      currentLabel: 'Committing uncommitted changes…',
+      message: '⏳ Wrap-up (1/5): Committing uncommitted changes…',
+      requestOptions: { commitChanges: true, issueNumbers: [58] },
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    // Live foreign PID with fresh timestamp is preserved until stale or startupRecovery: true
+    elevateSession(tmpDir, 'conv-foreign-live', { title: '[R29] Live Foreign PID', roadmapItemId: 'R29', issue: '#58' });
+    writeSessionArchiveProgress(tmpDir, 'conv-foreign-live', {
+      jobId: 'wrapup-foreign-1',
+      ownerPid: process.pid + 4321,
+      active: true,
+      status: 'RUNNING',
+      currentStepId: 'push',
+      failedStepId: null,
+      currentStepIndex: 1,
+      totalSteps: 2,
+      completedSteps: [],
+      currentLabel: 'Pushing main to origin…',
+      message: '⏳ Wrap-up (1/2): Pushing main to origin…',
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    const foreignChecked = recoverOrphanedArchiveWrapUpJobs(tmpDir, {
+      isPidAliveFn: (pid) => pid === process.pid + 4321
+    });
+    assert.equal(foreignChecked.recoveredCount, 2);
+    assert.deepEqual(
+      foreignChecked.recovered.map((r) => r.conversationId).sort(),
+      ['conv-orphan-deadpid', 'conv-orphan-legacy']
+    );
+
+    // Startup recovery flag recovers even foreign-PID RUNNING jobs (new sidecar boot)
+    const startupRec = recoverOrphanedArchiveWrapUpJobs(tmpDir, {
+      startupRecovery: true,
+      isPidAliveFn: () => true
+    });
+    assert.equal(startupRec.recoveredCount, 1);
+    assert.equal(startupRec.recovered[0].conversationId, 'conv-foreign-live');
+    assert.equal(startupRec.recovered[0].archiveWrapUp.errorCode, 'ARCHIVE_WRAP_UP_ORPHANED');
+
+    const board = getWorkspaceBoardState(tmpDir);
+    const legacyCard = board.atomicProjects.find((p) => p.conversationId === 'conv-orphan-legacy');
+    assert.equal(legacyCard.archiveWrapUp.active, false);
+    assert.equal(legacyCard.archiveWrapUp.status, 'FAILED');
+    assert.equal(legacyCard.archiveWrapUp.failedStepId, 'push');
+    assert.equal(legacyCard.archiveWrapUp.errorCode, 'ARCHIVE_WRAP_UP_ORPHANED');
+    assert.equal(legacyCard.archiveWrapUp.error, ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE);
+    assert.equal(legacyCard.archiveWrapUp.requestOptions.pushRemote, true);
+    assert.match(legacyCard.archiveWrapUp.message, /Wrap-up interrupted \(sidecar restarted or timed out\) — click Retry or Archive/);
+    assert.equal(board.archiveJobs['conv-orphan-legacy'].status, 'FAILED');
+
+    // Dismiss & Retry both succeed after recovery
+    const dismissed = dismissArchiveWrapUpJob(tmpDir, 'conv-orphan-deadpid');
+    assert.deepEqual(dismissed, { dismissed: true, conversationId: 'conv-orphan-deadpid' });
+
+    const retryJob = startArchiveWrapUpJob(
+      tmpDir,
+      { conversationId: 'conv-orphan-legacy' },
+      {
+        yieldFn: async () => {},
+        archiveFn: async (root, convId) => archiveSession(root, convId, { annotationsDir: annotDir })
+      }
+    );
+    assert.equal(retryJob.alreadyRunning, false);
+    const retryRes = await retryJob.completionPromise;
+    assert.equal(retryRes.ok, true);
+    assert.equal(retryRes.status, 'COMPLETED');
+
+    // 2. Stale in-memory hung job exceeding staleThresholdMs is aborted, marked FAILED, and does not clobber Retry/Dismiss when it later wakes up
+    elevateSession(tmpDir, 'conv-stale-mem', { title: '[R29] Stale In-Memory', roadmapItemId: 'R29' });
+    let releaseHungGate = null;
+    let hungArchiveCalled = false;
+    const staleStartMs = Date.now() - DEFAULT_ARCHIVE_JOB_STALE_MS - 5000;
+    const { completionPromise: hungPromise } = startArchiveWrapUpJob(
+      tmpDir,
+      { conversationId: 'conv-stale-mem' },
+      {
+        startedAt: new Date(staleStartMs).toISOString(),
+        yieldFn: () => new Promise((resolve) => { releaseHungGate = resolve; }),
+        archiveFn: async (root, convId) => {
+          hungArchiveCalled = true;
+          return archiveSession(root, convId, { annotationsDir: annotDir });
+        }
+      }
+    );
+
+    await new Promise((r) => setTimeout(r, 15));
+    const staleRec = recoverOrphanedArchiveWrapUpJobs(tmpDir, {
+      nowMs: Date.now() + DEFAULT_ARCHIVE_JOB_STALE_MS + 5000
+    });
+    assert.equal(staleRec.recoveredCount, 1);
+    assert.equal(staleRec.recovered[0].reason, 'STALE_TIMEOUT');
+    assert.equal(staleRec.recovered[0].archiveWrapUp.errorCode, 'ARCHIVE_WRAP_UP_TIMEOUT');
+
+    // User dismisses while old hung job is still parked on gate
+    dismissArchiveWrapUpJob(tmpDir, 'conv-stale-mem');
+    if (releaseHungGate) releaseHungGate();
+    const hungOutcome = await hungPromise;
+    assert.equal(hungOutcome.ok, false);
+    assert.equal(hungArchiveCalled, false);
+    const boardAfterWake = getWorkspaceBoardState(tmpDir);
+    const wokeCard = boardAfterWake.atomicProjects.find((p) => p.conversationId === 'conv-stale-mem');
+    assert.equal(wokeCard.archiveWrapUp, null, 'Aborted stale job must not clobber dismissed state after waking up');
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('recoverOrphanedArchiveWrapUpJobs & server.mjs startup wiring (R29 / #58) - Failure Paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-orphan-fail-'));
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-orphan-fail', name: 'Orphan Fail', description: '' });
+
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(''), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(path.join(tmpDir, 'missing-dir')), {
+      name: 'Error',
+      message: /CRITICAL: canonicalRoot does not exist/
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(tmpDir, null), {
+      name: 'TypeError',
+      message: /CRITICAL: options must be a non-null plain object\./
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(tmpDir, { nowMs: -5 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.nowMs must be a positive finite number when provided\./
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(tmpDir, { staleThresholdMs: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.staleThresholdMs must be a positive finite number when provided\./
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(tmpDir, { startupRecovery: 'yes' }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.startupRecovery must be a boolean when provided\./
+    });
+    assert.throws(() => recoverOrphanedArchiveWrapUpJobs(tmpDir, { isPidAliveFn: 123 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.isPidAliveFn must be a function when provided\./
+    });
+
+    const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+    assert.match(serverSrc, /recoverOrphanedArchiveWrapUpJobs/);
+    assert.match(serverSrc, /startupRecovery:\s*true/);
+    assert.match(serverSrc, /runStartupArchiveRecovery\(DEFAULT_WORKSPACE\)/);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

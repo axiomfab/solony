@@ -24,6 +24,7 @@ import {
   readJsonSafe,
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
+  recoverOrphanedArchiveWrapUpJobs,
   startArchiveWrapUpJob,
   unbundleSession,
   updateSessionInline,
@@ -44,7 +45,7 @@ import {
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
-export { executeArchiveWrapUpPipeline, startArchiveWrapUpJob, dismissArchiveWrapUpJob };
+export { executeArchiveWrapUpPipeline, startArchiveWrapUpJob, dismissArchiveWrapUpJob, recoverOrphanedArchiveWrapUpJobs };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
@@ -587,6 +588,32 @@ app.api('/api/reorder-workspaces', (data) => {
     orderedIds: data.orderedIds.map((id) => id.trim())
   });
 }, 'POST');
+
+function runStartupArchiveRecovery(workspacePath) {
+  try {
+    const modeInfo = detectWorkspaceMode(workspacePath);
+    if (modeInfo.mode === 'WORKSPACE') {
+      recoverOrphanedArchiveWrapUpJobs(modeInfo.canonicalRoot, { startupRecovery: true });
+      return;
+    }
+    if (modeInfo.mode === 'PROGRAM') {
+      const programFile = join(modeInfo.canonicalRoot, '.solony', 'program.json');
+      const program = existsSync(programFile) ? readJsonSafe(programFile, null) : null;
+      const workspaces = Array.isArray(program?.workspaces) ? program.workspaces : [];
+      for (const entry of workspaces) {
+        const wsPath = entry && typeof entry.path === 'string' && entry.path.trim()
+          ? normalizePath(entry.path.trim())
+          : '';
+        if (!wsPath || !existsSync(join(wsPath, '.solony', 'workspace.json'))) continue;
+        recoverOrphanedArchiveWrapUpJobs(wsPath, { startupRecovery: true });
+      }
+    }
+  } catch {
+    // Ignore uninitialized or unreachable startup workspace paths
+  }
+}
+
+runStartupArchiveRecovery(DEFAULT_WORKSPACE);
 
 app.run();
 
