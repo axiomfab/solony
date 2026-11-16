@@ -1163,10 +1163,20 @@
     };
 
     const clientProgress = (convId && progressMap) ? progressMap.get(convId) : null;
-    const effectiveIsArchiving = Boolean(options.isArchiving || backendWrapUp?.active === true);
-    if (effectiveIsArchiving) {
+    if (backendWrapUp && backendWrapUp.active === true) {
+      const msg = formatWrapUpState(backendWrapUp) || '⏳ Wrap-up: Archiving worker session…';
+      return { text: msg, tooltipText: msg, tone: 'archiving' };
+    }
+
+    const backendHasError = Boolean(
+      backendWrapUp &&
+      backendWrapUp.active !== true &&
+      typeof backendWrapUp.error === 'string' &&
+      backendWrapUp.error.trim()
+    );
+
+    if (options.isArchiving === true && !(backendHasError && !clientProgress)) {
       const msg = (clientProgress && formatWrapUpState(clientProgress))
-        || (backendWrapUp && backendWrapUp.active === true && formatWrapUpState(backendWrapUp))
         || '⏳ Wrap-up: Archiving worker session…';
       return { text: msg, tooltipText: msg, tone: 'archiving' };
     }
@@ -1177,7 +1187,7 @@
       return { text: cleanClientErr, tooltipText: cleanClientErr, tone: 'error' };
     }
 
-    if (backendWrapUp && backendWrapUp.active !== true && typeof backendWrapUp.error === 'string' && backendWrapUp.error.trim()) {
+    if (backendHasError) {
       const errMsg = formatWrapUpState(backendWrapUp);
       return { text: errMsg, tooltipText: errMsg, tone: 'error' };
     }
@@ -2088,6 +2098,9 @@
       ? (archiveNarrative.tone === 'archiving' ? ' is-archiving-progress' : ' is-stalled is-archive-error')
       : (isStalled ? ' is-stalled' : '');
     const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
+    const archiveErrorActionsHtml = hasArchiveError
+      ? `<div class="card-archive-error-actions" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}" title="Review options and retry wrap-up">Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}" title="Dismiss wrap-up error">Dismiss</button></div>`
+      : '';
 
     const sessIssues = resolveSessionIssues(s);
     const displayTitle = formatCardDisplayTitle(label, {
@@ -2125,6 +2138,7 @@
           </div>
         </div>
         ${narrativeHtml ? `<div class="card-narrative${narrativeCls}" title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>` : ''}
+        ${archiveErrorActionsHtml}
         <div class="meta-row card-footer">
           <span class="card-meta-left">${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
           <div class="card-meta-right inline-controls-row">
@@ -2623,6 +2637,42 @@
     return results;
   }
 
+  /**
+   * Determines whether any session or background archive job in the board or portfolio
+   * state is currently executing server-side wrap-up steps.
+   * @param {object|null|undefined} state
+   * @returns {boolean}
+   */
+  function hasActiveArchiveWrapUpInState(state) {
+    if (state === null || state === undefined) return false;
+    if (typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('CRITICAL: state must be a plain object, null, or undefined.');
+    }
+    const hasActiveInJobsMap = (jobsMap) => {
+      if (!jobsMap || typeof jobsMap !== 'object' || Array.isArray(jobsMap)) return false;
+      return Object.values(jobsMap).some((job) => Boolean(job && job.active === true));
+    };
+    if (hasActiveInJobsMap(state.archiveJobs)) return true;
+
+    const boardHasActive = (board) => {
+      if (!board || typeof board !== 'object') return false;
+      if (hasActiveInJobsMap(board.archiveJobs)) return true;
+      const sessions = [
+        ...(Array.isArray(board.atomicProjects) ? board.atomicProjects : []),
+        ...(Array.isArray(board.scratchSessions) ? board.scratchSessions : []),
+        ...((Array.isArray(board.clusters) ? board.clusters : []).flatMap((c) => (c && Array.isArray(c.sessions) ? c.sessions : [])))
+      ];
+      return sessions.some((s) => Boolean(s && s.archiveWrapUp && s.archiveWrapUp.active === true));
+    };
+
+    if (state.mode === 'PROGRAM') {
+      return (Array.isArray(state.workspaces) ? state.workspaces : []).some(
+        (w) => Boolean(w && w.reachable && w.board && boardHasActive(w.board))
+      );
+    }
+    return boardHasActive(state);
+  }
+
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     escapeHtml,
@@ -2641,6 +2691,7 @@
     stripLauncherMetadata,
     resolveSessionNarrative,
     resolveArchiveProgressNarrative,
+    hasActiveArchiveWrapUpInState,
     resolveSessionNarrativeTooltip,
     formatNarrativeHtml,
     renderIssuePills,

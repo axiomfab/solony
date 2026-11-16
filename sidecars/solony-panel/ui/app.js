@@ -18,6 +18,7 @@
   let isDragging = false;
   let isRefreshing = false;
   let lastStateSignature = '';
+  let archivePollTimer = null;
   const expandedMilestones = new Set();
   const collapsedWorkspaceIds = new Set();
   const expandedIdleWorkspaceIds = new Set();
@@ -29,7 +30,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
@@ -70,6 +71,24 @@
       + '|' + JSON.stringify([...archiveActionErrors.entries()]);
   }
 
+  function scheduleArchivePollIfNeeded() {
+    const activeJob = typeof hasActiveArchiveWrapUpInState === 'function' && hasActiveArchiveWrapUpInState(currentState);
+    const canPoll = typeof shouldPollNow === 'function'
+      ? shouldPollNow(document, { isDragging, modalOpen: Boolean(activeModalAction) })
+      : (!isDragging && !activeModalAction);
+    if (activeJob && canPoll) {
+      if (!archivePollTimer) {
+        archivePollTimer = setTimeout(() => {
+          archivePollTimer = null;
+          refresh(true);
+        }, 650);
+      }
+    } else if (!activeJob && archivePollTimer) {
+      clearTimeout(archivePollTimer);
+      archivePollTimer = null;
+    }
+  }
+
   async function refresh(silent) {
     if (silent && isRefreshing) return;
     isRefreshing = true;
@@ -80,12 +99,20 @@
         if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
       }
       currentState = nextState;
+      for (const pendingId of [...pendingArchiveIds]) {
+        const s = findSessionById(pendingId);
+        if (!s || s.archiveWrapUp) {
+          pendingArchiveIds.delete(pendingId);
+          archiveProgressMap.delete(pendingId);
+        }
+      }
       for (const errConvId of [...archiveActionErrors.keys()]) {
         const s = findSessionById(errConvId);
-        if (!s || s.isWorking) {
+        if (!s || s.isWorking || s.archiveWrapUp) {
           archiveActionErrors.delete(errConvId);
         }
       }
+      scheduleArchivePollIfNeeded();
       const nextSig = computeStateSignature(nextState);
       if (silent && nextSig === lastStateSignature) return;
       lastStateSignature = nextSig;
@@ -168,6 +195,7 @@
     if (!nextState || typeof nextState !== 'object') return;
     currentState = { ...currentState, ...nextState, availableModels: nextState.availableModels || currentState?.availableModels || [], activeModelId: nextState.activeModelId || currentState?.activeModelId || '' };
     lastStateSignature = computeStateSignature(currentState);
+    scheduleArchivePollIfNeeded();
   }
 
   function onModalStateCompleted(nextState) {
@@ -984,6 +1012,44 @@
       };
     });
 
+    const openArchiveWrapUpModal = (sess, triggerEl) => {
+      if (!sess || !sess.conversationId) return;
+      const convId = sess.conversationId;
+      const wsCtx = resolveCardWorkspaceContext(triggerEl);
+      activeModalAction = promptArchiveSession({
+        doc: document,
+        sess,
+        roadmap: wsCtx.roadmap,
+        apiCall: wsCtx.scopedApiCall,
+        onArchiveStart: (archivingConvId, initialProgress) => {
+          activeModalAction = null;
+          archiveActionErrors.delete(archivingConvId);
+          pendingArchiveIds.add(archivingConvId);
+          if (initialProgress) {
+            archiveProgressMap.set(archivingConvId, initialProgress);
+          }
+          render(true);
+        },
+        onArchiveError: async (err, archivingConvId, errorInfo) => {
+          pendingArchiveIds.delete(archivingConvId);
+          archiveProgressMap.delete(archivingConvId);
+          const errMessage = (errorInfo && typeof errorInfo.message === 'string' && errorInfo.message.trim())
+            ? errorInfo.message.trim()
+            : `⚠️ Wrap-up failed: ${String(err?.message || 'Archive wrap-up failed').replace(/^CRITICAL:\s*/i, '').trim()}`;
+          archiveActionErrors.set(archivingConvId, errMessage);
+          console.error('Archive session failed:', err);
+          render(true);
+          await refresh(true);
+        },
+        onCompleted: (nextState) => {
+          pendingArchiveIds.delete(convId);
+          archiveProgressMap.delete(convId);
+          archiveActionErrors.delete(convId);
+          onModalStateCompleted(nextState);
+        }
+      });
+    };
+
     document.querySelectorAll('[data-archive-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -994,51 +1060,40 @@
         const convId = btn.getAttribute('data-archive-session');
         const sess = findSessionById(convId);
         if (!sess) return;
+        openArchiveWrapUpModal(sess, btn);
+      };
+    });
+
+    document.querySelectorAll('[data-retry-archive]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-retry-archive');
+        const sess = findSessionById(convId);
+        if (!sess) return;
+        openArchiveWrapUpModal(sess, btn);
+      };
+    });
+
+    document.querySelectorAll('[data-dismiss-archive-error]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-dismiss-archive-error');
+        if (!convId) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
-        activeModalAction = promptArchiveSession({
-          doc: document,
-          sess,
-          roadmap: wsCtx.roadmap,
-          apiCall: wsCtx.scopedApiCall,
-          stepByStep: true,
-          onArchiveStart: (archivingConvId, initialProgress) => {
-            activeModalAction = null;
-            archiveActionErrors.delete(archivingConvId);
-            pendingArchiveIds.add(archivingConvId);
-            if (initialProgress) {
-              archiveProgressMap.set(archivingConvId, initialProgress);
-            }
-            render(true);
-          },
-          onArchiveProgress: (archivingConvId, stepProgress, intermediateState) => {
-            if (stepProgress) {
-              archiveProgressMap.set(archivingConvId, stepProgress);
-            }
-            if (intermediateState && currentState && currentState.mode === 'WORKSPACE') {
-              applyNextState(intermediateState);
-            } else if (intermediateState && currentState && currentState.mode === 'PROGRAM' && intermediateState.mode === 'PROGRAM') {
-              applyNextState(intermediateState);
-            }
-            render(true);
-          },
-          onArchiveError: async (err, archivingConvId, errorInfo) => {
-            pendingArchiveIds.delete(archivingConvId);
-            archiveProgressMap.delete(archivingConvId);
-            const errMessage = (errorInfo && typeof errorInfo.message === 'string' && errorInfo.message.trim())
-              ? errorInfo.message.trim()
-              : `⚠️ Wrap-up failed: ${String(err?.message || 'Archive wrap-up failed').replace(/^CRITICAL:\s*/i, '').trim()}`;
-            archiveActionErrors.set(archivingConvId, errMessage);
-            console.error('Archive session failed:', err);
-            render(true);
-            await refresh(true);
-          },
-          onCompleted: (nextState) => {
-            pendingArchiveIds.delete(convId);
-            archiveProgressMap.delete(convId);
-            archiveActionErrors.delete(convId);
-            onModalStateCompleted(nextState);
-          }
-        });
+        archiveActionErrors.delete(convId);
+        const targetSess = findSessionById(convId);
+        if (targetSess) {
+          targetSess.archiveWrapUp = null;
+        }
+        render(true);
+        try {
+          const nextState = await wsCtx.scopedApiCall('/api/dismiss-archive-wrapup', 'POST', { conversationId: convId });
+          applyNextState(nextState);
+          render(true);
+        } catch (err) {
+          console.error('Dismiss archive wrap-up error failed:', err);
+          await refresh(true);
+        }
       };
     });
 

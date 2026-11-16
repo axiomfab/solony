@@ -8,6 +8,7 @@ import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
+import { getWorkspaceArchiveWrapUpJobs } from './archive-job-runner.mjs';
 
 /**
  * Detects the Solony operating mode for a target workspace path:
@@ -80,7 +81,7 @@ export function clearSessionGitStateCache() {
  * @param {object} sess
  * @returns {object}
  */
-function enrichSessionForRead(sess, gitStateCache = null) {
+function enrichSessionForRead(sess, gitStateCache = null, inMemoryArchiveJobs = null) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
   }
@@ -149,9 +150,14 @@ function enrichSessionForRead(sess, gitStateCache = null) {
     : storedSummary;
   const storedLastPrompt = typeof sess.lastPrompt === 'string' ? cleanPromptText(sess.lastPrompt) : '';
   const resolvedLastPrompt = brainInfo.latestPrompt || storedLastPrompt || brainInfo.lastPrompt;
-  const archiveWrapUp = (sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
-    ? { ...sess.archiveWrapUp }
+  const liveArchiveJob = (inMemoryArchiveJobs && typeof inMemoryArchiveJobs === 'object' && inMemoryArchiveJobs[sess.conversationId])
+    ? inMemoryArchiveJobs[sess.conversationId]
     : null;
+  const archiveWrapUp = liveArchiveJob
+    ? { ...liveArchiveJob }
+    : ((sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
+        ? { ...sess.archiveWrapUp }
+        : null);
 
   return {
     ...sess,
@@ -215,7 +221,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
   const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
-  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache));
+  const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
+  const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs));
 
   const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
   const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
@@ -302,6 +309,23 @@ export function getWorkspaceBoardState(canonicalRoot) {
   for (const sess of sortedRawSessions) {
     if (sess && sess.conversationId) {
       sessionMap.set(sess.conversationId, sess);
+    }
+  }
+
+  const archiveJobs = {};
+  for (const [convId, job] of Object.entries(inMemoryArchiveJobs)) {
+    if (sessionMap.has(convId)) {
+      archiveJobs[convId] = { ...job };
+    }
+  }
+  for (const sess of rawSessions) {
+    if (sess.archiveWrapUp && !archiveJobs[sess.conversationId]) {
+      if (sess.archiveWrapUp.active === true || (typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())) {
+        archiveJobs[sess.conversationId] = {
+          conversationId: sess.conversationId,
+          ...sess.archiveWrapUp
+        };
+      }
     }
   }
 
@@ -423,7 +447,8 @@ export function getWorkspaceBoardState(canonicalRoot) {
     },
     clusters,
     atomicProjects,
-    scratchSessions
+    scratchSessions,
+    archiveJobs
   };
 }
 
@@ -516,6 +541,13 @@ export function getProgramPortfolioState(programRoot) {
     return sum + workingClusters + workingAtomics;
   }, 0);
 
+  const archiveJobs = {};
+  for (const w of workspaceRollups) {
+    if (w && w.reachable && w.board && w.board.archiveJobs && typeof w.board.archiveJobs === 'object') {
+      Object.assign(archiveJobs, w.board.archiveJobs);
+    }
+  }
+
   return {
     mode: 'PROGRAM',
     programRoot: root,
@@ -530,7 +562,8 @@ export function getProgramPortfolioState(programRoot) {
     workspaces: workspaceRollups,
     crossWorkspaceDependencies: Array.isArray(program.crossWorkspaceDependencies)
       ? program.crossWorkspaceDependencies
-      : []
+      : [],
+    archiveJobs
   };
 }
 
