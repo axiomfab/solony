@@ -73,9 +73,20 @@ test('updateRoadmapMarkdownInPlace - Happy Path: non-destructive updates & paren
     ].join('\n');
     writeFileSync(filePath, initialContent, 'utf8');
 
+    // Update subtask R1.1 to IN_PROGRESS -> parent becomes IN_PROGRESS (`[/]`), then back to PLANNED -> `[ ]`
+    updateRoadmapMarkdownInPlace(filePath, { id: 'R1.1', status: 'IN_PROGRESS' });
+    let currentRaw = readFileSync(filePath, 'utf8');
+    assert.match(currentRaw, /-\s*\[\/\]\s*\*\*\[R1\]\*\*/);
+    assert.match(currentRaw, /-\s*\[\/\]\s*\*\*\[R1\.1\]\*\*/);
+
+    updateRoadmapMarkdownInPlace(filePath, { id: 'R1.1', status: 'PLANNED' });
+    currentRaw = readFileSync(filePath, 'utf8');
+    assert.match(currentRaw, /-\s*\[\s\]\s*\*\*\[R1\]\*\*/);
+    assert.match(currentRaw, /-\s*\[\s\]\s*\*\*\[R1\.1\]\*\*/);
+
     // Update subtask R1.1 to SHIPPED -> parent should become IN_PROGRESS (`[/]`)
     updateRoadmapMarkdownInPlace(filePath, { id: 'R1.1', status: 'SHIPPED' });
-    let currentRaw = readFileSync(filePath, 'utf8');
+    currentRaw = readFileSync(filePath, 'utf8');
     assert.match(currentRaw, /-\s*\[\/\]\s*\*\*\[R1\]\*\*/);
     assert.match(currentRaw, /-\s*\[x\]\s*\*\*\[R1.1\]\*\*/);
     assert.match(currentRaw, /Some important prose documentation/);

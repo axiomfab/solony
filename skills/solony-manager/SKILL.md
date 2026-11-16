@@ -22,11 +22,11 @@ Always resolve the canonical Git root via `git rev-parse --path-format=absolute 
    - Starts as thin `"tier": "SCRATCH"`.
    - When promoted to `"tier": "ATOMIC"`, enriched with `title`, `issue`, `roadmapItemId`, `clusterId`, `status`, `progress: { percent, source }`, and `decisions`.
 
-## 2. Solony MCP Tools (Preferred for Session Mutations)
+## 2. Solony MCP Tools (Preferred for Session, Roadmap & Issue Mutations)
 
-The Solony plugin ships a stdio MCP server (`solony`, registered via `mcp_config.json`). **Always prefer these tools over editing `.solony/sessions/*.json` by hand**: they validate input (fail fast with `CRITICAL:` errors), write atomically, keep `issue` / `issues` / `issuesExplicit` consistent, and sync the Antigravity sidebar title (`[R20][#50] Title`).
+The Solony plugin ships a stdio MCP server (`solony`, registered via `mcp_config.json`). **Always prefer these tools over editing `.solony/` files by hand**: they validate input (fail fast with `CRITICAL:` errors), write atomically, keep `issue` / `issues` / `issuesExplicit` and parent-child roadmap checkboxes consistent, refresh `.solony/issues.json`, and sync the Antigravity sidebar title (`[R20][#50] Title`).
 
-All tools require `workspacePath` (any path inside the workspace or its worktrees) and `conversationId`.
+### Session Tools (require `workspacePath` and `conversationId`)
 
 | Tool | Extra arguments | Effect |
 |---|---|---|
@@ -35,6 +35,18 @@ All tools require `workspacePath` (any path inside the workspace or its worktree
 | `solony_detach_issue` | `issues` | Remove attached issues (errors if not attached). |
 | `solony_update_session` | `title?`, `roadmapItemId?` (`"R20"`/`null`), `tier?` (`ATOMIC`/`SCRATCH_LOCKED`) | Rename, relink, promote, or demote. |
 | `solony_set_progress` | `percent` (0-100 int), `status` (`IN_PROGRESS`/`WAITING_FOR_USER`/`BLOCKED`/`COMPLETED`), `reason` | Record an authoritative board checkpoint. |
+
+### Roadmap & GitHub Issue Tools (require `workspacePath`)
+
+| Tool | Extra arguments | Effect |
+|---|---|---|
+| `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`) | Read structured `R#` / `R#.#` items, counts, and linked `#N` issues. |
+| `solony_set_roadmap_status` | `id` (`"R25"`/`"R25.1"`), `status`, `cascadeSubTasks?` | Update checkbox status in `.solony/ROADMAP.md` with parent rollup. |
+| `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely. |
+| `solony_link_roadmap_issue` | `id`, `issues`, `action?` (`add`/`remove`) | Add or remove `[#N]` issue tags on a milestone or subtask. |
+| `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `forceRefresh?` | List workspace GitHub issues from Solony's issue cache/integration. |
+| `solony_close_issue` | `issueNumber`, `comment?` | Close a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
+| `solony_reopen_issue` | `issueNumber`, `comment?` | Reopen a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
 
 ## 3. Common Chat Operations (Manual Fallback)
 

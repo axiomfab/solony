@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
-import { parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
+import { markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
 
 /**
  * Resolves the physical path to the workspace's roadmap Markdown file.
@@ -66,7 +66,10 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
       );
 
       // Re-evaluate parent milestone status
-      const updatedSubTasks = parent.subTasks.map((st) => (st.id === targetId ? { ...st, done: newMark === 'x' } : st));
+      const nextSubStatus = markToStatus(newMark);
+      const updatedSubTasks = parent.subTasks.map((st) => (
+        st.id === targetId ? { ...st, status: nextSubStatus, done: nextSubStatus === 'SHIPPED' } : st
+      ));
       const allDone = updatedSubTasks.every((st) => st.done);
       const anyProgress = updatedSubTasks.some((st) => st.done || st.status === 'IN_PROGRESS');
 

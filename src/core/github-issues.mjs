@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
@@ -58,6 +58,60 @@ function collectIssues(root, remoteInfo, rawOut) {
 }
 
 /**
+ * Returns the modification timestamp (ms) of `<root>/.solony/issues.json`, or `0` when absent.
+ * @param {string} root
+ * @returns {number}
+ */
+function getLocalIssuesMtimeMs(root) {
+  const localFile = join(root, '.solony', 'issues.json');
+  if (!existsSync(localFile)) return 0;
+  try {
+    return statSync(localFile).mtimeMs || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Overlays `.solony/issues.json` onto an existing cached issue list so cross-process MCP
+ * issue mutations (`close`/`reopen`) take effect immediately before `CACHE_TTL_MS` expires.
+ * @param {Array<object>} baseList
+ * @param {string} root
+ * @param {object|null} remoteInfo
+ * @returns {Array<object>}
+ */
+function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
+  const localFile = join(root, '.solony', 'issues.json');
+  if (!existsSync(localFile)) return baseList;
+  const localData = readJsonSafe(localFile, null);
+  if (!Array.isArray(localData)) return baseList;
+
+  const byNumber = new Map();
+  for (const item of baseList) {
+    if (item && typeof item.number === 'number') byNumber.set(item.number, item);
+  }
+  for (const item of localData) {
+    try {
+      const cat = categorizeIssue(item);
+      const existing = byNumber.get(cat.number);
+      if (!cat.url) {
+        if (existing && existing.url) cat.url = existing.url;
+        else if (remoteInfo) cat.url = `${remoteInfo.webUrl}/issues/${cat.number}`;
+      }
+      if (existing && existing.title && (!cat.title || cat.title === `#${cat.number}`)) {
+        cat.title = existing.title;
+        if (cat.labels.length === 0 && Array.isArray(existing.labels) && existing.labels.length > 0) {
+          cat.labels = existing.labels;
+          cat.type = existing.type || cat.type;
+        }
+      }
+      byNumber.set(cat.number, cat);
+    } catch { /* skip malformed issue entry */ }
+  }
+  return Array.from(byNumber.values()).sort((a, b) => a.number - b.number);
+}
+
+/**
  * Refreshes the cached GitHub issue list asynchronously (non-blocking `gh` call) so sidecar
  * polls never wait on the network. Concurrent calls for the same root share one in-flight refresh.
  * On `gh` failure the previous cached list is kept (and its timestamp bumped to back off).
@@ -94,7 +148,7 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
   }).then((rawOut) => {
     const previous = issuesCache.get(root);
     const list = (rawOut === null && previous) ? previous.value : collectIssues(root, remoteInfo, rawOut || '');
-    issuesCache.set(root, { at: Date.now(), value: list });
+    issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root) });
     return list;
   }).catch(() => {
     const previous = issuesCache.get(root);
@@ -326,6 +380,11 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   if (useCache) {
     const cached = issuesCache.get(root);
     if (cached) {
+      const diskMtimeMs = getLocalIssuesMtimeMs(root);
+      if (diskMtimeMs > (cached.localMtimeMs || 0)) {
+        cached.value = mergeLocalIssuesSnapshot(cached.value, root, options.remoteInfo || null);
+        cached.localMtimeMs = diskMtimeMs;
+      }
       // Stale-while-revalidate: never block a poll on gh once a list exists.
       if (now - cached.at >= CACHE_TTL_MS) {
         refreshGitHubIssuesInBackground(root, {
@@ -354,7 +413,7 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   } catch { /* gh cli unavailable */ }
 
   const sorted = collectIssues(root, remoteInfo, rawOut);
-  if (useCache) issuesCache.set(root, { at: now, value: sorted });
+  if (useCache) issuesCache.set(root, { at: now, value: sorted, localMtimeMs: getLocalIssuesMtimeMs(root) });
   return sorted;
 }
 
@@ -555,6 +614,9 @@ function applyClosedIssueCacheUpdate(root, parsedNum) {
       });
       writeJsonAtomic(localFile, updatedLocal);
     }
+  }
+  if (cached) {
+    cached.localMtimeMs = getLocalIssuesMtimeMs(root);
   }
 }
 

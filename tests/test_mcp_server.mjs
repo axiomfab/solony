@@ -8,12 +8,21 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { TOOLS } from '../src/mcp/tool-schemas.mjs';
 import { executeToolCall, handleMessage, startStdioServer, PROTOCOL_VERSION } from '../src/mcp/solony-mcp-server.mjs';
+import { clearGitHubIssuesCache } from '../src/core/github-issues.mjs';
 
 const CONV_ID = 'conv-mcp-srv-0001';
 const SERVER_PATH = fileURLToPath(new URL('../src/mcp/solony-mcp-server.mjs', import.meta.url));
 
+const SESSION_TOOL_NAMES = new Set([
+  'solony_get_session',
+  'solony_attach_issue',
+  'solony_detach_issue',
+  'solony_update_session',
+  'solony_set_progress'
+]);
+
 /**
- * @returns {{ root: string, annotationsDir: string, sessionFile: string, ctx: { annotationsDir: string, nowMs: number }, cleanup: () => void }}
+ * @returns {{ root: string, annotationsDir: string, sessionFile: string, roadmapFile: string, issuesFile: string, ctx: { annotationsDir: string, nowMs: number }, cleanup: () => void }}
  */
 function makeWorkspace() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-mcp-')).replace(/\\/g, '/');
@@ -21,6 +30,32 @@ function makeWorkspace() {
   fs.mkdirSync(path.join(root, '.solony', 'sessions'), { recursive: true });
   const annotationsDir = path.join(root, 'annotations').replace(/\\/g, '/');
   fs.mkdirSync(annotationsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(root, '.solony', 'workspace.json'),
+    JSON.stringify({ schemaVersion: '0.2.0', workspaceId: 'mcp-ws', name: 'MCP WS', enabled: true, roadmap: [] }, null, 2)
+  );
+  const roadmapFile = path.join(root, '.solony', 'ROADMAP.md');
+  fs.writeFileSync(
+    roadmapFile,
+    [
+      '# MCP WS — Workspace Roadmap',
+      '',
+      '- [x] **[R1]** Initial Setup [#1]',
+      '- [ ] **[R2]** MCP Expansion [#56]',
+      '  - [ ] **[R2.1]** Roadmap Tools [#56]',
+      ''
+    ].join('\n'),
+    'utf8'
+  );
+  const issuesFile = path.join(root, '.solony', 'issues.json');
+  fs.writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { number: 1, title: 'Setup', state: 'CLOSED', labels: [] },
+      { number: 56, title: 'Expand Solony MCP server', state: 'OPEN', labels: ['enhancement'] }
+    ], null, 2),
+    'utf8'
+  );
   const sessionFile = path.join(root, '.solony', 'sessions', `${CONV_ID}.json`);
   fs.writeFileSync(sessionFile, JSON.stringify({
     schemaVersion: '0.2.0',
@@ -38,21 +73,43 @@ function makeWorkspace() {
     root,
     annotationsDir,
     sessionFile,
+    roadmapFile,
+    issuesFile,
     ctx: { annotationsDir, nowMs: 1_700_000_000_000 },
-    cleanup: () => fs.rmSync(root, { recursive: true, force: true })
+    cleanup: () => {
+      clearGitHubIssuesCache();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   };
 }
 
 /** @param {string} file */
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('TOOLS - exposes the five Solony tools with required target args', () => {
-  assert.deepEqual(TOOLS.map((t) => t.name).sort(), [
-    'solony_attach_issue', 'solony_detach_issue', 'solony_get_session', 'solony_set_progress', 'solony_update_session'
+test('TOOLS - exposes the 12 Solony tools without destructive Git tools', () => {
+  const names = TOOLS.map((t) => t.name).sort();
+  assert.deepEqual(names, [
+    'solony_add_roadmap_item',
+    'solony_attach_issue',
+    'solony_close_issue',
+    'solony_detach_issue',
+    'solony_get_roadmap',
+    'solony_get_session',
+    'solony_link_roadmap_issue',
+    'solony_list_issues',
+    'solony_reopen_issue',
+    'solony_set_progress',
+    'solony_set_roadmap_status',
+    'solony_update_session'
   ]);
   for (const tool of TOOLS) {
     assert.ok(tool.inputSchema.required.includes('workspacePath'));
-    assert.ok(tool.inputSchema.required.includes('conversationId'));
+    if (SESSION_TOOL_NAMES.has(tool.name)) {
+      assert.ok(tool.inputSchema.required.includes('conversationId'));
+    } else {
+      assert.equal(tool.inputSchema.required.includes('conversationId'), false);
+    }
+    assert.doesNotMatch(tool.name, /(merge|push|prune|commit)/);
   }
 });
 
@@ -194,10 +251,197 @@ test('executeToolCall solony_set_progress - Failure Path: missing reason', () =>
 });
 
 // executeToolCall: generic validation
-test('executeToolCall - Failure Path: unknown tool and invalid args container', () => {
+test('executeToolCall - Failure Path: unknown tool and invalid args/context container', () => {
   assert.throws(() => executeToolCall('solony_delete_everything', {}), /CRITICAL: Unknown tool/);
-  assert.throws(() => executeToolCall('solony_get_session', /** @type {any} */ ([])), /CRITICAL: Tool arguments must be a plain object/);
+  assert.throws(() => executeToolCall('solony_get_session', /** @type {Record<string, unknown>} */ (/** @type {unknown} */ ([]))), /CRITICAL: Tool arguments must be a plain object/);
   assert.throws(() => executeToolCall('', {}), /CRITICAL: Tool name/);
+  assert.throws(() => executeToolCall('solony_get_roadmap', { workspacePath: 'x' }, { execFn: /** @type {Function} */ (/** @type {unknown} */ ('gh')) }), /CRITICAL: context\.execFn must be a function/);
+});
+
+// executeToolCall: solony_get_roadmap
+test('executeToolCall solony_get_roadmap - Happy Path: returns structured roadmap via prefixed name', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall('mcp_solony_solony_get_roadmap', { workspacePath: ws.root, status: 'PLANNED' }, ws.ctx);
+    assert.equal(res.roadmapFile, '.solony/ROADMAP.md');
+    assert.deepEqual(res.counts, { total: 2, planned: 1, inProgress: 0, shipped: 1 });
+    assert.equal(/** @type {Array<Record<string, unknown>>} */ (res.items).length, 1);
+    assert.equal(/** @type {Array<Record<string, unknown>>} */ (res.items)[0].id, 'R2');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_get_roadmap - Failure Path 1 & 2: missing workspacePath and invalid status filter', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_get_roadmap', {}), /CRITICAL: Missing required argument\(s\) for solony_get_roadmap: workspacePath/);
+    assert.throws(() => executeToolCall('solony_get_roadmap', { workspacePath: ws.root, status: 'DONE' }, ws.ctx), /CRITICAL: options\.status/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_set_roadmap_status
+test('executeToolCall solony_set_roadmap_status - Happy Path: sets subtask status and rolls up parent', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall('solony_set_roadmap_status', { workspacePath: ws.root, id: 'R2.1', status: 'SHIPPED' }, ws.ctx);
+    assert.equal(/** @type {Record<string, unknown>} */ (res.item).status, 'SHIPPED');
+    assert.equal(/** @type {Record<string, unknown>} */ (res.parent).status, 'SHIPPED');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_set_roadmap_status - Failure Path 1 & 2: missing required args and unknown roadmap id', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_set_roadmap_status', { workspacePath: ws.root, id: 'R2' }), /Missing required argument\(s\) for solony_set_roadmap_status: status/);
+    assert.throws(() => executeToolCall('solony_set_roadmap_status', { workspacePath: ws.root, id: 'R999', status: 'SHIPPED' }, ws.ctx), /CRITICAL: Roadmap item 'R999' not found/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_add_roadmap_item
+test('executeToolCall solony_add_roadmap_item - Happy Path: creates new milestone with auto-id and issue link', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall('solony_add_roadmap_item', {
+      workspacePath: ws.root,
+      title: 'Add metrics endpoint',
+      issues: 60,
+      targetDate: '2026-12-30'
+    }, ws.ctx);
+    const item = /** @type {Record<string, unknown>} */ (res.item);
+    assert.equal(item.id, 'R3');
+    assert.deepEqual(item.issues, ['#60']);
+    assert.equal(item.targetDate, '2026-12-30');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_add_roadmap_item - Failure Path 1 & 2: duplicate id and invalid title', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_add_roadmap_item', { workspacePath: ws.root, id: 'R2', title: 'Dup' }, ws.ctx), /already exists/);
+    assert.throws(() => executeToolCall('solony_add_roadmap_item', { workspacePath: ws.root, title: '' }, ws.ctx), /CRITICAL: title must be a non-empty single-line string/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_link_roadmap_issue
+test('executeToolCall solony_link_roadmap_issue - Happy Path: links and unlinks issue tags on milestone', () => {
+  const ws = makeWorkspace();
+  try {
+    const added = executeToolCall('solony_link_roadmap_issue', { workspacePath: ws.root, id: 'R2.1', issues: '#58' }, ws.ctx);
+    assert.deepEqual(/** @type {Record<string, unknown>} */ (added.item).issues, ['#56', '#58']);
+    const removed = executeToolCall('solony_link_roadmap_issue', { workspacePath: ws.root, id: 'R2.1', issues: 58, action: 'remove' }, ws.ctx);
+    assert.deepEqual(/** @type {Record<string, unknown>} */ (removed.item).issues, ['#56']);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_link_roadmap_issue - Failure Path 1 & 2: missing issues arg and unknown milestone id', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_link_roadmap_issue', { workspacePath: ws.root, id: 'R2' }), /Missing required argument\(s\) for solony_link_roadmap_issue: issues/);
+    assert.throws(() => executeToolCall('solony_link_roadmap_issue', { workspacePath: ws.root, id: 'R404', issues: 56 }, ws.ctx), /not found/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_list_issues
+test('executeToolCall solony_list_issues - Happy Path: lists filtered issues via execFn', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall(
+      'solony_list_issues',
+      { workspacePath: ws.root, state: 'OPEN', type: 'feature' },
+      { ...ws.ctx, execFn: () => '' }
+    );
+    const issues = /** @type {Array<Record<string, unknown>>} */ (res.issues);
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].number, 56);
+    assert.deepEqual(res.counts, { total: 2, open: 1, closed: 1, bugs: 0, features: 1, tasks: 1 });
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_list_issues - Failure Path 1 & 2: unsupported arg and invalid state filter', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_list_issues', { workspacePath: ws.root, label: 'bug' }, ws.ctx), /Unsupported argument\(s\) for solony_list_issues: label/);
+    assert.throws(() => executeToolCall('solony_list_issues', { workspacePath: ws.root, state: 'PENDING' }, ws.ctx), /CRITICAL: options\.state/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_close_issue
+test('executeToolCall solony_close_issue - Happy Path: closes issue and updates .solony/issues.json', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall(
+      'solony_close_issue',
+      { workspacePath: ws.root, issueNumber: 56, comment: 'Verified' },
+      { ...ws.ctx, execFn: () => '' }
+    );
+    assert.equal(/** @type {Record<string, unknown>} */ (res.issue).state, 'CLOSED');
+    const saved = readJson(ws.issuesFile);
+    assert.equal(saved.find((/** @type {{ number: number }} */ i) => i.number === 56).state, 'CLOSED');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_close_issue - Failure Path 1 & 2: missing issueNumber and gh CLI failure', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_close_issue', { workspacePath: ws.root }), /Missing required argument\(s\) for solony_close_issue: issueNumber/);
+    assert.throws(
+      () => executeToolCall('solony_close_issue', { workspacePath: ws.root, issueNumber: 56 }, { ...ws.ctx, execFn: () => { throw new Error('gh failed'); } }),
+      /CRITICAL: Failed to close GitHub issue #56: gh failed/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_reopen_issue
+test('executeToolCall solony_reopen_issue - Happy Path: reopens closed issue and updates .solony/issues.json', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall(
+      'solony_reopen_issue',
+      { workspacePath: ws.root, issueNumber: '#1', comment: 'Reopened for follow-up' },
+      { ...ws.ctx, execFn: () => '' }
+    );
+    assert.equal(/** @type {Record<string, unknown>} */ (res.issue).state, 'OPEN');
+    const saved = readJson(ws.issuesFile);
+    assert.equal(saved.find((/** @type {{ number: number }} */ i) => i.number === 1).state, 'OPEN');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_reopen_issue - Failure Path 1 & 2: invalid issueNumber and gh CLI failure', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_reopen_issue', { workspacePath: ws.root, issueNumber: -2 }, ws.ctx), /CRITICAL/);
+    assert.throws(
+      () => executeToolCall('solony_reopen_issue', { workspacePath: ws.root, issueNumber: 1 }, { ...ws.ctx, execFn: () => { throw new Error('offline'); } }),
+      /CRITICAL: Failed to reopen GitHub issue #1: offline/
+    );
+  } finally {
+    ws.cleanup();
+  }
 });
 
 // handleMessage

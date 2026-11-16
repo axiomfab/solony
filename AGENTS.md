@@ -36,8 +36,11 @@ Solony is an Antigravity (`agy`) plugin consisting of four layers:
    * CLI wrapper around `src/core/solony-core.mjs` for chat-driven workspace management.
 
 5. **MCP Service (`src/mcp/solony-mcp-server.mjs`, `src/mcp/tool-schemas.mjs`, `mcp_config.json`)**:
-   * Dependency-free stdio JSON-RPC MCP server registered as `solony` that exposes `solony_get_session`, `solony_attach_issue`, `solony_detach_issue`, `solony_update_session`, and `solony_set_progress`.
-   * Handlers delegate to `src/core/session-mutations.mjs`, which validates input, writes through `session-manager.mjs` (atomic JSON), and syncs `.pbtxt` titles. Progress written there uses `source: 'AGENT_MCP'`, which `portfolio-aggregator.mjs` treats as authoritative (like `USER_MANUAL`) while it is the newest checkpoint.
+   * Dependency-free stdio JSON-RPC MCP server registered as `solony` that exposes 12 tools:
+     * Session tools: `solony_get_session`, `solony_attach_issue`, `solony_detach_issue`, `solony_update_session`, and `solony_set_progress` (delegating to `src/core/session-mutations.mjs`, writing through `session-manager.mjs` and syncing `.pbtxt` titles; progress uses `source: 'AGENT_MCP'`).
+     * Roadmap tools: `solony_get_roadmap`, `solony_set_roadmap_status`, `solony_add_roadmap_item`, and `solony_link_roadmap_issue` (delegating to `src/core/roadmap-mutations.mjs`, reading/updating `.solony/ROADMAP.md` atomically with parent-child rollup).
+     * GitHub issue tools: `solony_list_issues`, `solony_close_issue`, and `solony_reopen_issue` (delegating to `src/core/issue-mutations.mjs`, wrapping `github-issues.mjs` and refreshing `.solony/issues.json` immediately on mutations).
+   * Destructive Git actions (`merge`, `push`, `prune`, `commit`) are intentionally omitted from MCP tools.
 
 ---
 
