@@ -328,19 +328,19 @@ body {
 }
 
 .project-card[data-status-tone="healthy"] {
-  border-color: rgba(34, 197, 94, 0.32);
+  border-color: rgba(34, 197, 94, 0.30);
 }
 
 .project-card[data-status-tone="healthy"]:hover {
-  border-color: rgba(74, 222, 128, 0.56);
+  border-color: rgba(34, 197, 94, 0.54);
 }
 
 .project-card[data-status-tone="completed"] {
-  border-color: rgba(22, 163, 74, 0.42);
+  border-color: rgba(107, 158, 126, 0.34);
 }
 
 .project-card[data-status-tone="completed"]:hover {
-  border-color: rgba(34, 197, 94, 0.65);
+  border-color: rgba(107, 158, 126, 0.56);
 }
 
 .project-card[data-status-tone="waiting"] {
@@ -362,12 +362,12 @@ body {
 .project-card[data-status-tone="working"],
 .project-card.is-working:not([data-status-tone="stalled"]):not(.is-stalled),
 .bundled-mini-card.is-working {
-  border-color: rgba(34, 197, 94, 0.78);
+  border-color: rgba(34, 197, 94, 0.85);
 }
 
 .project-card[data-status-tone="working"]:hover,
 .project-card.is-working:not([data-status-tone="stalled"]):not(.is-stalled):hover {
-  border-color: rgba(74, 222, 128, 0.96);
+  border-color: rgba(74, 222, 128, 0.98);
 }
 
 .project-card.is-stale:not(.is-working):not(.has-open-popover):not(:has(.is-open)) {
@@ -524,30 +524,48 @@ body {
 .card-progress-dot {
   position: absolute;
   top: 0;
+  left: 0;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #4ade80;
   pointer-events: none;
   animation: solony-progress-dot-blink 1s steps(1, end) infinite;
+  animation-delay: var(--solony-blink-delay, 0ms);
 }
 
-.card-inline-progress.tone-healthy .card-progress-pct,
-.card-inline-progress.tone-working .card-progress-pct {
-  color: #4ade80;
+.card-inline-progress.is-active .card-progress-pct,
+.card-inline-progress.is-active .card-progress-fill {
+  animation: solony-progress-dot-blink 1s steps(1, end) infinite;
+  animation-delay: var(--solony-blink-delay, 0ms);
 }
 
-.card-inline-progress.tone-healthy .card-progress-fill,
-.card-inline-progress.tone-working .card-progress-fill {
-  background: var(--accent-green);
-}
-
-.card-inline-progress.tone-completed .card-progress-pct {
+.card-inline-progress.tone-healthy .card-progress-pct {
   color: #22c55e;
 }
 
-.card-inline-progress.tone-completed .card-progress-fill {
+.card-inline-progress.tone-healthy .card-progress-fill {
   background: #16a34a;
+}
+
+.card-inline-progress.tone-completed .card-progress-pct {
+  color: #6b9e7e;
+}
+
+.card-inline-progress.tone-completed .card-progress-fill {
+  background: #4d7c5f;
+}
+
+.project-card[data-status-tone="working"] .card-inline-progress .card-progress-pct,
+.card-inline-progress.tone-working .card-progress-pct,
+.card-inline-progress.is-active .card-progress-pct {
+  color: #4ade80;
+}
+
+.project-card[data-status-tone="working"] .card-inline-progress .card-progress-fill,
+.card-inline-progress.tone-working .card-progress-fill,
+.card-inline-progress.is-active .card-progress-fill {
+  background: #4ade80;
 }
 
 .card-inline-progress.tone-stalled .card-progress-pct {

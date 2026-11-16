@@ -2,6 +2,33 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
 
   /**
+   * Synchronizes CSS blink animation phase across all `.card-inline-progress.is-active`
+   * indicators inside `container` using a negative delay derived from the shared wall clock.
+   * @param {HTMLElement} container
+   * @param {number} [nowMs=Date.now()]
+   * @returns {string}
+   */
+  function syncBlinkPhase(container, nowMs = Date.now()) {
+    if (!container || typeof container !== 'object') {
+      throw new TypeError('CRITICAL: container must be a DOM element.');
+    }
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs < 0) {
+      throw new TypeError('CRITICAL: nowMs must be a non-negative finite number.');
+    }
+    const phaseMs = Math.trunc(nowMs) % 1000;
+    const delayValue = `-${phaseMs}ms`;
+    if (typeof container.querySelectorAll === 'function') {
+      const activeBars = container.querySelectorAll('.card-inline-progress.is-active');
+      for (const bar of activeBars) {
+        if (bar && bar.style && typeof bar.style.setProperty === 'function') {
+          bar.style.setProperty('--solony-blink-delay', delayValue);
+        }
+      }
+    }
+    return delayValue;
+  }
+
+  /**
    * Reconciles a card grid element's children in-place against a list of data items.
    * Matches nodes by key (session conversationId or cluster clusterId), updating
    * inner content and attributes without recreating DOM elements or losing scroll/focus.
@@ -51,8 +78,10 @@
         const freshEl = temp.firstElementChild;
 
         if (freshEl) {
+          let didReplaceContent = false;
           if (existingNode.innerHTML !== freshEl.innerHTML) {
             existingNode.innerHTML = freshEl.innerHTML;
+            didReplaceContent = true;
           }
           if (existingNode.className !== freshEl.className) {
             existingNode.className = freshEl.className;
@@ -79,6 +108,9 @@
               }
             }
           }
+          if (didReplaceContent) {
+            syncBlinkPhase(existingNode);
+          }
         }
 
         // Maintain positional stability in grid
@@ -94,6 +126,7 @@
         if (newEl) {
           const currentNodeAtPos = gridElement.children[i];
           gridElement.insertBefore(newEl, currentNodeAtPos || null);
+          syncBlinkPhase(newEl);
         }
       }
     }
@@ -386,6 +419,7 @@
     reconcileCardGrid,
     reconcileWorkersBoard,
     reconcileProgramPortfolioBoard,
-    shouldPollNow
+    shouldPollNow,
+    syncBlinkPhase
   };
 })();

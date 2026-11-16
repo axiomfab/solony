@@ -46,7 +46,7 @@
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
-  const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow } = window.SolonyReconciler || {};
+  const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
 
   async function getWorkspaceQuery() {
     if (window.sidecar && typeof window.sidecar.getWorkspaceUris === 'function') {
@@ -361,6 +361,7 @@
       }
       sortableInstances = destroySortables(sortableInstances);
       main.innerHTML = renderProgramPortfolioPanel(currentState, portfolioViewOpts);
+      if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
       bindWorkspaceEvents();
       if (typeof initProgramDragAndDrop === 'function') {
         sortableInstances = initProgramDragAndDrop({
@@ -420,6 +421,7 @@
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
     const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
+    if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
 
     bindWorkspaceEvents();
     if (activeTab === 'workers') {
