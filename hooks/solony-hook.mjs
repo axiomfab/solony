@@ -43,7 +43,7 @@ export function buildPrunedWorktreeNotice(session, canonicalRoot) {
 /**
  * Short per-invocation reminder delivered as an `ephemeralMessage` (never persisted in the transcript).
  */
-export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
+export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), call `solony_set_progress` (preferred) or include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
 
 /**
  * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`,
@@ -124,7 +124,8 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
     '[Solony Active Project Context] This conversation is tracked as an Atomic Project on the Solony board.',
     `- Title: ${session.title || session.summary || `Session ${session.conversationId.slice(0, 8)}`}`,
     assignment ? `- ${assignment}` : null,
-    `- Session file: ${canonicalRoot}/.solony/sessions/${session.conversationId}.json`
+    `- Session file: ${canonicalRoot}/.solony/sessions/${session.conversationId}.json`,
+    `- Mandatory Progress Reporting: Call \`solony_set_progress\` (workspacePath="${canonicalRoot}", conversationId="${session.conversationId}") when starting work (IN_PROGRESS), at major checkpoints, and upon completion (100, COMPLETED) before concluding.`
   ];
   if (session.isLinkedWorktree && typeof session.worktreePath === 'string' && session.worktreePath) {
     const branch = session.git && typeof session.git.branch === 'string' ? session.git.branch : 'unknown';
@@ -333,7 +334,7 @@ export function processHookEvent(eventName, payload) {
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
       `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_link_roadmap_issue, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
-      `  * Progress Checkpoints: At major milestone/stage checkpoints (or when asked to estimate progress), output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response so the Solony Board updates automatically.`
+      `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work, at major checkpoints, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
     ].join('\n');
 
     return {

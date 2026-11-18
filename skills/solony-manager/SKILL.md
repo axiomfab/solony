@@ -36,6 +36,13 @@ The Solony plugin ships a stdio MCP server (`solony`, registered via `mcp_config
 | `solony_update_session` | `title?`, `roadmapItemId?` (`"R20"`/`null`), `tier?` (`ATOMIC`/`SCRATCH_LOCKED`) | Rename, relink, promote, or demote. |
 | `solony_set_progress` | `percent` (0-100 int), `status` (`IN_PROGRESS`/`WAITING_FOR_USER`/`BLOCKED`/`COMPLETED`), `reason` | Record an authoritative board checkpoint. |
 
+### Mandatory Atomic Project Lifecycle Rule
+
+Every **Atomic Project** session MUST report progress to the Solony board via `solony_set_progress` (do not end a session after `git commit` without updating board progress):
+1. **On Start:** Call `solony_set_progress` with `status: "IN_PROGRESS"` and an initial `percent` (e.g., `5`–`15`) once you begin investigating or implementing.
+2. **At Checkpoints / State Changes:** Call `solony_set_progress` at major milestones, or set `status: "WAITING_FOR_USER"` / `"BLOCKED"` if paused for user input or blocked.
+3. **Before Concluding:** Always call `solony_set_progress` with `percent: 100`, `status: "COMPLETED"`, and a 1-sentence `reason` after tests pass and changes are committed.
+
 ### Roadmap & GitHub Issue Tools (require `workspacePath`)
 
 | Tool | Extra arguments | Effect |

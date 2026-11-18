@@ -36,6 +36,10 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.match(startRes.injectSteps[0].systemMessage.systemMessage, /Lighting Engine/);
     assert.match(
       startRes.injectSteps[0].systemMessage.systemMessage,
+      /solony_set_progress/
+    );
+    assert.match(
+      startRes.injectSteps[0].systemMessage.systemMessage,
       /\[Solony Progress: <0-100>% \| <IN_PROGRESS\|WAITING_FOR_USER\|BLOCKED\|COMPLETED> — <1-sentence justification>\]/
     );
 
@@ -76,6 +80,7 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
 });
 
 test('CHECKPOINT_RULE_MESSAGE & Stop Hook (R4 / #20) - Happy Path: injects status enum specification and persists parsed checkpoint status on Stop', () => {
+  assert.match(CHECKPOINT_RULE_MESSAGE, /solony_set_progress/);
   assert.match(
     CHECKPOINT_RULE_MESSAGE,
     /\[Solony Progress: <0-100>% \| <IN_PROGRESS\|WAITING_FOR_USER\|BLOCKED\|COMPLETED> — <1-sentence justification>\]/
@@ -306,6 +311,7 @@ test('buildActiveProjectContextMessage - Happy Path & Failure Paths: renders ass
   assert.match(msg, /- Title: Monitoring/);
   assert.match(msg, /Roadmap Milestone: R8 \| Issue: #4/);
   assert.match(msg, /C:\/repo\/\.solony\/sessions\/conv-1\.json/);
+  assert.match(msg, /solony_set_progress/);
   assert.doesNotMatch(msg, /Worktree Isolation/);
   assert.throws(() => buildActiveProjectContextMessage({ conversationId: '' }, 'C:/repo'), { name: 'TypeError', message: /CRITICAL: session\.conversationId must be a non-empty string\./ });
   assert.throws(() => buildActiveProjectContextMessage({ conversationId: 'conv-1' }, ''), { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ });
