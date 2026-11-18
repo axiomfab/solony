@@ -11,7 +11,9 @@ import {
   getGitMetadata,
   resolveSessionGitState,
   ensureGitExclude,
+  cleanupBrokenWorktreeDir,
   ensureRoadmapWorktree,
+  ensureRoadmapWorktreeAsync,
   commitSessionChanges,
   pushSessionBranch,
   mergeSessionBranch,
@@ -1044,4 +1046,73 @@ test('R17.1 (#48) pushSessionBranch - Failure Path 1 & 2: validates input types,
     fs.rmSync(remoteDir, { recursive: true, force: true });
     fs.rmSync(otherClone, { recursive: true, force: true });
   }
+});
+
+test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Happy Path: removes empty half-initialized dir, provisions worktree non-blockingly, and reuses existing worktree', async () => {
+  const tmpDir = initTempGitRepo('solony-r31-async-wt-');
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# R31\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
+
+    // Pre-create an empty half-initialized directory lacking .git to simulate an interrupted prior launch
+    const brokenDir = path.join(tmpDir, '.solony', 'worktrees', 'r31-make-worker-launch-non-blocking');
+    fs.mkdirSync(brokenDir, { recursive: true });
+    assert.equal(cleanupBrokenWorktreeDir(brokenDir), true);
+    assert.equal(fs.existsSync(brokenDir), false);
+
+    // Non-empty directory without .git is NOT removed
+    const populatedDir = path.join(tmpDir, 'keep-me');
+    fs.mkdirSync(populatedDir, { recursive: true });
+    fs.writeFileSync(path.join(populatedDir, 'note.txt'), 'keep\n', 'utf8');
+    assert.equal(cleanupBrokenWorktreeDir(populatedDir), false);
+    assert.equal(fs.existsSync(populatedDir), true);
+
+    // Recreate empty broken worktree dir right before ensureRoadmapWorktreeAsync to prove automatic recovery
+    fs.mkdirSync(brokenDir, { recursive: true });
+    let timerFiredWhileRunning = false;
+    const timer = setTimeout(() => {
+      timerFiredWhileRunning = true;
+    }, 1);
+
+    const wt = await ensureRoadmapWorktreeAsync(tmpDir, 'R31', 'Make Worker Launch Non-Blocking [#63]');
+    clearTimeout(timer);
+    assert.equal(wt.isLinkedWorktree, true);
+    assert.equal(wt.branchName, 'feat/r31-make-worker-launch-non-blocking');
+    assert.ok(fs.existsSync(path.join(wt.worktreePath, '.git')));
+    assert.equal(wt.git.branch, 'feat/r31-make-worker-launch-non-blocking');
+    assert.equal(timerFiredWhileRunning, true, 'event loop timers must run while async git worktree add executes');
+
+    // Valid linked worktree is preserved by cleanupBrokenWorktreeDir and reused by ensureRoadmapWorktreeAsync
+    assert.equal(cleanupBrokenWorktreeDir(wt.worktreePath), false);
+    const reused = await ensureRoadmapWorktreeAsync(tmpDir, 'R31', 'Make Worker Launch Non-Blocking [#63]');
+    assert.equal(reused.worktreePath, wt.worktreePath);
+    assert.equal(reused.isLinkedWorktree, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Failure Paths 1 & 2: invalid arguments throw TypeError/Error', async () => {
+  assert.throws(() => cleanupBrokenWorktreeDir(''), {
+    name: 'TypeError',
+    message: /CRITICAL: worktreePath must be a non-empty string\./
+  });
+  assert.throws(() => cleanupBrokenWorktreeDir(null), {
+    name: 'TypeError',
+    message: /CRITICAL: worktreePath must be a non-empty string\./
+  });
+
+  await assert.rejects(
+    () => ensureRoadmapWorktreeAsync('', 'R31', 'Title'),
+    { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ }
+  );
+  await assert.rejects(
+    () => ensureRoadmapWorktreeAsync(path.join(os.tmpdir(), 'nonexistent-r31-dir-99999'), 'R31', 'Title'),
+    { name: 'Error', message: /CRITICAL: canonicalRoot does not exist/ }
+  );
+  await assert.rejects(
+    () => ensureRoadmapWorktreeAsync(os.tmpdir(), 'R31', 'Title', { execFileFn: 'not-a-fn' }),
+    { name: 'TypeError', message: /CRITICAL: options\.execFileFn must be a function when provided\./ }
+  );
 });

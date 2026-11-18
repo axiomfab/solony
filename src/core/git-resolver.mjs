@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import {
@@ -155,14 +155,46 @@ export function ensureGitExclude(canonicalRoot) {
 }
 
 /**
- * Creates or reuses an isolated Git worktree and feature branch (`feat/<slug>`) under
- * `<canonicalRoot>/.solony/worktrees/<slug>` for a Roadmap Atomic Project.
- * @param {string} canonicalRoot
- * @param {string} roadmapItemId
- * @param {string} title
- * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, hasMergeConflict: boolean, conflictFiles: string[] } }}
+ * Removes an empty, half-initialized worktree directory (lacking a `.git` entry) left behind by
+ * an interrupted or failed `git worktree add`, leaving populated directories and valid worktrees untouched.
+ * @param {string} worktreePath
+ * @returns {boolean} `true` when an empty broken directory was removed; `false` otherwise.
  */
-export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
+export function cleanupBrokenWorktreeDir(worktreePath) {
+  if (typeof worktreePath !== 'string' || !worktreePath.trim()) {
+    throw new TypeError('CRITICAL: worktreePath must be a non-empty string.');
+  }
+  const normalized = normalizePath(worktreePath);
+  if (!existsSync(normalized) || existsSync(join(normalized, '.git'))) {
+    return false;
+  }
+  let st;
+  try {
+    st = statSync(normalized);
+  } catch {
+    return false;
+  }
+  if (!st.isDirectory()) {
+    return false;
+  }
+  let entries;
+  try {
+    entries = readdirSync(normalized);
+  } catch {
+    return false;
+  }
+  if (entries.length > 0) {
+    return false;
+  }
+  try {
+    rmdirSync(normalized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -194,27 +226,62 @@ export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
 
   const branchName = `feat/${rawSlug}`;
   const worktreePath = normalizePath(join(root, '.solony', 'worktrees', rawSlug));
+  return { root, branchName, worktreePath };
+}
 
+function* ensureRoadmapWorktreeSteps(root, branchName, worktreePath) {
   ensureGitExclude(root);
 
   if (existsSync(join(worktreePath, '.git'))) {
-    return { branchName, worktreePath, isLinkedWorktree: true, git: getGitMetadata(worktreePath) };
+    const git = yield* gitMetadataSteps(worktreePath);
+    return { branchName, worktreePath, isLinkedWorktree: true, git };
   }
 
   try {
-    execFileSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD'], GIT_EXEC_OPTS);
+    yield { args: ['-C', root, 'rev-parse', '--verify', 'HEAD'], timeoutMs: 20_000 };
+    cleanupBrokenWorktreeDir(worktreePath);
     mkdirSync(dirname(worktreePath), { recursive: true });
     try {
-      execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+      yield { args: ['-C', root, 'worktree', 'prune'], timeoutMs: 20_000 };
     } catch {
       // Non-fatal stale worktree prune error
     }
-    execFileSync('git', ['-C', root, 'worktree', 'add', '-B', branchName, worktreePath], GIT_EXEC_OPTS);
-    return { branchName, worktreePath, isLinkedWorktree: true, git: getGitMetadata(worktreePath) };
+    yield { args: ['-C', root, 'worktree', 'add', '-B', branchName, worktreePath], pipeStderr: true, timeoutMs: 60_000 };
+    const git = yield* gitMetadataSteps(worktreePath);
+    return { branchName, worktreePath, isLinkedWorktree: true, git };
   } catch {
-    const fallbackGit = getGitMetadata(root);
+    cleanupBrokenWorktreeDir(worktreePath);
+    const fallbackGit = yield* gitMetadataSteps(root);
     return { branchName: fallbackGit.branch, worktreePath: root, isLinkedWorktree: false, git: fallbackGit };
   }
+}
+
+/**
+ * Creates or reuses an isolated Git worktree and feature branch (`feat/<slug>`) under
+ * `<canonicalRoot>/.solony/worktrees/<slug>` for a Roadmap Atomic Project.
+ * @param {string} canonicalRoot
+ * @param {string} roadmapItemId
+ * @param {string} title
+ * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, hasMergeConflict: boolean, conflictFiles: string[] } }}
+ */
+export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
+  const { root, branchName, worktreePath } = resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title);
+  return runGitStepsSync(ensureRoadmapWorktreeSteps(root, branchName, worktreePath));
+}
+
+/**
+ * Non-blocking variant of {@link ensureRoadmapWorktree} executing git subprocesses via async `execFile`
+ * so sidecar HTTP handlers remain responsive during worktree provisioning.
+ * @param {string} canonicalRoot
+ * @param {string} roadmapItemId
+ * @param {string} title
+ * @param {{ execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof ensureRoadmapWorktree>>}
+ */
+export async function ensureRoadmapWorktreeAsync(canonicalRoot, roadmapItemId, title, options = {}) {
+  const runner = resolveExecFileFn(options);
+  const { root, branchName, worktreePath } = resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title);
+  return runGitStepsAsync(ensureRoadmapWorktreeSteps(root, branchName, worktreePath), runner);
 }
 
 function resolveSessionCheckoutTarget(canonicalRoot, conversationId, options) {

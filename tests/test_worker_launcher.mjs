@@ -7,14 +7,23 @@ import { execFileSync } from 'node:child_process';
 import {
   DEFAULT_AGY_MODELS,
   clearModelCatalogCache,
+  clearCachedAgentApiProjectId,
+  getCachedAgentApiProjectId,
   discoverAvailableModels,
   buildConflictResolutionPrompt,
   buildDirtyWorktreeCommitPrompt,
   extractAgentApiErrorMessage,
+  extractPromptExecutionModel,
   executeAgentApiNewConversation,
+  executeAgentApiNewConversationAsync,
   executeAgentApiSendMessage,
+  executeAgentApiSendMessageAsync,
+  executeAgentApiGetConversationMetadataAsync,
+  buildLaunchRequestSignature,
+  createPreparedLaunchRegistry,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
+  prepareWorkerLaunchAsync,
   resolveMilestoneLinkedIssue,
   resolveMilestoneLinkedIssues,
   syncAnnotationTitle
@@ -896,6 +905,351 @@ test('formatWorkerSessionTitle & prepareWorkerLaunch (R13) - Failure Path 1 & 2:
     assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test', issues: 'not-valid' }), {
       name: 'Error',
       message: /CRITICAL: Invalid GitHub issue reference/
+    });
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('prepareWorkerLaunchAsync & extractPromptExecutionModel (R31 / #63) - Happy Path & Failure Paths: non-blocking worktree prep and prompt model extraction', async () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r31-prep-async-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
+    writeFileSync(join(tmpRepo, 'README.md'), '# R31\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
+
+    let tickCount = 0;
+    const interval = setInterval(() => { tickCount += 1; }, 2);
+    const prep = await prepareWorkerLaunchAsync(tmpRepo, {
+      milestoneId: 'R31',
+      title: 'Make Worker Launch Non-Blocking [#63]',
+      executionMode: 'plan',
+      model: 'gemini-4-carbon-medium',
+      branchStrategy: 'isolated_worktree'
+    });
+    clearInterval(interval);
+
+    assert.ok(tickCount >= 1, 'event loop must stay unblocked during prepareWorkerLaunchAsync');
+    assert.equal(prep.formattedTitle, '[R31][#63] Make Worker Launch Non-Blocking');
+    assert.equal(prep.worktree.isLinkedWorktree, true);
+    assert.equal(prep.worktree.git.branch, prep.worktree.branchName);
+    assert.equal(extractPromptExecutionModel(prep.prompt), 'gemini-4-carbon-medium');
+    assert.equal(extractPromptExecutionModel('Plain prompt without tag'), null);
+    assert.equal(extractPromptExecutionModel(null), null);
+
+    // Custom branch strategy via async steps
+    const customPrep = await prepareWorkerLaunchAsync(tmpRepo, {
+      title: 'Custom Branch Worker',
+      branchStrategy: 'custom_branch',
+      customBranch: 'feat/r31-custom'
+    });
+    assert.equal(customPrep.worktree.isLinkedWorktree, true);
+    assert.equal(customPrep.worktree.branchName, 'feat/r31-custom');
+
+    // Failure paths
+    assert.throws(() => extractPromptExecutionModel(42), {
+      name: 'TypeError',
+      message: /CRITICAL: message must be a string or null when provided\./
+    });
+    await assert.rejects(
+      () => prepareWorkerLaunchAsync('', { title: 'Test' }),
+      { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ }
+    );
+    await assert.rejects(
+      () => prepareWorkerLaunchAsync(tmpRepo, { title: 'Test', execFileFn: 'bad-runner' }),
+      { name: 'TypeError', message: /CRITICAL: options\.execFileFn must be a function when provided\./ }
+    );
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('executeAgentApiGetConversationMetadataAsync, executeAgentApiNewConversationAsync & executeAgentApiSendMessageAsync (R31 / #63) - Happy Path: non-blocking execution, cached projectId reuse, pre-seeding, and diagnostic logging', async () => {
+  clearCachedAgentApiProjectId();
+  const savedEnvProjectId = process.env.ANTIGRAVITY_PROJECT_ID;
+  process.env.ANTIGRAVITY_PROJECT_ID = 'stale-startup-project-id';
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-r31-agentapi-async-'));
+  try {
+    const repoDir = join(tmpDir, 'repo');
+    const annotDir = join(tmpDir, 'annotations');
+    mkdirSync(repoDir, { recursive: true });
+
+    // 1. Metadata call resolves projectId asynchronously and caches it so new-conversation skips double-spawn
+    const metaCalls = [];
+    const metaRes = await executeAgentApiGetConversationMetadataAsync({
+      conversationId: 'host-conv-1',
+      execFileFn: (_file, args, opts, cb) => {
+        metaCalls.push({ args, projectId: opts.env.ANTIGRAVITY_PROJECT_ID || '' });
+        setTimeout(() => {
+          cb(null, JSON.stringify({
+            response: {
+              conversationMetadata: {
+                metadata: { projectId: 'proj-cached-r31' }
+              }
+            }
+          }), '');
+        }, 15);
+      }
+    });
+    assert.equal(metaCalls.length, 1);
+    assert.equal(getCachedAgentApiProjectId(), 'proj-cached-r31');
+    assert.equal(metaRes.response.conversationMetadata.metadata.projectId, 'proj-cached-r31');
+
+    // 2. Async new-conversation leaves event loop responsive and uses cached projectId on attempt 1
+    let interleavedTicks = 0;
+    const ticker = setInterval(() => { interleavedTicks += 1; }, 3);
+    const launchCalls = [];
+    const launchRes = await executeAgentApiNewConversationAsync({
+      message: 'Start an Atomic Project addressing [R31] Non-blocking launch.\n[Execution Model Preference: gemini-4-carbon-high]',
+      model: 'default', // recovers gemini-4-carbon-high from prompt tag!
+      title: '[R31][#63] Non-blocking launch',
+      annotationsDir: annotDir,
+      preparedLaunch: {
+        canonicalRoot: repoDir,
+        rawTitle: 'Non-blocking launch',
+        worktree: {
+          worktreePath: repoDir,
+          branchName: 'feat/r31-non-blocking',
+          isLinkedWorktree: true,
+          git: { branch: 'feat/r31-non-blocking', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc1234 init', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
+        },
+        launchConfig: { milestoneId: 'R31', issue: '#63', issues: ['#63'] }
+      },
+      execFileFn: (_file, args, opts, cb) => {
+        launchCalls.push({ args, projectId: opts.env.ANTIGRAVITY_PROJECT_ID || '' });
+        setTimeout(() => {
+          cb(null, JSON.stringify({ response: { newConversation: { conversationId: 'conv-r31-ok' } } }), '');
+        }, 20);
+      }
+    });
+    clearInterval(ticker);
+
+    assert.ok(interleavedTicks >= 2, 'timers/health checks must run freely while new-conversation is in flight');
+    assert.equal(launchCalls.length, 1, 'cached projectId avoids PermissionDenied double spawn');
+    assert.equal(launchCalls[0].projectId, 'proj-cached-r31');
+    assert.ok(launchCalls[0].args.includes('gemini-4-carbon-high'), 'model recovered from prompt preference tag');
+    assert.equal(launchRes.response.newConversation.conversationId, 'conv-r31-ok');
+    assert.ok(existsSync(join(annotDir, 'conv-r31-ok.pbtxt')));
+    const preseeded = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r31-ok.json'), 'utf8'));
+    assert.equal(preseeded.roadmapItemId, 'R31');
+    assert.equal(preseeded.git.branch, 'feat/r31-non-blocking');
+
+    // 3. Async send-message updates existing session record and recovers project_id on mismatch
+    clearCachedAgentApiProjectId();
+    const warnings = [];
+    let sendAttempt = 0;
+    const sendRes = await executeAgentApiSendMessageAsync({
+      conversationId: 'conv-r31-ok',
+      message: 'Follow-up instructions',
+      canonicalRoot: repoDir,
+      lastEvent: 'Follow-up Sent',
+      logger: {
+        warn: (msg, meta) => warnings.push({ msg, meta }),
+        error: () => {}
+      },
+      execFileFn: (_file, _args, opts, cb) => {
+        sendAttempt += 1;
+        if (sendAttempt === 1) {
+          const err = new Error('PermissionDenied');
+          cb(err, JSON.stringify({ error: 'source project_id "proj-send-recover" does not match target project_id ""' }), '');
+          return;
+        }
+        assert.equal(opts.env.ANTIGRAVITY_PROJECT_ID, 'proj-send-recover');
+        cb(null, JSON.stringify({ response: { delivered: true } }), '');
+      }
+    });
+    assert.equal(sendRes.response.delivered, true);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].meta.recoveredProjectId, 'proj-send-recover');
+    const updatedSess = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r31-ok.json'), 'utf8'));
+    assert.equal(updatedSess.lastEvent, 'Follow-up Sent');
+  } finally {
+    if (savedEnvProjectId === undefined) {
+      delete process.env.ANTIGRAVITY_PROJECT_ID;
+    } else {
+      process.env.ANTIGRAVITY_PROJECT_ID = savedEnvProjectId;
+    }
+    clearCachedAgentApiProjectId();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('executeAgentApi*Async (R31 / #63) - Failure Paths 1 & 2: input validation and structured timeout/error diagnostics', async () => {
+  await assert.rejects(
+    () => executeAgentApiNewConversationAsync(null),
+    { name: 'TypeError', message: /CRITICAL: options must be a non-null plain object\./ }
+  );
+  await assert.rejects(
+    () => executeAgentApiNewConversationAsync({ message: 'Hi', timeoutMs: -5 }),
+    { name: 'TypeError', message: /CRITICAL: options\.timeoutMs must be a positive finite number/ }
+  );
+  await assert.rejects(
+    () => executeAgentApiSendMessageAsync({ conversationId: '', message: 'Hi' }),
+    { name: 'TypeError', message: /CRITICAL: options\.conversationId must be a non-empty string\./ }
+  );
+  await assert.rejects(
+    () => executeAgentApiSendMessageAsync({ conversationId: 'c1', message: 'Hi', logger: {} }),
+    { name: 'TypeError', message: /CRITICAL: options\.logger must be an object with an error function/ }
+  );
+  await assert.rejects(
+    () => executeAgentApiGetConversationMetadataAsync(null),
+    { name: 'TypeError', message: /CRITICAL: options must be a non-null plain object\./ }
+  );
+  await assert.rejects(
+    () => executeAgentApiGetConversationMetadataAsync({ conversationId: '   ' }),
+    { name: 'TypeError', message: /CRITICAL: options\.conversationId must be a non-empty string\./ }
+  );
+
+  const loggedErrors = [];
+  await assert.rejects(
+    () => executeAgentApiNewConversationAsync({
+      message: 'Launch R31',
+      model: 'gemini-4-carbon-medium',
+      title: '[R31] Test Timeout',
+      projectId: 'proj-1',
+      logger: { error: (msg, meta) => loggedErrors.push({ msg, meta }) },
+      execFileFn: (_file, _args, _opts, cb) => {
+        const timeoutErr = new Error('spawn ETIMEDOUT');
+        timeoutErr.killed = true;
+        timeoutErr.signal = 'SIGTERM';
+        cb(timeoutErr, '', '{"error":"deadline exceeded waiting for language_server"}');
+      }
+    }),
+    (err) => {
+      assert.equal(err.message, 'deadline exceeded waiting for language_server');
+      assert.ok(err.launchDiagnostics);
+      assert.equal(err.launchDiagnostics.stage, 'new-conversation');
+      assert.equal(err.launchDiagnostics.timedOut, true);
+      assert.equal(err.launchDiagnostics.model, 'gemini-4-carbon-medium');
+      return true;
+    }
+  );
+  assert.equal(loggedErrors.length, 1);
+  assert.match(loggedErrors[0].msg, /agentapi new-conversation failed/);
+  assert.equal(loggedErrors[0].meta.timedOut, true);
+});
+
+test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - Happy Path & Failure Paths: concurrent launch isolation, retry reuse, restore, and eviction', () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r31-registry-'));
+  try {
+    const wtDir = join(tmpRepo, '.solony', 'worktrees', 'r31-wt');
+    mkdirSync(join(wtDir, '.git'), { recursive: true });
+
+    let nowMs = 1_000_000;
+    const registry = createPreparedLaunchRegistry({
+      ttlMs: 60_000,
+      maxEntries: 4,
+      nowFn: () => nowMs
+    });
+
+    const sigA = buildLaunchRequestSignature(tmpRepo, {
+      milestoneId: 'R31',
+      title: 'Launch Worker A',
+      model: 'gemini-4-carbon-medium',
+      branchStrategy: 'isolated_worktree'
+    });
+    const sigB = buildLaunchRequestSignature(tmpRepo, {
+      milestoneId: 'R32',
+      title: 'Launch Worker B',
+      model: 'claude-sonnet-5-5-medium',
+      branchStrategy: 'current_branch'
+    });
+    assert.notEqual(sigA, sigB);
+
+    const prepA = {
+      formattedTitle: '[R31] Launch Worker A',
+      prompt: 'Prompt for Worker A',
+      worktree: { worktreePath: wtDir, branchName: 'feat/r31-wt', isLinkedWorktree: true },
+      launchConfig: { milestoneId: 'R31', model: 'gemini-4-carbon-medium' }
+    };
+    const prepB = {
+      formattedTitle: '[R32] Launch Worker B',
+      prompt: 'Prompt for Worker B',
+      worktree: { worktreePath: tmpRepo, branchName: 'main', isLinkedWorktree: false },
+      launchConfig: { milestoneId: 'R32', model: 'claude-sonnet-5-5-medium' }
+    };
+
+    const entryA = registry.register({
+      canonicalRoot: tmpRepo,
+      rawTitle: 'Launch Worker A',
+      requestSignature: sigA,
+      prep: prepA
+    });
+    const entryB = registry.register({
+      canonicalRoot: tmpRepo,
+      rawTitle: 'Launch Worker B',
+      requestSignature: sigB,
+      prep: prepB
+    });
+    assert.equal(registry.size(), 2);
+
+    // Out-of-order / concurrent claim matches Worker A by exact title+prompt fingerprint without touching Worker B!
+    const claimedA = registry.claim({ title: '[R31] Launch Worker A', message: 'Prompt for Worker A' });
+    assert.equal(claimedA.launchId, entryA.launchId);
+    assert.equal(claimedA.model, 'gemini-4-carbon-medium');
+
+    // Simulating 'plugin unavailable': restore puts Worker A back so retry reuses it in 0ms!
+    assert.equal(registry.restore(entryA.launchId), true);
+    const reusedA = registry.reuseIfValid(entryA.launchId, tmpRepo, sigA);
+    assert.ok(reusedA);
+    assert.equal(reusedA.reused, true);
+    assert.equal(reusedA.launchId, entryA.launchId);
+
+    // Changing inputs before retry passes previousLaunchId, evicting entryA cleanly
+    const sigAEdited = buildLaunchRequestSignature(tmpRepo, {
+      milestoneId: 'R31',
+      title: 'Launch Worker A Edited',
+      model: 'gemini-4-carbon-high',
+      branchStrategy: 'isolated_worktree'
+    });
+    const entryAEdited = registry.register({
+      canonicalRoot: tmpRepo,
+      rawTitle: 'Launch Worker A Edited',
+      requestSignature: sigAEdited,
+      previousLaunchId: entryA.launchId,
+      prep: {
+        ...prepA,
+        formattedTitle: '[R31] Launch Worker A Edited',
+        prompt: 'Prompt for Worker A Edited',
+        launchConfig: { milestoneId: 'R31', model: 'gemini-4-carbon-high' }
+      }
+    });
+    assert.equal(registry.reuseIfValid(entryA.launchId, tmpRepo, sigA), null, 'previousLaunchId must be evicted');
+
+    // Completing both launches empties the registry
+    assert.equal(registry.complete(entryAEdited.launchId), true);
+    const claimedB = registry.claim({ title: '[R32] Launch Worker B', message: 'Prompt for Worker B' });
+    assert.equal(claimedB.launchId, entryB.launchId);
+    assert.equal(registry.complete(entryB.launchId), true);
+    assert.equal(registry.size(), 0);
+
+    // Failure paths
+    assert.throws(() => buildLaunchRequestSignature('', { title: 'X' }), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    assert.throws(() => buildLaunchRequestSignature(tmpRepo, { title: '   ' }), {
+      name: 'TypeError',
+      message: /CRITICAL: data\.title must be a non-empty string\./
+    });
+    assert.throws(() => createPreparedLaunchRegistry({ ttlMs: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.ttlMs must be a positive finite number\./
+    });
+    assert.throws(() => createPreparedLaunchRegistry({ maxEntries: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.maxEntries must be a positive integer\./
+    });
+    assert.throws(() => registry.register(null), {
+      name: 'TypeError',
+      message: /CRITICAL: params must be a non-null plain object\./
+    });
+    assert.throws(() => registry.reuseIfValid('', tmpRepo, sigA), {
+      name: 'TypeError',
+      message: /CRITICAL: launchId must be a non-empty string\./
     });
   } finally {
     rmSync(tmpRepo, { recursive: true, force: true });

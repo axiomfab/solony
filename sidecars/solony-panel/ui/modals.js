@@ -405,6 +405,9 @@
     if (startConversation !== undefined && typeof startConversation !== 'function') {
       throw new TypeError('CRITICAL: ctx.startConversation must be a function when provided.');
     }
+    if (ctx.logger !== undefined && ctx.logger !== null && (typeof ctx.logger !== 'object' || typeof ctx.logger.error !== 'function')) {
+      throw new TypeError('CRITICAL: ctx.logger must be an object with an error function when provided.');
+    }
 
     const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
     const initialRmId = preselectedMilestoneId || '';
@@ -417,6 +420,18 @@
     });
 
     let isSubmitting = false;
+    let attemptCount = 0;
+    let cachedLaunch = null;
+
+    const buildClientLaunchSignature = (fields) => JSON.stringify({
+      milestoneId: fields.milestoneId || null,
+      title: fields.title,
+      executionMode: fields.executionMode,
+      model: fields.model,
+      branchStrategy: fields.branchStrategy,
+      customBranch: fields.customBranch || null,
+      customInstructions: fields.customInstructions || ''
+    });
 
     const confirmAction = openModal(doc, 'Launch Worker Session', html, async () => {
       if (isSubmitting) return;
@@ -445,21 +460,49 @@
       }
 
       isSubmitting = true;
+      attemptCount += 1;
+      const attempt = attemptCount;
+      const startedAtMs = Date.now();
+      let stage = 'prepare-launch';
+      const requestSignature = buildClientLaunchSignature({
+        milestoneId,
+        title,
+        executionMode,
+        model,
+        branchStrategy,
+        customBranch,
+        customInstructions
+      });
+      const canReuseLaunch = Boolean(cachedLaunch && cachedLaunch.launchId && cachedLaunch.signature === requestSignature);
+      const previousLaunchId = (!canReuseLaunch && cachedLaunch && cachedLaunch.launchId)
+        ? cachedLaunch.launchId
+        : undefined;
+
       setModalSubmittingState(doc, true, 'Launching…');
       if (typeof onLaunchStart === 'function') {
         onLaunchStart(milestoneId);
       }
 
       try {
-        const prep = await apiCall('/api/prepare-launch', 'POST', {
+        const preparePayload = {
           milestoneId,
           title,
           executionMode,
           model,
           branchStrategy,
           customBranch,
-          customInstructions
-        });
+          customInstructions,
+          ...(canReuseLaunch ? { launchId: cachedLaunch.launchId } : {}),
+          ...(previousLaunchId ? { previousLaunchId } : {})
+        };
+        const prep = await apiCall('/api/prepare-launch', 'POST', preparePayload);
+        if (prep && typeof prep === 'object' && typeof prep.launchId === 'string' && prep.launchId.trim()) {
+          cachedLaunch = {
+            launchId: prep.launchId.trim(),
+            signature: requestSignature,
+            prep
+          };
+        }
 
         const startFn = typeof startConversation === 'function'
           ? startConversation
@@ -468,12 +511,14 @@
               : null);
 
         if (startFn) {
+          stage = 'start-conversation';
           const startRes = await startFn(prep.prompt, prep.formattedTitle);
           if (startRes && typeof startRes === 'object' && typeof startRes.error === 'string' && startRes.error.trim()) {
             throw new Error(startRes.error.trim());
           }
         }
 
+        cachedLaunch = null;
         isSubmitting = false;
         closeModal(doc);
         if (typeof onCompleted === 'function') {
@@ -481,11 +526,25 @@
         }
       } catch (err) {
         isSubmitting = false;
+        const durationMs = Math.max(0, Date.now() - startedAtMs);
         let msg = 'Worker launch failed.';
         try {
           msg = formatLaunchErrorMessage(err);
         } catch {
           // Keep default error message when err has no extractable text
+        }
+        const logSink = ctx.logger || (typeof console !== 'undefined' ? console : null);
+        if (logSink && typeof logSink.error === 'function') {
+          logSink.error('[solony:launch] Worker launch failed', {
+            stage,
+            attempt,
+            durationMs,
+            milestoneId,
+            model,
+            branchStrategy,
+            launchId: cachedLaunch ? cachedLaunch.launchId : null,
+            error: msg
+          });
         }
         if (errEl) {
           errEl.textContent = msg;

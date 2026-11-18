@@ -2,11 +2,34 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
-import { cleanPromptText } from './brain-inspector.mjs';
-import { ensureGitExclude, ensureRoadmapWorktree, getGitMetadata, normalizePath } from './git-resolver.mjs';
+import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
+import {
+  cleanupBrokenWorktreeDir,
+  ensureGitExclude,
+  ensureRoadmapWorktree,
+  ensureRoadmapWorktreeAsync,
+  getGitMetadata,
+  getGitMetadataAsync,
+  normalizePath
+} from './git-resolver.mjs';
+import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
 import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
 import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+
+export {
+  DEFAULT_AGENTAPI_TIMEOUT_MS,
+  clearCachedAgentApiProjectId,
+  getCachedAgentApiProjectId,
+  extractAgentApiErrorMessage,
+  extractPromptExecutionModel,
+  executeAgentApiNewConversation,
+  executeAgentApiNewConversationAsync,
+  executeAgentApiSendMessage,
+  executeAgentApiSendMessageAsync,
+  executeAgentApiGetConversationMetadataAsync,
+  buildLaunchRequestSignature,
+  createPreparedLaunchRegistry
+} from './agentapi-runner.mjs';
 
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
 const VALID_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
@@ -45,7 +68,6 @@ export const DEFAULT_ACTIVE_MODEL_ID = 'gemini-4-hydrogen-medium';
 
 let cachedBinaryModels = { key: '', models: [] };
 let cachedActiveBrainModel = { key: '', model: null };
-let cachedResolvedProjectId = '';
 const MODEL_CATALOG_TTL_MS = 30_000;
 const modelCatalogCache = new Map();
 
@@ -364,7 +386,7 @@ export function syncAnnotationTitle(conversationId, formattedTitle, explicitAnno
   return { annotationTitle: formattedTitle.trim(), pbtxtPath, changed: true };
 }
 
-export function prepareWorkerLaunch(canonicalRoot, options) {
+function validateWorkerLaunchPlan(canonicalRoot, options) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
@@ -372,7 +394,7 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
   if (!existsSync(root)) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
-  if (!options || typeof options !== 'object') {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null object.');
   }
   if (typeof options.title !== 'string' || !options.title.trim()) {
@@ -428,280 +450,152 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
     issues: resolvedIssues
   });
   const cleanPromptTitle = cleanRawTitle(options.title, milestoneId);
-  let worktreeInfo = { worktreePath: root, branchName: 'main', isLinkedWorktree: false };
+  const customInstructions = (options.customInstructions && typeof options.customInstructions === 'string' && options.customInstructions.trim())
+    ? options.customInstructions.trim()
+    : '';
 
-  if (branchStrategy === 'isolated_worktree') {
-    const wt = ensureRoadmapWorktree(root, milestoneId || 'worker', cleanPromptTitle);
-    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree };
-  } else if (branchStrategy === 'custom_branch' && customBranch) {
-    ensureGitExclude(root);
-    const slug = customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36);
-    const wtPath = normalizePath(join(root, '.solony', 'worktrees', slug));
-    if (existsSync(join(wtPath, '.git'))) {
-      worktreeInfo = { worktreePath: wtPath, branchName: customBranch, isLinkedWorktree: true };
-    } else {
-      try {
-        mkdirSync(dirname(wtPath), { recursive: true });
-        try {
-          execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
-        } catch {
-          // Non-fatal stale worktree prune error
-        }
-        execFileSync('git', ['-C', root, 'worktree', 'add', '-B', customBranch, wtPath], GIT_EXEC_OPTS);
-        worktreeInfo = { worktreePath: wtPath, branchName: customBranch, isLinkedWorktree: true };
-      } catch {
-        worktreeInfo = { worktreePath: root, branchName: customBranch, isLinkedWorktree: false };
-      }
-    }
-  } else {
-    const meta = getGitMetadata(root);
-    worktreeInfo = { worktreePath: root, branchName: meta.branch, isLinkedWorktree: false };
-  }
+  return {
+    root,
+    executionMode,
+    model,
+    branchStrategy,
+    milestoneId,
+    resolvedIssue,
+    resolvedIssues,
+    customBranch,
+    formattedTitle,
+    cleanPromptTitle,
+    customInstructions
+  };
+}
 
-  const modePrefix = executionMode === 'plan'
+function assembleWorkerLaunchResult(plan, worktreeInfo) {
+  const modePrefix = plan.executionMode === 'plan'
     ? '/plan '
-    : (executionMode === 'goal' ? '/goal ' : (executionMode === 'boost' ? '/boost ' : ''));
-  const corePrompt = milestoneId
-    ? `Start an Atomic Project addressing Roadmap Milestone [${milestoneId}] ${cleanPromptTitle}.`
-    : `Start an Atomic Project addressing ${cleanPromptTitle}.`;
+    : (plan.executionMode === 'goal' ? '/goal ' : (plan.executionMode === 'boost' ? '/boost ' : ''));
+  const corePrompt = plan.milestoneId
+    ? `Start an Atomic Project addressing Roadmap Milestone [${plan.milestoneId}] ${plan.cleanPromptTitle}.`
+    : `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`;
 
   const promptSections = [`${modePrefix}${corePrompt}`];
-  if (model !== 'default') promptSections.push(`[Execution Model Preference: ${model}]`);
+  if (plan.model !== 'default') promptSections.push(`[Execution Model Preference: ${plan.model}]`);
   if (worktreeInfo.isLinkedWorktree) {
     promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into main to the user via the Solony UI]`);
   }
   promptSections.push('[Solony Progress Reporting: Mandatory — call solony_set_progress when starting work (IN_PROGRESS), at major checkpoints, and upon completion (100, COMPLETED) before concluding.]');
-  if (options.customInstructions && typeof options.customInstructions === 'string' && options.customInstructions.trim()) {
-    promptSections.push(`\nAdditional Instructions:\n${options.customInstructions.trim()}`);
+  if (plan.customInstructions) {
+    promptSections.push(`\nAdditional Instructions:\n${plan.customInstructions}`);
   }
 
   return {
-    formattedTitle,
+    formattedTitle: plan.formattedTitle,
     prompt: promptSections.join('\n'),
     worktree: worktreeInfo,
-    launchConfig: { milestoneId, issue: resolvedIssue, issues: resolvedIssues, executionMode, model, branchStrategy, customBranch }
-  };
-}
-
-function findStructuredJsonError(text) {
-  if (typeof text !== 'string' || !text.trim()) return '';
-  const trimmed = text.trim();
-  const tryParseLine = (candidate) => {
-    if (!candidate.startsWith('{')) return '';
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
-        return parsed.error.trim();
-      }
-    } catch {
-      // Not valid JSON
+    launchConfig: {
+      milestoneId: plan.milestoneId,
+      issue: plan.resolvedIssue,
+      issues: plan.resolvedIssues,
+      executionMode: plan.executionMode,
+      model: plan.model,
+      branchStrategy: plan.branchStrategy,
+      customBranch: plan.customBranch
     }
-    return '';
   };
-  const direct = tryParseLine(trimmed);
-  if (direct) return direct;
-  const lines = trimmed.split(/\r?\n/);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const hit = tryParseLine(lines[i].trim());
-    if (hit) return hit;
-  }
-  return '';
 }
 
-/**
- * Extracts a concise, user-facing error message from an `agentapi` CLI Error or string payload.
- * Inspects JSON `{ error }` outputs in `stdout`/`stderr` before falling back to `err.message`.
- * @param {Error|object|string} err
- * @returns {string}
- */
-export function extractAgentApiErrorMessage(err) {
-  if (err === null || err === undefined || (typeof err !== 'string' && typeof err !== 'object')) {
-    throw new TypeError('CRITICAL: err must be a non-null Error, object, or string.');
+function* ensureCustomBranchWorktreeSteps(root, customBranch) {
+  ensureGitExclude(root);
+  const slug = customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
+  const wtPath = normalizePath(join(root, '.solony', 'worktrees', slug));
+  if (existsSync(join(wtPath, '.git'))) {
+    const git = yield* gitMetadataSteps(wtPath);
+    return { worktreePath: wtPath, branchName: customBranch, isLinkedWorktree: true, git };
   }
-  if (typeof err === 'string') {
-    const trimmed = err.trim();
-    if (!trimmed) {
-      throw new TypeError('CRITICAL: err string must be non-empty.');
-    }
-    return findStructuredJsonError(trimmed) || trimmed;
-  }
-
-  const structured = findStructuredJsonError(err.stdout)
-    || findStructuredJsonError(err.stderr)
-    || (typeof err.error === 'string' && err.error.trim() ? err.error.trim() : '');
-  if (structured) return structured;
-
-  if (typeof err.message === 'string' && err.message.trim()) {
-    return err.message.trim();
-  }
-  throw new TypeError('CRITICAL: err must contain a non-empty error message, stdout, stderr, or error field.');
-}
-
-function wrapAgentApiExecError(err) {
-  const structured = findStructuredJsonError(err?.stdout) || findStructuredJsonError(err?.stderr);
-  if (structured) {
-    const cleanErr = new Error(structured);
-    cleanErr.stdout = err.stdout;
-    cleanErr.stderr = err.stderr;
-    return cleanErr;
-  }
-  return err;
-}
-
-/**
- * Executes `agentapi new-conversation` with automatic project ID recovery (when the sidecar
- * lacks ANTIGRAVITY_PROJECT_ID or receives a PermissionDenied project_id mismatch), syncs the
- * sidebar `.pbtxt` title, and optionally pre-seeds the `.solony/sessions/<id>.json` record.
- * @param {{
- *   message: string,
- *   model?: string|null,
- *   title?: string|null,
- *   projectId?: string|null,
- *   annotationsDir?: string|null,
- *   preparedLaunch?: object|null,
- *   execFn?: Function
- * }} options
- * @returns {object}
- */
-export function executeAgentApiNewConversation(options) {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('CRITICAL: options must be a non-null plain object.');
-  }
-  if (typeof options.message !== 'string' || !options.message.trim()) {
-    throw new TypeError('CRITICAL: options.message must be a non-empty string.');
-  }
-  if (options.model !== undefined && options.model !== null && typeof options.model !== 'string') {
-    throw new TypeError('CRITICAL: options.model must be a string or null.');
-  }
-  if (options.title !== undefined && options.title !== null && typeof options.title !== 'string') {
-    throw new TypeError('CRITICAL: options.title must be a string or null.');
-  }
-  if (options.projectId !== undefined && options.projectId !== null && typeof options.projectId !== 'string') {
-    throw new TypeError('CRITICAL: options.projectId must be a string or null.');
-  }
-  if (options.execFn !== undefined && typeof options.execFn !== 'function') {
-    throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
-  }
-
-  const resolvedModel = (options.model && options.model.trim()) ? options.model.trim() : 'default';
-  const resolvedTitle = (options.title && options.title.trim()) ? options.title.trim() : '';
-  const execRunner = options.execFn || execFileSync;
-
-  const args = ['new-conversation'];
-  if (resolvedModel && resolvedModel !== 'default') {
-    args.push('--model', resolvedModel);
-  }
-  if (resolvedTitle) {
-    args.push('--title', resolvedTitle);
-  }
-  if (options.message.trimStart().startsWith('-')) {
-    args.push('--');
-  }
-  args.push(options.message);
-
-  const env = { ...process.env };
-  const initialProjectId = (options.projectId && options.projectId.trim())
-    ? options.projectId.trim()
-    : (env.ANTIGRAVITY_PROJECT_ID || cachedResolvedProjectId || '');
-  if (initialProjectId) {
-    env.ANTIGRAVITY_PROJECT_ID = initialProjectId;
-  }
-
-  const exe = env.ANTIGRAVITY_AGENTAPI_EXE;
-  const file = exe || 'agentapi';
-  const execArgs = exe ? ['agentapi', ...args] : args;
-
-  const runOnce = (runEnv) => {
-    const out = execRunner(file, execArgs, { encoding: 'utf-8', env: runEnv });
-    return (typeof out === 'string' && out.trim()) ? JSON.parse(out) : {};
-  };
-
-  let parsed;
   try {
-    parsed = runOnce(env);
-    if (parsed && typeof parsed.error === 'string' && parsed.error) {
-      const err = new Error(parsed.error);
-      err.stdout = JSON.stringify(parsed);
-      throw err;
+    cleanupBrokenWorktreeDir(wtPath);
+    mkdirSync(dirname(wtPath), { recursive: true });
+    try {
+      yield { args: ['-C', root, 'worktree', 'prune'], timeoutMs: 20_000 };
+    } catch {
+      // Non-fatal stale worktree prune error
     }
-  } catch (err) {
-    const combined = `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`;
-    const match = combined.match(/source project_id\s+\\?"([^"\\]+)\\?"\s+does not match target project_id/i);
-    if (match && match[1]) {
-      cachedResolvedProjectId = match[1].trim();
-      env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
-      try {
-        parsed = runOnce(env);
-      } catch (retryErr) {
-        throw wrapAgentApiExecError(retryErr);
-      }
-      if (parsed && typeof parsed.error === 'string' && parsed.error) {
-        throw new Error(parsed.error);
-      }
+    yield { args: ['-C', root, 'worktree', 'add', '-B', customBranch, wtPath], pipeStderr: true, timeoutMs: 60_000 };
+    const git = yield* gitMetadataSteps(wtPath);
+    return { worktreePath: wtPath, branchName: customBranch, isLinkedWorktree: true, git };
+  } catch {
+    cleanupBrokenWorktreeDir(wtPath);
+    const git = yield* gitMetadataSteps(root);
+    return { worktreePath: root, branchName: customBranch, isLinkedWorktree: false, git };
+  }
+}
+
+/**
+ * Validates worker launch options, provisions or reuses the target worktree synchronously, and
+ * formats the standardized sidebar title and initial worker prompt.
+ * @param {string} canonicalRoot
+ * @param {object} options
+ * @returns {{ formattedTitle: string, prompt: string, worktree: object, launchConfig: object }}
+ */
+export function prepareWorkerLaunch(canonicalRoot, options) {
+  const plan = validateWorkerLaunchPlan(canonicalRoot, options);
+  let worktreeInfo;
+
+  if (plan.branchStrategy === 'isolated_worktree') {
+    const wt = ensureRoadmapWorktree(plan.root, plan.milestoneId || 'worker', plan.cleanPromptTitle);
+    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+  } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
+    ensureGitExclude(plan.root);
+    const slug = plan.customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
+    const wtPath = normalizePath(join(plan.root, '.solony', 'worktrees', slug));
+    if (existsSync(join(wtPath, '.git'))) {
+      worktreeInfo = { worktreePath: wtPath, branchName: plan.customBranch, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
     } else {
-      throw wrapAgentApiExecError(err);
-    }
-  }
-
-  const newConvId =
-    parsed?.conversationId ||
-    parsed?.response?.newConversation?.conversationId ||
-    parsed?.response?.newConversation?.conversation_id ||
-    parsed?.response?.conversationId ||
-    parsed?.response?.conversation_id ||
-    null;
-
-  if (newConvId && resolvedTitle) {
-    try {
-      syncAnnotationTitle(newConvId, resolvedTitle, options.annotationsDir || null);
-    } catch {
-      // Non-fatal annotation write error
-    }
-  }
-
-  const prep = options.preparedLaunch;
-  if (newConvId && prep && typeof prep === 'object' && typeof prep.canonicalRoot === 'string' && existsSync(prep.canonicalRoot)) {
-    try {
-      const root = normalizePath(prep.canonicalRoot);
-      const sessionsDir = join(root, '.solony', 'sessions');
-      mkdirSync(sessionsDir, { recursive: true });
-      const sessFile = join(sessionsDir, `${newConvId}.json`);
-      if (!existsSync(sessFile)) {
-        const wtPath = prep.worktree?.worktreePath || root;
-        const git = existsSync(wtPath) ? getGitMetadata(wtPath) : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' };
-        const nowIso = new Date().toISOString();
-        const initialLastPrompt = cleanPromptText(options.message);
-        const record = {
-          conversationId: newConvId,
-          tier: 'ATOMIC',
-          title: prep.rawTitle || resolvedTitle,
-          summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
-          annotationTitle: resolvedTitle,
-          ...(initialLastPrompt ? { lastPrompt: initialLastPrompt } : {}),
-          roadmapItemId: prep.launchConfig?.milestoneId || null,
-          clusterId: null,
-          issue: prep.launchConfig?.issue || null,
-          issues: Array.isArray(prep.launchConfig?.issues)
-            ? prep.launchConfig.issues
-            : (prep.launchConfig?.issue ? [prep.launchConfig.issue] : []),
-          workspaceRoot: root,
-          worktreePath: wtPath,
-          isLinkedWorktree: Boolean(prep.worktree?.isLinkedWorktree),
-          git,
-          isWorking: true,
-          lastEvent: 'Launched',
-          progress: { percent: 0, source: 'DERIVED' },
-          createdAt: nowIso,
-          updatedAt: nowIso
-        };
-        writeJsonAtomic(sessFile, record);
+      try {
+        cleanupBrokenWorktreeDir(wtPath);
+        mkdirSync(dirname(wtPath), { recursive: true });
+        try {
+          execFileSync('git', ['-C', plan.root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+        } catch {
+          // Non-fatal stale worktree prune error
+        }
+        execFileSync('git', ['-C', plan.root, 'worktree', 'add', '-B', plan.customBranch, wtPath], GIT_EXEC_OPTS);
+        worktreeInfo = { worktreePath: wtPath, branchName: plan.customBranch, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
+      } catch {
+        cleanupBrokenWorktreeDir(wtPath);
+        worktreeInfo = { worktreePath: plan.root, branchName: plan.customBranch, isLinkedWorktree: false, git: getGitMetadata(plan.root) };
       }
-    } catch {
-      // Non-fatal session pre-seed error
     }
+  } else {
+    const meta = getGitMetadata(plan.root);
+    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, git: meta };
   }
 
-  return parsed;
+  return assembleWorkerLaunchResult(plan, worktreeInfo);
+}
+
+/**
+ * Non-blocking variant of {@link prepareWorkerLaunch} using async `execFile` git steps so
+ * `/api/prepare-launch` never stalls the sidecar event loop.
+ * @param {string} canonicalRoot
+ * @param {object} options
+ * @returns {Promise<{ formattedTitle: string, prompt: string, worktree: object, launchConfig: object }>}
+ */
+export async function prepareWorkerLaunchAsync(canonicalRoot, options) {
+  const plan = validateWorkerLaunchPlan(canonicalRoot, options);
+  const runner = resolveExecFileFn(options);
+  let worktreeInfo;
+
+  if (plan.branchStrategy === 'isolated_worktree') {
+    const wt = await ensureRoadmapWorktreeAsync(plan.root, plan.milestoneId || 'worker', plan.cleanPromptTitle, { execFileFn: runner });
+    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+  } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
+    worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.customBranch), runner);
+  } else {
+    const meta = await getGitMetadataAsync(plan.root, { execFileFn: runner });
+    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, git: meta };
+  }
+
+  return assembleWorkerLaunchResult(plan, worktreeInfo);
 }
 
 
@@ -814,123 +708,4 @@ export function buildDirtyWorktreeCommitPrompt(sessionData, errorMessage, option
     `2. Run \`npm test\` to verify all tests pass.`,
     `3. Stage and commit your completed changes onto '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave merging to the user via the Solony UI.`
   ].join('\n');
-}
-
-/**
- * Sends a message to an existing Antigravity conversation via `agentapi send-message` with
- * automatic project_id recovery and optional `.solony/sessions/<id>.json` state update.
- * @param {{
- *   conversationId: string,
- *   message: string,
- *   title?: string|null,
- *   projectId?: string|null,
- *   canonicalRoot?: string|null,
- *   lastEvent?: string|null,
- *   execFn?: Function
- * }} options
- * @returns {object}
- */
-export function executeAgentApiSendMessage(options) {
-  if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('CRITICAL: options must be a non-null plain object.');
-  }
-  if (typeof options.conversationId !== 'string' || !options.conversationId.trim()) {
-    throw new TypeError('CRITICAL: options.conversationId must be a non-empty string.');
-  }
-  if (typeof options.message !== 'string' || !options.message.trim()) {
-    throw new TypeError('CRITICAL: options.message must be a non-empty string.');
-  }
-  if (options.title !== undefined && options.title !== null && typeof options.title !== 'string') {
-    throw new TypeError('CRITICAL: options.title must be a string or null.');
-  }
-  if (options.projectId !== undefined && options.projectId !== null && typeof options.projectId !== 'string') {
-    throw new TypeError('CRITICAL: options.projectId must be a string or null.');
-  }
-  if (options.canonicalRoot !== undefined && options.canonicalRoot !== null && typeof options.canonicalRoot !== 'string') {
-    throw new TypeError('CRITICAL: options.canonicalRoot must be a string or null.');
-  }
-  if (options.execFn !== undefined && typeof options.execFn !== 'function') {
-    throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
-  }
-
-  const convId = options.conversationId.trim();
-  const resolvedTitle = (options.title && options.title.trim()) ? options.title.trim() : '';
-  const execRunner = options.execFn || execFileSync;
-
-  const args = ['send-message'];
-  if (resolvedTitle) {
-    args.push('--title', resolvedTitle);
-  }
-  if (convId.startsWith('-') || options.message.trimStart().startsWith('-')) {
-    args.push('--');
-  }
-  args.push(convId, options.message);
-
-  const env = { ...process.env };
-  const initialProjectId = (options.projectId && options.projectId.trim())
-    ? options.projectId.trim()
-    : (env.ANTIGRAVITY_PROJECT_ID || cachedResolvedProjectId || '');
-  if (initialProjectId) {
-    env.ANTIGRAVITY_PROJECT_ID = initialProjectId;
-  }
-
-  const exe = env.ANTIGRAVITY_AGENTAPI_EXE;
-  const file = exe || 'agentapi';
-  const execArgs = exe ? ['agentapi', ...args] : args;
-
-  const runOnce = (runEnv) => {
-    const out = execRunner(file, execArgs, { encoding: 'utf-8', env: runEnv });
-    return (typeof out === 'string' && out.trim()) ? JSON.parse(out) : {};
-  };
-
-  let parsed;
-  try {
-    parsed = runOnce(env);
-    if (parsed && typeof parsed.error === 'string' && parsed.error) {
-      const err = new Error(parsed.error);
-      err.stdout = JSON.stringify(parsed);
-      throw err;
-    }
-  } catch (err) {
-    const combined = `${err?.stdout || ''}\n${err?.stderr || ''}\n${err?.message || ''}`;
-    const match = combined.match(/source project_id\s+\\?"([^"\\]+)\\?"\s+does not match target project_id/i);
-    if (match && match[1]) {
-      cachedResolvedProjectId = match[1].trim();
-      env.ANTIGRAVITY_PROJECT_ID = cachedResolvedProjectId;
-      try {
-        parsed = runOnce(env);
-      } catch (retryErr) {
-        throw wrapAgentApiExecError(retryErr);
-      }
-      if (parsed && typeof parsed.error === 'string' && parsed.error) {
-        throw new Error(parsed.error);
-      }
-    } else {
-      throw wrapAgentApiExecError(err);
-    }
-  }
-
-  if (options.canonicalRoot && options.canonicalRoot.trim() && existsSync(options.canonicalRoot.trim())) {
-    try {
-      const root = normalizePath(options.canonicalRoot.trim());
-      const sessFile = join(root, '.solony', 'sessions', `${convId}.json`);
-      if (existsSync(sessFile)) {
-        const existing = readJsonSafe(sessFile, null);
-        if (existing && typeof existing === 'object') {
-          writeJsonAtomic(sessFile, {
-            ...existing,
-            isWorking: true,
-            lastEvent: (typeof options.lastEvent === 'string' && options.lastEvent.trim())
-              ? options.lastEvent.trim()
-              : 'Resolving merge conflict',
-            updatedAt: new Date().toISOString()
-          });
-        }
-      }
-    } catch {
-      // Non-fatal session update error
-    }
-  }
-
-  return parsed;
 }
