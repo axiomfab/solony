@@ -5002,3 +5002,122 @@ test('R34 (#70) layoutCardGrid, layoutAllCardGrids & masonry reconciliation - Ha
     message: /CRITICAL: doc must be a valid DOM Document with querySelectorAll\./
   });
 });
+
+test('R31 (#63) promptLaunchWorkerSession reuses launchId on "plugin unavailable" retry, sends previousLaunchId when inputs change, and logs launch diagnostics', async () => {
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      set,
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => {
+        if (force === undefined) {
+          if (set.has(c)) { set.delete(c); return false; }
+          set.add(c); return true;
+        }
+        if (force) set.add(c); else set.delete(c);
+        return Boolean(force);
+      },
+      contains: (c) => set.has(c)
+    };
+  };
+
+  const overlayClasses = makeClassList(['hidden']);
+  const errClasses = makeClassList(['hidden']);
+  const cardClasses = makeClassList();
+  const elements = {
+    'modal-overlay': { classList: overlayClasses, querySelector: (sel) => (sel === '.modal-card' ? { classList: cardClasses } : null) },
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'btn-modal-confirm': { disabled: false, textContent: 'Confirm' },
+    'btn-modal-cancel': { disabled: false },
+    'launch-worker-error': { textContent: '', classList: errClasses },
+    'inp-lw-rm': { value: 'R31' },
+    'inp-lw-title': { value: 'Make Worker Launch Non-Blocking' },
+    'inp-lw-mode': { value: 'plan' },
+    'inp-lw-model': { value: 'gemini-4-carbon-medium' },
+    'inp-lw-branch-strategy': { value: 'isolated_worktree', onchange: null },
+    'grp-lw-custom-branch': { style: { display: 'none' } },
+    'inp-lw-custom-branch': { value: '' },
+    'inp-lw-instructions': { value: '' }
+  };
+  const fakeDoc = { getElementById: (id) => elements[id] || null };
+
+  const preparePayloads = [];
+  const loggedErrors = [];
+  let startAttempts = 0;
+
+  const confirmAction = promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [{ id: 'R31', title: 'Make Worker Launch Non-Blocking' }],
+    availableModels: [{ id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }],
+    activeModelId: 'gemini-4-carbon-medium',
+    preselectedMilestoneId: 'R31',
+    preselectedTitle: 'Make Worker Launch Non-Blocking',
+    escapeHtml: (s) => String(s),
+    buildRoadmapOptions: () => '<option value="R31" selected>R31</option>',
+    logger: {
+      error: (msg, meta) => loggedErrors.push({ msg, meta })
+    },
+    apiCall: async (_url, _method, payload) => {
+      preparePayloads.push({ ...payload });
+      const assignedId = payload.launchId || (preparePayloads.length === 1 ? 'launch-id-001' : 'launch-id-002');
+      return {
+        launchId: assignedId,
+        formattedTitle: `[R31][#63] ${payload.title}`,
+        prompt: `/plan Start [R31] ${payload.title}\n[Execution Model Preference: ${payload.model}]`,
+        worktree: { worktreePath: 'C:/repo/.solony/worktrees/r31', branchName: 'feat/r31', isLinkedWorktree: true },
+        launchConfig: { milestoneId: payload.milestoneId, model: payload.model }
+      };
+    },
+    startConversation: async () => {
+      startAttempts += 1;
+      if (startAttempts <= 2) {
+        throw new Error('{"error":"plugin unavailable"}');
+      }
+      return { conversationId: 'conv-r31-recovered' };
+    },
+    onError: () => {},
+    onCompleted: () => {}
+  });
+
+  // Attempt 1 fails with "plugin unavailable" in start-conversation stage
+  await confirmAction();
+  assert.equal(preparePayloads.length, 1);
+  assert.equal(preparePayloads[0].launchId, undefined);
+  assert.equal(elements['launch-worker-error'].textContent, 'plugin unavailable');
+  assert.equal(loggedErrors.length, 1);
+  assert.equal(loggedErrors[0].meta.stage, 'start-conversation');
+  assert.equal(loggedErrors[0].meta.attempt, 1);
+  assert.equal(loggedErrors[0].meta.launchId, 'launch-id-001');
+  assert.equal(loggedErrors[0].meta.error, 'plugin unavailable');
+
+  // Attempt 2 (unchanged inputs) sends launchId: 'launch-id-001' to reuse prepared worktree
+  await confirmAction();
+  assert.equal(preparePayloads.length, 2);
+  assert.equal(preparePayloads[1].launchId, 'launch-id-001');
+  assert.equal(preparePayloads[1].previousLaunchId, undefined);
+  assert.equal(loggedErrors.length, 2);
+  assert.equal(loggedErrors[1].meta.attempt, 2);
+
+  // User changes model before Attempt 3 -> sends previousLaunchId: 'launch-id-001' instead of reusing
+  elements['inp-lw-model'].value = 'gemini-4-carbon-high';
+  await confirmAction();
+  assert.equal(preparePayloads.length, 3);
+  assert.equal(preparePayloads[2].launchId, undefined);
+  assert.equal(preparePayloads[2].previousLaunchId, 'launch-id-001');
+  assert.equal(overlayClasses.set.has('hidden'), true, 'modal closes on successful retry');
+
+  // Failure path: invalid logger throws TypeError
+  assert.throws(() => promptLaunchWorkerSession({
+    doc: fakeDoc,
+    roadmap: [],
+    escapeHtml: (s) => s,
+    buildRoadmapOptions: () => '',
+    apiCall: async () => ({}),
+    logger: { error: 'not-a-fn' }
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.logger must be an object with an error function when provided\./
+  });
+});

@@ -37,11 +37,15 @@ import {
   linkIssueToMilestone,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
-  prepareWorkerLaunch,
-  executeAgentApiNewConversation,
+  prepareWorkerLaunchAsync,
+  extractPromptExecutionModel,
+  executeAgentApiNewConversationAsync,
   buildConflictResolutionPrompt,
   buildDirtyWorktreeCommitPrompt,
-  executeAgentApiSendMessage,
+  executeAgentApiSendMessageAsync,
+  executeAgentApiGetConversationMetadataAsync,
+  buildLaunchRequestSignature,
+  createPreparedLaunchRegistry,
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
@@ -49,6 +53,7 @@ export { executeArchiveWrapUpPipeline, startArchiveWrapUpJob, dismissArchiveWrap
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
+const preparedLaunchRegistry = createPreparedLaunchRegistry();
 let lastPreparedLaunch = null;
 
 const app = new SidecarApp();
@@ -328,7 +333,7 @@ app.api('/api/git-cleanup', async (data) => {
   }));
 }, 'POST');
 
-app.api('/api/resolve-merge-conflict', (data) => {
+app.api('/api/resolve-merge-conflict', async (data) => {
   if (!data || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: conversationId is required to send merge conflict instructions to a worker.');
   }
@@ -344,7 +349,7 @@ app.api('/api/resolve-merge-conflict', (data) => {
   const prompt = mode === 'commit_dirty'
     ? buildDirtyWorktreeCommitPrompt(sessionData, errMsg)
     : buildConflictResolutionPrompt(sessionData, errMsg);
-  executeAgentApiSendMessage({
+  await executeAgentApiSendMessageAsync({
     conversationId: convId,
     message: prompt,
     canonicalRoot,
@@ -354,25 +359,62 @@ app.api('/api/resolve-merge-conflict', (data) => {
   return getWorkspaceBoardState(canonicalRoot, { hydration: 'background' });
 }, 'POST');
 
-app.api('/api/prepare-launch', (data) => {
-  if (!data || typeof data !== 'object') {
+app.api('/api/prepare-launch', async (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new TypeError('CRITICAL: data must be a non-null object.');
   }
   if (typeof data.title !== 'string' || !data.title.trim()) {
     throw new TypeError('CRITICAL: title is required to prepare a worker launch.');
   }
+  const startedAtMs = Date.now();
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  const prep = prepareWorkerLaunch(canonicalRoot, data);
-  lastPreparedLaunch = {
-    model: prep.launchConfig.model,
-    title: prep.formattedTitle,
-    rawTitle: data.title.trim(),
-    canonicalRoot,
-    worktree: prep.worktree,
-    launchConfig: prep.launchConfig
-  };
-  return prep;
+  const requestSignature = buildLaunchRequestSignature(canonicalRoot, data);
+
+  if (typeof data.launchId === 'string' && data.launchId.trim()) {
+    const reused = preparedLaunchRegistry.reuseIfValid(data.launchId.trim(), canonicalRoot, requestSignature);
+    if (reused) {
+      lastPreparedLaunch = {
+        launchId: reused.launchId,
+        model: reused.launchConfig.model,
+        title: reused.formattedTitle,
+        rawTitle: data.title.trim(),
+        canonicalRoot,
+        worktree: reused.worktree,
+        launchConfig: reused.launchConfig
+      };
+      return reused;
+    }
+  }
+
+  try {
+    const prep = await prepareWorkerLaunchAsync(canonicalRoot, data);
+    const registered = preparedLaunchRegistry.register({
+      canonicalRoot,
+      rawTitle: data.title.trim(),
+      requestSignature,
+      previousLaunchId: typeof data.previousLaunchId === 'string' ? data.previousLaunchId : undefined,
+      prep
+    });
+    lastPreparedLaunch = {
+      launchId: registered.launchId,
+      model: prep.launchConfig.model,
+      title: prep.formattedTitle,
+      rawTitle: data.title.trim(),
+      canonicalRoot,
+      worktree: prep.worktree,
+      launchConfig: prep.launchConfig
+    };
+    return { ...prep, launchId: registered.launchId };
+  } catch (err) {
+    console.error('[solony:launch] /api/prepare-launch failed', {
+      durationMs: Math.max(0, Date.now() - startedAtMs),
+      milestoneId: data.milestoneId || null,
+      branchStrategy: data.branchStrategy || 'isolated_worktree',
+      error: err?.message || String(err)
+    });
+    throw err;
+  }
 }, 'POST');
 
 app.api('/api/bundle', (data) => {
@@ -631,21 +673,52 @@ setImmediate(() => {
 
 app.run();
 
-// Override /_sidecar/new-conversation to pass both --model and --title to agentapi
-app.api('/_sidecar/new-conversation', (data) => {
-  const prep = lastPreparedLaunch;
-  lastPreparedLaunch = null;
-  const resolvedModel = (data && data.model) || prep?.model || 'default';
+// Override sidecar_sdk agentapi routes with non-blocking async execFile handlers (R31 / #63)
+// so language_server.exe RPC calls never stall the HTTP event loop and trigger 'plugin unavailable'.
+app.api('/_sidecar/get-conversation-metadata', async (data) => {
+  return executeAgentApiGetConversationMetadataAsync({
+    conversationId: data?.conversationId || ''
+  });
+}, 'POST');
+
+app.api('/_sidecar/send-message', async (data) => {
+  return executeAgentApiSendMessageAsync({
+    conversationId: data?.conversationId || '',
+    message: data?.message || '',
+    title: data?.title || null,
+    projectId: data?.projectId || null
+  });
+}, 'POST');
+
+app.api('/_sidecar/new-conversation', async (data) => {
+  const claimed = preparedLaunchRegistry.claim({
+    launchId: typeof data?.launchId === 'string' ? data.launchId : undefined,
+    title: typeof data?.title === 'string' ? data.title : undefined,
+    message: typeof data?.message === 'string' ? data.message : undefined
+  });
+  const prep = claimed || lastPreparedLaunch;
+  if (!claimed || lastPreparedLaunch?.launchId === claimed.launchId) {
+    lastPreparedLaunch = null;
+  }
+  const promptModel = extractPromptExecutionModel(typeof data?.message === 'string' ? data.message : null);
+  const resolvedModel = (data && data.model) || prep?.model || promptModel || 'default';
   const resolvedTitle = (data && data.title) || prep?.title || '';
   try {
-    return executeAgentApiNewConversation({
+    const result = await executeAgentApiNewConversationAsync({
       message: data?.message || '',
       model: resolvedModel,
       title: resolvedTitle,
       projectId: data?.projectId || null,
       preparedLaunch: prep
     });
+    if (claimed) {
+      preparedLaunchRegistry.complete(claimed.launchId);
+    }
+    return result;
   } catch (err) {
+    if (claimed) {
+      preparedLaunchRegistry.restore(claimed.launchId);
+    }
     if (lastPreparedLaunch === null && prep) {
       lastPreparedLaunch = prep;
     }
