@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
@@ -14,8 +14,18 @@ import {
 } from './git-resolver.mjs';
 import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
 import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
-import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { extractInlineModelTag, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { normalizeSessionRoadmapIds } from './session-manager.mjs';
+
+export {
+  DEFAULT_AGY_MODELS,
+  DEFAULT_ACTIVE_MODEL_ID,
+  clearModelCatalogCache,
+  discoverAvailableModels,
+  resolveModelIdForTag,
+  buildCanonicalModelTags,
+  getAvailableModelsCatalog
+} from './model-catalog.mjs';
 
 export {
   DEFAULT_AGENTAPI_TIMEOUT_MS,
@@ -37,177 +47,8 @@ const VALID_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
 const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
-export const DEFAULT_AGY_MODELS = [
-  { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', badge: 'New' },
-  { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)', badge: 'New' },
-  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', badge: 'New' },
-  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', badge: 'New' },
-  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)', badge: 'New' },
-  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)', badge: 'New' },
-  { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', badge: 'New' },
-  { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', badge: 'New' },
-  { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)', badge: 'New' },
-  { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)', badge: 'New' },
-  { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)', badge: 'New' },
-  { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)', badge: 'New' },
-  { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)', badge: 'Fast' },
-  { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)', badge: 'Fast' },
-  { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)', badge: 'Fast' },
-  { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', badge: 'New' },
-  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', badge: 'New' },
-  { id: 'claude-opus-5-5-max', label: 'Claude Opus 5.5 (Max)', badge: 'New' },
-  { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', badge: 'New' },
-  { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)', badge: 'New' },
-  { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', badge: 'New' },
-  { id: 'claude-sonnet-5-5-max', label: 'Claude Sonnet 5.5 (Max)', badge: 'New' },
-  { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)', badge: 'New' },
-  { id: 'openai/gpt-oss-120b-maas', label: 'GPT-OSS 120B (Medium)', badge: 'Notice' }
-];
-
-/** Fallback active model id used when no `Model Selection` change is found in brain logs. */
-export const DEFAULT_ACTIVE_MODEL_ID = 'gemini-4-hydrogen-medium';
-
-let cachedBinaryModels = { key: '', models: [] };
-let cachedActiveBrainModel = { key: '', model: null };
-const MODEL_CATALOG_TTL_MS = 30_000;
-const modelCatalogCache = new Map();
-
-/**
- * Clears the 30s model catalog cache used by discoverAvailableModels.
- */
-export function clearModelCatalogCache() {
-  modelCatalogCache.clear();
-  cachedActiveBrainModel = { key: '', model: null };
-}
-
-function labelToModelId(label) {
-  const clean = label.trim();
-  if (/^GPT-OSS\s+120B/i.test(clean)) return 'openai/gpt-oss-120b-maas';
-  const orchMatch = clean.match(/^Orchestrator\s*\(([A-Za-z0-9._ -]+)\)$/i);
-  if (orchMatch) {
-    const variant = orchMatch[1].trim().toLowerCase().replace(/\s+/g, '-');
-    return variant === 'carbon' ? 'gemini-pro-orchestrator' : `gemini-pro-orchestrator-${variant}`;
-  }
-  const m = clean.match(/^(Gemini|Claude)\s+([0-9A-Za-z. ]+?)\s*\((Low|Medium|High|XHigh|Max)\)$/i);
-  if (!m) return null;
-  const family = m[1].toLowerCase();
-  const variant = m[2].trim().toLowerCase().replace(/\s+/g, '-');
-  const tier = m[3].toLowerCase();
-  const normVariant = family === 'claude' ? variant.replace(/\./g, '-') : variant;
-  return `${family}-${normVariant}-${tier}`;
-}
-
-function detectActiveModelFromBrain(brainDir) {
-  if (!brainDir || !existsSync(brainDir)) return null;
-  try {
-    const entries = readdirSync(brainDir, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => {
-        const logPath = join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!existsSync(logPath)) return null;
-        const st = statSync(logPath);
-        return { logPath, mtimeMs: st.mtimeMs, size: st.size };
-      })
-      .filter(Boolean)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, 5);
-
-    const cacheKey = entries.map((e) => `${e.logPath}:${e.mtimeMs}:${e.size}`).join('|');
-    if (cacheKey && cachedActiveBrainModel.key === cacheKey) {
-      return cachedActiveBrainModel.model;
-    }
-
-    for (const entry of entries) {
-      const content = readFileSync(entry.logPath, 'utf8');
-      const matches = [...content.matchAll(/changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS|Orchestrator)[^)\n]+\))/g)];
-      if (matches.length > 0) {
-        const latestLabel = matches[matches.length - 1][1].trim();
-        const mappedId = labelToModelId(latestLabel);
-        if (mappedId) {
-          const model = { id: mappedId, label: latestLabel };
-          cachedActiveBrainModel = { key: cacheKey, model };
-          return model;
-        }
-      }
-    }
-    cachedActiveBrainModel = { key: cacheKey, model: null };
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-/**
- * Dynamically discovers available Antigravity models from the installed binary and active brain logs.
- * @param {{ binaryPath?: string|null, brainDir?: string|null }} [options={}]
- * @returns {{ models: Array<{ id: string, label: string, badge?: string }>, activeModelId: string }}
- */
-export function discoverAvailableModels(options = {}) {
-  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new TypeError('CRITICAL: options must be a plain object when provided.');
-  }
-  if (options.binaryPath !== undefined && options.binaryPath !== null && typeof options.binaryPath !== 'string') {
-    throw new TypeError('CRITICAL: options.binaryPath must be a string or null.');
-  }
-  if (options.brainDir !== undefined && options.brainDir !== null && typeof options.brainDir !== 'string') {
-    throw new TypeError('CRITICAL: options.brainDir must be a string or null.');
-  }
-
-  const defaultBin = process.env.ANTIGRAVITY_AGENTAPI_EXE || (
-    process.env.LOCALAPPDATA
-      ? join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'resources', 'bin', 'language_server.exe')
-      : ''
-  );
-  const binPath = options.binaryPath !== undefined ? options.binaryPath : defaultBin;
-  const resolvedBrainDir = options.brainDir !== undefined
-    ? options.brainDir
-    : join(homedir(), '.gemini', 'antigravity', 'brain');
-
-  // Called on every /api/state poll; scanning the brain dir is only worth it every 30s.
-  const catalogKey = `${binPath || ''}|${resolvedBrainDir || ''}`;
-  const cachedCatalog = modelCatalogCache.get(catalogKey);
-  if (cachedCatalog && Date.now() - cachedCatalog.at < MODEL_CATALOG_TTL_MS) {
-    return { models: cachedCatalog.value.models.map((m) => ({ ...m })), activeModelId: cachedCatalog.value.activeModelId };
-  }
-
-  const modelMap = new Map(DEFAULT_AGY_MODELS.map((m) => [m.id, { ...m }]));
-
-  if (binPath && existsSync(binPath)) {
-    try {
-      const st = statSync(binPath);
-      const cacheKey = `${binPath}:${st.mtimeMs}:${st.size}`;
-      if (cachedBinaryModels.key !== cacheKey) {
-        const raw = readFileSync(binPath, 'latin1');
-        const labelRegex = /(?:(?:Gemini\s+(?:3\.8\s+Flash|[4-9](?:\.[0-9]+)?\s+[A-Za-z]+)|Claude\s+(?:Opus|Sonnet)\s+[5-9]\.[0-9]+|GPT-OSS\s+120B)\s+\((?:Low|Medium|High|XHigh|Max)\)|Orchestrator\s+\((?:Carbon|Argon|Hydrogen)\))/g;
-        const found = [];
-        for (const match of raw.matchAll(labelRegex)) {
-          const label = match[0].trim();
-          const id = labelToModelId(label);
-          if (id) found.push({ id, label });
-        }
-        cachedBinaryModels = { key: cacheKey, models: found };
-      }
-      for (const item of cachedBinaryModels.models) {
-        if (!modelMap.has(item.id)) modelMap.set(item.id, item);
-      }
-    } catch {
-      // Fallback to curated catalog if binary cannot be read
-    }
-  }
-
-  const detectedActive = detectActiveModelFromBrain(resolvedBrainDir);
-  if (detectedActive && !modelMap.has(detectedActive.id)) {
-    modelMap.set(detectedActive.id, { id: detectedActive.id, label: detectedActive.label });
-  }
-  const activeModelId = (detectedActive && detectedActive.id) || DEFAULT_ACTIVE_MODEL_ID;
-
-  const catalog = { models: [...modelMap.values()], activeModelId };
-  modelCatalogCache.set(catalogKey, { at: Date.now(), value: catalog });
-  return { models: catalog.models.map((m) => ({ ...m })), activeModelId };
-}
-
 function cleanRawTitle(rawTitle, roadmapItemId = null, roadmapItemIds = []) {
-  let clean = rawTitle
+  let clean = extractInlineModelTag(rawTitle).cleanText
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestones?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')

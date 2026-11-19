@@ -1,5 +1,6 @@
 export {
   cleanSubTaskTitle,
+  extractInlineModelTag,
   markToStatus,
   parseRoadmapMarkdown,
   serializeRoadmapMarkdown,

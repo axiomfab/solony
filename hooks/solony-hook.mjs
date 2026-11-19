@@ -319,7 +319,7 @@ export function processHookEvent(eventName, payload) {
 
     const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
     const roadmapLines = roadmapItems
-      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''})`)
+      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''}${r.recommendedModel ? `, Model: ${r.recommendedModel}` : ''})`)
       .join('\n');
 
     const msg = [
@@ -333,7 +333,7 @@ export function processHookEvent(eventName, payload) {
       `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
-      `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_link_roadmap_issue, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
+      `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
       `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work, at major checkpoints, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
     ].join('\n');
 

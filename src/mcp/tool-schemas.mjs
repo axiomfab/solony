@@ -137,10 +137,50 @@ export const TOOLS = Object.freeze([
         parentId: { type: ['string', 'null'], description: 'Parent milestone id (e.g. "R25") when adding a subtask with an auto-assigned id.' },
         status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Initial status (default PLANNED).' },
         issues: ISSUES_PROPERTY,
+        recommendedModel: {
+          type: ['string', 'null'],
+          description: 'Optional recommended execution model tag or id (e.g. "hydrogen", "carbon", "carbon-high", or "gemini-4-carbon-medium"); saved inline as [model:<tag>].'
+        },
         targetDate: { type: ['string', 'null'], description: 'Optional target date (YYYY-MM or YYYY-MM-DD) for top-level milestones.' },
         timeframe: { type: ['string', 'null'], description: 'Optional timeframe label (e.g. "Q4 2026") for top-level milestones.' }
       },
       required: ['workspacePath', 'title'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'solony_set_roadmap_model',
+    description: 'Set, update, or clear (null) the inline [model:<tag>] execution model recommendation on an existing roadmap milestone (R#) or subtask (R#.#).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...WORKSPACE_PROPERTY,
+        id: { type: 'string', description: 'Roadmap milestone or subtask id (e.g. "R40" or "R40.1").' },
+        recommendedModel: {
+          type: ['string', 'null'],
+          description: 'Canonical model tag (e.g. "hydrogen", "carbon", "argon", "flash", "hydrogen-high"), exact model id, or null to clear.'
+        }
+      },
+      required: ['workspacePath', 'id', 'recommendedModel'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'solony_get_available_models',
+    description: 'List available Antigravity execution models, canonical [model:<tag>] shorthand tags, and the currently active model id (30s cached unless refresh=true).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspacePath: {
+          type: 'string',
+          description: 'Optional Solony workspace path (accepted for consistency across Solony MCP tools).'
+        },
+        refresh: {
+          type: 'boolean',
+          description: 'When true, clears the 30s model catalog cache before scanning.'
+        }
+      },
+      required: [],
       additionalProperties: false
     }
   },

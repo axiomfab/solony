@@ -18,7 +18,7 @@ Solony is an Antigravity (`agy`) plugin consisting of four layers:
    * `cluster-manager.mjs`: Bundles/unbundles sessions into `.solony/projects/<cluster-id>.json` and updates roadmap items.
    * `card-ordering.mjs`: Deterministic, pinned-first card ordering using `.solony/board-order.json` so live polling updates never cause cards to jump.
    * `portfolio-aggregator.mjs`: Combines workspace metadata, roadmap items, GitHub issues, clusters, atomic projects, and scratch sessions into the board state payload (`getWorkspaceBoardState`, `getProgramPortfolioState`). Includes crash-resilient JSON reading (`readJsonDirectory` skips NUL-byte corrupted files).
-   * `worker-launcher.mjs`: Formats standardized sidebar titles (`[R5][#1] Title`), updates `.pbtxt` annotations (`syncAnnotationTitle`), dynamically discovers Antigravity models (`discoverAvailableModels`), and prepares worktree/prompt payloads (`prepareWorkerLaunch`).
+   * `model-catalog.mjs` & `worker-launcher.mjs`: Formats standardized sidebar titles (`[R5][#1] Title`), updates `.pbtxt` annotations (`syncAnnotationTitle`), dynamically discovers Antigravity models (`discoverAvailableModels`), resolves inline `[model:<tag>]` aliases (`resolveModelIdForTag`, `buildCanonicalModelTags`, `getAvailableModelsCatalog`), and prepares worktree/prompt payloads (`prepareWorkerLaunch`).
 
 2. **Sidecar Panel (`sidecars/solony-panel/`)**:
    * `server.mjs`: `SidecarApp` HTTP server exposing `/api/state`, `/api/models`, `/api/prepare-launch`, `/api/elevate`, `/api/demote`, `/api/session-update`, `/api/bundle`, `/api/unbundle`, `/api/roadmap`, `/api/github-issues`, `/api/link-issue`, `/api/reorder-cards`, and the overridden `/_sidecar/new-conversation` endpoint (which passes both `--model` and `--title` to `agentapi new-conversation`).
@@ -36,9 +36,9 @@ Solony is an Antigravity (`agy`) plugin consisting of four layers:
    * CLI wrapper around `src/core/solony-core.mjs` for chat-driven workspace management.
 
 5. **MCP Service (`src/mcp/solony-mcp-server.mjs`, `src/mcp/tool-schemas.mjs`, `mcp_config.json`)**:
-   * Dependency-free stdio JSON-RPC MCP server registered as `solony` that exposes 12 tools:
+   * Dependency-free stdio JSON-RPC MCP server registered as `solony` that exposes 14 tools:
      * Session tools: `solony_get_session`, `solony_attach_issue`, `solony_detach_issue`, `solony_update_session`, and `solony_set_progress` (delegating to `src/core/session-mutations.mjs`, writing through `session-manager.mjs` and syncing `.pbtxt` titles; progress uses `source: 'AGENT_MCP'`).
-     * Roadmap tools: `solony_get_roadmap`, `solony_set_roadmap_status`, `solony_add_roadmap_item`, and `solony_link_roadmap_issue` (delegating to `src/core/roadmap-mutations.mjs`, reading/updating `.solony/ROADMAP.md` atomically with parent-child rollup).
+     * Roadmap & model tools: `solony_get_roadmap`, `solony_set_roadmap_status`, `solony_add_roadmap_item`, `solony_set_roadmap_model`, `solony_link_roadmap_issue`, and `solony_get_available_models` (delegating to `src/core/roadmap-mutations.mjs` and `src/core/model-catalog.mjs`, reading/updating `.solony/ROADMAP.md` atomically with parent-child rollup and validated `[model:<tag>]` tags).
      * GitHub issue tools: `solony_list_issues`, `solony_close_issue`, and `solony_reopen_issue` (delegating to `src/core/issue-mutations.mjs`, wrapping `github-issues.mjs` and refreshing `.solony/issues.json` immediately on mutations).
    * Destructive Git actions (`merge`, `push`, `prune`, `commit`) are intentionally omitted from MCP tools.
 

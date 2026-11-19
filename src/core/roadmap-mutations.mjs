@@ -3,7 +3,9 @@ import { basename, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { extractIssueReferences, linkIssueToMilestone, normalizeSessionIssues } from './github-issues.mjs';
+import { buildCanonicalModelTags, discoverAvailableModels, resolveModelIdForTag } from './model-catalog.mjs';
 import {
+  extractInlineModelTag,
   parseRoadmapMarkdown,
   resolveRoadmapFilePath,
   serializeRoadmapMarkdown,
@@ -95,6 +97,7 @@ function formatRoadmapItems(parsedItems) {
         title: sub.title,
         status: sub.status,
         done: Boolean(sub.done),
+        recommendedModel: (typeof sub.recommendedModel === 'string' && sub.recommendedModel) ? sub.recommendedModel : null,
         issueNumbers: subIssueNumbers,
         issues: subIssueNumbers.map((n) => `#${n}`)
       };
@@ -114,6 +117,7 @@ function formatRoadmapItems(parsedItems) {
       id: item.id,
       title: item.title,
       status: item.status,
+      recommendedModel: (typeof item.recommendedModel === 'string' && item.recommendedModel) ? item.recommendedModel : null,
       targetDate: item.targetDate || null,
       timeframe: item.timeframe || null,
       issueNumbers,
@@ -332,16 +336,81 @@ function validateAddItemExtras(input, resolvedParentId) {
 }
 
 /**
+ * Validates a recommended model tag/id against canonical shorthand tags and discovered models.
+ * @param {unknown} rawTag
+ * @param {Array<{ id: string, label?: string }>} [availableModels]
+ * @returns {{ tag: string, resolvedModelId: string }}
+ */
+function validateRecommendedModelInput(rawTag, availableModels) {
+  if (typeof rawTag !== 'string' || !rawTag.trim() || /[\r\n]/.test(rawTag)) {
+    throw new TypeError('CRITICAL: recommendedModel must be a non-empty single-line string.');
+  }
+  let candidate = rawTag.trim();
+  const wrapperMatch = candidate.match(/^\[\s*model:\s*([^\]]*?)\s*\]$/i);
+  if (wrapperMatch) {
+    candidate = wrapperMatch[1].trim();
+  }
+  if (!candidate) {
+    throw new TypeError('CRITICAL: recommendedModel must be a non-empty single-line string.');
+  }
+  const cleanTag = candidate.toLowerCase();
+  const models = Array.isArray(availableModels) ? availableModels : discoverAvailableModels().models;
+  const resolvedModelId = resolveModelIdForTag(cleanTag, models);
+  if (!resolvedModelId) {
+    const canonical = buildCanonicalModelTags(models);
+    const primaryTags = Object.keys(canonical).filter((k) => !k.includes('-') || k.startsWith('orchestrator') || k === 'gpt-oss');
+    throw new Error(`CRITICAL: Unknown recommendedModel '${rawTag}'. Call solony_get_available_models or use a canonical tag (${primaryTags.join(', ')}) or valid model id.`);
+  }
+  return { tag: cleanTag, resolvedModelId };
+}
+
+function stripUnquotedModelTokensFromLine(line) {
+  const indentMatch = line.match(/^([ \t]*)/);
+  const indent = indentMatch ? indentMatch[1] : '';
+  const body = line.slice(indent.length);
+  const stripped = body.replace(
+    /(`[^`]*`)|(\[\s*model:[^\]]*\])/gi,
+    (_full, codeSpan) => (codeSpan !== undefined ? codeSpan : '')
+  );
+  const normalizedBody = stripped
+    .split(/(`[^`]*`)/g)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('')
+    .trimEnd();
+  return `${indent}${normalizedBody}`;
+}
+
+/**
  * Adds a new top-level milestone (`R#`) or nested subtask (`R#.#`) to `.solony/ROADMAP.md`
  * without disturbing surrounding markdown prose or existing entries.
  * @param {string} workspacePath
- * @param {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, targetDate?: string|null, timeframe?: string|null }} params
+ * @param {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, targetDate?: string|null, timeframe?: string|null, recommendedModel?: string|null, model?: string|null }} params
+ * @param {{ availableModels?: Array<{ id: string, label?: string }> }} [options={}]
  * @returns {{ canonicalRoot: string, roadmapFile: string, item: Record<string, unknown>, parent?: Record<string, unknown>, items: Array<Record<string, unknown>> }}
  */
-export function addRoadmapItem(workspacePath, params) {
+export function addRoadmapItem(workspacePath, params, options = {}) {
   const input = requirePlainObject(params, 'params');
+  const opts = requirePlainObject(options, 'options');
+  if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+    throw new TypeError('CRITICAL: options.availableModels must be an Array when provided.');
+  }
   if (typeof input.title !== 'string' || !input.title.trim() || /[\r\n]/.test(input.title)) {
     throw new TypeError('CRITICAL: title must be a non-empty single-line string.');
+  }
+
+  if (
+    input.recommendedModel !== undefined &&
+    input.recommendedModel !== null &&
+    input.model !== undefined &&
+    input.model !== null &&
+    String(input.recommendedModel).trim().toLowerCase() !== String(input.model).trim().toLowerCase()
+  ) {
+    throw new TypeError('CRITICAL: Pass either recommendedModel or model, not conflicting values.');
+  }
+  const rawExplicitModel = input.recommendedModel !== undefined ? input.recommendedModel : input.model;
+  let validatedExplicitModel = null;
+  if (rawExplicitModel !== undefined && rawExplicitModel !== null) {
+    validatedExplicitModel = validateRecommendedModelInput(rawExplicitModel, opts.availableModels);
   }
 
   const resolvedStatus = input.status === undefined ? 'PLANNED' : input.status;
@@ -426,24 +495,36 @@ export function addRoadmapItem(workspacePath, params) {
   }
 
   const escapedId = resolvedId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-  const cleanTitle = input.title
+  const rawStrippedIdTitle = input.title
     .trim()
     .replace(new RegExp(`^(?:\\*\\*\\[${escapedId}\\]\\*\\*|\\[${escapedId}\\])\\s*`, 'i'), '')
     .trim();
+  const inlineExtracted = extractInlineModelTag(rawStrippedIdTitle);
+  const nonBacktickRemainder = inlineExtracted.cleanText.replace(/`[^`]*`/g, '');
+  if (/\[\s*model:/i.test(nonBacktickRemainder)) {
+    throw new TypeError(`CRITICAL: Malformed inline [model:...] tag in title '${input.title}'.`);
+  }
+  const cleanTitle = inlineExtracted.cleanText;
   if (!cleanTitle) {
     throw new TypeError('CRITICAL: title must contain descriptive text beyond the milestone id.');
+  }
+
+  let finalModelTag = validatedExplicitModel ? validatedExplicitModel.tag : null;
+  if (!finalModelTag && inlineExtracted.recommendedModel) {
+    finalModelTag = validateRecommendedModelInput(inlineExtracted.recommendedModel, opts.availableModels).tag;
   }
 
   const titleRefs = new Set(extractIssueReferences(cleanTitle));
   const extraTags = issueNumbers.filter((n) => !titleRefs.has(n)).map((n) => `[#${n}]`).join(' ');
   const titleWithIssues = extraTags ? `${cleanTitle} ${extraTags}` : cleanTitle;
+  const modelSuffix = finalModelTag ? ` [model:${finalModelTag}]` : '';
   const mark = statusToMark(resolvedStatus);
 
   let updatedRaw;
   if (!parent) {
     const metaParts = [targetDate, timeframe].filter(Boolean);
     const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-    const newLine = `- [${mark}] **[${resolvedId}]** ${titleWithIssues}${metaSuffix}`;
+    const newLine = `- [${mark}] **[${resolvedId}]** ${titleWithIssues}${modelSuffix}${metaSuffix}`;
     if (!hasFile || !raw.trim()) {
       const wsName = resolveWorkspaceDisplayName(canonicalRoot, workspaceConfig);
       const header = [
@@ -473,7 +554,7 @@ export function addRoadmapItem(workspacePath, params) {
       indent = '';
     }
 
-    const subLine = `${indent}- [${mark}] **[${resolvedId}]** ${titleWithIssues}`;
+    const subLine = `${indent}- [${mark}] **[${resolvedId}]** ${titleWithIssues}${modelSuffix}`;
     lines.splice(insertAfterIdx + 1, 0, subLine);
 
     if (typeof parent.lineIndex === 'number' && /^[-*+]\s*\[[ xXvV/-]\]/.test(lines[parent.lineIndex] || '')) {
@@ -502,6 +583,89 @@ export function addRoadmapItem(workspacePath, params) {
     roadmapFile: roadmapDisplayPath,
     item: located.item,
     ...(located.parent ? { parent: located.parent } : {}),
+    items
+  };
+}
+
+/**
+ * Sets, updates, or clears (`null`) the inline `[model:<tag>]` recommendation on an existing
+ * roadmap milestone (`R#`) or subtask (`R#.#`) in `.solony/ROADMAP.md`.
+ * @param {string} workspacePath
+ * @param {{ id: string, recommendedModel?: string|null, model?: string|null }} params
+ * @param {{ availableModels?: Array<{ id: string, label?: string }> }} [options={}]
+ * @returns {{ canonicalRoot: string, roadmapFile: string, item: Record<string, unknown>, parent?: Record<string, unknown>, resolvedModelId: string|null, items: Array<Record<string, unknown>> }}
+ */
+export function setRoadmapItemModel(workspacePath, params, options = {}) {
+  const input = requirePlainObject(params, 'params');
+  const opts = requirePlainObject(options, 'options');
+  if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+    throw new TypeError('CRITICAL: options.availableModels must be an Array when provided.');
+  }
+  if (typeof input.id !== 'string' || !ROADMAP_ID_REGEX.test(input.id.trim())) {
+    throw new TypeError(`CRITICAL: id must match 'R<n>' or 'R<n>.<m>', received '${input.id}'.`);
+  }
+  if (input.recommendedModel === undefined && input.model === undefined) {
+    throw new TypeError('CRITICAL: recommendedModel (string or null) is required.');
+  }
+
+  const rawModel = input.recommendedModel !== undefined ? input.recommendedModel : input.model;
+  const validatedModel = rawModel === null
+    ? null
+    : validateRecommendedModelInput(rawModel, opts.availableModels);
+
+  const targetId = input.id.trim();
+  const { canonicalRoot, roadmapPath, roadmapDisplayPath } = resolveSolonyWorkspace(workspacePath);
+  if (!existsSync(roadmapPath)) {
+    throw new Error(`CRITICAL: Roadmap file not found at '${roadmapPath}'.`);
+  }
+
+  const raw = readFileSync(roadmapPath, 'utf8').replace(/\0/g, '');
+  const parsed = parseRoadmapMarkdown(raw);
+  const lines = raw.split(/\r?\n/);
+
+  let targetLineIndex = -1;
+  for (const milestone of parsed) {
+    if (milestone.id === targetId) {
+      targetLineIndex = milestone.lineIndex;
+      break;
+    }
+    const sub = (milestone.subTasks || []).find((st) => st.id === targetId);
+    if (sub) {
+      targetLineIndex = sub.lineIndex;
+      break;
+    }
+  }
+  if (targetLineIndex < 0 || targetLineIndex >= lines.length) {
+    throw new Error(`CRITICAL: Roadmap item '${targetId}' not found in '${roadmapDisplayPath}'.`);
+  }
+
+  const strippedLine = stripUnquotedModelTokensFromLine(lines[targetLineIndex]);
+  if (validatedModel === null) {
+    lines[targetLineIndex] = strippedLine;
+  } else {
+    const metaMatch = strippedLine.match(/(\s*\*?\([^)]+\)\*?\s*)$/);
+    if (metaMatch && typeof metaMatch.index === 'number') {
+      const beforeMeta = strippedLine.slice(0, metaMatch.index).trimEnd();
+      lines[targetLineIndex] = `${beforeMeta} [model:${validatedModel.tag}]${metaMatch[1]}`;
+    } else {
+      lines[targetLineIndex] = `${strippedLine} [model:${validatedModel.tag}]`;
+    }
+  }
+
+  const updatedRaw = lines.join('\n');
+  writeFileAtomic(roadmapPath, updatedRaw);
+  const items = formatRoadmapItems(parseRoadmapMarkdown(updatedRaw));
+  const { item, parent } = findFormattedItem(items, targetId);
+  if (!item) {
+    throw new Error(`CRITICAL: Roadmap item '${targetId}' missing after model update.`);
+  }
+
+  return {
+    canonicalRoot,
+    roadmapFile: roadmapDisplayPath,
+    item,
+    ...(parent ? { parent } : {}),
+    resolvedModelId: validatedModel ? validatedModel.resolvedModelId : null,
     items
   };
 }

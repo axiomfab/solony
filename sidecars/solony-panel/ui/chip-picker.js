@@ -165,11 +165,32 @@
     return 'PLANNED';
   }
 
+  function extractInlineModelTag(rawText) {
+    if (typeof rawText !== 'string') {
+      return { cleanText: '', recommendedModel: null };
+    }
+    let recommendedModel = null;
+    const stripped = rawText.replace(
+      /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _modelToken, tag) => {
+        if (codeSpan !== undefined) return codeSpan;
+        recommendedModel = tag.trim().toLowerCase();
+        return '';
+      }
+    );
+    const cleanText = stripped
+      .split(/(`[^`]*`)/g)
+      .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+      .join('')
+      .trim();
+    return { cleanText, recommendedModel };
+  }
+
   /**
    * Builds a flat searchable catalog of Roadmap Milestones and nested Sub-tasks.
    *
    * @param {Array<object>} roadmap
-   * @returns {Array<{ id: string, label: string, title: string, status: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', isSubTask: boolean, parentId: string|null, linkedIssues: string[] }>}
+   * @returns {Array<{ id: string, label: string, title: string, status: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', isSubTask: boolean, parentId: string|null, linkedIssues: string[], recommendedModel: string|null }>}
    */
   function buildRoadmapPickerCatalog(roadmap) {
     if (!Array.isArray(roadmap)) {
@@ -212,18 +233,23 @@
         parentLinked = [...subNums].sort((a, b) => a - b).map((n) => `#${n}`);
       }
 
-      const cleanTitle = String(r.title || '')
+      const parsedParentModel = extractInlineModelTag(String(r.title || ''));
+      const parentRecommendedModel = (typeof r.recommendedModel === 'string' && r.recommendedModel.trim())
+        ? r.recommendedModel.trim().toLowerCase()
+        : parsedParentModel.recommendedModel;
+      const cleanTitle = parsedParentModel.cleanText
         .replace(/(?:\s*\[#\d+\])+\s*$/g, '')
         .trim();
 
       items.push({
         id,
         label: id,
-        title: cleanTitle || String(r.title || '').trim(),
+        title: cleanTitle || parsedParentModel.cleanText,
         status: normalizeMilestoneStatus(r.status, false),
         isSubTask: false,
         parentId: null,
-        linkedIssues: parentLinked
+        linkedIssues: parentLinked,
+        recommendedModel: parentRecommendedModel || null
       });
 
       const directParentNums = directIssues.map((ref) => parseInt(ref.slice(1), 10));
@@ -235,17 +261,23 @@
         seen.add(stKey);
         const stOwn = collectLinked(st);
         const stLinked = stOwn.length > 0 ? stOwn : directParentNums.map((n) => `#${n}`);
-        const stTitle = String(st.title || '')
+        const parsedSubTitleModel = extractInlineModelTag(String(st.title || ''));
+        const parsedSubDescModel = extractInlineModelTag(String(st.description || ''));
+        const stOwnModel = (typeof st.recommendedModel === 'string' && st.recommendedModel.trim())
+          ? st.recommendedModel.trim().toLowerCase()
+          : (parsedSubTitleModel.recommendedModel || parsedSubDescModel.recommendedModel);
+        const stTitle = parsedSubTitleModel.cleanText
           .replace(/(?:\s*\[#\d+\])+\s*$/g, '')
           .trim();
         items.push({
           id: stId,
           label: stId,
-          title: stTitle || String(st.title || '').trim(),
+          title: stTitle || parsedSubTitleModel.cleanText,
           status: normalizeMilestoneStatus(st.status, Boolean(st.done || st.progressPercent === 100)),
           isSubTask: true,
           parentId: id,
-          linkedIssues: stLinked
+          linkedIssues: stLinked,
+          recommendedModel: stOwnModel || parentRecommendedModel || null
         });
       }
     }
