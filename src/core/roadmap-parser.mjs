@@ -30,6 +30,36 @@ export function cleanSubTaskTitle(rawLine) {
 }
 
 /**
+ * Extracts an inline `[model:<tag>]` recommendation token from a roadmap line while
+ * ignoring backtick-quoted inline code spans (e.g. `` `[model:...]` ``).
+ *
+ * @param {string} rawText
+ * @returns {{ cleanText: string, recommendedModel: string|null }}
+ */
+export function extractInlineModelTag(rawText) {
+  if (typeof rawText !== 'string') {
+    throw new TypeError('CRITICAL: rawText must be a string.');
+  }
+  let recommendedModel = null;
+  const stripped = rawText.replace(
+    /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
+    (_full, codeSpan, _modelToken, tag) => {
+      if (codeSpan !== undefined) {
+        return codeSpan;
+      }
+      recommendedModel = tag.trim().toLowerCase();
+      return '';
+    }
+  );
+  const cleanText = stripped
+    .split(/(`[^`]*`)/g)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('')
+    .trim();
+  return { cleanText, recommendedModel };
+}
+
+/**
  * Parses a Roadmap Markdown string with resilient support for:
  * - Bullet variations (`-`, `*`, `+`, `1.`)
  * - Checkbox marks (`[ ]`, `[x]`, `[X]`, `[/]`, `[-]`, `[v]`, `[V]`)
@@ -62,7 +92,9 @@ export function parseRoadmapMarkdown(markdown) {
     const headingMatch = line.match(/^#{2,6}\s+(?:(?:Milestone|Phase|Sprint|Epic)\s+)?(?:\[?(R?\d+[A-Za-z0-9._-]*)\]?[.:)-]\s+|\[(R?\d+[A-Za-z0-9._-]*)\]\s*)(.+)$/i);
     if (headingMatch && !/^\s*[-*+]/.test(line)) {
       const rawNum = (headingMatch[1] || headingMatch[2] || '').trim().toUpperCase();
-      let rawTitle = headingMatch[3].trim();
+      const extractedHeadingModel = extractInlineModelTag(headingMatch[3].trim());
+      let rawTitle = extractedHeadingModel.cleanText;
+      const recommendedModel = extractedHeadingModel.recommendedModel;
       let targetDate = null;
       let timeframe = null;
 
@@ -91,6 +123,7 @@ export function parseRoadmapMarkdown(markdown) {
         id,
         title: rawTitle,
         status: 'PLANNED',
+        recommendedModel,
         targetDate,
         timeframe,
         horizon: 'NOW',
@@ -113,7 +146,9 @@ export function parseRoadmapMarkdown(markdown) {
 
         // If explicit ID is a top-level milestone (e.g. `R3`, `M3` without `.`) distinct from current, start new milestone
         if (extractedId && !extractedId.includes('.') && !extractedId.toLowerCase().startsWith(current.id.toLowerCase())) {
-          let body = explicitIdMatch[4].trim();
+          const extractedTopModel = extractInlineModelTag(explicitIdMatch[4].trim());
+          let body = extractedTopModel.cleanText;
+          const recommendedModel = extractedTopModel.recommendedModel;
           let targetDate = null;
           let timeframe = null;
           const metaMatch = body.match(/\s*\*?\(([^)]+)\)\*?\s*$/);
@@ -135,6 +170,7 @@ export function parseRoadmapMarkdown(markdown) {
             id: extractedId,
             title: body.replace(/^\*\*|\*\*$/g, '').trim(),
             status: markToStatus(mark),
+            recommendedModel,
             targetDate,
             timeframe,
             horizon: 'NOW',
@@ -148,7 +184,8 @@ export function parseRoadmapMarkdown(markdown) {
 
         const subIdx = current.subTasks.length + 1;
         let subId = extractedId || `${current.id}.${subIdx}`;
-        let cleanBody = explicitIdMatch ? explicitIdMatch[4].trim() : rawBody;
+        const rawSubBody = explicitIdMatch ? explicitIdMatch[4].trim() : rawBody;
+        const { cleanText: cleanBody, recommendedModel } = extractInlineModelTag(rawSubBody);
 
         const { title, description } = cleanSubTaskTitle(cleanBody);
         const status = markToStatus(mark);
@@ -159,6 +196,7 @@ export function parseRoadmapMarkdown(markdown) {
           description,
           status,
           done: status === 'SHIPPED',
+          recommendedModel,
           lineIndex: lineIdx
         });
         continue;
@@ -179,7 +217,8 @@ export function parseRoadmapMarkdown(markdown) {
         rawBody = explicitIdMatch[4].trim();
       }
 
-      const { title, description } = cleanSubTaskTitle(rawBody);
+      const { cleanText: cleanSubBody, recommendedModel } = extractInlineModelTag(rawBody);
+      const { title, description } = cleanSubTaskTitle(cleanSubBody);
       const status = markToStatus(mark);
       current.subTasks.push({
         id: subId,
@@ -188,6 +227,7 @@ export function parseRoadmapMarkdown(markdown) {
         description,
         status,
         done: status === 'SHIPPED',
+        recommendedModel,
         lineIndex: lineIdx
       });
       continue;
@@ -198,7 +238,9 @@ export function parseRoadmapMarkdown(markdown) {
     if (topMatch && mode !== 'HEADINGS') {
       mode = 'CHECKBOXES';
       const mark = topMatch[2];
-      let body = topMatch[3].trim();
+      const extractedCheckboxModel = extractInlineModelTag(topMatch[3].trim());
+      let body = extractedCheckboxModel.cleanText;
+      const recommendedModel = extractedCheckboxModel.recommendedModel;
       let targetDate = null;
       let timeframe = null;
 
@@ -229,6 +271,7 @@ export function parseRoadmapMarkdown(markdown) {
         id,
         title: body.replace(/^\*\*|\*\*$/g, '').trim(),
         status: markToStatus(mark),
+        recommendedModel,
         targetDate,
         timeframe,
         horizon: 'NOW',
@@ -287,15 +330,25 @@ export function serializeRoadmapMarkdown(items, workspaceName) {
 
   const lines = items.map((item) => {
     const mark = statusToMark(item.status);
+    const parsedTitleModel = extractInlineModelTag(String(item.title || ''));
+    const effectiveModel = (typeof item.recommendedModel === 'string' && item.recommendedModel.trim())
+      ? item.recommendedModel.trim().toLowerCase()
+      : parsedTitleModel.recommendedModel;
+    const modelSuffix = effectiveModel ? ` [model:${effectiveModel}]` : '';
     const metaParts = [item.targetDate, item.timeframe].filter(Boolean);
     const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-    const mainLine = `- [${mark}] **[${item.id}]** ${item.title}${metaSuffix}`;
+    const mainLine = `- [${mark}] **[${item.id}]** ${parsedTitleModel.cleanText}${modelSuffix}${metaSuffix}`;
     const subLines = Array.isArray(item.subTasks)
       ? item.subTasks.map((st) => {
           const stMark = st.done ? 'x' : statusToMark(st.status);
           const idPrefix = st.id ? `**[${st.id}]** ` : '';
-          const descSuffix = st.description ? `: ${st.description}` : '';
-          return `  - [${stMark}] ${idPrefix}${st.title}${descSuffix}`;
+          const rawSubText = `${st.title || ''}${st.description ? `: ${st.description}` : ''}`;
+          const parsedSubModel = extractInlineModelTag(rawSubText);
+          const effectiveSubModel = (typeof st.recommendedModel === 'string' && st.recommendedModel.trim())
+            ? st.recommendedModel.trim().toLowerCase()
+            : parsedSubModel.recommendedModel;
+          const stModelSuffix = effectiveSubModel ? ` [model:${effectiveSubModel}]` : '';
+          return `  - [${stMark}] ${idPrefix}${parsedSubModel.cleanText}${stModelSuffix}`;
         })
       : [];
     return [mainLine, ...subLines].join('\n');

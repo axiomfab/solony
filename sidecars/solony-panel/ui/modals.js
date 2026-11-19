@@ -347,6 +347,186 @@
     return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
   }
 
+  const MODEL_TAG_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
+  const MODEL_EFFORT_TIERS = ['medium', 'high', 'xhigh', 'max', 'low'];
+  const MODEL_EFFORT_SUFFIX_RE = /^([a-z0-9-]+)-(low|medium|high|xhigh|max)$/;
+
+  function parseModelVersionTuple(rawVersion) {
+    return String(rawVersion || '')
+      .split(/[.-]/)
+      .filter(Boolean)
+      .map((part) => parseInt(part, 10) || 0);
+  }
+
+  function compareModelVersionTuples(a, b) {
+    const maxLen = Math.max(a.length, b.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      const va = a[i] || 0;
+      const vb = b[i] || 0;
+      if (va !== vb) return va - vb;
+    }
+    return 0;
+  }
+
+  function parseModalModelEntry(model) {
+    if (!model || typeof model !== 'object' || typeof model.id !== 'string' || !model.id.trim()) {
+      return null;
+    }
+    const id = model.id.trim();
+    const lower = id.toLowerCase();
+    if (lower === 'gemini-pro-orchestrator') {
+      return { id, lower, kind: 'orchestrator', variant: 'carbon', family: 'orchestrator', version: [1], effort: null };
+    }
+    const orchMatch = lower.match(/^gemini-pro-orchestrator-([a-z0-9-]+)$/);
+    if (orchMatch) {
+      return { id, lower, kind: 'orchestrator', variant: orchMatch[1], family: `orchestrator-${orchMatch[1]}`, version: [1], effort: null };
+    }
+    if (lower.startsWith('openai/gpt-oss')) {
+      return { id, lower, kind: 'gpt-oss', family: 'gpt-oss', version: [1], effort: 'medium' };
+    }
+    const geminiMatch = lower.match(/^gemini-(\d+(?:\.\d+)*)-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/);
+    if (geminiMatch) {
+      return { id, lower, kind: 'tiered', vendor: 'gemini', family: geminiMatch[2], version: parseModelVersionTuple(geminiMatch[1]), effort: geminiMatch[3] };
+    }
+    const claudeMatch = lower.match(/^claude-([a-z0-9]+)-(\d+(?:-\d+)*)-(low|medium|high|xhigh|max)$/);
+    if (claudeMatch) {
+      return { id, lower, kind: 'tiered', vendor: 'claude', family: claudeMatch[1], version: parseModelVersionTuple(claudeMatch[2]), effort: claudeMatch[3] };
+    }
+    return { id, lower, kind: 'other', family: null, version: [0], effort: null };
+  }
+
+  /**
+   * Resolves a roadmap `[model:<tag>]` shorthand alias or exact model ID against `availableModels`,
+   * defaulting family-only tags (`hydrogen`, `carbon`, `argon`, `flash`, `opus`, `sonnet`) to `Medium`
+   * in the latest discovered family version.
+   *
+   * @param {string} tag
+   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
+   * @returns {string|null}
+   */
+  function resolveModelIdForTag(tag, availableModels = FALLBACK_AGY_MODELS) {
+    if (typeof tag !== 'string' || !tag.trim()) {
+      throw new TypeError('CRITICAL: tag must be a non-empty string.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    let clean = tag.trim();
+    const bracketMatch = clean.match(/^\[\s*model:\s*([^\]]+?)\s*\]$/i);
+    if (bracketMatch) clean = bracketMatch[1].trim();
+    const normalized = clean.toLowerCase();
+    if (!MODEL_TAG_SYNTAX_RE.test(normalized)) {
+      throw new Error(`CRITICAL: Invalid model tag '${tag}'. Expected alphanumeric model id or canonical tag.`);
+    }
+    if (normalized === 'default') return 'default';
+    if (availableModels.length === 0) return null;
+
+    const parsedEntries = availableModels.map(parseModalModelEntry).filter(Boolean);
+    const exact = parsedEntries.find((entry) => entry.lower === normalized);
+    if (exact) return exact.id;
+
+    if (normalized === 'orchestrator' || normalized === 'orchestrator-carbon') {
+      const orch = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === 'carbon');
+      return orch ? orch.id : null;
+    }
+    if (normalized.startsWith('orchestrator-')) {
+      const targetVariant = normalized.slice('orchestrator-'.length);
+      const orchVar = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === targetVariant);
+      return orchVar ? orchVar.id : null;
+    }
+    if (normalized === 'gpt-oss' || normalized === 'gpt-oss-120b') {
+      const gpt = parsedEntries.find((e) => e.kind === 'gpt-oss');
+      return gpt ? gpt.id : null;
+    }
+
+    let baseFamily = normalized;
+    let requestedEffort = null;
+    const effortMatch = normalized.match(MODEL_EFFORT_SUFFIX_RE);
+    if (effortMatch) {
+      baseFamily = effortMatch[1];
+      requestedEffort = effortMatch[2];
+    }
+    let vendorFilter = null;
+    if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
+      vendorFilter = 'gemini';
+      baseFamily = baseFamily.slice(7);
+    } else if (baseFamily.startsWith('claude-') && baseFamily.length > 7) {
+      vendorFilter = 'claude';
+      baseFamily = baseFamily.slice(7);
+    }
+
+    const familyCandidates = parsedEntries.filter((entry) => (
+      entry.kind === 'tiered' &&
+      entry.family === baseFamily &&
+      (!vendorFilter || entry.vendor === vendorFilter)
+    ));
+    if (familyCandidates.length === 0) return null;
+
+    if (requestedEffort) {
+      const withEffort = familyCandidates.filter((entry) => entry.effort === requestedEffort);
+      if (withEffort.length === 0) return null;
+      withEffort.sort((a, b) => compareModelVersionTuples(b.version, a.version));
+      return withEffort[0].id;
+    }
+
+    let latestVersion = familyCandidates[0].version;
+    for (let i = 1; i < familyCandidates.length; i += 1) {
+      if (compareModelVersionTuples(familyCandidates[i].version, latestVersion) > 0) {
+        latestVersion = familyCandidates[i].version;
+      }
+    }
+    const latestPool = familyCandidates.filter((entry) => compareModelVersionTuples(entry.version, latestVersion) === 0);
+    for (const preferredEffort of MODEL_EFFORT_TIERS) {
+      const hit = latestPool.find((entry) => entry.effort === preferredEffort);
+      if (hit) return hit.id;
+    }
+    return latestPool[0].id;
+  }
+
+  /**
+   * Resolves the first matching `recommendedModel` ID across selected roadmap milestone/subtask IDs.
+   *
+   * @param {Array<object>} roadmapOrCatalog
+   * @param {Array<string>} milestoneIds
+   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
+   * @returns {string|null}
+   */
+  function resolveRecommendedModelForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
+    if (!Array.isArray(roadmapOrCatalog)) {
+      throw new TypeError('CRITICAL: roadmapOrCatalog must be an Array.');
+    }
+    if (!Array.isArray(milestoneIds)) {
+      throw new TypeError('CRITICAL: milestoneIds must be an Array.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    if (milestoneIds.length === 0 || roadmapOrCatalog.length === 0) return null;
+
+    const effectiveModels = availableModels.length > 0 ? availableModels : FALLBACK_AGY_MODELS;
+    const hasNestedSubs = roadmapOrCatalog.some((entry) => entry && Array.isArray(entry.subTasks));
+    const catalog = hasNestedSubs
+      ? requireChipPicker().buildRoadmapPickerCatalog(roadmapOrCatalog)
+      : roadmapOrCatalog;
+    const byId = new Map();
+    for (const entry of catalog) {
+      if (entry && typeof entry.id === 'string' && entry.id.trim()) {
+        byId.set(entry.id.trim().toLowerCase(), entry);
+      }
+    }
+
+    for (const rawId of milestoneIds) {
+      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      const entry = byId.get(rawId.trim().toLowerCase());
+      if (!entry) continue;
+      const recTag = typeof entry.recommendedModel === 'string' ? entry.recommendedModel.trim() : '';
+      if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
+      const resolved = resolveModelIdForTag(recTag, effectiveModels);
+      if (resolved) return resolved;
+    }
+    return null;
+  }
+
   function buildModelOptionsHtml(availableModels, activeModelId) {
     const models = (Array.isArray(availableModels) && availableModels.length > 0)
       ? availableModels
@@ -414,9 +594,13 @@
       : 'isolated_worktree';
     const gitIconHtml = branchStrategy === 'current_branch' ? gitBranchSvg : gitWorktreeSvg;
 
+    const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
+      ? params.availableModels
+      : FALLBACK_AGY_MODELS;
+    const recommendedModelId = resolveRecommendedModelForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels);
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
       ? params.modelOptionsHtml
-      : buildModelOptionsHtml(params.availableModels, params.activeModelId);
+      : buildModelOptionsHtml(params.availableModels, recommendedModelId || params.activeModelId);
     const errMsg = params.errorMessage ? params.errorMessage.trim() : '';
     const errorHtml = errMsg
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
@@ -785,6 +969,14 @@
       ? chipPicker.normalizePickerValues('issues', preselectedIssues)
       : chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, initialRoadmapIds);
 
+    const effectiveModels = (Array.isArray(availableModels) && availableModels.length > 0)
+      ? availableModels
+      : FALLBACK_AGY_MODELS;
+    const defaultModelId = (typeof activeModelId === 'string' && activeModelId.trim())
+      ? activeModelId.trim()
+      : effectiveModels[0].id;
+    const initialModelId = resolveRecommendedModelForMilestones(roadmapCatalog, initialRoadmapIds, effectiveModels) || defaultModelId;
+
     const rmOptsHtml = typeof buildRoadmapOptions === 'function'
       ? buildRoadmapOptions(roadmapList, initialRmId)
       : '';
@@ -797,13 +989,14 @@
       roadmapItemIds: initialRoadmapIds,
       issues: initialIssues,
       availableModels,
-      activeModelId
+      activeModelId: initialModelId
     });
 
     let isSubmitting = false;
     let attemptCount = 0;
     let cachedLaunch = null;
     let userEditedIssues = preselectedIssues !== undefined;
+    let userEditedModel = false;
     let lwRmPicker = null;
     let lwIssuePicker = null;
 
@@ -1014,14 +1207,22 @@
       initialValues: initialRoadmapIds,
       catalog: roadmapCatalog,
       onChange: (nextRmIds, meta) => {
-        if (!lwIssuePicker) return;
-        if (!userEditedIssues) {
-          const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
-          lwIssuePicker.setSelected(linked, { silent: true });
-        } else if (meta && meta.action === 'add' && meta.value) {
-          const addedLinked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, [meta.value]);
-          if (addedLinked.length > 0) {
-            lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
+        if (lwIssuePicker) {
+          if (!userEditedIssues) {
+            const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
+            lwIssuePicker.setSelected(linked, { silent: true });
+          } else if (meta && meta.action === 'add' && meta.value) {
+            const addedLinked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, [meta.value]);
+            if (addedLinked.length > 0) {
+              lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
+            }
+          }
+        }
+        if (!userEditedModel) {
+          const currentModelSelect = doc.getElementById('inp-lw-model');
+          if (currentModelSelect) {
+            const nextRecommended = resolveRecommendedModelForMilestones(roadmapCatalog, nextRmIds, effectiveModels);
+            currentModelSelect.value = nextRecommended || defaultModelId;
           }
         }
         if (meta && meta.action === 'add' && meta.value) {
@@ -1035,6 +1236,13 @@
         }
       }
     });
+
+    const modelSelect = doc.getElementById('inp-lw-model');
+    if (modelSelect) {
+      modelSelect.onchange = () => {
+        userEditedModel = true;
+      };
+    }
 
     if (typeof loadIssues === 'function') {
       Promise.resolve(loadIssues())
@@ -1782,6 +1990,8 @@
     buildClusterForm,
     buildEditSessionForm,
     parseEditSessionIssuesInput,
+    resolveModelIdForTag,
+    resolveRecommendedModelForMilestones,
     buildModelOptionsHtml,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,

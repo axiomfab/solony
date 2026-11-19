@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
-import { markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
+import { extractInlineModelTag, markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
 
 /**
  * Resolves the physical path to the workspace's roadmap Markdown file.
@@ -105,9 +105,14 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
   }
 
   // 3. Target not found in file: append non-destructively without wiping custom markdown
+  const parsedTitleModel = extractInlineModelTag(String(item.title || targetId));
+  const effectiveModel = (typeof item.recommendedModel === 'string' && item.recommendedModel.trim())
+    ? item.recommendedModel.trim().toLowerCase()
+    : parsedTitleModel.recommendedModel;
+  const modelSuffix = effectiveModel ? ` [model:${effectiveModel}]` : '';
   const metaParts = [item.targetDate, item.timeframe].filter(Boolean);
   const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-  const newLine = `- [${newMark}] **[${targetId}]** ${item.title || targetId}${metaSuffix}`;
+  const newLine = `- [${newMark}] **[${targetId}]** ${parsedTitleModel.cleanText}${modelSuffix}${metaSuffix}`;
   const prefix = raw.length > 0 && !raw.endsWith('\n') ? '\n' : '';
   const updatedRaw = `${raw}${prefix}${newLine}\n`;
   writeFileAtomic(filePath, updatedRaw);

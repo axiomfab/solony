@@ -43,14 +43,16 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 2. **At Checkpoints / State Changes:** Call `solony_set_progress` at major milestones, or set `status: "WAITING_FOR_USER"` / `"BLOCKED"` if paused for user input or blocked.
 3. **Before Concluding:** Always call `solony_set_progress` with `percent: 100`, `status: "COMPLETED"`, and a 1-sentence `reason` after tests pass and changes are committed.
 
-### Roadmap & GitHub Issue Tools (require `workspacePath`)
+### Roadmap, Model & GitHub Issue Tools
 
 | Tool | Extra arguments | Effect |
 |---|---|---|
-| `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`) | Read structured `R#` / `R#.#` items, counts, and linked `#N` issues. |
+| `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`) | Read structured `R#` / `R#.#` items, `recommendedModel`, counts, and linked `#N` issues. |
 | `solony_set_roadmap_status` | `id` (`"R25"`/`"R25.1"`), `status`, `cascadeSubTasks?` | Update checkbox status in `.solony/ROADMAP.md` with parent rollup. |
-| `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely. |
+| `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `recommendedModel?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely (including optional `[model:<tag>]`). |
+| `solony_set_roadmap_model` | `id` (`"R40"`/`"R40.1"`), `recommendedModel` (`"carbon"`/`null`) | Set, update, or clear the inline `[model:<tag>]` recommendation on an item. |
 | `solony_link_roadmap_issue` | `id`, `issues`, `action?` (`add`/`remove`) | Add or remove `[#N]` issue tags on a milestone or subtask. |
+| `solony_get_available_models` | `refresh?` (`boolean`), `workspacePath?` | List discovered Antigravity models, `activeModelId`, and canonical `[model:<tag>]` aliases. |
 | `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `forceRefresh?` | List workspace GitHub issues from Solony's issue cache/integration. |
 | `solony_close_issue` | `issueNumber`, `comment?` | Close a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
 | `solony_reopen_issue` | `issueNumber`, `comment?` | Reopen a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |

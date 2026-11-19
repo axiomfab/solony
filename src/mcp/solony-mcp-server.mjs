@@ -13,8 +13,10 @@ import {
   addRoadmapItem,
   getWorkspaceRoadmap,
   linkRoadmapIssues,
+  setRoadmapItemModel,
   setRoadmapItemStatus
 } from '../core/roadmap-mutations.mjs';
+import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
 import {
   closeWorkspaceIssue,
   listWorkspaceIssues,
@@ -144,13 +146,35 @@ export function executeToolCall(name, args, context = {}) {
         ...(args.cascadeSubTasks !== undefined ? { cascadeSubTasks: /** @type {boolean} */ (args.cascadeSubTasks) } : {})
       });
     case 'solony_add_roadmap_item': {
-      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, targetDate?: string|null, timeframe?: string|null }} */ ({
+      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, recommendedModel?: string|null, targetDate?: string|null, timeframe?: string|null }} */ ({
         title: /** @type {string} */ (args.title)
       });
-      for (const k of ['id', 'parentId', 'status', 'issues', 'targetDate', 'timeframe']) {
+      for (const k of ['id', 'parentId', 'status', 'issues', 'recommendedModel', 'targetDate', 'timeframe']) {
         if (args[k] !== undefined) addParams[k] = args[k];
       }
-      return addRoadmapItem(workspacePath, addParams);
+      const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
+      return addRoadmapItem(workspacePath, addParams, modelOpts);
+    }
+    case 'solony_set_roadmap_model': {
+      const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
+      return setRoadmapItemModel(
+        workspacePath,
+        {
+          id: /** @type {string} */ (args.id),
+          recommendedModel: /** @type {string|null} */ (args.recommendedModel)
+        },
+        modelOpts
+      );
+    }
+    case 'solony_get_available_models': {
+      if (args.workspacePath !== undefined && (typeof args.workspacePath !== 'string' || !args.workspacePath.trim())) {
+        throw new TypeError('CRITICAL: workspacePath must be a non-empty string when provided.');
+      }
+      return getAvailableModelsCatalog({
+        ...(args.refresh !== undefined ? { refresh: /** @type {boolean} */ (args.refresh) } : {}),
+        ...(context.binaryPath !== undefined ? { binaryPath: context.binaryPath } : {}),
+        ...(context.brainDir !== undefined ? { brainDir: context.brainDir } : {})
+      });
     }
     case 'solony_link_roadmap_issue':
       return linkRoadmapIssues(workspacePath, {

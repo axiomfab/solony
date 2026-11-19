@@ -85,6 +85,7 @@ export {
   getWorkspaceRoadmap,
   setRoadmapItemStatus as setWorkspaceRoadmapStatus,
   addRoadmapItem,
+  setRoadmapItemModel,
   linkRoadmapIssues
 } from './roadmap-mutations.mjs';
 
@@ -162,6 +163,7 @@ export {
 } from './state-hydration.mjs';
 
 export {
+  extractInlineModelTag,
   parseRoadmapMarkdown,
   serializeRoadmapMarkdown,
   loadWorkspaceRoadmap
@@ -192,6 +194,9 @@ export {
   discoverAvailableModels,
   labelToModelId,
   formatModelDisplayLabel,
+  resolveModelIdForTag,
+  buildCanonicalModelTags,
+  getAvailableModelsCatalog,
   resolveMilestoneLinkedIssue,
   resolveMilestoneLinkedIssues,
   formatWorkerSessionTitle,

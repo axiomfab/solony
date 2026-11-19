@@ -86,24 +86,30 @@ function makeWorkspace() {
 /** @param {string} file */
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('TOOLS - exposes the 12 Solony tools without destructive Git tools', () => {
+test('TOOLS - exposes the 14 Solony tools without destructive Git tools', () => {
   const names = TOOLS.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'solony_add_roadmap_item',
     'solony_attach_issue',
     'solony_close_issue',
     'solony_detach_issue',
+    'solony_get_available_models',
     'solony_get_roadmap',
     'solony_get_session',
     'solony_link_roadmap_issue',
     'solony_list_issues',
     'solony_reopen_issue',
     'solony_set_progress',
+    'solony_set_roadmap_model',
     'solony_set_roadmap_status',
     'solony_update_session'
   ]);
   for (const tool of TOOLS) {
-    assert.ok(tool.inputSchema.required.includes('workspacePath'));
+    if (tool.name === 'solony_get_available_models') {
+      assert.deepEqual(tool.inputSchema.required, []);
+    } else {
+      assert.ok(tool.inputSchema.required.includes('workspacePath'));
+    }
     if (SESSION_TOOL_NAMES.has(tool.name)) {
       assert.ok(tool.inputSchema.required.includes('conversationId'));
     } else {
@@ -305,32 +311,109 @@ test('executeToolCall solony_set_roadmap_status - Failure Path 1 & 2: missing re
 });
 
 // executeToolCall: solony_add_roadmap_item
-test('executeToolCall solony_add_roadmap_item - Happy Path: creates new milestone with auto-id and issue link', () => {
+test('executeToolCall solony_add_roadmap_item - Happy Path: creates new milestone with auto-id, recommendedModel, and issue link', () => {
   const ws = makeWorkspace();
   try {
     const res = executeToolCall('solony_add_roadmap_item', {
       workspacePath: ws.root,
       title: 'Add metrics endpoint',
       issues: 60,
+      recommendedModel: 'carbon',
       targetDate: '2026-12-30'
     }, ws.ctx);
     const item = /** @type {Record<string, unknown>} */ (res.item);
     assert.equal(item.id, 'R3');
     assert.deepEqual(item.issues, ['#60']);
+    assert.equal(item.recommendedModel, 'carbon');
     assert.equal(item.targetDate, '2026-12-30');
+    assert.match(fs.readFileSync(ws.roadmapFile, 'utf8'), /\[#60\] \[model:carbon\] \*\(2026-12-30\)\*/);
   } finally {
     ws.cleanup();
   }
 });
 
-test('executeToolCall solony_add_roadmap_item - Failure Path 1 & 2: duplicate id and invalid title', () => {
+test('executeToolCall solony_add_roadmap_item - Failure Path 1 & 2: duplicate id, invalid title, and unknown recommendedModel', () => {
   const ws = makeWorkspace();
   try {
     assert.throws(() => executeToolCall('solony_add_roadmap_item', { workspacePath: ws.root, id: 'R2', title: 'Dup' }, ws.ctx), /already exists/);
     assert.throws(() => executeToolCall('solony_add_roadmap_item', { workspacePath: ws.root, title: '' }, ws.ctx), /CRITICAL: title must be a non-empty single-line string/);
+    assert.throws(() => executeToolCall('solony_add_roadmap_item', { workspacePath: ws.root, title: 'Valid', recommendedModel: 'nonexistent-model' }, ws.ctx), /CRITICAL: Unknown recommendedModel/);
   } finally {
     ws.cleanup();
   }
+});
+
+// executeToolCall: solony_set_roadmap_model
+test('executeToolCall solony_set_roadmap_model - Happy Path: sets, updates, and clears inline [model:<tag>] on milestone and subtask', () => {
+  const ws = makeWorkspace();
+  try {
+    const setRes = executeToolCall('solony_set_roadmap_model', {
+      workspacePath: ws.root,
+      id: 'R2',
+      recommendedModel: 'hydrogen-high'
+    }, ws.ctx);
+    assert.equal(/** @type {Record<string, unknown>} */ (setRes.item).recommendedModel, 'hydrogen-high');
+    assert.equal(setRes.resolvedModelId, 'gemini-4-hydrogen-high');
+    assert.match(fs.readFileSync(ws.roadmapFile, 'utf8'), /\[R2\]\*\* MCP Expansion \[#56\] \[model:hydrogen-high\]/);
+
+    const clearRes = executeToolCall('solony_set_roadmap_model', {
+      workspacePath: ws.root,
+      id: 'R2',
+      recommendedModel: null
+    }, ws.ctx);
+    assert.equal(/** @type {Record<string, unknown>} */ (clearRes.item).recommendedModel, null);
+    assert.equal(clearRes.resolvedModelId, null);
+    assert.doesNotMatch(fs.readFileSync(ws.roadmapFile, 'utf8'), /\[model:/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_set_roadmap_model - Failure Path 1 & 2: missing args, unknown model tag, and unknown roadmap id', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(() => executeToolCall('solony_set_roadmap_model', { workspacePath: ws.root, id: 'R2' }, ws.ctx), /Missing required argument\(s\) for solony_set_roadmap_model: recommendedModel/);
+    assert.throws(() => executeToolCall('solony_set_roadmap_model', { workspacePath: ws.root, id: 'R2', recommendedModel: 'bogus-model' }, ws.ctx), /CRITICAL: Unknown recommendedModel/);
+    assert.throws(() => executeToolCall('solony_set_roadmap_model', { workspacePath: ws.root, id: 'R999', recommendedModel: 'carbon' }, ws.ctx), /CRITICAL: Roadmap item 'R999' not found/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_get_available_models
+test('executeToolCall solony_get_available_models - Happy Path: returns activeModelId, canonicalTags, and models with 30s cache + refresh option', () => {
+  const ws = makeWorkspace();
+  const fakeBrain = path.join(ws.root, 'fake-brain');
+  const convLogDir = path.join(fakeBrain, 'c1', '.system_generated', 'logs');
+  fs.mkdirSync(convLogDir, { recursive: true });
+  const logFile = path.join(convLogDir, 'transcript.jsonl');
+  fs.writeFileSync(logFile, JSON.stringify({ content: 'changed setting `Model Selection` from Gemini 4 Hydrogen (Medium) to Gemini 4 Carbon (High)\n' }) + '\n', 'utf8');
+
+  try {
+    const first = executeToolCall('solony_get_available_models', { refresh: true }, { ...ws.ctx, binaryPath: null, brainDir: fakeBrain });
+    assert.equal(first.activeModelId, 'gemini-4-carbon-high');
+    const tags = /** @type {Record<string, string>} */ (first.canonicalTags);
+    assert.equal(tags.hydrogen, 'gemini-4-hydrogen-medium');
+    assert.equal(tags.carbon, 'gemini-4-carbon-medium');
+    assert.equal(tags['carbon-high'], 'gemini-4-carbon-high');
+    assert.ok(Array.isArray(first.models));
+
+    // Mutate brain log: cached call keeps previous activeModelId, refresh=true picks up new one
+    fs.writeFileSync(logFile, JSON.stringify({ content: 'changed setting `Model Selection` from Gemini 4 Carbon (High) to Gemini 4 Argon (Medium)\n' }) + '\n', 'utf8');
+    const cached = executeToolCall('solony_get_available_models', {}, { ...ws.ctx, binaryPath: null, brainDir: fakeBrain });
+    assert.equal(cached.activeModelId, 'gemini-4-carbon-high');
+
+    const refreshed = executeToolCall('solony_get_available_models', { workspacePath: ws.root, refresh: true }, { ...ws.ctx, binaryPath: null, brainDir: fakeBrain });
+    assert.equal(refreshed.activeModelId, 'gemini-4-argon-medium');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_get_available_models - Failure Path 1 & 2: rejects non-boolean refresh, empty workspacePath, and unknown args', () => {
+  assert.throws(() => executeToolCall('solony_get_available_models', { refresh: 'yes' }), /CRITICAL: options\.refresh must be a boolean/);
+  assert.throws(() => executeToolCall('solony_get_available_models', { workspacePath: '   ' }), /CRITICAL: workspacePath must be a non-empty string/);
+  assert.throws(() => executeToolCall('solony_get_available_models', { extra: true }), /Unsupported argument\(s\) for solony_get_available_models: extra/);
 });
 
 // executeToolCall: solony_link_roadmap_issue
