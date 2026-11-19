@@ -421,16 +421,66 @@
     return updated;
   }
 
+  /**
+   * Collects and deduplicates all roadmap milestone/sub-task identifiers attached to a session,
+   * preserving selection order with `roadmapItemIds` / primary `roadmapItemId` first.
+   *
+   * @param {object} sess - Session payload containing `roadmapItemIds` and/or `roadmapItemId`.
+   * @returns {string[]} Normalized roadmap milestone identifiers.
+   */
+  function resolveSessionRoadmapItems(sess) {
+    assertPlainObject(sess, 'sess');
+    if (sess.roadmapItemIds !== undefined && sess.roadmapItemIds !== null && !Array.isArray(sess.roadmapItemIds)) {
+      throw new TypeError('CRITICAL: sess.roadmapItemIds must be an Array when provided.');
+    }
+    if (sess.roadmapItemId !== undefined && sess.roadmapItemId !== null && typeof sess.roadmapItemId !== 'string') {
+      throw new TypeError('CRITICAL: sess.roadmapItemId must be a string or null when provided.');
+    }
+
+    const seen = new Set();
+    const out = [];
+    const addToken = (raw) => {
+      if (typeof raw !== 'string') return;
+      for (const part of raw.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/)) {
+        const clean = part.replace(/^\[+|\]+$/g, '').trim();
+        if (!clean) continue;
+        const canonical = /^r\d/i.test(clean) ? `R${clean.slice(1)}` : clean;
+        const key = canonical.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(canonical);
+        }
+      }
+    };
+
+    if (Array.isArray(sess.roadmapItemIds) && sess.roadmapItemIds.length > 0) {
+      for (const entry of sess.roadmapItemIds) {
+        if (entry === null || entry === undefined) continue;
+        if (typeof entry !== 'string') {
+          throw new TypeError('CRITICAL: every entry in sess.roadmapItemIds must be a string.');
+        }
+        addToken(entry);
+      }
+    }
+    if (typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()) {
+      addToken(sess.roadmapItemId);
+    }
+    return out;
+  }
+
   root.SolonyChipPopovers = {
     CHIP_POPOVER_KINDS,
     ISSUE_CHIP_MAX_LABELS,
     ROADMAP_STATUS_ACTIONS,
+    ISSUE_ICON,
+    MILESTONE_SVG,
     buildChipPopoverKey,
     parseChipPopoverKey,
     formatIssueChipLabel,
     formatRoadmapChipLabel,
     resolveIssueEntries,
     resolveRoadmapItemInfo,
+    resolveSessionRoadmapItems,
     getNextRoadmapStatus,
     applyFreshIssuesToState,
     renderIssueChip,

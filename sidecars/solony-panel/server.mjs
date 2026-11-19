@@ -68,7 +68,9 @@ const NO_CACHE_HEADERS = {
 app.page('/', () => new Response(readLocal('ui/index.html'), { contentType: 'text/html; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/sortable.min.js', () => new Response(readLocal('ui/sortable.min.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/chip-popovers.js', () => new Response(readLocal('ui/chip-popovers.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/chip-picker.js', () => new Response(readLocal('ui/chip-picker.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/cards.js', () => new Response(readLocal('ui/cards.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/masonry.js', () => new Response(readLocal('ui/masonry.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/reconciler.js', () => new Response(readLocal('ui/reconciler.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/modals.js', () => new Response(readLocal('ui/modals.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/drag-drop.js', () => new Response(readLocal('ui/drag-drop.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
@@ -193,12 +195,14 @@ app.api('/api/elevate', (data) => {
     issue: data.issue,
     issues: data.issues,
     roadmapItemId: data.roadmapItemId,
+    roadmapItemIds: data.roadmapItemIds,
     clusterId: data.clusterId
   });
-  if (updated.title || updated.roadmapItemId) {
+  if (updated.title || updated.roadmapItemId || (Array.isArray(updated.roadmapItemIds) && updated.roadmapItemIds.length > 0)) {
     const formatted = formatWorkerSessionTitle({
       title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
       roadmapItemId: updated.roadmapItemId,
+      roadmapItemIds: updated.roadmapItemIds,
       issue: updated.issue,
       issues: updated.issues
     });
@@ -234,14 +238,24 @@ app.api('/api/session-update', (data) => {
     issue: data.issue,
     issues: data.issues,
     roadmapItemId: data.roadmapItemId,
+    roadmapItemIds: data.roadmapItemIds,
     progress: data.progress,
     ...(data.clearArchiveWrapUp === true ? { clearArchiveWrapUp: true } : {}),
     ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {})
   });
-  if (updated.title || updated.roadmapItemId || data.issue !== undefined || data.issues !== undefined) {
+  if (
+    updated.title ||
+    updated.roadmapItemId ||
+    (Array.isArray(updated.roadmapItemIds) && updated.roadmapItemIds.length > 0) ||
+    data.roadmapItemId !== undefined ||
+    data.roadmapItemIds !== undefined ||
+    data.issue !== undefined ||
+    data.issues !== undefined
+  ) {
     const formatted = formatWorkerSessionTitle({
       title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
       roadmapItemId: updated.roadmapItemId,
+      roadmapItemIds: updated.roadmapItemIds,
       issue: updated.issue,
       issues: updated.issues
     });

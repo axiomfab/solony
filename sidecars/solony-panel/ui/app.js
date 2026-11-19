@@ -96,7 +96,7 @@
   function countProjectsForMilestone(state, rmId) {
     if (!state) return 0;
     const all = [...(state.atomicProjects || []), ...((state.clusters || []).flatMap((c) => c.sessions || []))];
-    return all.filter((s) => s.roadmapItemId === rmId).length;
+    return all.filter((s) => (Array.isArray(s.roadmapItemIds) && s.roadmapItemIds.length > 0) ? s.roadmapItemIds.includes(rmId) : s.roadmapItemId === rmId).length;
   }
 
   function computeStateSignature(state) {
@@ -224,11 +224,35 @@
       .catch(() => { /* best-effort background refresh */ });
   }
 
+  async function fetchFreshIssuesForWorkspace(wsPath) {
+    const cacheKey = wsPath || '__default__';
+    const now = Date.now();
+    if (now - (lastIssueRefreshAt.get(cacheKey) || 0) < ISSUE_REFRESH_COOLDOWN_MS) {
+      if (wsPath && currentState?.mode === 'PROGRAM') {
+        const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsPath);
+        return wsEntry?.board?.workspace?.issues || wsEntry?.board?.issues || [];
+      }
+      return currentState?.workspace?.issues || [];
+    }
+    lastIssueRefreshAt.set(cacheKey, now);
+    const url = wsPath
+      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(wsPath)}`
+      : '/api/github-issues?refresh=1';
+    const freshIssues = await apiCall(url, 'GET');
+    if (Array.isArray(freshIssues) && currentState && window.SolonyChipPopovers) {
+      window.SolonyChipPopovers.applyFreshIssuesToState(currentState, wsPath, freshIssues);
+    }
+    return Array.isArray(freshIssues) ? freshIssues : [];
+  }
+
   function resolveCardWorkspaceContext(el) {
     if (!el || typeof el.closest !== 'function' || !currentState || currentState.mode !== 'PROGRAM') {
+      const wsIssues = currentState?.workspace?.issues || [];
       return {
         workspacePath: null,
         roadmap: currentState?.workspace?.roadmap || [],
+        issues: wsIssues,
+        loadIssues: () => fetchFreshIssuesForWorkspace(null),
         scopedApiCall: apiCall,
         onMutationState: async (nextState) => nextState
       };
@@ -236,15 +260,19 @@
     const section = el.closest('[data-workspace-path]');
     const wsPath = section ? section.getAttribute('data-workspace-path') : null;
     if (!wsPath) {
+      const wsIssues = currentState?.workspace?.issues || [];
       return {
         workspacePath: null,
         roadmap: currentState?.workspace?.roadmap || [],
+        issues: wsIssues,
+        loadIssues: () => fetchFreshIssuesForWorkspace(null),
         scopedApiCall: apiCall,
         onMutationState: async (nextState) => nextState
       };
     }
     const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsPath);
     const roadmap = wsEntry?.board?.workspace?.roadmap || [];
+    const issues = wsEntry?.board?.workspace?.issues || wsEntry?.board?.issues || [];
     const scopedApiCall = async (path, method, body) => {
       const payload = body && typeof body === 'object' ? { ...body, workspacePath: wsPath } : body;
       const res = await apiCall(path, method, payload);
@@ -259,7 +287,14 @@
       }
       return nextState;
     };
-    return { workspacePath: wsPath, roadmap, scopedApiCall, onMutationState };
+    return {
+      workspacePath: wsPath,
+      roadmap,
+      issues,
+      loadIssues: () => fetchFreshIssuesForWorkspace(wsPath),
+      scopedApiCall,
+      onMutationState
+    };
   }
 
   function applyNextState(nextState) {
@@ -612,6 +647,8 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
+          issues: currentState.workspace?.issues || [],
+          loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
           preselectedMilestoneId: '',
@@ -1088,7 +1125,18 @@
         const sess = findSessionById(btn.getAttribute('data-edit-session'));
         if (!sess) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
-        activeModalAction = promptEditSession({ doc: document, sess, roadmap: wsCtx.roadmap, escapeHtml, buildRoadmapOptions, apiCall: wsCtx.scopedApiCall, onCompleted: onModalStateCompleted });
+        activeModalAction = promptEditSession({
+          doc: document,
+          sess,
+          roadmap: wsCtx.roadmap,
+          issues: wsCtx.issues,
+          loadIssues: wsCtx.loadIssues,
+          escapeHtml,
+          buildRoadmapOptions,
+          apiCall: wsCtx.scopedApiCall,
+          onCompleted: onModalStateCompleted,
+          onError: (err) => console.error('Edit worker details failed:', err)
+        });
       };
     });
 
@@ -1279,6 +1327,8 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           roadmap,
+          issues: currentState.workspace?.issues || [],
+          loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
           preselectedMilestoneId: rmId,

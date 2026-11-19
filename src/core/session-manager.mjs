@@ -213,6 +213,119 @@ function resolveExplicitIssuePatch(issuesInput, issueInput) {
   return normalizeSessionIssues([...fromArray, ...fromScalar]);
 }
 
+const ROADMAP_TOKEN_REGEX = /^[A-Za-z][A-Za-z0-9._-]*$/;
+
+/**
+ * Validates and normalizes roadmap milestone/sub-task identifiers (`'R14'`, `'R14, R15.1'`, `['R14', 'R15']`),
+ * preserving first-seen selection order so index `0` remains the primary `roadmapItemId`.
+ *
+ * @param {string|Array<string>|null|undefined} roadmapInput
+ * @returns {string[]} Deduplicated ordered array of roadmap milestone IDs.
+ */
+export function normalizeSessionRoadmapIds(roadmapInput) {
+  if (roadmapInput === undefined || roadmapInput === null) {
+    return [];
+  }
+  if (typeof roadmapInput !== 'string' && !Array.isArray(roadmapInput)) {
+    throw new TypeError('CRITICAL: roadmapInput must be a string, Array of strings, null, or undefined.');
+  }
+
+  const rawTokens = [];
+  if (typeof roadmapInput === 'string') {
+    const trimmed = roadmapInput.trim();
+    if (!trimmed) return [];
+    const parts = trimmed.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
+    rawTokens.push(...parts);
+  } else {
+    for (let i = 0; i < roadmapInput.length; i += 1) {
+      const entry = roadmapInput[i];
+      if (entry === null || entry === undefined) continue;
+      if (typeof entry !== 'string') {
+        throw new TypeError(`CRITICAL: roadmapInput[${i}] must be a string.`);
+      }
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
+      rawTokens.push(...parts);
+    }
+  }
+
+  const seenLower = new Set();
+  const normalized = [];
+  for (const raw of rawTokens) {
+    const cleaned = raw.replace(/^\[+|\]+$/g, '').trim();
+    if (!cleaned || !ROADMAP_TOKEN_REGEX.test(cleaned)) {
+      throw new Error(`CRITICAL: Invalid roadmap milestone ID '${raw}'. Expected 'R<n>' or 'R<n>.<m>'.`);
+    }
+    const canonical = /^r\d/i.test(cleaned) ? `R${cleaned.slice(1)}` : cleaned;
+    const key = canonical.toLowerCase();
+    if (!seenLower.has(key)) {
+      seenLower.add(key);
+      normalized.push(canonical);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Resolves explicit `roadmapItemIds` and scalar `roadmapItemId` inputs into a synchronized
+ * `{ roadmapItemId, roadmapItemIds }` patch where `roadmapItemId` is always the primary (first) ID.
+ *
+ * @param {string|Array<string>|null|undefined} idsInput
+ * @param {string|null|undefined} primaryInput
+ * @returns {{ roadmapItemId: string|null, roadmapItemIds: string[] }}
+ */
+function resolveExplicitRoadmapPatch(idsInput, primaryInput) {
+  if (idsInput !== undefined) {
+    const fromArray = normalizeSessionRoadmapIds(idsInput);
+    const fromPrimary = (primaryInput !== undefined && primaryInput !== null && String(primaryInput).trim())
+      ? normalizeSessionRoadmapIds(String(primaryInput))
+      : [];
+    const merged = normalizeSessionRoadmapIds([...fromPrimary, ...fromArray]);
+    // Preserve explicit idsInput ordering when primaryInput already matches its head or wasn't set
+    const ordered = (fromArray.length > 0 && (fromPrimary.length === 0 || fromArray[0].toLowerCase() === fromPrimary[0].toLowerCase()))
+      ? normalizeSessionRoadmapIds([...fromArray, ...fromPrimary])
+      : merged;
+    return {
+      roadmapItemId: ordered.length > 0 ? ordered[0] : null,
+      roadmapItemIds: ordered
+    };
+  }
+  const single = normalizeSessionRoadmapIds(primaryInput ? String(primaryInput) : null);
+  return {
+    roadmapItemId: single.length > 0 ? single[0] : null,
+    roadmapItemIds: single
+  };
+}
+
+function collectSafeRoadmapIds(sessionObj, fallbackPrimary = null) {
+  const candidates = [];
+  if (fallbackPrimary && typeof fallbackPrimary === 'string' && fallbackPrimary.trim()) {
+    candidates.push(fallbackPrimary.trim());
+  }
+  if (Array.isArray(sessionObj?.roadmapItemIds)) {
+    for (const item of sessionObj.roadmapItemIds) {
+      if (typeof item === 'string' && item.trim()) candidates.push(item.trim());
+    }
+  }
+  if (typeof sessionObj?.roadmapItemId === 'string' && sessionObj.roadmapItemId.trim()) {
+    candidates.push(sessionObj.roadmapItemId.trim());
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of candidates) {
+    const clean = raw.replace(/^\[+|\]+$/g, '').trim();
+    if (!clean || !ROADMAP_TOKEN_REGEX.test(clean)) continue;
+    const canonical = /^r\d/i.test(clean) ? `R${clean.slice(1)}` : clean;
+    const key = canonical.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
 export function evaluateAutoElevation(sessionData, clusters) {
   if (!sessionData || typeof sessionData !== 'object') {
     throw new TypeError('CRITICAL: sessionData must be a non-null object.');
@@ -307,12 +420,16 @@ export function evaluateAutoElevation(sessionData, clusters) {
     ? normalizeCheckpointStatus(resolvedProgress.status, Number(resolvedProgress.percent) || 0)
     : (sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'));
 
+  const resolvedRoadmapIds = collectSafeRoadmapIds(sessionData, extractedRoadmapId);
+  const resolvedPrimaryRoadmap = extractedRoadmapId || (resolvedRoadmapIds.length > 0 ? resolvedRoadmapIds[0] : null);
+
   return {
     ...sessionData,
     tier: 'ATOMIC',
     elevationReason: elevationReason || 'manual_promotion',
     clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
-    roadmapItemId: extractedRoadmapId,
+    roadmapItemId: resolvedPrimaryRoadmap,
+    ...(resolvedRoadmapIds.length > 0 ? { roadmapItemIds: resolvedRoadmapIds } : {}),
     issue: extractedIssue,
     issues: resolvedIssues,
     ...(sessionData.issuesExplicit !== undefined || resolvedIssuesExplicit ? { issuesExplicit: resolvedIssuesExplicit } : {}),
@@ -355,6 +472,17 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
       ]);
   const nextIssue = nextIssues.length > 0 ? nextIssues[0] : null;
 
+  const hasExplicitRoadmap = enrichment.roadmapItemIds !== undefined || enrichment.roadmapItemId !== undefined;
+  const roadmapPatch = hasExplicitRoadmap
+    ? resolveExplicitRoadmapPatch(enrichment.roadmapItemIds, enrichment.roadmapItemId)
+    : (() => {
+        const existingIds = collectSafeRoadmapIds(existing);
+        return {
+          roadmapItemId: existing.roadmapItemId || (existingIds.length > 0 ? existingIds[0] : null),
+          roadmapItemIds: existingIds
+        };
+      })();
+
   const updated = {
     ...existing,
     tier: 'ATOMIC',
@@ -362,7 +490,8 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     summary: resolvedSummary,
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
     clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
-    roadmapItemId: enrichment.roadmapItemId !== undefined ? enrichment.roadmapItemId : (existing.roadmapItemId || null),
+    roadmapItemId: roadmapPatch.roadmapItemId,
+    roadmapItemIds: roadmapPatch.roadmapItemIds,
     issue: nextIssue,
     issues: nextIssues,
     ...(nextIssues.length > 0 ? { issuesExplicit: false } : {}),
@@ -607,12 +736,17 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     };
   }
 
+  let roadmapPatch = {};
+  if (patch.roadmapItemIds !== undefined || patch.roadmapItemId !== undefined) {
+    roadmapPatch = resolveExplicitRoadmapPatch(patch.roadmapItemIds, patch.roadmapItemId);
+  }
+
   const updated = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...issuePatch,
-    ...(patch.roadmapItemId !== undefined ? { roadmapItemId: patch.roadmapItemId ? String(patch.roadmapItemId).trim() : null } : {}),
+    ...roadmapPatch,
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),
