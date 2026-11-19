@@ -10,6 +10,7 @@ import {
   deriveSessionProgress,
   detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
+  isChildSubagentWorking,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
   normalizeCheckpointStatus,
@@ -22,12 +23,122 @@ export {
   deriveSessionProgress,
   detectSubagentFromBrain,
   extractSessionSummaryFromBrain,
+  isChildSubagentWorking,
   isSessionWaitingForUser,
   isTranscriptStepWorking,
   normalizeCheckpointStatus,
   parseAgentProgressFromText,
   readAnnotationMetadata
 };
+
+/**
+ * Merges stored session progress (`AGENT_MCP`, `USER_MANUAL`, or prior checkpoint) with
+ * brain-derived progress (`transcript.jsonl` / `task.md` / stage files), preserving newer
+ * authoritative `AGENT_MCP` / `USER_MANUAL` checkpoints and automatically transitioning stale
+ * `WAITING_FOR_USER` states to `IN_PROGRESS` once the session resumes (`isWorking`) or receives
+ * a newer `USER_INPUT` (`lastUserInputMs > checkpointTimestampMs`).
+ * @param {{
+ *   storedProgress?: object|null,
+ *   storedStatus?: string|null,
+ *   storedUpdatedAtMs?: number,
+ *   brainProgress?: object|null,
+ *   fallbackTaskProgress?: object|null,
+ *   lastUserInputMs?: number,
+ *   isWorking: boolean,
+ *   brainIsWaitingForUser?: boolean
+ * }} options
+ * @returns {{
+ *   progress: object,
+ *   checkpointStatus: 'IN_PROGRESS'|'WAITING_FOR_USER'|'BLOCKED'|'COMPLETED',
+ *   isWaitingForUser: boolean,
+ *   staleWaitingCleared: boolean
+ * }}
+ */
+export function resolveEffectiveSessionProgress(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.isWorking !== 'boolean') {
+    throw new TypeError('CRITICAL: options.isWorking must be a boolean.');
+  }
+  if (options.lastUserInputMs !== undefined && (typeof options.lastUserInputMs !== 'number' || !Number.isFinite(options.lastUserInputMs) || options.lastUserInputMs < 0)) {
+    throw new TypeError('CRITICAL: options.lastUserInputMs must be a non-negative finite number.');
+  }
+
+  const {
+    storedProgress = null,
+    storedStatus = null,
+    storedUpdatedAtMs = 0,
+    brainProgress = null,
+    fallbackTaskProgress = null,
+    lastUserInputMs = 0,
+    isWorking,
+    brainIsWaitingForUser = false
+  } = options;
+
+  const storedPctTime = Number(storedProgress?.updatedAtMs) || 0;
+  const brainPctTime = Number(brainProgress?.updatedAtMs) || 0;
+  const isAuthoritativeStored = Boolean(
+    storedProgress &&
+    (
+      ((storedProgress.source === 'USER_MANUAL' || storedProgress.source === 'AGENT_MCP') && storedPctTime >= brainPctTime) ||
+      (storedPctTime > 0 && brainPctTime > 0 && storedPctTime > brainPctTime)
+    )
+  );
+  const rawProgress = isAuthoritativeStored
+    ? storedProgress
+    : (brainProgress || fallbackTaskProgress || storedProgress || { percent: 0, source: 'DERIVED' });
+
+  const clampedPercent = Math.max(0, Math.min(100, Number(rawProgress?.percent) || 0));
+  const fallbackStoredStatus = (typeof storedStatus === 'string' && storedStatus !== 'IDLE' && storedStatus !== 'ARCHIVED')
+    ? storedStatus
+    : null;
+  let checkpointStatus = normalizeCheckpointStatus(
+    rawProgress?.status || fallbackStoredStatus,
+    clampedPercent
+  );
+
+  const progressUpdatedAtMs = Number(rawProgress?.updatedAtMs) || 0;
+  const effectiveCheckpointMs = progressUpdatedAtMs > 0
+    ? progressUpdatedAtMs
+    : (typeof storedUpdatedAtMs === 'number' && Number.isFinite(storedUpdatedAtMs) && storedUpdatedAtMs > 0 ? storedUpdatedAtMs : 0);
+  const answeredByNewerUserInput = Boolean(
+    lastUserInputMs > 0 &&
+    effectiveCheckpointMs > 0 &&
+    lastUserInputMs > effectiveCheckpointMs
+  );
+  const staleWaitingCleared = Boolean(
+    checkpointStatus === 'WAITING_FOR_USER' &&
+    (isWorking || answeredByNewerUserInput)
+  );
+  if (staleWaitingCleared) {
+    checkpointStatus = 'IN_PROGRESS';
+  }
+
+  const isWaitingForUser = Boolean(
+    !isWorking &&
+    (brainIsWaitingForUser || checkpointStatus === 'WAITING_FOR_USER')
+  );
+  if (isWaitingForUser && checkpointStatus === 'IN_PROGRESS') {
+    checkpointStatus = 'WAITING_FOR_USER';
+  }
+
+  const progress = {
+    ...rawProgress,
+    percent: clampedPercent,
+    status: checkpointStatus,
+    ...(answeredByNewerUserInput && staleWaitingCleared && !isWaitingForUser && lastUserInputMs > progressUpdatedAtMs
+      ? { updatedAtMs: lastUserInputMs }
+      : {})
+  };
+
+  return {
+    progress,
+    checkpointStatus,
+    isWaitingForUser,
+    staleWaitingCleared: Boolean(staleWaitingCleared && !isWaitingForUser)
+  };
+}
 
 const DEFAULT_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 

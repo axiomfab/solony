@@ -720,3 +720,132 @@ test('getWorkspaceBoardState & getProgramPortfolioState hydration (R33 / #66) - 
     fs.rmSync(wsDir, { recursive: true, force: true });
   }
 });
+
+test('getWorkspaceBoardState & resolveEffectiveSessionProgress (R47 / #86) - Happy Path: keeps orchestrator active >10m while child subagent runs and clears stale WAITING_FOR_USER after newer USER_INPUT', async () => {
+  const { clearBrainInspectorCache, resolveEffectiveSessionProgress } = await import('../src/core/solony-core.mjs');
+  clearBrainInspectorCache();
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r47-ws-'));
+  const brainsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r47-agg-brains-'));
+  try {
+    initWorkspace(wsDir, { workspaceId: 'r47-ws', name: 'R47 WS', description: '' });
+    const nowMs = Date.now();
+    const twentyFiveMinAgoMs = nowMs - 25 * 60_000;
+    const twentyMinAgoMs = nowMs - 20 * 60_000;
+    const fifteenSecAgoMs = nowMs - 15_000;
+
+    // 1. Orchestrator with prior AGENT_MCP WAITING_FOR_USER, answered by USER_INPUT 20m ago, waiting on active child subagent
+    const orchId = 'orch-active-sub-r47';
+    const childId = 'child-active-sub-r47';
+    const orchBrain = path.join(brainsRoot, orchId);
+    const childBrain = path.join(brainsRoot, childId);
+
+    fs.mkdirSync(path.join(childBrain, '.system_generated', 'logs'), { recursive: true });
+    const childTranscript = path.join(childBrain, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.writeFileSync(
+      childTranscript,
+      [
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: new Date(twentyMinAgoMs).toISOString(), content: `[Message] sender=${orchId} content=Run Stage 3` }),
+        JSON.stringify({ type: 'GENERIC', created_at: new Date(fifteenSecAgoMs).toISOString(), content: 'Drafting segment 12...' })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.utimesSync(childTranscript, fifteenSecAgoMs / 1000, fifteenSecAgoMs / 1000);
+
+    fs.mkdirSync(path.join(orchBrain, '.system_generated', 'logs'), { recursive: true });
+    const orchTranscript = path.join(orchBrain, '.system_generated', 'logs', 'transcript.jsonl');
+    fs.writeFileSync(
+      orchTranscript,
+      [
+        JSON.stringify({ type: 'USER_INPUT', created_at: new Date(twentyMinAgoMs).toISOString(), content: '<USER_REQUEST>ok, go ahead</USER_REQUEST>' }),
+        JSON.stringify({ type: 'GENERIC', created_at: new Date(twentyMinAgoMs + 1_000).toISOString(), content: `Created the following subagent:\n{\n  "conversationId": "${childId}"\n}` }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: new Date(twentyMinAgoMs + 2_000).toISOString(), content: 'Stage 3 is running via stage_orchestrator.', tool_calls: [] })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.utimesSync(orchTranscript, (twentyMinAgoMs + 2_000) / 1000, (twentyMinAgoMs + 2_000) / 1000);
+
+    fs.writeFileSync(
+      path.join(wsDir, '.solony', 'sessions', `${orchId}.json`),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: orchId,
+        workspaceRoot: wsDir,
+        artifactDirectoryPath: orchBrain,
+        tier: 'ATOMIC',
+        title: '[R47] Orchestrator Session',
+        status: 'WAITING_FOR_USER',
+        isWorking: false,
+        progress: {
+          percent: 30,
+          status: 'WAITING_FOR_USER',
+          reason: 'Stage 2 awaiting review',
+          source: 'AGENT_MCP',
+          updatedAtMs: twentyFiveMinAgoMs
+        },
+        git: { branch: 'feat/r47', uncommittedFiles: 0 },
+        updatedAt: new Date(twentyFiveMinAgoMs).toISOString()
+      }),
+      'utf8'
+    );
+
+    const boardWhileSubagentRuns = getWorkspaceBoardState(wsDir);
+    const activeProj = boardWhileSubagentRuns.atomicProjects.find((p) => p.conversationId === orchId);
+    assert.ok(activeProj);
+    assert.equal(activeProj.isWorking, true, 'orchestrator stays active past 10m while child subagent runs');
+    assert.equal(activeProj.isWaitingForUser, false);
+    assert.equal(activeProj.status, 'IN_PROGRESS');
+    assert.equal(activeProj.progress.status, 'IN_PROGRESS');
+
+    // 2. Even after child subagent stops without setting a new checkpoint, answered WAITING_FOR_USER stays IN_PROGRESS (never reverts to yellow)
+    fs.writeFileSync(
+      childTranscript,
+      [
+        JSON.stringify({ type: 'SYSTEM_MESSAGE', created_at: new Date(twentyMinAgoMs).toISOString(), content: `[Message] sender=${orchId} content=Run Stage 3` }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: new Date(fifteenSecAgoMs).toISOString(), content: 'Finished.', tool_calls: [] })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.utimesSync(childTranscript, fifteenSecAgoMs / 1000, fifteenSecAgoMs / 1000);
+    clearBrainInspectorCache();
+
+    const boardAfterIdle = getWorkspaceBoardState(wsDir);
+    const idleProj = boardAfterIdle.atomicProjects.find((p) => p.conversationId === orchId);
+    assert.equal(idleProj.isWorking, false);
+    assert.equal(idleProj.isWaitingForUser, false, 'stale WAITING_FOR_USER must not re-appear after newer USER_INPUT');
+    assert.equal(idleProj.status, 'IN_PROGRESS');
+    assert.equal(idleProj.progress.status, 'IN_PROGRESS');
+    assert.equal(idleProj.progress.percent, 30);
+
+    // Direct resolveEffectiveSessionProgress check
+    const directResolved = resolveEffectiveSessionProgress({
+      storedProgress: { percent: 45, status: 'WAITING_FOR_USER', source: 'AGENT_MCP', updatedAtMs: 1000 },
+      storedStatus: 'WAITING_FOR_USER',
+      lastUserInputMs: 2000,
+      isWorking: false,
+      brainIsWaitingForUser: false
+    });
+    assert.equal(directResolved.checkpointStatus, 'IN_PROGRESS');
+    assert.equal(directResolved.isWaitingForUser, false);
+    assert.equal(directResolved.staleWaitingCleared, true);
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(brainsRoot, { recursive: true, force: true });
+  }
+});
+
+test('resolveEffectiveSessionProgress (R47 / #86) - Failure Paths 1 & 2: invalid options, isWorking, or lastUserInputMs throws TypeError', async () => {
+  const { resolveEffectiveSessionProgress } = await import('../src/core/solony-core.mjs');
+  assert.throws(() => resolveEffectiveSessionProgress(null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => resolveEffectiveSessionProgress({ isWorking: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.isWorking must be a boolean\./
+  });
+  assert.throws(() => resolveEffectiveSessionProgress({ isWorking: false, lastUserInputMs: -1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.lastUserInputMs must be a non-negative finite number\./
+  });
+});

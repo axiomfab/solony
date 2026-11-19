@@ -9,9 +9,11 @@ import {
   resolveCanonicalRootFast
 } from '../src/core/git-resolver.mjs';
 import {
+  detectSubagentFromBrain,
   evaluateAutoElevation,
   extractSessionSummaryFromBrain,
   harvestArtifactMetadata,
+  resolveEffectiveSessionProgress,
   writeScratchSession
 } from '../src/core/session-manager.mjs';
 import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
@@ -164,6 +166,40 @@ function computePreInvocationInjection(session, canonicalRoot) {
 }
 
 /**
+ * Walks up a subagent's parent chain (e.g. `worker` -> `stage_orchestrator` -> `root_orchestrator`)
+ * and refreshes the heartbeat on an already-tracked top-level session without spawning `git`
+ * subprocesses or creating phantom `.solony/sessions/<subagentId>.json` files.
+ * @param {string} canonicalRoot
+ * @param {string|null|undefined} initialParentId
+ */
+function touchTopLevelParentHeartbeat(canonicalRoot, initialParentId) {
+  if (typeof initialParentId !== 'string' || !initialParentId.trim()) return;
+  const visited = new Set();
+  let currId = initialParentId.trim();
+  for (let depth = 0; depth < 5 && currId && !visited.has(currId); depth += 1) {
+    visited.add(currId);
+    const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${currId}.json`);
+    const existing = readSessionFile(sessionFile);
+    if (existing && !existing.isSubagent && existing.tier !== 'ARCHIVED' && !existing.archived) {
+      const nowMs = Date.now();
+      const lastUpdateMs = Date.parse(existing.updatedAt || '');
+      if (existing.isWorking !== true || Number.isNaN(lastUpdateMs) || nowMs - lastUpdateMs >= HEARTBEAT_INTERVAL_MS) {
+        existing.isWorking = true;
+        existing.updatedAt = new Date(nowMs).toISOString();
+        writeJsonAtomic(sessionFile, existing);
+      }
+      return;
+    }
+    try {
+      const parentCheck = detectSubagentFromBrain(currId, null);
+      currId = parentCheck.isSubagent && parentCheck.parentConversationId ? parentCheck.parentConversationId : '';
+    } catch {
+      return;
+    }
+  }
+}
+
+/**
  * Processes a Solony lifecycle hook event (`SessionStart`, `PreInvocation`, `Stop`).
  * Ignores child subagents (or attributes their activity to the parent conversation).
  * @param {string} eventName
@@ -211,6 +247,9 @@ export function processHookEvent(eventName, payload) {
 
   // Fast check: direct payload exemption for subagents
   if (payload.isSubagent === true || (typeof payload.parentConversationId === 'string' && payload.parentConversationId.trim())) {
+    if (cleanEvent !== 'Stop' && typeof payload.parentConversationId === 'string' && payload.parentConversationId.trim()) {
+      touchTopLevelParentHeartbeat(canonicalRoot, payload.parentConversationId);
+    }
     return {};
   }
 
@@ -222,21 +261,15 @@ export function processHookEvent(eventName, payload) {
 
   // Subagents are completely exempt: never inject workspace/project context or checkpoint rules
   if (initialBrainCheck.isSubagent) {
-    if (initialBrainCheck.parentConversationId) {
-      const git = getGitMetadata(worktreePath);
-      writeScratchSession(canonicalRoot, {
-        conversationId: initialBrainCheck.parentConversationId,
-        lastEvent: cleanEvent,
-        isWorking: cleanEvent !== 'Stop',
-        git
-      });
+    if (cleanEvent !== 'Stop' && initialBrainCheck.parentConversationId) {
+      touchTopLevelParentHeartbeat(canonicalRoot, initialBrainCheck.parentConversationId);
     }
     return {};
   }
 
   // PreInvocation fires before EVERY model call of a turn. Existing session files belong to
-  // top-level conversations (subagent files are never kept), so we can skip the transcript
-  // parse and all git calls: read one JSON file, maybe write it, and return.
+  // top-level conversations (subagent files are never kept), so we can skip git calls:
+  // read one JSON file, maybe write it, and return.
   if (cleanEvent === 'PreInvocation') {
     const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${rawConvId}.json`);
     const existing = readSessionFile(sessionFile);
@@ -264,6 +297,34 @@ export function processHookEvent(eventName, payload) {
       if (hadSilence) {
         existing.silencedUntil = null;
         existing.silencedAt = null;
+      }
+      const progressUpdatedAtMs = Number(existing.progress?.updatedAtMs) || 0;
+      const existingUpdatedMs = Date.parse(existing.updatedAt || '');
+      const lastUserInputMs = initialBrainCheck.lastUserInputMs || 0;
+      const isResumingAfterWaiting = progressUpdatedAtMs > 0
+        ? (lastUserInputMs > progressUpdatedAtMs)
+        : (
+            (lastUserInputMs > 0 && Number.isFinite(existingUpdatedMs) && lastUserInputMs > existingUpdatedMs) ||
+            existing.lastEvent === 'Stop' ||
+            existing.isWorking === false
+          );
+      let waitingCleared = false;
+      if (isResumingAfterWaiting) {
+        if (existing.status === 'WAITING_FOR_USER') {
+          existing.status = 'IN_PROGRESS';
+          waitingCleared = true;
+        }
+        if (existing.progress && typeof existing.progress === 'object' && existing.progress.status === 'WAITING_FOR_USER') {
+          existing.progress = {
+            ...existing.progress,
+            status: 'IN_PROGRESS',
+            updatedAtMs: lastUserInputMs || nowMs
+          };
+          waitingCleared = true;
+        }
+      }
+      if (lastUserInputMs > (existing.lastUserInputMs || 0)) {
+        existing.lastUserInputMs = lastUserInputMs;
       }
       let modelChanged = false;
       if (initialBrainCheck.detectedModelFromSwitch) {
@@ -294,7 +355,7 @@ export function processHookEvent(eventName, payload) {
       if (contextChanged && existing.tier === 'ATOMIC') {
         syncSidebarTitle(rawConvId, existing);
       }
-      if (contextChanged || heartbeatDue || hadSilence || modelChanged) {
+      if (contextChanged || heartbeatDue || hadSilence || modelChanged || waitingCleared) {
         existing.isWorking = true;
         existing.lastEvent = 'PreInvocation';
         existing.updatedAt = new Date(nowMs).toISOString();
@@ -413,7 +474,22 @@ export function processHookEvent(eventName, payload) {
     if (typeof payload.artifactDirectoryPath === 'string' && payload.artifactDirectoryPath.trim()) {
       harvested = harvestArtifactMetadata(payload.artifactDirectoryPath);
     }
-    const stopProgress = initialBrainCheck.derivedProgress || harvested.taskProgress || existing.progress;
+    const stopIsWorking = Boolean(initialBrainCheck.hasActiveSubagents);
+    const existingUpdatedMs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
+    const effectiveLastUserMs = initialBrainCheck.lastUserInputMs || existing?.lastUserInputMs || 0;
+    const hasAnyProgress = Boolean(initialBrainCheck.derivedProgress || harvested.taskProgress || existing?.progress);
+    const stopProgress = hasAnyProgress
+      ? resolveEffectiveSessionProgress({
+          storedProgress: existing?.progress || null,
+          storedStatus: existing?.status || null,
+          storedUpdatedAtMs: Number.isFinite(existingUpdatedMs) ? existingUpdatedMs : 0,
+          brainProgress: initialBrainCheck.derivedProgress || null,
+          fallbackTaskProgress: harvested.taskProgress || null,
+          lastUserInputMs: effectiveLastUserMs,
+          isWorking: stopIsWorking,
+          brainIsWaitingForUser: Boolean(initialBrainCheck.isWaitingForUser)
+        }).progress
+      : null;
 
     const candidate = {
       ...existing,
@@ -425,9 +501,10 @@ export function processHookEvent(eventName, payload) {
         ? { annotationTitle: initialBrainCheck.annotationTitle || existing.annotationTitle }
         : {}),
       lastPrompt: initialBrainCheck.lastPrompt || existing.lastPrompt,
+      ...(effectiveLastUserMs > 0 ? { lastUserInputMs: effectiveLastUserMs } : {}),
       pinned: initialBrainCheck.pinned,
       artifactCount: initialBrainCheck.artifactCount,
-      isWorking: false,
+      isWorking: stopIsWorking,
       lastEvent: 'Stop',
       git,
       ...(existing.silencedUntil || existing.silencedAt ? { silencedUntil: null, silencedAt: null } : {}),
@@ -452,7 +529,7 @@ export function processHookEvent(eventName, payload) {
           lastPrompt: candidate.lastPrompt,
           pinned: candidate.pinned,
           artifactCount: candidate.artifactCount,
-          isWorking: false,
+          isWorking: stopIsWorking,
           status: 'IDLE',
           lastEvent: 'Stop',
           git: {
@@ -464,7 +541,7 @@ export function processHookEvent(eventName, payload) {
       : {
           ...evaluated,
           ...(isAlreadyArchived ? { archived: true, status: 'ARCHIVED' } : {}),
-          isWorking: false,
+          isWorking: stopIsWorking,
           updatedAt: new Date().toISOString()
         };
 
