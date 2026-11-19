@@ -25,6 +25,8 @@ const {
   resolveSessionNarrative,
   resolveArchiveProgressNarrative,
   hasActiveArchiveWrapUpInState,
+  formatModelDisplayLabel,
+  resolveProgressBarTooltip,
   resolveSessionNarrativeTooltip,
   formatNarrativeHtml,
   renderWorkspaceTabs,
@@ -51,6 +53,8 @@ const {
   persistHideIdleWorkspaces,
   resolveInitialWorkspaceCollapseState,
   persistWorkspaceCollapseState,
+  resolveInitialMinimizedCardIds,
+  persistMinimizedCardIds,
   dismissOverflowMenus,
   adjustGitDropdownPlacement,
   formatCardDisplayTitle,
@@ -3280,7 +3284,7 @@ test('R12.2 (#41) Untruncated Card Narrative & Hover Tooltips - Happy Path & Fai
   const narrativeTitleMatch = cardHtml.match(/<div class="card-narrative" title="([^"]+)">/);
   assert.ok(narrativeTitleMatch, '.card-narrative must include a title attribute');
   assert.equal(narrativeTitleMatch[1], longReason);
-  assert.match(cardHtml, new RegExp(`<div class="card-inline-progress[^"]*"[^>]*title="${longReason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  assert.match(cardHtml, /<div class="card-inline-progress[^"]*"[^>]*title="80% complete"/);
 
   // Failure paths
   assert.throws(() => resolveSessionNarrativeTooltip(null), {
@@ -3304,7 +3308,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
         totalSteps: 5,
         completedSteps: ['Committed changes'],
         currentLabel: 'Merging branch into main…',
-        message: '⏳ Wrap-up (2/5): Merging branch into main… • ✓ Committed changes'
+        message: '2/5 - Merging branch into main…'
       }
     ]
   ]);
@@ -3323,7 +3327,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     }
   );
   assert.match(activeProgressHtml, /class="project-card session-card[^"]*is-archiving/);
-  assert.match(activeProgressHtml, /class="card-narrative is-archiving-progress" title="⏳ Wrap-up \(2\/5\): Merging branch into main… • ✓ Committed changes">⏳ Wrap-up \(2\/5\): Merging branch into main… • ✓ Committed changes<\/div>/);
+  assert.match(activeProgressHtml, /class="card-narrative is-archiving-progress" data-progress-tone="completed" title="2\/5 - Merging branch into main…"><span class="archive-progress-spinner" aria-hidden="true">[\s\S]*?<\/span><span class="archive-progress-text">2\/5 - Merging branch into main…<\/span><\/div>/);
 
   // Even SCRATCH cards show live wrap-up progress while archiving
   const scratchArchivingHtml = renderSessionCard(
@@ -3335,14 +3339,14 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
         currentStepIndex: 1,
         totalSteps: 1,
         currentLabel: 'Archiving worker session…',
-        message: '⏳ Wrap-up (1/1): Archiving worker session…'
+        message: '1/1 - Archiving worker session…'
       }
     },
     true,
     {}
   );
   assert.match(scratchArchivingHtml, /class="project-card session-card[^"]*is-archiving/);
-  assert.match(scratchArchivingHtml, /class="card-narrative is-archiving-progress"[^>]*>⏳ Wrap-up \(1\/1\): Archiving worker session…<\/div>/);
+  assert.match(scratchArchivingHtml, /class="card-narrative is-archiving-progress"[^>]*><span class="archive-progress-spinner"[^>]*>[\s\S]*?<\/span><span class="archive-progress-text">1\/1 - Archiving worker session…<\/span><\/div>/);
 
   // Archive error state renders clearly in .card-narrative.is-stalled.is-archive-error
   const errMsg = '⚠️ Wrap-up failed (2/5 — Merging branch into main): Merge conflict on cards.js • Completed: Committed changes';
@@ -3441,7 +3445,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
   assert.equal(dispatchedPayloads.length, 1);
   assert.equal(dispatchedPayloads[0].mergeWorktree, true);
   assert.equal(dispatchedPayloads[0].shipMilestone, true);
-  assert.ok(progressUpdates.some((m) => m.includes('⏳ Wrap-up (1/3): Merging branch into main…')));
+  assert.ok(progressUpdates.some((m) => m.includes('1/3 - Merging branch into main…')));
   assert.ok(capturedErr);
   assert.equal(
     capturedErrInfo.message,
@@ -4320,7 +4324,7 @@ test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry
         currentStepIndex: 1,
         totalSteps: 7,
         currentLabel: 'Committing uncommitted changes…',
-        message: '⏳ Wrap-up (1/7): Committing uncommitted changes…'
+        message: '1/7 - Committing uncommitted changes…'
       }
     ]
   ]);
@@ -4334,13 +4338,13 @@ test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry
         totalSteps: 7,
         completedSteps: ['Committed changes', 'Merged into main', 'Pruned worktree'],
         currentLabel: 'Pushing main to origin…',
-        message: '⏳ Wrap-up (4/7): Pushing main to origin… • ✓ Committed changes · ✓ Merged into main · ✓ Pruned worktree'
+        message: '4/7 - Pushing main to origin…'
       }
     },
     { isArchiving: true, archiveProgressMap: staleClientProgress }
   );
   assert.equal(liveNarrative.tone, 'archiving');
-  assert.match(liveNarrative.text, /^⏳ Wrap-up \(4\/7\): Pushing main to origin…/);
+  assert.equal(liveNarrative.text, '4/7 - Pushing main to origin…');
 
   // 3. Server FAILED archiveWrapUp renders Retry & Dismiss action buttons on card without masking error
   const failedCardHtml = renderSessionCard(
@@ -5267,5 +5271,167 @@ test('Persist Collapsed / Expanded Workspace State in Program Portfolio View (R3
   }), {
     name: 'TypeError',
     message: /CRITICAL: collapseState\.expandedIdleWorkspaceIds must be a Set\./
+  });
+});
+
+test('R37.1 (#76) Archive wrap-up progress: current step only, animated spinner, and progress-% color matching', () => {
+  const formatted = resolveArchiveProgressNarrative({
+    conversationId: 'conv-r37-wrap',
+    archiveWrapUp: {
+      active: true,
+      currentStepIndex: 4,
+      totalSteps: 6,
+      currentLabel: 'Merging branch into main…',
+      completedSteps: ['Committed changes', 'Pruned worktree']
+    }
+  });
+  assert.equal(formatted.tone, 'archiving');
+  assert.equal(formatted.text, '4/6 - Merging branch into main…');
+  assert.doesNotMatch(formatted.text, /⏳|Wrap-up|✓|Committed changes/);
+
+  const html = renderSessionCard(
+    {
+      conversationId: 'conv-r37-wrap',
+      title: '[R37] Wrap-up Card',
+      progress: { percent: 100, status: 'COMPLETED' },
+      archiveWrapUp: {
+        active: true,
+        currentStepIndex: 4,
+        totalSteps: 6,
+        currentLabel: 'Merging branch into main…',
+        completedSteps: ['Committed changes']
+      }
+    },
+    false,
+    {}
+  );
+  assert.match(html, /class="card-narrative is-archiving-progress" data-progress-tone="completed"/);
+  assert.match(html, /class="archive-progress-spinner"/);
+  assert.match(html, /class="archive-progress-spinner-svg"/);
+  assert.match(html, /4\/6 - Merging branch into main…/);
+  assert.doesNotMatch(html, /⏳/);
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /@keyframes solony-archive-spin/);
+  assert.match(css, /\.archive-progress-spinner-svg\s*\{[^}]*animation:\s*solony-archive-spin/);
+  assert.match(css, /\.card-narrative\.is-archiving-progress\[data-progress-tone="completed"\]\s*\{\s*color:\s*#6b9e7e;/s);
+  assert.match(css, /\.card-narrative\.is-archiving-progress\[data-progress-tone="working"\]\s*\{\s*color:\s*#4ade80;/s);
+});
+
+test('R37.2 (#72) Worker Card Minimize / Maximize: overflow toggle, persistence, and CSS collapse rules - Happy Path & Failure Paths', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v))
+  };
+
+  assert.equal(resolveInitialMinimizedCardIds(null).size, 0);
+  assert.equal(resolveInitialMinimizedCardIds(mockStorage).size, 0);
+
+  const minimized = new Set(['conv-min-1', '  conv-min-2  ', '']);
+  persistMinimizedCardIds(mockStorage, minimized);
+  const restored = resolveInitialMinimizedCardIds(mockStorage);
+  assert.deepEqual(Array.from(restored), ['conv-min-1', 'conv-min-2']);
+
+  const sess = {
+    conversationId: 'conv-min-1',
+    title: '[R37] Minimizable Worker',
+    progress: { percent: 100, reason: 'All tests passing.' },
+    git: { branch: 'feat/r37', uncommittedFiles: 0 }
+  };
+
+  const expandedHtml = renderSessionCard(sess, false, { minimizedCardIds: new Set() });
+  assert.doesNotMatch(expandedHtml, /class="project-card session-card[^"]*is-minimized/);
+  assert.match(expandedHtml, /data-minimized="false"/);
+  assert.match(expandedHtml, /data-toggle-minimize-card="conv-min-1"[^>]*>[\s\S]*?<span>Minimize card<\/span>/);
+
+  const minimizedHtml = renderSessionCard(sess, false, { minimizedCardIds: restored });
+  assert.match(minimizedHtml, /class="project-card session-card[^"]*is-minimized/);
+  assert.match(minimizedHtml, /data-minimized="true"/);
+  assert.match(minimizedHtml, /data-toggle-minimize-card="conv-min-1"[^>]*>[\s\S]*?<span>Maximize card<\/span>/);
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /\.project-card\.is-minimized\s+\.card-narrative[\s\S]*?\.project-card\.is-minimized\s+\.card-footer\s*\{\s*display:\s*none;/);
+
+  // Corrupted JSON recovers cleanly
+  mockStorage.setItem('solony.minimizedCardIds', '{bad-json');
+  assert.equal(resolveInitialMinimizedCardIds(mockStorage).size, 0);
+
+  // Failure Path 1: invalid storage object
+  assert.throws(() => resolveInitialMinimizedCardIds({}), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with getItem\(key\)\./
+  });
+  assert.throws(() => persistMinimizedCardIds({}, new Set()), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with setItem\(key, value\)\./
+  });
+
+  // Failure Path 2: non-Set minimizedCardIds
+  assert.throws(() => persistMinimizedCardIds(mockStorage, ['conv-min-1']), {
+    name: 'TypeError',
+    message: /CRITICAL: minimizedCardIds must be a Set\./
+  });
+});
+
+test('R37.3 (#79) Progress Bar Hover Tooltip: shows AI model label and falls back cleanly - Happy Path & Failure Paths', () => {
+  const catalog = [
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' }
+  ];
+
+  assert.equal(formatModelDisplayLabel('gemini-4-carbon-medium', catalog), 'Gemini 4 Carbon (Medium)');
+  assert.equal(formatModelDisplayLabel('gemini-4-neon-medium', catalog), 'Gemini 4 Neon (Medium)');
+  assert.equal(formatModelDisplayLabel('default', catalog), '');
+  assert.equal(formatModelDisplayLabel(null, catalog), '');
+
+  const withModel = {
+    conversationId: 'conv-model-1',
+    title: '[R37] Model Tooltip Card',
+    model: 'gemini-4-carbon-medium',
+    progress: { percent: 20, reason: 'Working on implementation.' }
+  };
+  assert.equal(
+    resolveProgressBarTooltip(withModel, { availableModels: catalog }),
+    'Model: Gemini 4 Carbon (Medium) • 20% complete'
+  );
+
+  const withExplicitLabel = {
+    conversationId: 'conv-model-2',
+    model: 'gemini-4-neon-medium',
+    modelLabel: 'Gemini 4 Neon (Medium)',
+    progress: { percent: 85 }
+  };
+  assert.equal(
+    resolveProgressBarTooltip(withExplicitLabel),
+    'Model: Gemini 4 Neon (Medium) • 85% complete'
+  );
+
+  const withoutModel = {
+    conversationId: 'conv-model-3',
+    progress: { percent: 45, reason: 'Investigating issue.' }
+  };
+  assert.equal(resolveProgressBarTooltip(withoutModel), '45% complete');
+
+  const cardHtml = renderSessionCard(withModel, false, { availableModels: catalog });
+  assert.match(cardHtml, /class="card-inline-progress[^"]*"[^>]*title="Model: Gemini 4 Carbon \(Medium\) • 20% complete"/);
+  assert.match(cardHtml, /class="card-narrative" title="Working on implementation\."/);
+
+  // Failure Paths
+  assert.throws(() => formatModelDisplayLabel(123), {
+    name: 'TypeError',
+    message: /CRITICAL: modelId must be a string, null, or undefined\./
+  });
+  assert.throws(() => formatModelDisplayLabel('gemini-4-carbon-medium', 'not-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+  assert.throws(() => resolveProgressBarTooltip(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => resolveProgressBarTooltip(withModel, { availableModels: {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.availableModels must be an Array when provided\./
   });
 });

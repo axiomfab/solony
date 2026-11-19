@@ -290,6 +290,26 @@ export function processHookEvent(eventName, payload) {
         existing.silencedUntil = null;
         existing.silencedAt = null;
       }
+      let modelChanged = false;
+      if (initialBrainCheck.detectedModelFromSwitch) {
+        if (initialBrainCheck.detectedModelLabel && existing.modelLabel !== initialBrainCheck.detectedModelLabel) {
+          existing.modelLabel = initialBrainCheck.detectedModelLabel;
+          modelChanged = true;
+        }
+        if (initialBrainCheck.detectedModel && existing.model !== initialBrainCheck.detectedModel) {
+          existing.model = initialBrainCheck.detectedModel;
+          modelChanged = true;
+        }
+      } else {
+        if (!existing.model && initialBrainCheck.detectedModel) {
+          existing.model = initialBrainCheck.detectedModel;
+          modelChanged = true;
+        }
+        if (!existing.modelLabel && initialBrainCheck.detectedModelLabel) {
+          existing.modelLabel = initialBrainCheck.detectedModelLabel;
+          modelChanged = true;
+        }
+      }
       const lastUpdateMs = Date.parse(existing.updatedAt || '');
       const heartbeatDue = existing.isWorking !== true ||
         existing.lastEvent !== 'PreInvocation' ||
@@ -299,7 +319,7 @@ export function processHookEvent(eventName, payload) {
       if (contextChanged && existing.tier === 'ATOMIC') {
         syncSidebarTitle(rawConvId, existing);
       }
-      if (contextChanged || heartbeatDue || hadSilence) {
+      if (contextChanged || heartbeatDue || hadSilence || modelChanged) {
         existing.isWorking = true;
         existing.lastEvent = 'PreInvocation';
         existing.updatedAt = new Date(nowMs).toISOString();

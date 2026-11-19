@@ -124,6 +124,16 @@ export function writeScratchSession(canonicalRoot, payload) {
   const isWorking = payload.isWorking !== undefined ? Boolean(payload.isWorking) : brainInfo.isWorking;
 
   const existing = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
+  const resolvedModel = (typeof payload.model === 'string' && payload.model.trim() && payload.model.trim().toLowerCase() !== 'default')
+    ? payload.model.trim()
+    : (brainInfo.detectedModelFromSwitch
+        ? (brainInfo.detectedModel || null)
+        : (existing?.model || brainInfo.detectedModel || null));
+  const resolvedModelLabel = (typeof payload.modelLabel === 'string' && payload.modelLabel.trim())
+    ? payload.modelLabel.trim()
+    : (brainInfo.detectedModelFromSwitch
+        ? (brainInfo.detectedModelLabel || null)
+        : (existing?.modelLabel || brainInfo.detectedModelLabel || null));
   if (existing && typeof existing === 'object') {
     existing.lastEvent = payload.lastEvent || existing.lastEvent;
     existing.isWorking = isWorking;
@@ -137,6 +147,8 @@ export function writeScratchSession(canonicalRoot, payload) {
     existing.summary = brainInfo.summary || existing.summary;
     existing.firstPrompt = brainInfo.firstPrompt || existing.firstPrompt;
     existing.lastPrompt = brainInfo.lastPrompt || existing.lastPrompt;
+    if (resolvedModel) existing.model = resolvedModel;
+    if (resolvedModelLabel) existing.modelLabel = resolvedModelLabel;
     existing.isSubagent = brainInfo.isSubagent || Boolean(existing.isSubagent);
     existing.pinned = brainInfo.pinned;
     existing.artifactCount = brainInfo.artifactCount;
@@ -159,6 +171,8 @@ export function writeScratchSession(canonicalRoot, payload) {
     summary: brainInfo.summary,
     firstPrompt: brainInfo.firstPrompt,
     lastPrompt: brainInfo.lastPrompt,
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedModelLabel ? { modelLabel: resolvedModelLabel } : {}),
     isSubagent: brainInfo.isSubagent,
     pinned: brainInfo.pinned,
     artifactCount: brainInfo.artifactCount,
@@ -741,12 +755,29 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     roadmapPatch = resolveExplicitRoadmapPatch(patch.roadmapItemIds, patch.roadmapItemId);
   }
 
+  if (patch.model !== undefined && patch.model !== null && typeof patch.model !== 'string') {
+    throw new TypeError('CRITICAL: patch.model must be a string or null when provided.');
+  }
+  if (patch.modelLabel !== undefined && patch.modelLabel !== null && typeof patch.modelLabel !== 'string') {
+    throw new TypeError('CRITICAL: patch.modelLabel must be a string or null when provided.');
+  }
+  const modelPatch = {};
+  if (patch.model !== undefined) {
+    const trimmedModel = typeof patch.model === 'string' ? patch.model.trim() : '';
+    modelPatch.model = trimmedModel && trimmedModel.toLowerCase() !== 'default' ? trimmedModel : null;
+  }
+  if (patch.modelLabel !== undefined) {
+    const trimmedLabel = typeof patch.modelLabel === 'string' ? patch.modelLabel.trim() : '';
+    modelPatch.modelLabel = trimmedLabel || null;
+  }
+
   const updated = {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...issuePatch,
     ...roadmapPatch,
+    ...modelPatch,
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),

@@ -190,6 +190,8 @@ export {
   DEFAULT_ACTIVE_MODEL_ID,
   DEFAULT_AGENTAPI_TIMEOUT_MS,
   discoverAvailableModels,
+  labelToModelId,
+  formatModelDisplayLabel,
   resolveMilestoneLinkedIssue,
   resolveMilestoneLinkedIssues,
   formatWorkerSessionTitle,

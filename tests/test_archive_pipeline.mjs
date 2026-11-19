@@ -91,7 +91,7 @@ test('buildArchiveWrapUpPlan (#40) - Failure Path 1 & 2: invalid data or non-pla
   });
 });
 
-test('formatArchiveWrapUpProgressMessage (#40) - Happy Path: formats active steps with checkmarks and failure messages cleanly', () => {
+test('formatArchiveWrapUpProgressMessage (#40, #76) - Happy Path: formats concise current-step active progress and failure messages cleanly', () => {
   const activeMsg = formatArchiveWrapUpProgressMessage({
     active: true,
     currentStepIndex: 3,
@@ -101,8 +101,9 @@ test('formatArchiveWrapUpProgressMessage (#40) - Happy Path: formats active step
   });
   assert.equal(
     activeMsg,
-    '⏳ Wrap-up (3/7): Pruning worktree & feature branch… • ✓ Committed changes · ✓ Merged into main'
+    '3/7 - Pruning worktree & feature branch…'
   );
+  assert.doesNotMatch(activeMsg, /⏳|Wrap-up|✓|Committed changes/);
 
   const errMsg = formatArchiveWrapUpProgressMessage({
     active: false,
@@ -241,8 +242,8 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order
       'archive'
     ]);
     assert.deepEqual(events.map((e) => e.step), ARCHIVE_WRAP_UP_STEP_IDS);
-    assert.match(events[1].msg, /⏳ Wrap-up \(2\/7\): Merging branch into main… • ✓ Committed changes/);
-    assert.match(events[6].msg, /⏳ Wrap-up \(7\/7\): Archiving worker session…/);
+    assert.match(events[1].msg, /^2\/7 - Merging branch into main…$/);
+    assert.match(events[6].msg, /^7\/7 - Archiving worker session…$/);
 
     // Verify single-step (onlyStep) orchestration mode for live browser-driven steps
     elevateSession(tmpDir, 'conv-step-1', { title: 'Step Runner', roadmapItemId: 'R12' });
@@ -627,7 +628,7 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
     const boardAtStart = getWorkspaceBoardState(tmpDir);
     assert.equal(boardAtStart.archiveJobs['conv-async-1'].active, true);
     assert.equal(boardAtStart.archiveJobs['conv-async-1'].currentStepIndex, 1);
-    assert.match(boardAtStart.atomicProjects[0].archiveWrapUp.message, /⏳ Wrap-up \(1\/7\): Committing uncommitted changes…/);
+    assert.match(boardAtStart.atomicProjects[0].archiveWrapUp.message, /^1\/7 - Committing uncommitted changes…$/);
 
     // Duplicate trigger returns existing active job without spawning a second run
     const duplicate = startArchiveWrapUpJob(tmpDir, { conversationId: 'conv-async-1' });
@@ -652,7 +653,7 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
     const boardStep2 = getWorkspaceBoardState(tmpDir);
     assert.equal(boardStep2.archiveJobs['conv-async-1'].currentStepId, 'merge');
     assert.equal(boardStep2.archiveJobs['conv-async-1'].currentStepIndex, 2);
-    assert.match(boardStep2.atomicProjects[0].archiveWrapUp.message, /⏳ Wrap-up \(2\/7\): Merging branch into main… • ✓ Committed changes/);
+    assert.match(boardStep2.atomicProjects[0].archiveWrapUp.message, /^2\/7 - Merging branch into main…$/);
 
     // Release remaining steps (merge, prune, push, close_issue, ship_milestone, archive)
     for (let i = 0; i < 6; i += 1) {
