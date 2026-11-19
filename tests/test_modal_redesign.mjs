@@ -752,3 +752,40 @@ test('R36 static wiring: index.html, server.mjs, and styles.css serve and style 
   assert.match(stylesCss, /\.modal-picker-chip\.chip-kind-roadmap\s*\{/);
   assert.match(stylesCss, /\.modal-picker-chip\.chip-kind-issues\s*\{/);
 });
+
+test('R42 (#81) flat modal sections: Edit & Launch modals use .modal-section horizontal dividers without .modal-section-card', () => {
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(stylesCss, /\.modal-section-card\b/);
+  assert.match(stylesCss, /\.modal-section\s*\{[\s\S]*?border-top:\s*1px solid var\(--border-subtle\)/);
+
+  const editHtml = buildEditSessionForm({
+    title: 'Edit Flat Sections',
+    issue: '#81',
+    issues: ['#81'],
+    roadmapItemId: 'R42',
+    roadmap: SAMPLE_ROADMAP,
+    issueCatalog: SAMPLE_ISSUES,
+    progressPercent: 40
+  });
+  assert.doesNotMatch(editHtml, /modal-section-card/);
+  assert.match(editHtml, /class="modal-section section-roadmap"/);
+  assert.match(editHtml, /class="modal-section section-issues"/);
+  assert.match(editHtml, /class="modal-section-header tone-roadmap"/);
+  assert.match(editHtml, /class="modal-section-header tone-issues"/);
+
+  const launchHtml = buildLaunchWorkerForm({
+    title: 'Launch Flat Sections',
+    roadmap: SAMPLE_ROADMAP,
+    issues: ['#81'],
+    issueCatalog: SAMPLE_ISSUES,
+    roadmapItemId: 'R42',
+    availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
+  });
+  assert.doesNotMatch(launchHtml, /modal-section-card/);
+  assert.match(launchHtml, /class="modal-section section-roadmap"/);
+  assert.match(launchHtml, /class="modal-section section-issues"/);
+  assert.match(launchHtml, /class="modal-section section-git"/);
+  assert.match(launchHtml, /class="modal-section section-ai"/);
+  assert.match(launchHtml, /class="modal-section-header tone-git"/);
+  assert.match(launchHtml, /class="modal-section-header tone-ai"/);
+});
