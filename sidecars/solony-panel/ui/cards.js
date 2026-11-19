@@ -284,6 +284,18 @@
     return 0;
   }
 
+  function isInactiveCompletedCard(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new TypeError('CRITICAL: item must be a non-null plain object.');
+    }
+    if (Boolean(item.isWorking)) {
+      return false;
+    }
+    const status = String(item.status || item.progress?.status || '').toUpperCase();
+    const percent = resolveProgressPercent(item);
+    return percent >= 100 || status === 'COMPLETED' || status === 'SHIPPED';
+  }
+
   function resolveTriageRank(item) {
     const status = String(item.status || item.progress?.status || '').toUpperCase();
     const hasConflict = Boolean(item.git?.hasConflict || item.git?.conflict);
@@ -292,8 +304,9 @@
 
     if (hasConflict || status === 'BLOCKED') return 0;
     if (isWaiting) return isSessionSilenced(item) ? 4 : 1;
-    if (status === 'IN_PROGRESS' || isWorking) return isWorking ? 2 : 3;
-    if (status === 'COMPLETED' || status === 'SHIPPED') return 5;
+    if (isWorking) return 2;
+    if (isInactiveCompletedCard(item)) return 5;
+    if (status === 'IN_PROGRESS') return 3;
     return 6;
   }
 
@@ -417,6 +430,17 @@
         // Manual
         const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
         const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+        if (Number.isFinite(aRank) && Number.isFinite(bRank) && aRank !== bRank) {
+          return aRank - bRank;
+        }
+
+        // Inactive 100% completed / shipped cards sort below active & incomplete cards by default
+        const aCompleted = isInactiveCompletedCard(a);
+        const bCompleted = isInactiveCompletedCard(b);
+        if (aCompleted !== bCompleted) {
+          return aCompleted ? 1 : -1;
+        }
+
         if (aRank !== bRank) return aRank - bRank;
 
         const aCreated = resolveCreationTimestamp(a);

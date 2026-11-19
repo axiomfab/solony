@@ -98,6 +98,24 @@ function resolveProgressPercent(item) {
 }
 
 /**
+ * Determines whether a card is an inactive 100% completed / shipped item.
+ * Active working cards (`isWorking: true`) are never considered inactive completed.
+ * @param {object} item
+ * @returns {boolean}
+ */
+export function isInactiveCompletedCard(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new TypeError('CRITICAL: item must be a non-null plain object.');
+  }
+  if (Boolean(item.isWorking)) {
+    return false;
+  }
+  const status = String(item.status || item.progress?.status || '').toUpperCase();
+  const percent = resolveProgressPercent(item);
+  return percent >= 100 || status === 'COMPLETED' || status === 'SHIPPED';
+}
+
+/**
  * Resolves a triage priority rank for health triage sorting.
  * Lower rank means higher priority (attention needed first):
  * 0: BLOCKED / Merge Conflict / Unresolved Error
@@ -105,7 +123,7 @@ function resolveProgressPercent(item) {
  * 2: Active Working IN_PROGRESS
  * 3: Idle / Stalled IN_PROGRESS
  * 4: Silenced WAITING_FOR_USER
- * 5: COMPLETED / SHIPPED
+ * 5: COMPLETED / SHIPPED (or inactive 100%)
  * 6: Others
  * @param {object} item
  * @returns {number}
@@ -122,11 +140,14 @@ function resolveTriageRank(item) {
   if (isWaiting) {
     return isSessionAlertSilenced(item) ? 4 : 1;
   }
-  if (status === 'IN_PROGRESS' || isWorking) {
-    return isWorking ? 2 : 3;
+  if (isWorking) {
+    return 2;
   }
-  if (status === 'COMPLETED' || status === 'SHIPPED') {
+  if (isInactiveCompletedCard(item)) {
     return 5;
+  }
+  if (status === 'IN_PROGRESS') {
+    return 3;
   }
   return 6;
 }
@@ -303,6 +324,17 @@ export function sortBoardCards(cards, options = {}) {
       // Manual / Custom
       const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
       const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+      if (Number.isFinite(aRank) && Number.isFinite(bRank) && aRank !== bRank) {
+        return aRank - bRank;
+      }
+
+      // Inactive 100% completed / shipped cards sort below active & incomplete cards by default
+      const aCompleted = isInactiveCompletedCard(a);
+      const bCompleted = isInactiveCompletedCard(b);
+      if (aCompleted !== bCompleted) {
+        return aCompleted ? 1 : -1;
+      }
+
       if (aRank !== bRank) {
         return aRank - bRank;
       }

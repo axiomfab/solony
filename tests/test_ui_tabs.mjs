@@ -5124,6 +5124,55 @@ test('R31 (#63) promptLaunchWorkerSession reuses launchId on "plugin unavailable
   });
 });
 
+test('R38 (#73) SolonyCards.sortBoardCards - Happy Path & Failure Paths: sorts inactive 100% completed sessions below active sessions', () => {
+  const completedNewer = {
+    conversationId: 'ui-done-100',
+    createdAt: '2026-11-10T12:00:00Z',
+    isWorking: false,
+    progress: { percent: 100 }
+  };
+  const activeWorking = {
+    conversationId: 'ui-working',
+    createdAt: '2026-11-10T09:00:00Z',
+    isWorking: true,
+    progress: { percent: 25, status: 'IN_PROGRESS' }
+  };
+  const active100 = {
+    conversationId: 'ui-working-100',
+    createdAt: '2026-11-10T10:00:00Z',
+    isWorking: true,
+    progress: { percent: 100, status: 'COMPLETED' }
+  };
+  const idleIncomplete = {
+    conversationId: 'ui-idle-50',
+    createdAt: '2026-11-10T08:00:00Z',
+    isWorking: false,
+    status: 'IN_PROGRESS',
+    progress: { percent: 50 }
+  };
+
+  const manualSorted = sortBoardCards([completedNewer, idleIncomplete, activeWorking, active100], { sortMode: 'manual' });
+  assert.deepEqual(
+    manualSorted.map((s) => s.conversationId),
+    ['ui-working-100', 'ui-working', 'ui-idle-50', 'ui-done-100']
+  );
+
+  const triageSorted = sortBoardCards([completedNewer, idleIncomplete, activeWorking], { sortMode: 'triage' });
+  assert.deepEqual(
+    triageSorted.map((s) => s.conversationId),
+    ['ui-working', 'ui-idle-50', 'ui-done-100']
+  );
+
+  assert.throws(() => sortBoardCards(null), {
+    name: 'TypeError',
+    message: /CRITICAL: cards must be an Array\./
+  });
+  assert.throws(() => sortBoardCards([], { sortMode: 'bogus' }), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of:/
+  });
+});
+
 test('Persist Collapsed / Expanded Workspace State in Program Portfolio View (R39 / #77) - Happy Path & Failure Paths', () => {
   const store = new Map();
   const mockStorage = {
