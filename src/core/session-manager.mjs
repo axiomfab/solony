@@ -740,6 +740,9 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
   if (patch.modelLabel !== undefined && patch.modelLabel !== null && typeof patch.modelLabel !== 'string') {
     throw new TypeError('CRITICAL: patch.modelLabel must be a string or null when provided.');
   }
+  if (patch.isMinimized !== undefined && typeof patch.isMinimized !== 'boolean') {
+    throw new TypeError('CRITICAL: patch.isMinimized must be a boolean when provided.');
+  }
   const modelPatch = {};
   if (patch.model !== undefined) {
     const trimmedModel = typeof patch.model === 'string' ? patch.model.trim() : '';
@@ -761,6 +764,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),
     ...(patch.clearArchiveWrapUp === true ? { archiveWrapUp: null } : {}),
+    ...(patch.isMinimized !== undefined ? { isMinimized: patch.isMinimized } : {}),
     ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
     ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
     updatedAt: new Date().toISOString()

@@ -1087,3 +1087,40 @@ test('evaluateAutoElevation (R19 / #49) - Happy Path & Failure Paths: preserves 
     message: /CRITICAL: sessionData must be a non-null object\./
   });
 });
+
+test('R45 (#85) updateSessionInline isMinimized persistence - Happy Path & Failure Paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r45-min-'));
+  try {
+    elevateSession(tmpDir, 'conv-r45-1', {
+      title: 'Minimized Persistence Test',
+      roadmapItemId: 'R45',
+      issues: ['#85']
+    });
+
+    const minTrue = updateSessionInline(tmpDir, 'conv-r45-1', { isMinimized: true });
+    assert.equal(minTrue.isMinimized, true);
+
+    const diskAfterTrue = JSON.parse(fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'conv-r45-1.json'), 'utf8'));
+    assert.equal(diskAfterTrue.isMinimized, true);
+
+    const minFalse = updateSessionInline(tmpDir, 'conv-r45-1', { isMinimized: false });
+    assert.equal(minFalse.isMinimized, false);
+
+    const diskAfterFalse = JSON.parse(fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'conv-r45-1.json'), 'utf8'));
+    assert.equal(diskAfterFalse.isMinimized, false);
+
+    // Failure Path 1: string instead of boolean
+    assert.throws(() => updateSessionInline(tmpDir, 'conv-r45-1', { isMinimized: 'true' }), {
+      name: 'TypeError',
+      message: /CRITICAL: patch\.isMinimized must be a boolean when provided\./
+    });
+
+    // Failure Path 2: number instead of boolean
+    assert.throws(() => updateSessionInline(tmpDir, 'conv-r45-1', { isMinimized: 1 }), {
+      name: 'TypeError',
+      message: /CRITICAL: patch\.isMinimized must be a boolean when provided\./
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
