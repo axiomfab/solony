@@ -1687,6 +1687,63 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 .form-group input, .form-group select, .form-group textarea { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--border-subtle); background: rgba(255, 255, 255, 0.06); color: inherit; font-size: 12.5px; font-family: inherit; outline: none; }
 .form-group input:focus, .form-group select:focus, .form-group textarea:focus { border-color: var(--accent-blue); }
 .form-group select option { background: #0f172a; color: #f8fafc; }
+
+.lw-model-label-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lw-model-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.lw-model-badge.is-preselected {
+  background: rgba(168, 85, 247, 0.16);
+  border: 1px solid rgba(168, 85, 247, 0.44);
+  color: #e9d5ff;
+  cursor: default;
+}
+
+.lw-model-badge.is-overridden {
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.lw-model-badge.is-overridden:hover,
+.lw-model-badge.is-overridden:focus-visible {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.44);
+  color: #e9d5ff;
+  outline: none;
+}
+
+.form-group select.is-roadmap-preselected {
+  border-color: rgba(168, 85, 247, 0.52);
+  box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.18);
+}
+
+.form-group select.is-roadmap-preselected:focus {
+  border-color: #c084fc;
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.22);
+}
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-shrink: 0; }
 .modal-card.is-launching .form-group input,
 .modal-card.is-launching .form-group select,

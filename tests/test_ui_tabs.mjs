@@ -75,6 +75,8 @@ const {
   buildAddMilestoneForm,
   buildEditSessionForm,
   buildModelOptionsHtml,
+  resolveRecommendedModelDetailsForMilestones,
+  computeModelRecommendationBadgeState,
   buildLaunchWorkerForm,
   resolveArchiveWrapUpDefaults,
   buildClientArchiveWrapUpPlan,
@@ -5420,6 +5422,234 @@ test('R43 (#82) Remove unused worker session clustering UI and backend routes - 
   assert.throws(() => formatWorkspaceWorkerBadge(-1), {
     name: 'TypeError',
     message: /CRITICAL: workerCount must be a non-negative integer\./
+  });
+});
+
+test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highlight, and override/reset - Happy Path & Failure Paths', () => {
+  const models = [
+    { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }
+  ];
+  const roadmap = [
+    { id: 'R44', title: 'Align Modal', status: 'PLANNED', recommendedModel: 'hydrogen', linkedIssues: [{ number: 83 }], subTasks: [] },
+    { id: 'R45', title: 'Persist State', status: 'PLANNED', recommendedModel: null, linkedIssues: [{ number: 85 }], subTasks: [] },
+    { id: 'R46', title: 'Model Badge', status: 'PLANNED', recommendedModel: 'carbon', linkedIssues: [{ number: 84 }], subTasks: [] }
+  ];
+
+  // 1. Helper unit checks (preselected, overridden, none)
+  const details = resolveRecommendedModelDetailsForMilestones(roadmap, ['R44'], models);
+  assert.deepEqual(details, {
+    milestoneId: 'R44',
+    tag: 'hydrogen',
+    modelId: 'gemini-4-hydrogen-medium',
+    modelLabel: 'Gemini 4 Hydrogen (Medium)'
+  });
+  const preselectedBadge = computeModelRecommendationBadgeState(details, 'gemini-4-hydrogen-medium');
+  assert.equal(preselectedBadge.mode, 'preselected');
+  assert.equal(preselectedBadge.isPreselected, true);
+  assert.equal(preselectedBadge.text, '\u2691 From R44');
+  assert.equal(preselectedBadge.tooltip, 'Preselected from R44 [model:hydrogen]');
+
+  const overriddenBadge = computeModelRecommendationBadgeState(details, 'gemini-4-carbon-medium');
+  assert.equal(overriddenBadge.mode, 'overridden');
+  assert.equal(overriddenBadge.isOverridden, true);
+  assert.equal(overriddenBadge.text, 'R44 recommends Gemini 4 Hydrogen (Medium)');
+
+  const emptyBadge = computeModelRecommendationBadgeState(null, 'gemini-4-argon-medium');
+  assert.equal(emptyBadge.mode, 'none');
+  assert.equal(emptyBadge.text, '');
+  assert.match(emptyBadge.className, /\bhidden\b/);
+
+  // 2. buildLaunchWorkerForm renders badge & select highlight when recommendedModel matches, and hides when untagged
+  const taggedHtml = buildLaunchWorkerForm({
+    title: 'Modal Polish',
+    roadmap,
+    roadmapItemIds: ['R44'],
+    availableModels: models,
+    activeModelId: 'gemini-4-argon-medium'
+  });
+  assert.match(taggedHtml, /id="lw-model-badge" class="lw-model-badge is-preselected" title="Preselected from R44 \[model:hydrogen\]">⚑ From R44<\/span>/);
+  assert.match(taggedHtml, /<select id="inp-lw-model" class="is-roadmap-preselected">/);
+
+  const untaggedHtml = buildLaunchWorkerForm({
+    title: 'Untagged',
+    roadmap,
+    roadmapItemIds: ['R45'],
+    availableModels: models,
+    activeModelId: 'gemini-4-argon-medium'
+  });
+  assert.match(untaggedHtml, /id="lw-model-badge" class="lw-model-badge hidden"/);
+  assert.doesNotMatch(untaggedHtml, /<select id="inp-lw-model" class="is-roadmap-preselected">/);
+
+  // 3. promptLaunchWorkerSession interactive lifecycle: preselected -> manual override -> click reset -> remove chip
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c)
+    };
+  };
+  const createInteractiveDoc = () => {
+    const elements = new Map();
+    const registerDynamicContainer = (el) => {
+      let htmlState = '';
+      let childButtons = [];
+      Object.defineProperty(el, 'innerHTML', {
+        get: () => htmlState,
+        set: (nextHtml) => {
+          htmlState = String(nextHtml || '');
+          childButtons = [];
+          for (const m of htmlState.matchAll(/<button[^>]*data-chip-remove="([^"]+)"[^>]*>/g)) {
+            const val = m[1];
+            childButtons.push({ attr: 'data-chip-remove', val, onclick: null, getAttribute: (n) => (n === 'data-chip-remove' ? val : null) });
+          }
+          for (const m of htmlState.matchAll(/<button[^>]*data-picker-option="([^"]+)"[^>]*>/g)) {
+            const val = m[1];
+            childButtons.push({ attr: 'data-picker-option', val, onclick: null, onmousedown: null, getAttribute: (n) => (n === 'data-picker-option' ? val : null) });
+          }
+        }
+      });
+      el.querySelectorAll = (sel) => {
+        if (sel === '[data-chip-remove]') return childButtons.filter((b) => b.attr === 'data-chip-remove');
+        if (sel === '[data-picker-option]') return childButtons.filter((b) => b.attr === 'data-picker-option');
+        return [];
+      };
+      return el;
+    };
+    const bodyEl = {};
+    let bodyHtml = '';
+    Object.defineProperty(bodyEl, 'innerHTML', {
+      get: () => bodyHtml,
+      set: (html) => {
+        bodyHtml = String(html || '');
+        const tagRe = /<(input|select|textarea|div|span)\b([^>]*)>/gi;
+        let m;
+        while ((m = tagRe.exec(bodyHtml)) !== null) {
+          const tag = m[1].toLowerCase();
+          const attrs = m[2];
+          const idMatch = attrs.match(/\bid="([^"]+)"/);
+          if (!idMatch) continue;
+          const id = idMatch[1];
+          const classMatch = attrs.match(/\bclass="([^"]+)"/);
+          const clsList = classMatch ? classMatch[1].split(/\s+/).filter(Boolean) : [];
+          const valMatch = attrs.match(/\bvalue="([^"]*)"/);
+          let initialVal = valMatch ? valMatch[1] : '';
+          if (tag === 'select') {
+            const closeIdx = bodyHtml.indexOf('</select>', m.index);
+            const inner = closeIdx > m.index ? bodyHtml.slice(m.index, closeIdx) : '';
+            const selOpt = inner.match(/<option[^>]*value="([^"]*)"[^>]*\bselected\b/i)
+              || inner.match(/<option[^>]*value="([^"]*)"/i);
+            if (selOpt) initialVal = selOpt[1];
+          }
+          const el = {
+            id,
+            value: initialVal,
+            textContent: '',
+            title: '',
+            style: { display: '' },
+            classList: makeClassList(clsList),
+            attrs: {},
+            setAttribute: function (k, v) { this.attrs[k] = String(v); },
+            removeAttribute: function (k) { delete this.attrs[k]; },
+            focus: () => {},
+            onclick: null,
+            onkeydown: null,
+            onchange: null
+          };
+          if (id.startsWith('chips-') || id.startsWith('dropdown-') || id === 'lw-git-strategy-icon') {
+            registerDynamicContainer(el);
+          }
+          if (id.startsWith('picker-')) {
+            el.contains = () => true;
+          }
+          elements.set(id, el);
+        }
+      }
+    });
+    elements.set('modal-card', { classList: makeClassList(['modal-card']) });
+    elements.set('modal-overlay', { classList: makeClassList(['modal-overlay', 'hidden']) });
+    elements.set('modal-title', { textContent: '' });
+    elements.set('modal-body', bodyEl);
+    elements.set('modal-confirm', { disabled: false, textContent: 'Confirm' });
+    elements.set('modal-cancel', { disabled: false });
+    return {
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => ({ focus: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+  };
+
+  const doc = createInteractiveDoc();
+  const confirm = promptLaunchWorkerSession({
+    doc,
+    roadmap,
+    issues: [],
+    availableModels: models,
+    activeModelId: 'gemini-4-argon-medium',
+    preselectedMilestoneId: 'R44',
+    preselectedTitle: 'Align Modal',
+    apiCall: async () => ({ formattedTitle: 'T', prompt: 'P' }),
+    startConversation: async () => ({ conversationId: 'conv-1' }),
+    onCompleted: () => {}
+  });
+
+  const modelSelect = doc.getElementById('inp-lw-model');
+  const badgeEl = doc.getElementById('lw-model-badge');
+  assert.equal(modelSelect.value, 'gemini-4-hydrogen-medium');
+  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), true);
+  assert.equal(badgeEl.classList.contains('is-preselected'), true);
+  assert.equal(badgeEl.classList.contains('hidden'), false);
+  assert.equal(badgeEl.textContent, '\u2691 From R44');
+  assert.equal(badgeEl.title, 'Preselected from R44 [model:hydrogen]');
+
+  // User overrides dropdown to Carbon -> badge becomes muted override indicator, highlight removed
+  modelSelect.value = 'gemini-4-carbon-medium';
+  modelSelect.onchange();
+  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), false);
+  assert.equal(badgeEl.classList.contains('is-overridden'), true);
+  assert.equal(badgeEl.classList.contains('is-preselected'), false);
+  assert.equal(badgeEl.textContent, 'R44 recommends Gemini 4 Hydrogen (Medium)');
+  assert.equal(typeof badgeEl.onclick, 'function');
+
+  // Clicking override badge re-applies Hydrogen and restores preselected highlight
+  badgeEl.onclick();
+  assert.equal(modelSelect.value, 'gemini-4-hydrogen-medium');
+  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), true);
+  assert.equal(badgeEl.classList.contains('is-preselected'), true);
+  assert.equal(badgeEl.textContent, '\u2691 From R44');
+
+  // Switching roadmap chip to R46 ([model:carbon]) updates badge & model
+  confirm.pickers.roadmap.setSelected(['R46']);
+  assert.equal(modelSelect.value, 'gemini-4-carbon-medium');
+  assert.equal(badgeEl.textContent, '\u2691 From R46');
+  assert.equal(badgeEl.title, 'Preselected from R46 [model:carbon]');
+
+  // Removing roadmap chips clears badge and highlight
+  confirm.pickers.roadmap.setSelected([]);
+  assert.equal(modelSelect.value, 'gemini-4-argon-medium');
+  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), false);
+  assert.equal(badgeEl.classList.contains('hidden'), true);
+  assert.equal(badgeEl.textContent, '');
+
+  // 4. Failure Paths (strict input validation)
+  assert.throws(() => resolveRecommendedModelDetailsForMilestones(/** @type {any} */ ('bad'), ['R44']), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmapOrCatalog must be an Array\./
+  });
+  assert.throws(() => resolveRecommendedModelDetailsForMilestones([], /** @type {any} */ ('R44')), {
+    name: 'TypeError',
+    message: /CRITICAL: milestoneIds must be an Array\./
+  });
+  assert.throws(() => computeModelRecommendationBadgeState(/** @type {any} */ ('bad'), 'gemini-4-argon-medium'), {
+    name: 'TypeError',
+    message: /CRITICAL: recommendedInfo must be an object or null\./
+  });
+  assert.throws(() => computeModelRecommendationBadgeState(null, /** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: currentModelId must be a string when provided\./
   });
 });
 
