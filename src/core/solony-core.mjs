@@ -104,6 +104,7 @@ export {
   isSubprocessTimeoutError,
   createSubprocessTimeoutError,
   resolveArchiveCommitTarget,
+  resolveArchiveShipMilestoneTarget,
   refreshSessionGitAfterCommit,
   resolveTargetMilestoneId,
   collectIssueNumbersForClose,

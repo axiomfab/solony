@@ -1430,6 +1430,13 @@
       : '';
 
     const steps = [];
+    if (payload.shipMilestone && milestoneId) {
+      steps.push({
+        id: 'ship_milestone',
+        activeLabel: `Shipping milestone ${milestoneId}…`,
+        doneLabel: `Shipped ${milestoneId}`
+      });
+    }
     if (payload.commitChanges) {
       steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
     }
@@ -1448,13 +1455,6 @@
         id: 'close_issue',
         activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
         doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
-      });
-    }
-    if (payload.shipMilestone && milestoneId) {
-      steps.push({
-        id: 'ship_milestone',
-        activeLabel: `Shipping milestone ${milestoneId}…`,
-        doneLabel: `Shipped ${milestoneId}`
       });
     }
     steps.push({ id: 'archive', activeLabel: 'Archiving worker session…', doneLabel: 'Archived session' });
