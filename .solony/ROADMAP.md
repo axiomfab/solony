@@ -70,4 +70,5 @@
   - [ ] **[R37.1]** Simplify archive wrap-up progress to current step only, match progress % color, and add animated spinner [#76]
   - [ ] **[R37.2]** Add Minimize / Maximize toggle to worker card overflow menu [#72]
 - [ ] **[R38]** Sort 100% Completed Sessions Below Active Sessions by Default [#73]
-- [ ] **[R39]** Persist Collapsed / Expanded Workspace State in Program Portfolio View [#77]
+- [x] **[R39]** Persist Collapsed / Expanded Workspace State in Program Portfolio View [#77]
+- [ ] **[R40]** Support Inline `[model:...]` Roadmap Tags, `solony_get_available_models` MCP Tool, and Launch Auto-Preselection [#78]
