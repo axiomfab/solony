@@ -197,6 +197,56 @@
     return minimizedCardIds;
   }
 
+  /**
+   * Synchronizes minimized worker card IDs from backend board or portfolio state,
+   * preserving any in-flight optimistic toggles listed in `pendingIds`.
+   * @param {object} state
+   * @param {Set<string>} minimizedCardIds
+   * @param {Set<string>|null} [pendingIds=null]
+   * @returns {Set<string>}
+   */
+  function isSetInstance(val) {
+    return val instanceof Set || Object.prototype.toString.call(val) === '[object Set]';
+  }
+
+  function syncMinimizedCardIdsFromState(state, minimizedCardIds, pendingIds = null) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('CRITICAL: state must be a non-null plain object.');
+    }
+    if (!isSetInstance(minimizedCardIds)) {
+      throw new TypeError('CRITICAL: minimizedCardIds must be a Set.');
+    }
+    if (pendingIds !== null && pendingIds !== undefined && !isSetInstance(pendingIds)) {
+      throw new TypeError('CRITICAL: pendingIds must be null, undefined, or a Set.');
+    }
+    const sessions = [];
+    if (state.mode === 'PROGRAM' && Array.isArray(state.workspaces)) {
+      for (const w of state.workspaces) {
+        if (!w || !w.board) continue;
+        if (Array.isArray(w.board.atomicProjects)) sessions.push(...w.board.atomicProjects);
+        if (Array.isArray(w.board.scratchSessions)) sessions.push(...w.board.scratchSessions);
+      }
+    } else {
+      if (Array.isArray(state.atomicProjects)) sessions.push(...state.atomicProjects);
+      if (Array.isArray(state.scratchSessions)) sessions.push(...state.scratchSessions);
+    }
+    const seenIds = new Set();
+    for (const s of sessions) {
+      if (!s || typeof s.conversationId !== 'string' || !s.conversationId.trim()) continue;
+      const id = s.conversationId.trim();
+      seenIds.add(id);
+      if (pendingIds && pendingIds.has(id)) continue;
+      if (s.isMinimized === true) minimizedCardIds.add(id);
+      else if (s.isMinimized === false) minimizedCardIds.delete(id);
+    }
+    for (const existingId of Array.from(minimizedCardIds)) {
+      if (!seenIds.has(existingId) && !(pendingIds && pendingIds.has(existingId))) {
+        minimizedCardIds.delete(existingId);
+      }
+    }
+    return minimizedCardIds;
+  }
+
   const WORKERS_SORT_STORAGE_KEY = 'solony.workersSortMode';
   const VALID_SORT_MODES = new Set(['manual', 'recent', 'triage', 'progress-desc', 'progress-asc', 'milestone']);
   const DEFAULT_SORT_MODE = 'manual';
@@ -2216,9 +2266,10 @@
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const archiveProgressMap = cardOpts && cardOpts.archiveProgressMap instanceof Map ? cardOpts.archiveProgressMap : new Map();
     const archiveActionErrors = cardOpts && cardOpts.archiveActionErrors instanceof Map ? cardOpts.archiveActionErrors : new Map();
-    const minimizedCardIds = cardOpts && cardOpts.minimizedCardIds instanceof Set ? cardOpts.minimizedCardIds : new Set();
+    const hasMinimizedSet = Boolean(cardOpts && cardOpts.minimizedCardIds instanceof Set);
+    const minimizedCardIds = hasMinimizedSet ? cardOpts.minimizedCardIds : new Set();
     const availableModels = cardOpts && Array.isArray(cardOpts.availableModels) ? cardOpts.availableModels : [];
-    const isMinimized = minimizedCardIds.has(s.conversationId);
+    const isMinimized = hasMinimizedSet ? minimizedCardIds.has(s.conversationId) : Boolean(s.isMinimized);
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
@@ -2928,6 +2979,7 @@
     persistWorkspaceCollapseState,
     resolveInitialMinimizedCardIds,
     persistMinimizedCardIds,
+    syncMinimizedCardIdsFromState,
     dismissOverflowMenus,
     adjustGitDropdownPlacement,
     formatCardDisplayTitle,

@@ -367,7 +367,8 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       roadmapItemId: finalPrimaryRoadmap,
       roadmapItemIds: finalRoadmapIds,
       issue: finalPrimaryIssue,
-      issues: finalIssues
+      issues: finalIssues,
+      isMinimized: Boolean(cleanSess.isMinimized)
     });
   }
 
