@@ -3,7 +3,7 @@
   "args": ["server.mjs"],
   "restart_policy": "always",
   "display_name": "Solony Board",
-  "description": "Contextual Program, Workspace Roadmap, Cluster Project, and Atomic Session board.",
+  "description": "Contextual Program, Workspace Roadmap, and Worker Session board.",
   "has_web_ui": true,
   "ui_config": {
     "display_name": "Solony Board",

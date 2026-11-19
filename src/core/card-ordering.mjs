@@ -26,7 +26,7 @@ export const DEFAULT_SORT_MODE = 'manual';
  * @returns {number}
  */
 function resolveOrderRank(item, customOrder, idKey) {
-  const id = item[idKey] || item.conversationId || item.clusterId || item.id;
+  const id = item[idKey] || item.conversationId || item.id;
   if (customOrder) {
     if (customOrder instanceof Map && id && customOrder.has(id)) {
       return customOrder.get(id);
@@ -41,7 +41,7 @@ function resolveOrderRank(item, customOrder, idKey) {
 }
 
 /**
- * Resolves a stable creation timestamp for a session or cluster.
+ * Resolves a stable creation timestamp for a session.
  * Defaults to `createdAt`, falls back to `updatedAt`, or an empty string.
  * @param {object} item
  * @returns {string}
@@ -189,7 +189,7 @@ function resolveMilestoneSortKey(item) {
  * @returns {string}
  */
 function resolveItemId(item) {
-  return String(item.conversationId || item.clusterId || item.id || '');
+  return String(item.conversationId || item.id || '');
 }
 
 /**
@@ -213,7 +213,7 @@ export function buildCustomOrderMap(orderedIds) {
 }
 
 /**
- * Sorts any list of board cards (sessions, clusters, or mixed) stably according to configurable modes:
+ * Sorts any list of board cards stably according to configurable modes:
  * - 'manual': Pinned first, custom rank, creation timestamp descending, ID tie-breaker.
  * - 'recent': Pinned first, live working items, latest activity timestamp descending, tie-breaker.
  * - 'triage': Pinned first, health triage rank (blocked -> waiting -> active in-progress -> idle in-progress -> completed), latest activity, tie-breaker.
@@ -322,8 +322,8 @@ export function sortBoardCards(cards, options = {}) {
       }
     } else {
       // Manual / Custom
-      const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
-      const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+      const aRank = resolveOrderRank(a, customOrder, 'conversationId');
+      const bRank = resolveOrderRank(b, customOrder, 'conversationId');
       if (Number.isFinite(aRank) && Number.isFinite(bRank) && aRank !== bRank) {
         return aRank - bRank;
       }
@@ -373,19 +373,4 @@ export function sortSessionsStably(sessions, options = {}) {
     throw new TypeError('CRITICAL: sessions must be an Array.');
   }
   return sortBoardCards(sessions, options);
-}
-
-/**
- * Sorts clusters stably (delegates to sortBoardCards).
- * @param {Array<object>} clusters
- * @param {object} [options]
- * @param {string} [options.sortMode='manual']
- * @param {Map<string, number> | Record<string, number>} [options.customOrderMap]
- * @returns {Array<object>}
- */
-export function sortClustersStably(clusters, options = {}) {
-  if (!Array.isArray(clusters)) {
-    throw new TypeError('CRITICAL: clusters must be an Array.');
-  }
-  return sortBoardCards(clusters, options);
 }

@@ -7,7 +7,7 @@ import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
 import { loadWorkspaceRoadmap, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
-import { upsertRoadmapItem } from './cluster-manager.mjs';
+import { upsertRoadmapItem } from './roadmap-updater.mjs';
 
 export const DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS = 30_000;
 

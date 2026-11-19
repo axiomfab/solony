@@ -3,7 +3,6 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
-  bundleSessionsToCluster,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
@@ -25,10 +24,8 @@ import {
   recoverOrphanedArchiveWrapUpJobs,
   runScopedGitBoardMutationAsync,
   startArchiveWrapUpJob,
-  unbundleSession,
   updateSessionInline,
   setSessionAlertSilence,
-  upsertClusterDeliverable,
   upsertRoadmapItem,
   setRoadmapItemStatus,
   fetchGitHubIssues,
@@ -195,8 +192,7 @@ app.api('/api/elevate', (data) => {
     issue: data.issue,
     issues: data.issues,
     roadmapItemId: data.roadmapItemId,
-    roadmapItemIds: data.roadmapItemIds,
-    clusterId: data.clusterId
+    roadmapItemIds: data.roadmapItemIds
   });
   if (updated.title || updated.roadmapItemId || (Array.isArray(updated.roadmapItemIds) && updated.roadmapItemIds.length > 0)) {
     const formatted = formatWorkerSessionTitle({
@@ -217,9 +213,6 @@ app.api('/api/demote', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  if (data.clusterId && typeof data.clusterId === 'string' && data.clusterId.trim()) {
-    unbundleSession(canonicalRoot, data.conversationId, data.clusterId);
-  }
   demoteSessionToScratch(canonicalRoot, data.conversationId);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
@@ -431,33 +424,6 @@ app.api('/api/prepare-launch', async (data) => {
   }
 }, 'POST');
 
-app.api('/api/bundle', (data) => {
-  if (!data || typeof data.clusterId !== 'string' || typeof data.title !== 'string') {
-    throw new TypeError('CRITICAL: clusterId and title are required to bundle sessions.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  bundleSessionsToCluster(canonicalRoot, {
-    clusterId: data.clusterId,
-    title: data.title,
-    roadmapItemId: data.roadmapItemId !== undefined ? data.roadmapItemId : undefined,
-    sessionIds: Array.isArray(data.sessionIds) ? data.sessionIds : [],
-    branchPatterns: Array.isArray(data.branchPatterns) ? data.branchPatterns : undefined,
-    deliverables: Array.isArray(data.deliverables) ? data.deliverables : undefined
-  });
-  return getWorkspaceBoardState(canonicalRoot);
-}, 'POST');
-
-app.api('/api/unbundle', (data) => {
-  if (!data || typeof data.conversationId !== 'string' || typeof data.clusterId !== 'string') {
-    throw new TypeError('CRITICAL: conversationId and clusterId are required to unbundle.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  unbundleSession(canonicalRoot, data.conversationId, data.clusterId);
-  return getWorkspaceBoardState(canonicalRoot);
-}, 'POST');
-
 app.api('/api/roadmap', (data) => {
   if (!data || typeof data.id !== 'string' || typeof data.title !== 'string') {
     throw new TypeError('CRITICAL: Roadmap item id and title are required.');
@@ -486,20 +452,6 @@ app.api('/api/roadmap-status', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   setRoadmapItemStatus(canonicalRoot, { id: data.id.trim(), status: data.status.trim() });
-  return getWorkspaceBoardState(canonicalRoot);
-}, 'POST');
-
-app.api('/api/cluster-deliverable', (data) => {
-  if (!data || typeof data.clusterId !== 'string' || typeof data.id !== 'string') {
-    throw new TypeError('CRITICAL: clusterId and deliverable id are required.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  upsertClusterDeliverable(canonicalRoot, data.clusterId, {
-    id: data.id,
-    title: data.title,
-    done: Boolean(data.done)
-  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
@@ -602,8 +554,8 @@ app.api('/api/reorder-cards', (data) => {
   if (!data || typeof data !== 'object') {
     throw new TypeError('CRITICAL: payload must be a non-null object.');
   }
-  if (data.targetTier !== 'ATOMIC' && data.targetTier !== 'SCRATCH' && data.targetTier !== 'CLUSTER') {
-    throw new TypeError('CRITICAL: targetTier must be ATOMIC, SCRATCH, or CLUSTER.');
+  if (data.targetTier !== 'ATOMIC' && data.targetTier !== 'SCRATCH') {
+    throw new TypeError('CRITICAL: targetTier must be ATOMIC or SCRATCH.');
   }
   if (!Array.isArray(data.orderedIds)) {
     throw new TypeError('CRITICAL: orderedIds must be an Array.');
@@ -617,14 +569,13 @@ app.api('/api/reorder-cards', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const orderFilePath = join(canonicalRoot, '.solony', 'board-order.json');
-  const defaultOrder = { active: [], scratch: [], clusters: [] };
+  const defaultOrder = { active: [], scratch: [] };
   const parsed = existsSync(orderFilePath) ? readJsonSafe(orderFilePath, null) : null;
   const currentOrder = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : defaultOrder;
 
   const cleanIds = data.orderedIds.map((id) => id.trim());
   if (data.targetTier === 'ATOMIC') currentOrder.active = cleanIds;
   else if (data.targetTier === 'SCRATCH') currentOrder.scratch = cleanIds;
-  else if (data.targetTier === 'CLUSTER') currentOrder.clusters = cleanIds;
 
   writeJsonAtomic(orderFilePath, currentOrder);
   return getWorkspaceBoardState(canonicalRoot);

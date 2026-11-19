@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { initWorkspace, initProgram, computeProgress } from '../src/core/initializers.mjs';
 
-test('initWorkspace - Happy Path: scaffolds .solony/workspace.json, projects/, and sessions/', () => {
+test('initWorkspace - Happy Path: scaffolds .solony/workspace.json and sessions/', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-init-ws-'));
   try {
     const ws = initWorkspace(tmpDir, {
@@ -28,7 +28,7 @@ test('initWorkspace - Happy Path: scaffolds .solony/workspace.json, projects/, a
     assert.equal(ws.enabled, true);
     assert.equal(ws.roadmap.length, 1);
     assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'workspace.json')), true);
-    assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'projects')), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'projects')), false);
     assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'sessions')), true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -30,7 +30,7 @@
 
   /**
    * Reconciles a card grid element's children in-place against a list of data items.
-   * Matches nodes by key (session conversationId or cluster clusterId), updating
+   * Matches nodes by key (session conversationId), updating
    * inner content and attributes without recreating DOM elements or losing scroll/focus.
    * @param {HTMLElement} gridElement
    * @param {Array<object>} items
@@ -54,7 +54,7 @@
 
     const existingMap = new Map();
     for (const child of Array.from(gridElement.children)) {
-      const key = child.getAttribute('data-session-id') || child.getAttribute('data-cluster-card') || child.getAttribute('data-id');
+      const key = child.getAttribute('data-session-id') || child.getAttribute('data-id');
       if (key) {
         existingMap.set(key, child);
       }
@@ -139,7 +139,7 @@
 
     // Remove obsolete items
     for (const child of Array.from(gridElement.children)) {
-      const key = child.getAttribute('data-session-id') || child.getAttribute('data-cluster-card') || child.getAttribute('data-id');
+      const key = child.getAttribute('data-session-id') || child.getAttribute('data-id');
       if (key && !seenKeys.has(key)) {
         gridElement.removeChild(child);
       }
@@ -163,8 +163,8 @@
     if (!state || typeof state !== 'object') {
       throw new TypeError('CRITICAL: state must be a valid object.');
     }
-    if (!renderers || typeof renderers.renderClusterCard !== 'function' || typeof renderers.renderSessionCard !== 'function') {
-      throw new TypeError('CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions.');
+    if (!renderers || typeof renderers.renderSessionCard !== 'function') {
+      throw new TypeError('CRITICAL: renderers must contain a renderSessionCard function.');
     }
     if (cardOpts !== null && typeof cardOpts !== 'object') {
       throw new TypeError('CRITICAL: cardOpts must be an object or undefined.');
@@ -190,21 +190,16 @@
       ? renderers.sortBoardCards
       : (root.SolonyCards && typeof root.SolonyCards.sortBoardCards === 'function' ? root.SolonyCards.sortBoardCards : null);
 
-    const clusters = Array.isArray(state.clusters) ? state.clusters : [];
     const atomics = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
-    const rawActiveItems = [
-      ...clusters.map((c) => ({ ...c, __kind: 'cluster' })),
-      ...atomics.map((a) => ({ ...a, __kind: 'atomic' }))
-    ];
     const activeItems = (sortMode !== 'manual' && sortFn)
-      ? sortFn(rawActiveItems, { sortMode })
-      : rawActiveItems;
+      ? sortFn(atomics, { sortMode })
+      : atomics;
 
     reconcileCardGrid(
       activeGrid,
       activeItems,
-      (item) => item.__kind === 'cluster' ? renderers.renderClusterCard(item, effectiveCardOpts) : renderers.renderSessionCard(item, false, effectiveCardOpts),
-      (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
+      (item) => renderers.renderSessionCard(item, false, effectiveCardOpts),
+      (item) => item.conversationId
     );
 
     const activeTitleEl = doc.getElementById('active-workers-title');
@@ -256,8 +251,8 @@
     if (!state || typeof state !== 'object' || Array.isArray(state)) {
       throw new TypeError('CRITICAL: state must be a valid object.');
     }
-    if (!renderers || typeof renderers.renderClusterCard !== 'function' || typeof renderers.renderSessionCard !== 'function') {
-      throw new TypeError('CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions.');
+    if (!renderers || typeof renderers.renderSessionCard !== 'function') {
+      throw new TypeError('CRITICAL: renderers must contain a renderSessionCard function.');
     }
 
     const listEl = doc.getElementById('program-workspaces-list');
@@ -268,9 +263,8 @@
     const visibleWorkspaces = hideIdle
       ? allWorkspaces.filter((w) => {
           if (!w || !w.reachable || !w.board) return true;
-          const cLen = Array.isArray(w.board.clusters) ? w.board.clusters.length : 0;
           const aLen = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
-          return (cLen + aLen) > 0;
+          return aLen > 0;
         })
       : allWorkspaces;
 
@@ -325,16 +319,15 @@
         const board = wsEntry.board;
         const ws = board.workspace || {};
         const roadmap = Array.isArray(ws.roadmap) ? ws.roadmap : [];
-        const clusters = Array.isArray(board.clusters) ? board.clusters : [];
         const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
-        const activeWorkersCount = clusters.length + atomics.length;
+        const activeWorkersCount = atomics.length;
         const isIdle = activeWorkersCount === 0;
         const prevIdleAttr = sectionEl.getAttribute('data-is-idle');
         if (prevIdleAttr !== null && prevIdleAttr !== String(isIdle)) {
           return false;
         }
 
-        const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
+        const isAnyWorking = atomics.some((a) => Boolean(a.isWorking));
         if (sectionEl.classList && typeof sectionEl.classList.toggle === 'function') {
           sectionEl.classList.toggle('is-working', isAnyWorking);
         }
@@ -347,7 +340,7 @@
                   ? root.SolonyCards.formatWorkspaceWorkerBadge
                   : null);
             const nextBadge = badgeFn
-              ? badgeFn(clusters.length, atomics.length)
+              ? badgeFn(activeWorkersCount)
               : (activeWorkersCount === 0 ? 'Idle' : `${activeWorkersCount} worker${activeWorkersCount === 1 ? '' : 's'}`);
             if (countsEl.textContent !== nextBadge) {
               countsEl.textContent = nextBadge;
@@ -355,9 +348,7 @@
             if (typeof countsEl.setAttribute === 'function') {
               const nextTooltip = isIdle
                 ? 'No active workers'
-                : (clusters.length > 0 && atomics.length > 0
-                    ? `${activeWorkersCount} active workers (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} session${atomics.length === 1 ? '' : 's'})`
-                    : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`);
+                : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`;
               if (typeof countsEl.getAttribute !== 'function' || countsEl.getAttribute('title') !== nextTooltip) {
                 countsEl.setAttribute('title', nextTooltip);
               }
@@ -375,25 +366,18 @@
           roadmap
         };
 
-        const activeItems = [
-          ...clusters.map((c) => ({ ...c, __kind: 'cluster' })),
-          ...atomics.map((a) => ({ ...a, __kind: 'atomic' }))
-        ];
-
         reconcileCardGrid(
           gridEl,
-          activeItems,
-          (item) => item.__kind === 'cluster'
-            ? renderers.renderClusterCard(item, wsCardOpts)
-            : renderers.renderSessionCard(item, false, wsCardOpts),
-          (item) => item.__kind === 'cluster' ? item.clusterId : item.conversationId
+          atomics,
+          (item) => renderers.renderSessionCard(item, false, wsCardOpts),
+          (item) => item.conversationId
         );
       }
     }
 
     const totalWorkers = allWorkspaces.reduce((sum, w) => {
       if (!w || !w.reachable || !w.board) return sum;
-      return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+      return sum + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
     }, 0);
 
     const titleEl = doc.getElementById('program-portfolio-title');

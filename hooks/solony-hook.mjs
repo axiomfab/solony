@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsonSafe, writeJsonAtomic } from '../src/core/fs-atomic.mjs';
@@ -46,31 +46,8 @@ export function buildPrunedWorktreeNotice(session, canonicalRoot) {
 export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), call `solony_set_progress` (preferred) or include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
 
 /**
- * Loads all active cluster definitions from `<canonicalRoot>/.solony/projects/`,
- * safely skipping corrupted or NUL-filled files.
- * @param {string} canonicalRoot
- * @returns {Array<object>}
- */
-function loadClusters(canonicalRoot) {
-  const projectsDir = join(canonicalRoot, '.solony', 'projects');
-  if (!existsSync(projectsDir)) {
-    return [];
-  }
-  const clusters = [];
-  for (const entry of readdirSync(projectsDir)) {
-    if (entry.endsWith('.json') && !entry.startsWith('.')) {
-      const parsed = readJsonSafe(join(projectsDir, entry), null);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        clusters.push(parsed);
-      }
-    }
-  }
-  return clusters;
-}
-
-/**
  * Builds the key describing which project context the agent has been told about.
- * A change in tier, milestone, cluster, or linked worktree changes the key and
+ * A change in tier, milestone, or linked worktree changes the key and
  * triggers exactly one `[Solony Active Project Context]` injection.
  * @param {object} session
  * @returns {string}
@@ -83,7 +60,7 @@ export function buildSessionContextKey(session) {
     throw new TypeError('CRITICAL: session.tier must be a non-empty string.');
   }
   const worktree = session.isLinkedWorktree && typeof session.worktreePath === 'string' ? session.worktreePath : '';
-  return [session.tier, session.roadmapItemId || '', session.clusterId || '', worktree].join('|');
+  return [session.tier, session.roadmapItemId || '', worktree].join('|');
 }
 
 /**
@@ -116,7 +93,6 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
 
   const assignment = [
     session.roadmapItemId ? `Roadmap Milestone: ${session.roadmapItemId}` : null,
-    session.clusterId ? `Cluster: ${session.clusterId}` : null,
     issueAssignment
   ].filter(Boolean).join(' | ');
 
@@ -266,12 +242,11 @@ export function processHookEvent(eventName, payload) {
     const existing = readSessionFile(sessionFile);
     if (existing) {
       if (existing.tier !== 'ATOMIC' && existing.tier !== 'ARCHIVED') {
-        const clusters = loadClusters(canonicalRoot);
         const evaluated = evaluateAutoElevation({
           ...existing,
           annotationTitle: initialBrainCheck.annotationTitle,
           firstPrompt: initialBrainCheck.firstPrompt
-        }, clusters);
+        });
         if (evaluated.tier === 'ATOMIC') {
           Object.assign(existing, evaluated);
         }
@@ -333,7 +308,7 @@ export function processHookEvent(eventName, payload) {
 
   if (cleanEvent === 'SessionStart') {
     const existingFile = join(canonicalRoot, '.solony', 'sessions', `${conversationId}.json`);
-    const existingSession = readSessionFile(existingFile) || { tier: 'SCRATCH', clusterId: null };
+    const existingSession = readSessionFile(existingFile) || { tier: 'SCRATCH' };
 
     syncSidebarTitle(conversationId, existingSession, initialBrainCheck.annotationTitle);
 
@@ -346,11 +321,10 @@ export function processHookEvent(eventName, payload) {
       `[Solony v0.2 Workspace Context]`,
       `- Workspace: ${workspace.name} (${workspace.workspaceId})`,
       `- Canonical Root: ${canonicalRoot}`,
-      `- Session ID: ${conversationId} | Current Tier: ${existingSession.tier}${existingSession.clusterId ? ` | Cluster: ${existingSession.clusterId}` : ''}`,
+      `- Session ID: ${conversationId} | Current Tier: ${existingSession.tier}`,
       roadmapLines ? `- Roadmap Milestones:\n${roadmapLines}` : `- Roadmap Milestones: (none defined)`,
       `- Chat Project Management Paths:`,
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
-      `  * Cluster Projects dir: ${canonicalRoot}/.solony/projects/<cluster-id>.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
       `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
@@ -383,8 +357,7 @@ export function processHookEvent(eventName, payload) {
       artifactDirectoryPath: payload.artifactDirectoryPath,
       lastUserInput: payload.lastUserInput
     });
-    const clusters = loadClusters(canonicalRoot);
-    const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle }, clusters);
+    const evaluated = evaluateAutoElevation({ ...created, annotationTitle: initialBrainCheck.annotationTitle });
     if (evaluated.tier !== 'ATOMIC') {
       return {};
     }
@@ -442,7 +415,6 @@ export function processHookEvent(eventName, payload) {
     }
     const stopProgress = initialBrainCheck.derivedProgress || harvested.taskProgress || existing.progress;
 
-    const clusters = loadClusters(canonicalRoot);
     const candidate = {
       ...existing,
       workspaceRoot: canonicalRoot,
@@ -469,7 +441,7 @@ export function processHookEvent(eventName, payload) {
     const isAlreadyArchived = Boolean(existing.archived || initialBrainCheck.archived || existing.status === 'ARCHIVED');
     const evaluated = isAlreadyArchived
       ? { ...candidate, archived: true, status: 'ARCHIVED' }
-      : evaluateAutoElevation(candidate, clusters);
+      : evaluateAutoElevation(candidate);
     const finalSession = (!isAlreadyArchived && evaluated.tier === 'SCRATCH')
       ? {
           schemaVersion: '0.2.0',
@@ -491,7 +463,7 @@ export function processHookEvent(eventName, payload) {
         }
       : {
           ...evaluated,
-          ...(isAlreadyArchived ? { archived: true, status: 'ARCHIVED', clusterId: null } : {}),
+          ...(isAlreadyArchived ? { archived: true, status: 'ARCHIVED' } : {}),
           isWorking: false,
           updatedAt: new Date().toISOString()
         };
@@ -501,18 +473,6 @@ export function processHookEvent(eventName, payload) {
     }
 
     writeJsonAtomic(sessionFile, finalSession);
-
-    if (finalSession.clusterId) {
-      const clusterFile = join(canonicalRoot, '.solony', 'projects', `${finalSession.clusterId}.json`);
-      const clusterData = readJsonSafe(clusterFile, null);
-      if (clusterData && typeof clusterData === 'object') {
-        const bundled = Array.isArray(clusterData.bundledSessions) ? clusterData.bundledSessions : [];
-        if (!bundled.includes(conversationId)) {
-          clusterData.bundledSessions = [...bundled, conversationId];
-          writeJsonAtomic(clusterFile, clusterData);
-        }
-      }
-    }
 
     return {};
   }

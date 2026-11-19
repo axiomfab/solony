@@ -294,7 +294,6 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
     ...(modelLabel ? { modelLabel } : {}),
     roadmapItemId: prep.launchConfig?.milestoneId || (preseededRoadmapIds.length > 0 ? preseededRoadmapIds[0] : null),
     roadmapItemIds: preseededRoadmapIds,
-    clusterId: null,
     issue: prep.launchConfig?.issue || null,
     issues: preseededIssues,
     ...(prep.launchConfig?.issuesExplicit === true && preseededIssues.length === 0 ? { issuesExplicit: true } : {}),

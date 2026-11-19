@@ -11,22 +11,21 @@ Solony is an Antigravity (`agy`) plugin consisting of four layers:
 1. **Core Engine (`src/core/*.mjs`)** — Pure Node.js ES modules (`node:fs`, `node:path`, `node:child_process`) with zero external npm runtime dependencies:
    * `solony-core.mjs`: Public barrel file exporting all core functions.
    * `git-resolver.mjs`: Resolves linked Git worktrees back to the canonical repository root (`resolveCanonicalRoot`), reads branch/dirty/ahead/merged state (`getGitMetadata`, `resolveSessionGitState`), and provisions isolated `.solony/worktrees/<slug>` checkouts (`ensureRoadmapWorktree`).
-   * `initializers.mjs`: Scaffolds `.solony/workspace.json`, `.solony/program.json`, `.solony/ROADMAP.md`, `.solony/projects/`, and `.solony/sessions/`.
-   * `roadmap-parser.mjs` & `roadmap-updater.mjs` (re-exported via `roadmap-markdown.mjs`): Parses and updates `.solony/ROADMAP.md` in-place while preserving custom markdown prose, nested subtasks (`R1.1`), and parent-child completion rollups.
+   * `initializers.mjs`: Scaffolds `.solony/workspace.json`, `.solony/program.json`, `.solony/ROADMAP.md`, and `.solony/sessions/`.
+   * `roadmap-parser.mjs` & `roadmap-updater.mjs` (re-exported via `roadmap-markdown.mjs`): Parses and updates `.solony/ROADMAP.md` in-place (`upsertRoadmapItem`, `setRoadmapItemStatus`) while preserving custom markdown prose, nested subtasks (`R1.1`), and parent-child completion rollups.
    * `github-issues.mjs`: Parses GitHub remotes, queries `gh issue list` with TTL caching and `.solony/issues.json` fallback, categorizes `bug` vs `feature` issues, and links/unlinks `[#123]` tags in `.solony/ROADMAP.md`.
-   * `session-manager.mjs` & `brain-inspector.mjs`: Harvests live session state, progress percentages, and waiting-for-user status from `~/.gemini/antigravity/brain/<id>` and `~/.gemini/antigravity/annotations/<id>.pbtxt`; manages `SCRATCH`, `ATOMIC`, and `CLUSTER` transitions.
-   * `cluster-manager.mjs`: Bundles/unbundles sessions into `.solony/projects/<cluster-id>.json` and updates roadmap items.
+   * `session-manager.mjs` & `brain-inspector.mjs`: Harvests live session state, progress percentages, and waiting-for-user status from `~/.gemini/antigravity/brain/<id>` and `~/.gemini/antigravity/annotations/<id>.pbtxt`; manages `SCRATCH` and `ATOMIC` transitions.
    * `card-ordering.mjs`: Deterministic, pinned-first card ordering using `.solony/board-order.json` so live polling updates never cause cards to jump.
-   * `portfolio-aggregator.mjs`: Combines workspace metadata, roadmap items, GitHub issues, clusters, atomic projects, and scratch sessions into the board state payload (`getWorkspaceBoardState`, `getProgramPortfolioState`). Includes crash-resilient JSON reading (`readJsonDirectory` skips NUL-byte corrupted files).
+   * `portfolio-aggregator.mjs`: Combines workspace metadata, roadmap items, GitHub issues, atomic projects, and scratch sessions into the board state payload (`getWorkspaceBoardState`, `getProgramPortfolioState`). Includes crash-resilient JSON reading (`readJsonDirectory` skips NUL-byte corrupted files).
    * `model-catalog.mjs` & `worker-launcher.mjs`: Formats standardized sidebar titles (`[R5][#1] Title`), updates `.pbtxt` annotations (`syncAnnotationTitle`), dynamically discovers Antigravity models (`discoverAvailableModels`), resolves inline `[model:<tag>]` aliases (`resolveModelIdForTag`, `buildCanonicalModelTags`, `getAvailableModelsCatalog`), and prepares worktree/prompt payloads (`prepareWorkerLaunch`).
 
 2. **Sidecar Panel (`sidecars/solony-panel/`)**:
-   * `server.mjs`: `SidecarApp` HTTP server exposing `/api/state`, `/api/models`, `/api/prepare-launch`, `/api/elevate`, `/api/demote`, `/api/session-update`, `/api/bundle`, `/api/unbundle`, `/api/roadmap`, `/api/github-issues`, `/api/link-issue`, `/api/reorder-cards`, and the overridden `/_sidecar/new-conversation` endpoint (which passes both `--model` and `--title` to `agentapi new-conversation`).
+   * `server.mjs`: `SidecarApp` HTTP server exposing `/api/state`, `/api/models`, `/api/prepare-launch`, `/api/elevate`, `/api/demote`, `/api/session-update`, `/api/roadmap`, `/api/github-issues`, `/api/link-issue`, `/api/reorder-cards`, and the overridden `/_sidecar/new-conversation` endpoint (which passes both `--model` and `--title` to `agentapi new-conversation`).
    * `ui/index.html`, `ui/styles.css`, `ui/tabs.css`: Sidecar HTML shell and dark-slate CSS styles.
-   * `ui/cards.js` (`window.SolonyCards`): Pure HTML rendering functions for tabs, roadmap rows, issue pills, git status badges, cluster cards, and session cards.
-   * `ui/modals.js` (`window.SolonyModals`): Modal controller and form builders (Add Milestone, Create/Edit Cluster, Edit Session, Launch Worker Session).
+   * `ui/cards.js` (`window.SolonyCards`): Pure HTML rendering functions for tabs, roadmap rows, issue pills, git status badges, and session cards.
+   * `ui/modals.js` (`window.SolonyModals`): Modal controller and form builders (Add Milestone, Edit Session, Launch Worker Session, Archive Session).
    * `ui/reconciler.js` (`window.SolonyReconciler`): In-place DOM reconciliation for the Workers board during 3-second polling ticks.
-   * `ui/drag-drop.js` (`window.SolonyDragDrop`): SortableJS integration for promoting/demoting/bundling/reordering cards.
+   * `ui/drag-drop.js` (`window.SolonyDragDrop`): SortableJS integration for promoting/demoting/reordering cards and workspaces.
    * `ui/app.js`: Top-level state loop, event delegation, and API client.
 
 3. **Lifecycle Hook (`hooks/solony-hook.mjs` & `hooks/hooks.json`)**:

@@ -10,7 +10,6 @@ import '../sidecars/solony-panel/ui/reconciler.js';
 const {
   formatWorkspaceWorkerBadge,
   renderProgramWorkspaceSection,
-  renderClusterCard,
   renderSessionCard
 } = globalThis.SolonyCards;
 
@@ -20,42 +19,37 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKTREE_ROOT = path.resolve(HERE, '..');
 
 test('formatWorkspaceWorkerBadge (R14 / #38) - Happy Path: formats quiet worker counts without atomic jargon', () => {
-  assert.equal(formatWorkspaceWorkerBadge(0, 0), 'Idle');
-  assert.equal(formatWorkspaceWorkerBadge(0, 1), '1 worker');
-  assert.equal(formatWorkspaceWorkerBadge(1, 0), '1 worker');
-  assert.equal(formatWorkspaceWorkerBadge(0, 2), '2 workers');
-  assert.equal(formatWorkspaceWorkerBadge(1, 2), '3 workers');
-  assert.equal(formatWorkspaceWorkerBadge(2, 3), '5 workers');
+  assert.equal(formatWorkspaceWorkerBadge(0), 'Idle');
+  assert.equal(formatWorkspaceWorkerBadge(1), '1 worker');
+  assert.equal(formatWorkspaceWorkerBadge(2), '2 workers');
+  assert.equal(formatWorkspaceWorkerBadge(3), '3 workers');
+  assert.equal(formatWorkspaceWorkerBadge(5), '5 workers');
 
-  for (const [clusters, atomics] of [[0, 0], [0, 1], [1, 0], [1, 2], [3, 4]]) {
-    assert.doesNotMatch(formatWorkspaceWorkerBadge(clusters, atomics), /\batomic\b/i);
+  for (const count of [0, 1, 2, 3, 5]) {
+    assert.doesNotMatch(formatWorkspaceWorkerBadge(count), /\batomic\b/i);
   }
 });
 
 test('formatWorkspaceWorkerBadge (R14 / #38) - Failure Paths 1 & 2: rejects negative, fractional, NaN, and non-integer inputs', () => {
-  assert.throws(() => formatWorkspaceWorkerBadge(-1, 0), {
+  assert.throws(() => formatWorkspaceWorkerBadge(-1), {
     name: 'TypeError',
-    message: /CRITICAL: clusterCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge(1.5, 0), {
+  assert.throws(() => formatWorkspaceWorkerBadge(1.5), {
     name: 'TypeError',
-    message: /CRITICAL: clusterCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge('1', 0), {
+  assert.throws(() => formatWorkspaceWorkerBadge('1'), {
     name: 'TypeError',
-    message: /CRITICAL: clusterCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge(0, -2), {
+  assert.throws(() => formatWorkspaceWorkerBadge(Number.NaN), {
     name: 'TypeError',
-    message: /CRITICAL: atomicCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge(0, Number.NaN), {
+  assert.throws(() => formatWorkspaceWorkerBadge(null), {
     name: 'TypeError',
-    message: /CRITICAL: atomicCount must be a non-negative integer\./
-  });
-  assert.throws(() => formatWorkspaceWorkerBadge(0, null), {
-    name: 'TypeError',
-    message: /CRITICAL: atomicCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
 });
 
@@ -81,9 +75,6 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
         roadmap: longRoadmap,
         issues: [{ number: 38, title: 'Declutter headers', state: 'OPEN', type: 'bug' }]
       },
-      clusters: [
-        { clusterId: 'c-1', title: 'Audio Cluster', roadmapItemId: 'R1', progress: { percent: 40 }, sessions: [] }
-      ],
       atomicProjects: [
         {
           conversationId: 's-1',
@@ -93,6 +84,14 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
           isWorking: true,
           progress: { percent: 50 },
           git: { branch: 'feat/r1-mixer', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+        },
+        {
+          conversationId: 's-2',
+          title: '[R1] Synth engine',
+          roadmapItemId: 'R1',
+          isWorking: false,
+          progress: { percent: 40 },
+          git: { branch: 'feat/r1-synth', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
         }
       ]
     }
@@ -110,13 +109,13 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
   assert.doesNotMatch(headerSlice, /class="inline-pill[^"]*"[^>]*data-program-ws-counts/);
   assert.match(
     headerSlice,
-    /<span class="program-ws-count" data-program-ws-counts="ws-music" title="2 active workers \(1 cluster, 1 session\)">2 workers<\/span>/
+    /<span class="program-ws-count" data-program-ws-counts="ws-music" title="2 active workers">2 workers<\/span>/
   );
   assert.match(headerSlice, /class="program-ws-path" title="C:\/Users\/lukas\/Documents\/Projects\/music-studio"><code>\.\.\.\/Projects\/music-studio<\/code>/);
 
   // Child cards inside the grid still receive workspace roadmap metadata
   const gridSlice = activeHtml.slice(headerEnd);
-  assert.match(gridSlice, /title="Milestone R1: Singer-Songwriters Long Milestone Title"/);
+  assert.match(gridSlice, /title="Milestone R1: Singer-Songwriters Long Milestone Title \(In Progress\)"/);
 
   // Idle workspace renders muted unboxed Idle indicator
   const idleHtml = renderProgramWorkspaceSection({
@@ -335,7 +334,7 @@ test('reconcileProgramPortfolioBoard (R14 / #38) - syncs [data-program-ws-counts
     ]
   };
 
-  const renderers = { renderClusterCard, renderSessionCard };
+  const renderers = { renderSessionCard };
   const reconciled = reconcileProgramPortfolioBoard(doc, state, renderers);
   assert.equal(reconciled, true);
   assert.equal(countsSpan.textContent, '2 workers');

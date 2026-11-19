@@ -75,4 +75,4 @@
 - [x] **[R40]** Support Inline `[model:...]` Roadmap Tags, `solony_get_available_models` MCP Tool, and Launch Auto-Preselection [#78]
 - [x] **[R41]** Mark Roadmap Milestone Shipped Before Commit, Merge, and Push in Archive Wrap-Up Pipeline [#80]
 - [x] **[R42]** Replace Nested Modal Section Cards with Flat Horizontal Separators [#81]
-- [ ] **[R43]** Remove Unused Worker Session Clustering (`+ Cluster`) UI and Backend Code [#82]
+- [x] **[R43]** Remove Unused Worker Session Clustering (`+ Cluster`) UI and Backend Code [#82]

@@ -50,8 +50,8 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { layoutAllCardGrids } = window.SolonyMasonry || {};
@@ -101,7 +101,7 @@
 
   function countProjectsForMilestone(state, rmId) {
     if (!state) return 0;
-    const all = [...(state.atomicProjects || []), ...((state.clusters || []).flatMap((c) => c.sessions || []))];
+    const all = state.atomicProjects || [];
     return all.filter((s) => (Array.isArray(s.roadmapItemIds) && s.roadmapItemIds.length > 0) ? s.roadmapItemIds.includes(rmId) : s.roadmapItemId === rmId).length;
   }
 
@@ -183,27 +183,14 @@
       for (const w of currentState.workspaces || []) {
         if (!w || !w.reachable || !w.board) continue;
         const b = w.board;
-        const allWs = [...(b.atomicProjects || []), ...(b.scratchSessions || []), ...((b.clusters || []).flatMap((c) => c.sessions || []))];
+        const allWs = [...(b.atomicProjects || []), ...(b.scratchSessions || [])];
         const found = allWs.find((s) => s.conversationId === convId);
         if (found) return found;
       }
       return null;
     }
-    const all = [...(currentState.atomicProjects || []), ...(currentState.scratchSessions || []), ...((currentState.clusters || []).flatMap((c) => c.sessions || []))];
+    const all = [...(currentState.atomicProjects || []), ...(currentState.scratchSessions || [])];
     return all.find((s) => s.conversationId === convId);
-  }
-
-  function findClusterById(clusterId) {
-    if (!currentState) return null;
-    if (currentState.mode === 'PROGRAM') {
-      for (const w of currentState.workspaces || []) {
-        if (!w || !w.reachable || !w.board) continue;
-        const found = (w.board.clusters || []).find((c) => c.clusterId === clusterId);
-        if (found) return found;
-      }
-      return null;
-    }
-    return (currentState.clusters || []).find((c) => c.clusterId === clusterId);
   }
 
   function maybeRefreshMissingIssues(chipKey, triggerEl) {
@@ -338,11 +325,11 @@
       const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
       const totalWorkers = workspaces.reduce((sum, w) => {
         if (!w || !w.reachable || !w.board) return sum;
-        return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+        return sum + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
       }, 0);
       const idleCount = workspaces.filter((w) => {
         if (!w || !w.reachable || !w.board) return false;
-        const c = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+        const c = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
         return c === 0;
       }).length;
       const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
@@ -435,7 +422,7 @@
         const reconciled = reconcileProgramPortfolioBoard(
           document,
           currentState,
-          { renderClusterCard, renderSessionCard },
+          { renderSessionCard },
           portfolioViewOpts
         );
         if (reconciled) {
@@ -467,15 +454,14 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
-        const clusters = currentState.clusters || [];
         const atomics = currentState.atomicProjects || [];
         const scratchList = currentState.scratchSessions || [];
-        const workersCount = clusters.length + atomics.length;
-        const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+        const workersCount = atomics.length;
+        const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
           const temp = document.createElement('div');
@@ -497,13 +483,12 @@
   function renderWorkspaceView(main, headerTitle) {
     const ws = currentState.workspace;
     const roadmap = ws.roadmap || [];
-    const clusters = currentState.clusters || [];
     const atomics = currentState.atomicProjects || [];
     const scratchList = currentState.scratchSessions || [];
     headerTitle.textContent = ws.name;
 
-    const workersCount = clusters.length + atomics.length;
-    const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+    const workersCount = atomics.length;
+    const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
     const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode });
@@ -714,20 +699,6 @@
             }
             console.error('Worker launch failed:', err);
           }
-        });
-      };
-    }
-
-    const newClusterBtn = document.getElementById('btn-new-cluster');
-    if (newClusterBtn) {
-      newClusterBtn.onclick = () => {
-        activeModalAction = promptCreateCluster({
-          doc: document,
-          clustersCount: (currentState.clusters || []).length,
-          roadmap,
-          buildRoadmapOptions,
-          apiCall,
-          onCompleted: onModalStateCompleted
         });
       };
     }
@@ -1170,27 +1141,6 @@
           onCompleted: onModalStateCompleted,
           onError: (err) => console.error('Edit worker details failed:', err)
         });
-      };
-    });
-
-    document.querySelectorAll('[data-edit-cluster]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const clusterId = btn.getAttribute('data-edit-cluster');
-        const clusterObj = findClusterById(clusterId);
-        if (!clusterObj) return;
-        const wsCtx = resolveCardWorkspaceContext(btn);
-        activeModalAction = promptEditCluster({ doc: document, clusterObj, roadmap: wsCtx.roadmap, escapeHtml, buildRoadmapOptions, apiCall: wsCtx.scopedApiCall, onCompleted: onModalStateCompleted });
-      };
-    });
-
-    document.querySelectorAll('[data-unbundle]').forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const wsCtx = resolveCardWorkspaceContext(btn);
-        const nextState = await wsCtx.scopedApiCall('/api/unbundle', 'POST', { conversationId: btn.getAttribute('data-unbundle'), clusterId: btn.getAttribute('data-cluster') });
-        applyNextState(nextState);
-        render();
       };
     });
 

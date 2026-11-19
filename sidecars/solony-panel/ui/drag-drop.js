@@ -19,7 +19,7 @@
   }
 
   /**
-   * Initializes SortableJS drag-and-drop zones for the Active Board, Scratch Tray, and Cluster dropzones.
+   * Initializes SortableJS drag-and-drop zones for the Active Board and Scratch Tray.
    * @param {object} opts
    * @returns {Array<object>}
    */
@@ -28,7 +28,7 @@
       throw new TypeError('CRITICAL: opts must be a non-null object.');
     }
     const { doc, Sortable, state, apiCall, onStateChange, onDragStateChange, onManualReorder } = opts;
-    if (!doc || typeof doc.getElementById !== 'function' || typeof doc.querySelectorAll !== 'function') {
+    if (!doc || typeof doc.getElementById !== 'function') {
       throw new TypeError('CRITICAL: opts.doc must be a valid DOM document object.');
     }
     if (!state || typeof state !== 'object') {
@@ -65,16 +65,13 @@
     if (activeGrid) {
       created.push(Sortable.create(activeGrid, {
         ...commonSortableOpts,
-        draggable: '.session-card, .bundled-mini-card',
+        draggable: '.session-card',
         onAdd: async (evt) => {
           const sessionId = evt.item.getAttribute('data-session-id');
-          const fromCluster = evt.item.getAttribute('data-from-cluster');
           if (!sessionId) return;
-          let nextState = fromCluster
-            ? await apiCall('/api/unbundle', 'POST', { conversationId: sessionId, clusterId: fromCluster })
-            : await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
+          let nextState = await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
           const orderedIds = Array.from(activeGrid.children)
-            .map((el) => el.getAttribute('data-session-id') || el.getAttribute('data-cluster-card'))
+            .map((el) => el.getAttribute('data-session-id'))
             .filter(Boolean);
           if (orderedIds.length > 0) {
             nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
@@ -84,7 +81,7 @@
         },
         onUpdate: async () => {
           const orderedIds = Array.from(activeGrid.children)
-            .map((el) => el.getAttribute('data-session-id') || el.getAttribute('data-cluster-card'))
+            .map((el) => el.getAttribute('data-session-id'))
             .filter(Boolean);
           if (orderedIds.length > 0) {
             const nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'ATOMIC', orderedIds });
@@ -98,12 +95,11 @@
     if (scratchGrid) {
       created.push(Sortable.create(scratchGrid, {
         ...commonSortableOpts,
-        draggable: '.session-card, .bundled-mini-card',
+        draggable: '.session-card',
         onAdd: async (evt) => {
           const sessionId = evt.item.getAttribute('data-session-id');
-          const fromCluster = evt.item.getAttribute('data-from-cluster');
           if (!sessionId) return;
-          let nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId, clusterId: fromCluster || null });
+          let nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId });
           const orderedIds = Array.from(scratchGrid.children)
             .map((el) => el.getAttribute('data-session-id'))
             .filter(Boolean);
@@ -125,26 +121,6 @@
         }
       }));
     }
-
-    doc.querySelectorAll('[data-cluster-dropzone]').forEach((zone) => {
-      const clusterId = zone.getAttribute('data-cluster-dropzone');
-      const clusterObj = (state.clusters || []).find((c) => c.clusterId === clusterId);
-      created.push(Sortable.create(zone, {
-        ...commonSortableOpts,
-        draggable: '.bundled-mini-card, .session-card',
-        onAdd: async (evt) => {
-          const sessionId = evt.item.getAttribute('data-session-id');
-          if (!sessionId || !clusterObj) return;
-          const nextState = await apiCall('/api/bundle', 'POST', {
-            clusterId: clusterObj.clusterId,
-            title: clusterObj.title,
-            roadmapItemId: clusterObj.roadmapItemId,
-            sessionIds: [sessionId]
-          });
-          onStateChange(nextState);
-        }
-      }));
-    });
 
     return created;
   }

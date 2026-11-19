@@ -12,7 +12,7 @@ import {
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync
 } from '../src/core/github-issues.mjs';
-import { ROADMAP_ITEM_STATUSES, setRoadmapItemStatus } from '../src/core/cluster-manager.mjs';
+import { ROADMAP_ITEM_STATUSES, setRoadmapItemStatus } from '../src/core/roadmap-updater.mjs';
 import { parseRoadmapMarkdown } from '../src/core/roadmap-parser.mjs';
 
 const {

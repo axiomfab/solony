@@ -90,7 +90,7 @@ test('discoverAvailableModels - Failure Path 1 & 2: invalid options or non-strin
   });
 });
 
-test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, issue and cluster titles', () => {
+test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, and issue titles', () => {
   const title1 = formatWorkerSessionTitle({
     title: 'Worker session launch & naming improvements',
     roadmapItemId: 'R5'
@@ -115,12 +115,6 @@ test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, i
     roadmapItemId: 'R5'
   });
   assert.equal(titlePromptCleaned, '[R5] Worker session launch & naming improvements.');
-
-  const titleCluster = formatWorkerSessionTitle({
-    title: 'TSL water shader port',
-    clusterTitle: 'webgpu'
-  });
-  assert.equal(titleCluster, '[webgpu] TSL water shader port');
 
   const titleTruncated = formatWorkerSessionTitle({
     title: 'A very long title describing intricate engineering work that exceeds eighty characters easily',

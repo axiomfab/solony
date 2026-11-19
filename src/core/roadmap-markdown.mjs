@@ -10,5 +10,8 @@ export {
 export {
   loadWorkspaceRoadmap,
   resolveRoadmapFilePath,
-  updateRoadmapMarkdownInPlace
+  updateRoadmapMarkdownInPlace,
+  upsertRoadmapItem,
+  ROADMAP_ITEM_STATUSES,
+  setRoadmapItemStatus
 } from './roadmap-updater.mjs';

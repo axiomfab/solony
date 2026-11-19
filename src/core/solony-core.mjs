@@ -131,15 +131,6 @@ export {
 export { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
 
 export {
-  bundleSessionsToCluster,
-  unbundleSession,
-  upsertClusterDeliverable,
-  upsertRoadmapItem,
-  ROADMAP_ITEM_STATUSES,
-  setRoadmapItemStatus
-} from './cluster-manager.mjs';
-
-export {
   detectWorkspaceMode,
   getWorkspaceBoardState,
   getProgramPortfolioState,
@@ -167,7 +158,10 @@ export {
   extractInlineModelTag,
   parseRoadmapMarkdown,
   serializeRoadmapMarkdown,
-  loadWorkspaceRoadmap
+  loadWorkspaceRoadmap,
+  upsertRoadmapItem,
+  ROADMAP_ITEM_STATUSES,
+  setRoadmapItemStatus
 } from './roadmap-markdown.mjs';
 
 export {
@@ -225,6 +219,5 @@ export {
   DEFAULT_SORT_MODE,
   buildCustomOrderMap,
   sortBoardCards,
-  sortSessionsStably,
-  sortClustersStably
+  sortSessionsStably
 } from './card-ordering.mjs';

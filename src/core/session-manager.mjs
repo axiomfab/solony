@@ -340,12 +340,9 @@ function collectSafeRoadmapIds(sessionObj, fallbackPrimary = null) {
   return out;
 }
 
-export function evaluateAutoElevation(sessionData, clusters) {
-  if (!sessionData || typeof sessionData !== 'object') {
+export function evaluateAutoElevation(sessionData) {
+  if (!sessionData || typeof sessionData !== 'object' || Array.isArray(sessionData)) {
     throw new TypeError('CRITICAL: sessionData must be a non-null object.');
-  }
-  if (!Array.isArray(clusters)) {
-    throw new TypeError('CRITICAL: clusters must be an Array.');
   }
 
   const lockedTiers = new Set(['ATOMIC', 'ARCHIVED', 'SCRATCH_LOCKED']);
@@ -353,21 +350,9 @@ export function evaluateAutoElevation(sessionData, clusters) {
   const uncommitted = sessionData.git ? Number(sessionData.git.uncommittedFiles) || 0 : 0;
   const artifacts = sessionData.artifacts || {};
 
-  let matchedCluster = null;
-  if (branch) {
-    for (const cluster of clusters) {
-      if (cluster.status === 'ACTIVE' && Array.isArray(cluster.branchPatterns)) {
-        if (cluster.branchPatterns.some((pat) => matchBranchPattern(branch, pat))) {
-          matchedCluster = cluster;
-          break;
-        }
-      }
-    }
-  }
-
   let shouldElevate = false;
   let elevationReason = sessionData.elevationReason || null;
-  let extractedRoadmapId = sessionData.roadmapItemId || (matchedCluster ? matchedCluster.roadmapItemId : null);
+  let extractedRoadmapId = sessionData.roadmapItemId || null;
   let extractedTitle = sessionData.title || null;
 
   // Detect sessions launched via the "+ New Session" button on a Roadmap row or titled with [R...]
@@ -391,9 +376,6 @@ export function evaluateAutoElevation(sessionData, clusters) {
     } else if (titleMatch) {
       shouldElevate = true;
       elevationReason = 'roadmap_milestone_title';
-    } else if (matchedCluster) {
-      shouldElevate = true;
-      elevationReason = 'cluster_pattern_match';
     } else if (branch && !DEFAULT_BRANCHES.has(branch)) {
       shouldElevate = true;
       elevationReason = 'feature_or_issue_branch';
@@ -441,7 +423,6 @@ export function evaluateAutoElevation(sessionData, clusters) {
     ...sessionData,
     tier: 'ATOMIC',
     elevationReason: elevationReason || 'manual_promotion',
-    clusterId: sessionData.clusterId || (matchedCluster ? matchedCluster.clusterId : null),
     roadmapItemId: resolvedPrimaryRoadmap,
     ...(resolvedRoadmapIds.length > 0 ? { roadmapItemIds: resolvedRoadmapIds } : {}),
     issue: extractedIssue,
@@ -503,7 +484,6 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     summary: resolvedSummary,
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
-    clusterId: enrichment.clusterId !== undefined ? enrichment.clusterId : (existing.clusterId || null),
     roadmapItemId: roadmapPatch.roadmapItemId,
     roadmapItemIds: roadmapPatch.roadmapItemIds,
     issue: nextIssue,
@@ -546,7 +526,6 @@ export function demoteSessionToScratch(canonicalRoot, conversationId) {
     ...existing,
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     tier: 'SCRATCH_LOCKED',
-    clusterId: null,
     status: 'IDLE',
     updatedAt: new Date().toISOString()
   };
@@ -872,17 +851,6 @@ export function archiveSession(canonicalRoot, conversationId, options = {}) {
     updatedAt: nowIso
   };
   writeJsonAtomic(sessionFile, archivedRecord);
-
-  if (existing.clusterId && typeof existing.clusterId === 'string' && existing.clusterId.trim()) {
-    const clusterFile = join(root, '.solony', 'projects', `${existing.clusterId.trim()}.json`);
-    if (existsSync(clusterFile)) {
-      const cluster = readJsonSafe(clusterFile, null);
-      if (cluster && typeof cluster === 'object' && Array.isArray(cluster.bundledSessions)) {
-        cluster.bundledSessions = cluster.bundledSessions.filter((id) => id !== convId);
-        writeJsonAtomic(clusterFile, cluster);
-      }
-    }
-  }
 
   return { session: archivedRecord, pbtxtPath };
 }
