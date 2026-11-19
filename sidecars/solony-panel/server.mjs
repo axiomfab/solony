@@ -234,7 +234,8 @@ app.api('/api/session-update', (data) => {
     roadmapItemIds: data.roadmapItemIds,
     progress: data.progress,
     ...(data.clearArchiveWrapUp === true ? { clearArchiveWrapUp: true } : {}),
-    ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {})
+    ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {}),
+    ...(data.isMinimized !== undefined ? { isMinimized: data.isMinimized } : {})
   });
   if (
     updated.title ||

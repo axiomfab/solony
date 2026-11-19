@@ -33,6 +33,7 @@
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
   const pendingArchiveIds = new Set();
+  const pendingMinimizeIds = new Set();
   const ISSUE_REFRESH_COOLDOWN_MS = 10_000;
   const lastIssueRefreshAt = new Map();
 
@@ -50,7 +51,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -151,6 +152,9 @@
         if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
       }
       currentState = nextState;
+      if (typeof syncMinimizedCardIdsFromState === 'function') {
+        syncMinimizedCardIdsFromState(currentState, minimizedCardIds, pendingMinimizeIds);
+      }
       for (const pendingId of [...pendingArchiveIds]) {
         const s = findSessionById(pendingId);
         if (!s || s.archiveWrapUp) {
@@ -299,6 +303,9 @@
       availableModels: nextState.availableModels || currentState?.availableModels || [],
       activeModelId: nextState.activeModelId || currentState?.activeModelId || ''
     };
+    if (typeof syncMinimizedCardIdsFromState === 'function') {
+      syncMinimizedCardIdsFromState(currentState, minimizedCardIds, pendingMinimizeIds);
+    }
     lastStateSignature = computeStateSignature(currentState);
     scheduleArchivePollIfNeeded();
     scheduleHydrationPollIfNeeded();
@@ -625,12 +632,17 @@
     });
 
     document.querySelectorAll('[data-toggle-minimize-card]').forEach((btn) => {
-      btn.onclick = (e) => {
+      btn.onclick = async (e) => {
         e.stopPropagation();
         const cardId = btn.getAttribute('data-toggle-minimize-card');
         if (!cardId) return;
-        if (minimizedCardIds.has(cardId)) minimizedCardIds.delete(cardId);
-        else minimizedCardIds.add(cardId);
+        const wsCtx = resolveCardWorkspaceContext(btn);
+        const wasMinimized = minimizedCardIds.has(cardId);
+        const nextMinimized = !wasMinimized;
+        if (nextMinimized) minimizedCardIds.add(cardId);
+        else minimizedCardIds.delete(cardId);
+        const sess = findSessionById(cardId);
+        if (sess) sess.isMinimized = nextMinimized;
         if (typeof persistMinimizedCardIds === 'function') {
           persistMinimizedCardIds(storageRef, minimizedCardIds);
         }
@@ -640,6 +652,28 @@
         }
         render(true);
         applyMasonryLayout({ minSavingsPx: 0 });
+        pendingMinimizeIds.add(cardId);
+        try {
+          const rawNextState = await wsCtx.scopedApiCall('/api/session-update', 'POST', {
+            conversationId: cardId,
+            isMinimized: nextMinimized
+          });
+          const resolvedState = await wsCtx.onMutationState(rawNextState);
+          pendingMinimizeIds.delete(cardId);
+          applyNextState(resolvedState);
+          render();
+        } catch {
+          pendingMinimizeIds.delete(cardId);
+          if (wasMinimized) minimizedCardIds.add(cardId);
+          else minimizedCardIds.delete(cardId);
+          const currentSess = findSessionById(cardId);
+          if (currentSess) currentSess.isMinimized = wasMinimized;
+          if (typeof persistMinimizedCardIds === 'function') {
+            persistMinimizedCardIds(storageRef, minimizedCardIds);
+          }
+          render(true);
+          applyMasonryLayout({ minSavingsPx: 0 });
+        }
       };
     });
 

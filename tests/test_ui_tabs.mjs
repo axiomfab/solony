@@ -54,6 +54,7 @@ const {
   persistWorkspaceCollapseState,
   resolveInitialMinimizedCardIds,
   persistMinimizedCardIds,
+  syncMinimizedCardIdsFromState,
   dismissOverflowMenus,
   adjustGitDropdownPlacement,
   formatCardDisplayTitle,
@@ -5649,5 +5650,81 @@ test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highli
   assert.throws(() => computeModelRecommendationBadgeState(null, /** @type {any} */ (123)), {
     name: 'TypeError',
     message: /CRITICAL: currentModelId must be a string when provided\./
+  });
+});
+
+test('R45 (#85) Persist Minimized / Maximized Worker Card State via Backend State - Happy Path & Failure Paths', () => {
+  // Happy Path 1: syncs WORKSPACE mode state into minimizedCardIds Set across sidecar restarts
+  const minSet = new Set(['stale-archived-id', 'in-flight-id']);
+  const pendingSet = new Set(['in-flight-id']);
+  syncMinimizedCardIdsFromState({
+    mode: 'WORKSPACE',
+    atomicProjects: [
+      { conversationId: 'ws-a1', isMinimized: true },
+      { conversationId: 'ws-a2', isMinimized: false },
+      { conversationId: 'in-flight-id', isMinimized: false }
+    ],
+    scratchSessions: [
+      { conversationId: 'ws-s1', isMinimized: true }
+    ]
+  }, minSet, pendingSet);
+  assert.equal(minSet.has('ws-a1'), true);
+  assert.equal(minSet.has('ws-a2'), false);
+  assert.equal(minSet.has('ws-s1'), true);
+  assert.equal(minSet.has('in-flight-id'), true); // preserved while pending
+  assert.equal(minSet.has('stale-archived-id'), false); // pruned when absent
+
+  // Happy Path 2: syncs PROGRAM mode state across multiple enrolled workspaces
+  const progSet = new Set();
+  syncMinimizedCardIdsFromState({
+    mode: 'PROGRAM',
+    workspaces: [
+      {
+        board: {
+          atomicProjects: [{ conversationId: 'p-1', isMinimized: true }],
+          scratchSessions: []
+        }
+      },
+      {
+        board: {
+          atomicProjects: [],
+          scratchSessions: [{ conversationId: 'p-2', isMinimized: true }]
+        }
+      }
+    ]
+  }, progSet);
+  assert.deepEqual(Array.from(progSet), ['p-1', 'p-2']);
+
+  // Happy Path 3: renderSessionCard honors s.isMinimized even when minimizedCardIds is omitted
+  const backendMinimizedHtml = renderSessionCard({
+    conversationId: 'ws-a1',
+    title: '[R45] Backend Minimized',
+    isMinimized: true,
+    progress: { percent: 50, reason: 'Testing' },
+    git: { branch: 'feat/r45', uncommittedFiles: 0 }
+  }, false, {});
+  assert.match(backendMinimizedHtml, /class="project-card session-card[^"]*is-minimized/);
+  assert.match(backendMinimizedHtml, /data-minimized="true"/);
+
+  // Happy Path 4: server.mjs forwards isMinimized in /api/session-update and app.js persists via /api/session-update
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  assert.match(serverSrc, /data\.isMinimized !== undefined \? \{ isMinimized: data\.isMinimized \} : \{\}/);
+  const appSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appSrc, /scopedApiCall\('\/api\/session-update', 'POST', \{\s*conversationId: cardId,\s*isMinimized: nextMinimized\s*\}\)/);
+
+  // Failure Path 1: invalid state throws TypeError
+  assert.throws(() => syncMinimizedCardIdsFromState(null, new Set()), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a non-null plain object\./
+  });
+
+  // Failure Path 2: non-Set minimizedCardIds or pendingIds throws TypeError
+  assert.throws(() => syncMinimizedCardIdsFromState({}, []), {
+    name: 'TypeError',
+    message: /CRITICAL: minimizedCardIds must be a Set\./
+  });
+  assert.throws(() => syncMinimizedCardIdsFromState({}, new Set(), 'bad'), {
+    name: 'TypeError',
+    message: /CRITICAL: pendingIds must be null, undefined, or a Set\./
   });
 });
