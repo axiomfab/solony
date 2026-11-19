@@ -16,6 +16,7 @@ import {
   isSubprocessTimeoutError,
   refreshSessionGitAfterCommitAsync,
   resolveArchiveCommitTarget,
+  resolveArchiveShipMilestoneTarget,
   resolveArchiveSubprocessTimeoutMs,
   resolveTargetMilestoneId,
   sanitizeArchiveWrapUpOptions,
@@ -189,6 +190,18 @@ function serializeJob(entry) {
   };
 }
 
+function buildRefreshGitOptions(execRunner, hasCustomExec) {
+  if (!hasCustomExec) return {};
+  return {
+    execFileFn: (cmd, args, opts, cb) => {
+      Promise.resolve(execRunner(cmd, args, opts)).then(
+        (stdout) => cb(null, String(stdout || ''), ''),
+        (err) => cb(err, '', '')
+      );
+    }
+  };
+}
+
 async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeoutMs, signal }, hasCustomExec) {
   const { sessionFile, targetDir, commitMessage } = resolveArchiveCommitTarget(root, convId, cleanData.commitMessage || '');
   const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
@@ -202,17 +215,7 @@ async function runCommitStepAsync(root, convId, cleanData, execRunner, { timeout
     const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
     throw new Error(`CRITICAL: Failed to commit changes in '${targetDir}': ${detail}`);
   }
-  const refreshOpts = hasCustomExec
-    ? {
-        execFileFn: (cmd, args, opts, cb) => {
-          Promise.resolve(execRunner(cmd, args, opts)).then(
-            (stdout) => cb(null, String(stdout || ''), ''),
-            (err) => cb(err, '', '')
-          );
-        }
-      }
-    : {};
-  await refreshSessionGitAfterCommitAsync(sessionFile, targetDir, refreshOpts);
+  await refreshSessionGitAfterCommitAsync(sessionFile, targetDir, buildRefreshGitOptions(execRunner, hasCustomExec));
 }
 
 async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
@@ -252,40 +255,68 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMi
   }
 }
 
-async function runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner, { timeoutMs, signal }) {
-  await upsertRoadmapFn(root, {
-    id: targetMilestoneId,
-    title: targetMilestoneId,
-    status: 'SHIPPED'
-  });
-  if (existsSync(join(root, '.git'))) {
-    const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
+async function runShipMilestoneStepAsync(
+  root,
+  convId,
+  cleanData,
+  existingSession,
+  targetMilestoneId,
+  upsertRoadmapFn,
+  execRunner,
+  { timeoutMs, signal },
+  hasCustomExec
+) {
+  const shipTarget = resolveArchiveShipMilestoneTarget(
+    root,
+    convId,
+    { ...cleanData, milestoneId: targetMilestoneId },
+    existingSession
+  );
+  await upsertRoadmapFn(shipTarget.targetDir, shipTarget.roadmapItem);
+  if (!shipTarget.shouldAutoCommit || !existsSync(join(shipTarget.targetDir, '.git'))) {
+    return;
+  }
+
+  const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
+  const wsFile = join(shipTarget.targetDir, '.solony', 'workspace.json');
+  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+  const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
+    ? wsConfig.roadmapFile.trim()
+    : '.solony/ROADMAP.md';
+  const dirtyTracked = [];
+  try {
+    for (const rel of [roadmapRel, '.solony/workspace.json']) {
+      const tracked = String((await execRunner('git', ['-C', shipTarget.targetDir, 'ls-files', '--', rel], execOpts)) || '').trim();
+      if (!tracked) continue;
+      const dirty = String((await execRunner('git', ['-C', shipTarget.targetDir, 'status', '--porcelain', '--', rel], execOpts)) || '').trim();
+      if (dirty) dirtyTracked.push(rel);
+    }
+  } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
+    }
+    return;
+  }
+
+  if (dirtyTracked.length > 0) {
     try {
-      const wsFile = join(root, '.solony', 'workspace.json');
-      const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-      const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
-        ? wsConfig.roadmapFile.trim()
-        : '.solony/ROADMAP.md';
-      const dirtyTracked = [];
-      for (const rel of [roadmapRel, '.solony/workspace.json']) {
-        const tracked = String((await execRunner('git', ['-C', root, 'ls-files', '--', rel], execOpts)) || '').trim();
-        if (!tracked) continue;
-        const dirty = String((await execRunner('git', ['-C', root, 'status', '--porcelain', '--', rel], execOpts)) || '').trim();
-        if (dirty) dirtyTracked.push(rel);
-      }
-      if (dirtyTracked.length > 0) {
-        await execRunner('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
-        await execRunner('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
-        invalidateSessionGitStateCache({ workspaceRoot: root });
-        if (cleanData.pushRemote) {
-          await execRunner('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
-        }
-      }
+      await execRunner('git', ['-C', shipTarget.targetDir, 'add', '--', ...dirtyTracked], execOpts);
+      await execRunner('git', ['-C', shipTarget.targetDir, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`, '--', ...dirtyTracked], execOpts);
     } catch (err) {
       if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
         throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
       }
-      // Ignore auto-commit issues in non-standard repos or test stubs
+      const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
+      throw new Error(`CRITICAL: Failed to commit shipped milestone '${targetMilestoneId}' in '${shipTarget.targetDir}': ${detail}`);
+    }
+    if (shipTarget.isWorktreeTarget) {
+      await refreshSessionGitAfterCommitAsync(
+        shipTarget.sessionFile,
+        shipTarget.targetDir,
+        buildRefreshGitOptions(execRunner, hasCustomExec)
+      );
+    } else {
+      invalidateSessionGitStateCache({ workspaceRoot: root });
     }
   }
 }
@@ -398,9 +429,21 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
       await yieldFn(stepMeta);
       if (isAborted()) throw makeAbortedError();
 
+      const hasCustomExec = typeof deps.execAsyncFn === 'function' || typeof deps.execFn === 'function';
       try {
-        if (stepMeta.id === 'commit') {
-          const hasCustomExec = typeof deps.execAsyncFn === 'function' || typeof deps.execFn === 'function';
+        if (stepMeta.id === 'ship_milestone') {
+          await runShipMilestoneStepAsync(
+            root,
+            convId,
+            cleanData,
+            existingSession,
+            targetMilestoneId,
+            upsertRoadmapFn,
+            execRunner,
+            stepExecOpts,
+            hasCustomExec
+          );
+        } else if (stepMeta.id === 'commit') {
           await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
           await mergeFn(root, convId);
@@ -413,8 +456,6 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
         } else if (stepMeta.id === 'close_issue') {
           const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
           await runCloseIssueStepAsync(root, cleanData, latestSession, targetMilestoneId, deps, timeoutMs);
-        } else if (stepMeta.id === 'ship_milestone') {
-          await runShipMilestoneStepAsync(root, cleanData, targetMilestoneId, upsertRoadmapFn, execRunner, stepExecOpts);
         } else if (stepMeta.id === 'archive') {
           if (isAborted()) throw makeAbortedError();
           const archiveRes = await archiveFn(root, convId);

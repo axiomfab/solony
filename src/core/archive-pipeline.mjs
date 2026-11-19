@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
-import { loadWorkspaceRoadmap } from './roadmap-markdown.mjs';
+import { loadWorkspaceRoadmap, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './cluster-manager.mjs';
@@ -12,12 +12,12 @@ import { upsertRoadmapItem } from './cluster-manager.mjs';
 export const DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS = 30_000;
 
 export const ARCHIVE_WRAP_UP_STEP_IDS = Object.freeze([
+  'ship_milestone',
   'commit',
   'merge',
   'prune',
   'push',
   'close_issue',
-  'ship_milestone',
   'archive'
 ]);
 
@@ -221,6 +221,13 @@ export function buildArchiveWrapUpPlan(data, existingSession = null) {
   const issueTag = previewIssues.length > 0 ? previewIssues.map((n) => `#${n}`).join(', ') : '';
 
   const steps = [];
+  if (data.shipMilestone && targetMilestoneId) {
+    steps.push({
+      id: 'ship_milestone',
+      activeLabel: `Shipping milestone ${targetMilestoneId}…`,
+      doneLabel: `Shipped ${targetMilestoneId}`
+    });
+  }
   if (data.commitChanges) {
     steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
   }
@@ -239,13 +246,6 @@ export function buildArchiveWrapUpPlan(data, existingSession = null) {
       id: 'close_issue',
       activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
       doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
-    });
-  }
-  if (data.shipMilestone && targetMilestoneId) {
-    steps.push({
-      id: 'ship_milestone',
-      activeLabel: `Shipping milestone ${targetMilestoneId}…`,
-      doneLabel: `Shipped ${targetMilestoneId}`
     });
   }
   steps.push({ id: 'archive', activeLabel: 'Archiving worker session…', doneLabel: 'Archived session' });
@@ -593,48 +593,156 @@ function runCloseIssueStep(root, data, existingSession, targetMilestoneId, close
   }
 }
 
-function runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs) {
-  upsertRoadmapFn(root, {
+function findRoadmapItemById(dir, milestoneId) {
+  if (!milestoneId) return null;
+  const wsPath = join(dir, '.solony', 'workspace.json');
+  if (!existsSync(wsPath)) return null;
+  const wsCfg = readJsonSafe(wsPath, null);
+  if (!wsCfg || typeof wsCfg !== 'object' || Array.isArray(wsCfg)) return null;
+  const { path: rmPath } = resolveRoadmapFilePath(dir, wsCfg);
+  if (!existsSync(rmPath)) return null;
+  const items = parseRoadmapMarkdown(readFileSync(rmPath, 'utf8').replace(/\0/g, ''));
+  for (const rm of items) {
+    if (rm.id === milestoneId) return rm;
+    const sub = (rm.subTasks || []).find((st) => st.id === milestoneId);
+    if (sub) return sub;
+  }
+  return null;
+}
+
+/**
+ * Resolves the target checkout directory, roadmap item payload, and auto-commit behavior for `ship_milestone`.
+ * Targets the worker's linked worktree when `commitChanges` or `mergeWorktree` will run (omitting a separate
+ * commit when `commitChanges` is enabled so `commit` stages it together with worker edits, and auto-committing
+ * on the worktree branch when `commitChanges` is false so `merge` never encounters a dirty worktree).
+ * Falls back to `canonicalRoot` (`main`) when no feature commit/merge is occurring.
+ *
+ * @param {string} root
+ * @param {string} convId
+ * @param {object} data
+ * @param {object|null} [existingSession=null]
+ * @returns {{
+ *   sessionFile: string,
+ *   targetDir: string,
+ *   isWorktreeTarget: boolean,
+ *   shouldAutoCommit: boolean,
+ *   targetMilestoneId: string,
+ *   roadmapItem: { id: string, title: string, status: 'SHIPPED', targetDate?: string, timeframe?: string, horizon?: string }
+ * }}
+ */
+export function resolveArchiveShipMilestoneTarget(root, convId, data, existingSession = null) {
+  if (typeof root !== 'string' || !root.trim()) {
+    throw new TypeError('CRITICAL: root must be a non-empty string.');
+  }
+  if (typeof convId !== 'string' || !convId.trim()) {
+    throw new TypeError('CRITICAL: convId must be a non-empty string.');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: data must be a non-null plain object.');
+  }
+  if (existingSession !== undefined && existingSession !== null && (typeof existingSession !== 'object' || Array.isArray(existingSession))) {
+    throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
+  }
+
+  const cleanRoot = normalizePath(root);
+  const cleanConvId = convId.trim();
+  const sessionFile = join(cleanRoot, '.solony', 'sessions', `${cleanConvId}.json`);
+  const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+  const targetMilestoneId = resolveTargetMilestoneId(data, latestSession);
+  const onlyStep = data.onlyStep !== undefined && data.onlyStep !== null ? String(data.onlyStep).trim() : '';
+
+  const isPruned = Boolean(latestSession?.git?.worktreeCleaned);
+  const isMerged = Boolean(latestSession?.git?.isMerged);
+  const rawWt = (!isPruned && latestSession && latestSession.isLinkedWorktree && typeof latestSession.worktreePath === 'string' && latestSession.worktreePath.trim())
+    ? latestSession.worktreePath.trim()
+    : '';
+  const wtDir = rawWt ? normalizePath(rawWt) : '';
+  const hasLinkedWorktree = Boolean(wtDir && wtDir.toLowerCase() !== cleanRoot.toLowerCase() && existsSync(wtDir));
+  let canUpdateInWorktree = Boolean(hasLinkedWorktree && existsSync(join(wtDir, '.solony', 'workspace.json')));
+  if (canUpdateInWorktree && targetMilestoneId.includes('.')) {
+    canUpdateInWorktree = Boolean(findRoadmapItemById(wtDir, targetMilestoneId));
+  }
+
+  const willCommitStepRun = Boolean(data.commitChanges) && !onlyStep;
+  const willMergeStepRun = Boolean(data.mergeWorktree) && !onlyStep && !isMerged;
+  const isWorktreeTarget = Boolean(canUpdateInWorktree && (willCommitStepRun || willMergeStepRun));
+  const targetDir = isWorktreeTarget ? wtDir : cleanRoot;
+  const willCommitInTargetDir = willCommitStepRun && (isWorktreeTarget || !hasLinkedWorktree);
+  const shouldAutoCommit = !willCommitInTargetDir;
+
+  const matched = findRoadmapItemById(cleanRoot, targetMilestoneId)
+    || (targetDir !== cleanRoot ? findRoadmapItemById(targetDir, targetMilestoneId) : null);
+  const resolvedTitle = (matched && typeof matched.title === 'string' && matched.title.trim())
+    ? matched.title.trim()
+    : targetMilestoneId;
+  const roadmapItem = {
     id: targetMilestoneId,
-    title: targetMilestoneId,
-    status: 'SHIPPED'
-  });
-  if (existsSync(join(root, '.git'))) {
-    const execOpts = buildGitSyncExecOptions(timeoutMs);
+    title: resolvedTitle,
+    status: 'SHIPPED',
+    ...(matched?.targetDate ? { targetDate: matched.targetDate } : {}),
+    ...(matched?.timeframe ? { timeframe: matched.timeframe } : {}),
+    ...(matched?.horizon ? { horizon: matched.horizon } : {})
+  };
+
+  return { sessionFile, targetDir, isWorktreeTarget, shouldAutoCommit, targetMilestoneId, roadmapItem };
+}
+
+function runShipMilestoneStep(root, convId, data, existingSession, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs) {
+  const shipTarget = resolveArchiveShipMilestoneTarget(
+    root,
+    convId,
+    { ...data, milestoneId: targetMilestoneId },
+    existingSession
+  );
+  upsertRoadmapFn(shipTarget.targetDir, shipTarget.roadmapItem);
+  if (!shipTarget.shouldAutoCommit || !existsSync(join(shipTarget.targetDir, '.git'))) {
+    return;
+  }
+
+  const execOpts = buildGitSyncExecOptions(timeoutMs);
+  const wsFile = join(shipTarget.targetDir, '.solony', 'workspace.json');
+  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
+  const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
+    ? wsConfig.roadmapFile.trim()
+    : '.solony/ROADMAP.md';
+  const dirtyTracked = [];
+  try {
+    for (const rel of [roadmapRel, '.solony/workspace.json']) {
+      const tracked = String(exec('git', ['-C', shipTarget.targetDir, 'ls-files', '--', rel], execOpts) || '').trim();
+      if (!tracked) continue;
+      const dirty = String(exec('git', ['-C', shipTarget.targetDir, 'status', '--porcelain', '--', rel], execOpts) || '').trim();
+      if (dirty) dirtyTracked.push(rel);
+    }
+  } catch (err) {
+    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
+      throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
+    }
+    return;
+  }
+
+  if (dirtyTracked.length > 0) {
     try {
-      const wsFile = join(root, '.solony', 'workspace.json');
-      const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-      const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
-        ? wsConfig.roadmapFile.trim()
-        : '.solony/ROADMAP.md';
-      const dirtyTracked = [];
-      for (const rel of [roadmapRel, '.solony/workspace.json']) {
-        const tracked = String(exec('git', ['-C', root, 'ls-files', '--', rel], execOpts) || '').trim();
-        if (!tracked) continue;
-        const dirty = String(exec('git', ['-C', root, 'status', '--porcelain', '--', rel], execOpts) || '').trim();
-        if (dirty) dirtyTracked.push(rel);
-      }
-      if (dirtyTracked.length > 0) {
-        exec('git', ['-C', root, 'add', '--', ...dirtyTracked], execOpts);
-        exec('git', ['-C', root, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`], execOpts);
-        invalidateSessionGitStateCache({ workspaceRoot: root });
-        if (data.pushRemote) {
-          exec('git', ['-C', root, 'push', 'origin', 'main'], execOpts);
-        }
-      }
+      exec('git', ['-C', shipTarget.targetDir, 'add', '--', ...dirtyTracked], execOpts);
+      exec('git', ['-C', shipTarget.targetDir, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`, '--', ...dirtyTracked], execOpts);
     } catch (err) {
       if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
         throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
       }
-      // Ignore auto-commit issues in non-standard repos or test stubs
+      const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
+      throw new Error(`CRITICAL: Failed to commit shipped milestone '${targetMilestoneId}' in '${shipTarget.targetDir}': ${detail}`);
+    }
+    if (shipTarget.isWorktreeTarget) {
+      refreshSessionGitAfterCommit(shipTarget.sessionFile, shipTarget.targetDir);
+    } else {
+      invalidateSessionGitStateCache({ workspaceRoot: root });
     }
   }
 }
 
 /**
  * Executes the end-to-end Git lifecycle and wrap-up pipeline in strict sequence:
- * 1. Commit in worktree -> 2. mergeSessionBranch -> 3. cleanupSessionWorktree ->
- * 4. git push origin main -> 5. closeGitHubIssue -> 6. upsertRoadmapItem -> 7. archiveSession.
+ * 1. upsertRoadmapItem (`ship_milestone`) -> 2. Commit in worktree -> 3. mergeSessionBranch ->
+ * 4. cleanupSessionWorktree -> 5. git push origin main -> 6. closeGitHubIssue -> 7. archiveSession.
  * Supports either full-pipeline execution or single-step (`data.onlyStep`) orchestration,
  * persisting live step progress and error status to `.solony/sessions/<conversationId>.json`
  * and aborting immediately without archiving if any step fails.
@@ -762,14 +870,24 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     planById.get(stepId) || { id: stepId, index: 1, total: totalSteps, activeLabel: fallbackActive, doneLabel: fallbackDone }
   );
 
-  // Step 1: Commit uncommitted changes in worktree (or canonical checkout)
+  // Step 1: Ship Milestone (before commit/merge/push so [x] lands cleanly with the branch/push)
+  if (shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)) {
+    if (!targetMilestoneId) {
+      return { ok: true, step: 'ship_milestone', skipped: true, completedSteps: [...completedSteps] };
+    }
+    const meta = stepMetaFor('ship_milestone', `Shipping milestone ${targetMilestoneId}…`, `Shipped ${targetMilestoneId}`);
+    runTrackedStep(meta, () => runShipMilestoneStep(root, convId, data, existingSession, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs));
+    if (onlyStep === 'ship_milestone') return { ok: true, step: 'ship_milestone', completedSteps: [...completedSteps] };
+  }
+
+  // Step 2: Commit uncommitted changes in worktree (or canonical checkout)
   if (shouldRun('commit', data.commitChanges)) {
     const meta = stepMetaFor('commit', 'Committing uncommitted changes…', 'Committed changes');
     runTrackedStep(meta, () => runCommitStep(root, convId, data, exec, timeoutMs));
     if (onlyStep === 'commit') return { ok: true, step: 'commit', completedSteps: [...completedSteps] };
   }
 
-  // Step 2: Merge worktree branch into main
+  // Step 3: Merge worktree branch into main
   if (shouldRun('merge', data.mergeWorktree)) {
     const meta = stepMetaFor('merge', 'Merging branch into main…', 'Merged into main');
     runTrackedStep(meta, () => {
@@ -779,7 +897,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     if (onlyStep === 'merge') return { ok: true, step: 'merge', completedSteps: [...completedSteps] };
   }
 
-  // Step 3: Prune worktree & delete branch
+  // Step 4: Prune worktree & delete branch
   if (shouldRun('prune', data.pruneWorktree)) {
     const meta = stepMetaFor('prune', 'Pruning worktree & feature branch…', 'Pruned worktree');
     runTrackedStep(meta, () => {
@@ -789,14 +907,14 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     if (onlyStep === 'prune') return { ok: true, step: 'prune', completedSteps: [...completedSteps] };
   }
 
-  // Step 4: Push main to origin
+  // Step 5: Push main to origin
   if (shouldRun('push', data.pushRemote)) {
     const meta = stepMetaFor('push', 'Pushing main to origin…', 'Pushed main');
     runTrackedStep(meta, () => runPushStep(root, exec, timeoutMs));
     if (onlyStep === 'push') return { ok: true, step: 'push', completedSteps: [...completedSteps] };
   }
 
-  // Step 5: Close linked GitHub Issue(s)
+  // Step 6: Close linked GitHub Issue(s)
   if (shouldRun('close_issue', data.closeIssue)) {
     const meta = stepMetaFor('close_issue', 'Closing linked GitHub issue(s)…', 'Closed issue(s)');
     runTrackedStep(meta, () => {
@@ -804,16 +922,6 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       runCloseIssueStep(root, data, latestSession, targetMilestoneId, closeIssueFn, timeoutMs);
     });
     if (onlyStep === 'close_issue') return { ok: true, step: 'close_issue', completedSteps: [...completedSteps] };
-  }
-
-  // Step 6: Ship Milestone
-  if (shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)) {
-    if (!targetMilestoneId) {
-      return { ok: true, step: 'ship_milestone', skipped: true, completedSteps: [...completedSteps] };
-    }
-    const meta = stepMetaFor('ship_milestone', `Shipping milestone ${targetMilestoneId}…`, `Shipped ${targetMilestoneId}`);
-    runTrackedStep(meta, () => runShipMilestoneStep(root, data, targetMilestoneId, upsertRoadmapFn, exec, timeoutMs));
-    if (onlyStep === 'ship_milestone') return { ok: true, step: 'ship_milestone', completedSteps: [...completedSteps] };
   }
 
   // Step 7: Archive Session

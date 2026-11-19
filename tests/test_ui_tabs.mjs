@@ -1252,20 +1252,20 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   const fs = await import('node:fs');
   const path = await import('node:path');
   const pipelineSource = fs.readFileSync(path.resolve('src/core/archive-pipeline.mjs'), 'utf8');
+  const shipIdx = pipelineSource.indexOf("shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)");
   const commitIdx = pipelineSource.indexOf("shouldRun('commit', data.commitChanges)");
   const mergeIdx = pipelineSource.indexOf("shouldRun('merge', data.mergeWorktree)");
   const pruneIdx = pipelineSource.indexOf("shouldRun('prune', data.pruneWorktree)");
   const pushIdx = pipelineSource.indexOf("shouldRun('push', data.pushRemote)");
   const closeIdx = pipelineSource.indexOf("shouldRun('close_issue', data.closeIssue)");
-  const shipIdx = pipelineSource.indexOf("shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)");
   const archiveIdx = pipelineSource.indexOf('return runTrackedStep(meta, () => archiveFn(root, convId))');
 
-  assert.ok(commitIdx > 0 && mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
+  assert.ok(shipIdx > 0 && commitIdx > shipIdx, 'shipMilestone must run before commit');
+  assert.ok(mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
   assert.ok(pruneIdx > mergeIdx, 'mergeSessionBranch must run before cleanupSessionWorktree');
   assert.ok(pushIdx > pruneIdx, 'cleanupSessionWorktree must run before git push origin main');
   assert.ok(closeIdx > pushIdx, 'git push origin main must run before closeIssue');
-  assert.ok(shipIdx > closeIdx, 'closeIssue must run before shipMilestone');
-  assert.ok(archiveIdx > shipIdx, 'shipMilestone must run before archiveSession');
+  assert.ok(archiveIdx > closeIdx, 'closeIssue must run before archiveSession');
 });
 
 test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: renders flattened collapsible workspace sections, compact badges, shortened paths, idle workspace collapse/filtering, and ⋯ overflow menus', async () => {
@@ -3377,7 +3377,7 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     shipMilestone: true,
     milestoneId: 'R12'
   });
-  assert.deepEqual(clientPlan.map((s) => s.id), ['commit', 'merge', 'push', 'close_issue', 'ship_milestone', 'archive']);
+  assert.deepEqual(clientPlan.map((s) => s.id), ['ship_milestone', 'commit', 'merge', 'push', 'close_issue', 'archive']);
 
   const parsedJsonErr = extractArchiveErrorMessage(
     new Error(JSON.stringify({ error: 'CRITICAL: Push rejected', errorCode: 'GIT_ERROR' })),
@@ -3445,11 +3445,11 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
   assert.equal(dispatchedPayloads.length, 1);
   assert.equal(dispatchedPayloads[0].mergeWorktree, true);
   assert.equal(dispatchedPayloads[0].shipMilestone, true);
-  assert.ok(progressUpdates.some((m) => m.includes('1/3 - Merging branch into main…')));
+  assert.ok(progressUpdates.some((m) => m.includes('1/3 - Shipping milestone R12…')));
   assert.ok(capturedErr);
   assert.equal(
     capturedErrInfo.message,
-    '⚠️ Wrap-up failed (1/3 — Merging branch into main): Roadmap locked'
+    '⚠️ Wrap-up failed (1/3 — Shipping milestone R12): Roadmap locked'
   );
 
   // Failure paths for new helpers
