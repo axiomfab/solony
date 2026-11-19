@@ -78,3 +78,4 @@
 - [x] **[R43]** Remove Unused Worker Session Clustering (`+ Cluster`) UI and Backend Code [#82]
 - [x] **[R44]** Align Archive & Wrap-Up Modal Section Order (Roadmap → Git → Issues) and Flat Icon Styling with Launch Modal [#83] [model:hydrogen]
 - [ ] **[R45]** Persist Minimized / Maximized Worker Card State on Backend Across Sidecar Restarts [#85] [model:hydrogen]
+- [x] **[R46]** Visually Indicate Roadmap-Preselected AI Model in Launch Worker Session Modal [#84]
