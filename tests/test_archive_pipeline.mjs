@@ -33,6 +33,8 @@ import {
   dismissArchiveWrapUpJob,
   clearArchiveWrapUpJobs,
   ensureRoadmapWorktree,
+  isRoadmapItemShipped,
+  readRoadmapItemInDir,
   initWorkspace,
   elevateSession,
   archiveSession,
@@ -1496,6 +1498,8 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
     assert.match(firstParentTipB, /Merge branch 'feat\/r41-clean-worktree-async-wrap-up' into main/);
 
     // Case C: Failure path — if git commit fails while auto-committing shipped milestone, pipeline aborts without archiving
+    const roadmapPathB = path.join(repoB, '.solony', 'ROADMAP.md');
+    fs.writeFileSync(roadmapPathB, fs.readFileSync(roadmapPathB, 'utf8').replace('- [x] **[R41]**', '- [ ] **[R41]**'));
     let archivedOnFail = false;
     assert.throws(
       () => executeArchiveWrapUpPipeline(
@@ -1523,6 +1527,102 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
       const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${id}.pbtxt`);
       if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     }
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('R48 (#87) readRoadmapItemInDir, isRoadmapItemShipped, getWorkspaceBoardState worktreeRoadmapShipped & ship_milestone no-op - Happy Path & Failure Paths', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r48-'));
+  const repoDir = path.join(tmpBase, 'repo');
+  const wtDir = path.join(repoDir, '.solony', 'worktrees', 'r48');
+  try {
+    fs.mkdirSync(path.join(repoDir, '.solony', 'sessions'), { recursive: true });
+    fs.mkdirSync(wtDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@solony.local'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Solony Test'], { cwd: repoDir, stdio: 'ignore' });
+
+    fs.writeFileSync(
+      path.join(repoDir, '.solony', 'workspace.json'),
+      JSON.stringify({ schemaVersion: '0.2.0', workspaceId: 'r48-test', name: 'R48 Test' }, null, 2)
+    );
+    fs.writeFileSync(
+      path.join(repoDir, '.solony', 'ROADMAP.md'),
+      '# R48 Test Roadmap\n\n- [/] **[R48]** Check Linked Worktree ROADMAP.md [#87]\n'
+    );
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init main'], { cwd: repoDir, stdio: 'ignore' });
+
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/r48', wtDir], { cwd: repoDir, stdio: 'ignore' });
+    // Worker marks [R48] as [x] in the linked worktree while main still has [/]
+    fs.writeFileSync(
+      path.join(wtDir, '.solony', 'ROADMAP.md'),
+      '# R48 Test Roadmap\n\n- [x] **[R48]** Check Linked Worktree ROADMAP.md [#87]\n'
+    );
+
+    const mainItem = readRoadmapItemInDir(repoDir, 'R48');
+    const wtItem = readRoadmapItemInDir(wtDir, 'R48');
+    assert.equal(isRoadmapItemShipped(mainItem), false);
+    assert.equal(isRoadmapItemShipped(wtItem), true);
+
+    const convId = 'conv-r48-wt';
+    fs.writeFileSync(
+      path.join(repoDir, '.solony', 'sessions', `${convId}.json`),
+      JSON.stringify({
+        conversationId: convId,
+        tier: 'ATOMIC',
+        title: '[R48] Check Linked Worktree ROADMAP.md',
+        roadmapItemId: 'R48',
+        isLinkedWorktree: true,
+        worktreePath: wtDir,
+        progress: { percent: 100, status: 'COMPLETED' }
+      }, null, 2)
+    );
+
+    const board = getWorkspaceBoardState(repoDir);
+    const sessPayload = board.atomicProjects.find((s) => s.conversationId === convId);
+    assert.ok(sessPayload);
+    assert.equal(sessPayload.worktreeRoadmapShipped, true);
+
+    // ship_milestone cleanly no-ops when target worktree ROADMAP.md already has [x]
+    let upsertCalled = false;
+    let commitCalled = false;
+    const stepRes = await executeArchiveWrapUpPipeline(
+      repoDir,
+      {
+        conversationId: convId,
+        shipMilestone: true,
+        milestoneId: 'R48',
+        commitChanges: false,
+        mergeWorktree: true,
+        pruneWorktree: false,
+        pushRemote: false,
+        closeIssue: false
+      },
+      {
+        upsertRoadmapFn: () => { upsertCalled = true; },
+        mergeFn: () => {},
+        archiveFn: () => ({ archived: true }),
+        execFn: (_cmd, args) => {
+          if (args.includes('commit')) commitCalled = true;
+          return '';
+        }
+      }
+    );
+    assert.equal(stepRes.archived, true);
+    assert.equal(upsertCalled, false);
+    assert.equal(commitCalled, false);
+
+    // Failure Paths 1 & 2: strict input validation on readRoadmapItemInDir & isRoadmapItemShipped
+    assert.throws(() => readRoadmapItemInDir('', 'R48'), { name: 'TypeError' });
+    assert.throws(() => readRoadmapItemInDir(wtDir, ''), { name: 'TypeError' });
+    assert.throws(() => readRoadmapItemInDir(wtDir, 'R48', {}), { name: 'TypeError' });
+    assert.throws(() => isRoadmapItemShipped(['bad']), { name: 'TypeError' });
+    assert.throws(() => isRoadmapItemShipped('SHIPPED'), { name: 'TypeError' });
+  } finally {
+    const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', 'conv-r48-wt.pbtxt');
+    if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }

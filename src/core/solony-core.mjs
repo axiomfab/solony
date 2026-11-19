@@ -156,7 +156,9 @@ export {
 
 export {
   extractInlineModelTag,
+  isRoadmapItemShipped,
   parseRoadmapMarkdown,
+  readRoadmapItemInDir,
   serializeRoadmapMarkdown,
   loadWorkspaceRoadmap,
   upsertRoadmapItem,

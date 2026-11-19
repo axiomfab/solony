@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
-import { loadWorkspaceRoadmap, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { isRoadmapItemShipped, loadWorkspaceRoadmap, parseRoadmapMarkdown, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './roadmap-updater.mjs';
@@ -694,6 +694,9 @@ function runShipMilestoneStep(root, convId, data, existingSession, targetMilesto
     { ...data, milestoneId: targetMilestoneId },
     existingSession
   );
+  if (isRoadmapItemShipped(readRoadmapItemInDir(shipTarget.targetDir, targetMilestoneId))) {
+    return;
+  }
   upsertRoadmapFn(shipTarget.targetDir, shipTarget.roadmapItem);
   if (!shipTarget.shouldAutoCommit || !existsSync(join(shipTarget.targetDir, '.git'))) {
     return;

@@ -8,7 +8,9 @@ export {
 } from './roadmap-parser.mjs';
 
 export {
+  isRoadmapItemShipped,
   loadWorkspaceRoadmap,
+  readRoadmapItemInDir,
   resolveRoadmapFilePath,
   updateRoadmapMarkdownInPlace,
   upsertRoadmapItem,

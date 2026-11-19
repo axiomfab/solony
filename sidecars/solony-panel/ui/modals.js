@@ -1499,6 +1499,10 @@
       ? sess.archiveWrapUp.requestOptions
       : null;
 
+    if (sess.worktreeRoadmapShipped === true) {
+      milestoneAlreadyShipped = true;
+    }
+
     const issueNumbers = [...issueNums].sort((a, b) => a - b);
     const rawTitle = (sess.title || sess.annotationTitle || sess.summary || `Session ${String(sess.conversationId || '').slice(0, 8)}`)
       .replace(/^(?:\[[^\]]+\]\s*)+/, '')
@@ -1528,8 +1532,8 @@
     const defaultPushRemote = (savedOpts && typeof savedOpts.pushRemote === 'boolean')
       ? savedOpts.pushRemote
       : computedPushRemote;
-    const defaultShipMilestone = (milestoneId && !isScratch)
-      ? (savedOpts && typeof savedOpts.shipMilestone === 'boolean' ? savedOpts.shipMilestone : Boolean(isWorkCompleted || milestoneAlreadyShipped))
+    const defaultShipMilestone = (milestoneId && !isScratch && !milestoneAlreadyShipped)
+      ? (savedOpts && typeof savedOpts.shipMilestone === 'boolean' ? savedOpts.shipMilestone : Boolean(isWorkCompleted))
       : false;
     const defaultCloseIssue = issueNumbers.length > 0
       ? (savedOpts && typeof savedOpts.closeIssue === 'boolean' ? savedOpts.closeIssue : Boolean(isWorkCompleted))
@@ -1624,6 +1628,7 @@
 
     const milestoneId = typeof params.milestoneId === 'string' && params.milestoneId.trim() ? params.milestoneId.trim() : null;
     const milestoneTitle = typeof params.milestoneTitle === 'string' && params.milestoneTitle.trim() ? params.milestoneTitle.trim() : '';
+    const milestoneAlreadyShipped = Boolean(params.milestoneAlreadyShipped);
     const issueNumbers = Array.isArray(params.issueNumbers) ? params.issueNumbers.filter((n) => Number.isInteger(n) && n > 0) : [];
     const shipChecked = params.defaultShipMilestone ? ' checked' : '';
     const closeChecked = params.defaultCloseIssue ? ' checked' : '';
@@ -1681,10 +1686,15 @@
              <span class="modal-section-icon">${milestoneSvg}</span>
              <span>Roadmap Milestone</span>
            </div>
-           <label class="archive-option-row">
-             <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
-             <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
-           </label>
+           ${milestoneAlreadyShipped
+             ? `<label class="archive-option-row" style="opacity:0.75;cursor:default">
+                  <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}" disabled />
+                  <span>✓ Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} already marked Shipped (<code>[x]</code>)</span>
+                </label>`
+             : `<label class="archive-option-row">
+                  <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
+                  <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
+                </label>`}
          </div>`
       : '';
 
@@ -1916,7 +1926,7 @@
       const mergeWorktree = Boolean(mergeEl && !mergeEl.disabled && mergeEl.checked);
       const pruneWorktree = Boolean(pruneEl && !pruneEl.disabled && pruneEl.checked);
       const pushRemote = Boolean(pushEl && pushEl.checked);
-      const shipMilestone = Boolean(shipEl && shipEl.checked);
+      const shipMilestone = Boolean(shipEl && !shipEl.disabled && shipEl.checked);
       const closeIssue = Boolean(closeEl && closeEl.checked);
       const issueComment = (commentEl && typeof commentEl.value === 'string' && commentEl.value.trim())
         ? commentEl.value.trim()

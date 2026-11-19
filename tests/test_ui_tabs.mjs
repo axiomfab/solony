@@ -859,7 +859,7 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
   assert.equal(completedDefaults.defaultCloseIssue, true);
   assert.deepEqual(completedDefaults.issueNumbers, [11]);
 
-  // Already-shipped milestone must also be pre-checked
+  // Already-shipped milestone must NOT be pre-checked
   const shippedRoadmap = [
     {
       id: 'R12',
@@ -880,7 +880,7 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
     shippedRoadmap
   );
   assert.equal(alreadyShippedDefaults.milestoneAlreadyShipped, true);
-  assert.equal(alreadyShippedDefaults.defaultShipMilestone, true);
+  assert.equal(alreadyShippedDefaults.defaultShipMilestone, false);
 
   // Smart preselection heuristics: early discard (0% progress, not merged) -> unchecked
   const earlyDiscardDefaults = resolveArchiveWrapUpDefaults(
@@ -5727,4 +5727,95 @@ test('R45 (#85) Persist Minimized / Maximized Worker Card State via Backend Stat
     name: 'TypeError',
     message: /CRITICAL: pendingIds must be null, undefined, or a Set\./
   });
+});
+
+
+test('R48 (#87) Linked worktree ROADMAP.md shipped state in Archive modal - Happy Path & Failure Paths', async () => {
+  const unshippedMainRoadmap = [
+    { id: 'R48', title: 'Check Linked Worktree ROADMAP.md [#87]', status: 'IN_PROGRESS' }
+  ];
+
+  // Happy Path 1: worktreeRoadmapShipped=true marks milestoneAlreadyShipped=true and defaultShipMilestone=false even when main is still IN_PROGRESS
+  const wtShippedDefaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'sess-r48-wt',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R48',
+      isLinkedWorktree: true,
+      worktreePath: '/tmp/wt/r48',
+      worktreeRoadmapShipped: true,
+      progress: { percent: 100 },
+      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
+    },
+    unshippedMainRoadmap
+  );
+  assert.equal(wtShippedDefaults.milestoneAlreadyShipped, true);
+  assert.equal(wtShippedDefaults.defaultShipMilestone, false);
+
+  // Happy Path 2: worktreeRoadmapShipped=false keeps defaultShipMilestone=true when work is completed
+  const wtUnshippedDefaults = resolveArchiveWrapUpDefaults(
+    {
+      conversationId: 'sess-r48-wt-open',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R48',
+      isLinkedWorktree: true,
+      worktreePath: '/tmp/wt/r48',
+      worktreeRoadmapShipped: false,
+      progress: { percent: 100 },
+      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
+    },
+    unshippedMainRoadmap
+  );
+  assert.equal(wtUnshippedDefaults.milestoneAlreadyShipped, false);
+  assert.equal(wtUnshippedDefaults.defaultShipMilestone, true);
+
+  // Happy Path 3: buildArchiveSessionForm renders disabled already-shipped row and promptArchiveSession submits shipMilestone: false
+  const shippedFormHtml = buildArchiveSessionForm({
+    sessionTitle: '[R48] Check Linked Worktree ROADMAP.md',
+    isLinkedWorktree: true,
+    milestoneId: 'R48',
+    milestoneTitle: 'Check Linked Worktree ROADMAP.md',
+    milestoneAlreadyShipped: true,
+    defaultShipMilestone: false
+  });
+  assert.match(shippedFormHtml, /id="inp-arch-ship-milestone"[^>]*disabled/);
+  assert.doesNotMatch(shippedFormHtml, /id="inp-arch-ship-milestone"[^>]*checked/);
+  assert.match(shippedFormHtml, /already marked Shipped/);
+
+  let submittedPayload = null;
+  const mockElements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove() {}, add() {} } },
+    'inp-arch-ship-milestone': { disabled: true, checked: true },
+    'inp-arch-push': { checked: true },
+    'modal-confirm': { onclick: null, disabled: false, textContent: 'Confirm' },
+    'modal-cancel': { onclick: null },
+    'modal-close': { onclick: null }
+  };
+  const mockDoc = { getElementById: (id) => mockElements[id] || null };
+  const confirmAction = promptArchiveSession({
+    doc: mockDoc,
+    sess: {
+      conversationId: 'sess-r48-wt',
+      tier: 'ATOMIC',
+      roadmapItemId: 'R48',
+      isLinkedWorktree: true,
+      worktreeRoadmapShipped: true,
+      progress: { percent: 100 },
+      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
+    },
+    roadmap: unshippedMainRoadmap,
+    apiCall: async (_url, _method, body) => {
+      submittedPayload = body;
+      return {};
+    },
+    onCompleted: () => {}
+  });
+  await confirmAction();
+  assert.equal(submittedPayload.shipMilestone, false);
+
+  // Failure Path 1 & 2: invalid inputs to resolveArchiveWrapUpDefaults throw TypeError
+  assert.throws(() => resolveArchiveWrapUpDefaults(null, unshippedMainRoadmap), { name: 'TypeError' });
+  assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 'x' }, 'bad'), { name: 'TypeError' });
 });

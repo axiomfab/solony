@@ -2,7 +2,7 @@ import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
-import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { isRoadmapItemShipped, loadWorkspaceRoadmap, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus, normalizeSessionRoadmapIds } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
@@ -315,6 +315,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   };
 
   // Filter out child subagents and archived conversations
+  const worktreeRoadmapCache = new Map();
   const rawSessions = [];
   for (const sess of enrichedAll) {
     if (sess.isSubagent) {
@@ -360,12 +361,23 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       finalIssues = collectSafeIssues(finalRoadmapIds.flatMap((rmId) => milestoneIssuesMap.get(rmId) || []));
     }
     const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
+    const hasActiveWorktree = Boolean(
+      sess.isLinkedWorktree
+      && !sess.git?.worktreeCleaned
+      && typeof sess.worktreePath === 'string'
+      && sess.worktreePath.trim()
+      && finalPrimaryRoadmap
+    );
+    const worktreeRoadmapShipped = hasActiveWorktree
+      ? isRoadmapItemShipped(readRoadmapItemInDir(sess.worktreePath.trim(), finalPrimaryRoadmap, worktreeRoadmapCache))
+      : false;
     const { clusterId: _legacyClusterId, ...cleanSess } = sess;
     rawSessions.push({
       ...cleanSess,
       tier: normalizedTier,
       roadmapItemId: finalPrimaryRoadmap,
       roadmapItemIds: finalRoadmapIds,
+      worktreeRoadmapShipped,
       issue: finalPrimaryIssue,
       issues: finalIssues,
       isMinimized: Boolean(cleanSess.isMinimized)

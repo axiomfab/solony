@@ -270,3 +270,70 @@ export function setRoadmapItemStatus(canonicalRoot, params) {
     status
   });
 }
+
+/**
+ * Returns true if a parsed roadmap milestone or sub-task represents a shipped (`[x]`) item.
+ * @param {object|null|undefined} item
+ * @returns {boolean}
+ */
+export function isRoadmapItemShipped(item) {
+  if (item === undefined || item === null) return false;
+  if (typeof item !== 'object' || Array.isArray(item)) {
+    throw new TypeError('CRITICAL: item must be a plain object, null, or undefined.');
+  }
+  return Boolean(
+    item.status === 'SHIPPED'
+    || item.done === true
+    || Number(item.progress) === 100
+    || Number(item.subProgress?.percent) === 100
+    || Number(item.progressPercent) === 100
+  );
+}
+
+/**
+ * Reads a roadmap milestone or sub-task by ID from a specific checkout directory (e.g. a linked worktree)
+ * without mutating files on disk.
+ * @param {string} checkoutDir
+ * @param {string} milestoneId
+ * @param {Map<string, Array<object>>|null} [cache=null]
+ * @returns {object|null}
+ */
+export function readRoadmapItemInDir(checkoutDir, milestoneId, cache = null) {
+  if (typeof checkoutDir !== 'string' || !checkoutDir.trim()) {
+    throw new TypeError('CRITICAL: checkoutDir must be a non-empty string.');
+  }
+  if (typeof milestoneId !== 'string' || !milestoneId.trim()) {
+    throw new TypeError('CRITICAL: milestoneId must be a non-empty string.');
+  }
+  if (cache !== undefined && cache !== null && !(cache instanceof Map)) {
+    throw new TypeError('CRITICAL: cache must be a Map, null, or undefined.');
+  }
+
+  const cleanDir = normalizePath(checkoutDir);
+  const cleanId = milestoneId.trim();
+  let items = cache ? cache.get(cleanDir) : undefined;
+  if (!items) {
+    const wsPath = join(cleanDir, '.solony', 'workspace.json');
+    let wsCfg = {};
+    if (existsSync(wsPath)) {
+      const parsedWs = readJsonSafe(wsPath, null);
+      if (parsedWs && typeof parsedWs === 'object' && !Array.isArray(parsedWs)) {
+        wsCfg = parsedWs;
+      }
+    }
+    const { path: rmPath } = resolveRoadmapFilePath(cleanDir, wsCfg);
+    items = existsSync(rmPath)
+      ? parseRoadmapMarkdown(readFileSync(rmPath, 'utf8').replace(/\0/g, ''))
+      : [];
+    if (cache) {
+      cache.set(cleanDir, items);
+    }
+  }
+
+  for (const rm of items) {
+    if (rm && rm.id === cleanId) return rm;
+    const sub = (rm?.subTasks || []).find((st) => st && st.id === cleanId);
+    if (sub) return sub;
+  }
+  return null;
+}
