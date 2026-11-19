@@ -21,8 +21,11 @@
   let archivePollTimer = null;
   let hydrationPollTimer = null;
   const expandedMilestones = new Set();
-  const collapsedWorkspaceIds = new Set();
-  const expandedIdleWorkspaceIds = new Set();
+  const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
+    ? window.SolonyCards.resolveInitialWorkspaceCollapseState(storageRef)
+    : { collapsedWorkspaceIds: new Set(), expandedIdleWorkspaceIds: new Set() };
+  const collapsedWorkspaceIds = initialCollapseState.collapsedWorkspaceIds;
+  const expandedIdleWorkspaceIds = initialCollapseState.expandedIdleWorkspaceIds;
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
@@ -44,7 +47,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -565,6 +568,12 @@
         } else {
           if (collapsedWorkspaceIds.has(wsId)) collapsedWorkspaceIds.delete(wsId);
           else collapsedWorkspaceIds.add(wsId);
+        }
+        if (typeof persistWorkspaceCollapseState === 'function') {
+          persistWorkspaceCollapseState(storageRef, {
+            collapsedWorkspaceIds,
+            expandedIdleWorkspaceIds
+          });
         }
         render();
       };

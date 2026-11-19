@@ -48,6 +48,8 @@ const {
   persistScratchExpanded,
   resolveInitialHideIdleWorkspaces,
   persistHideIdleWorkspaces,
+  resolveInitialWorkspaceCollapseState,
+  persistWorkspaceCollapseState,
   dismissOverflowMenus,
   adjustGitDropdownPlacement,
   formatCardDisplayTitle,
@@ -5122,6 +5124,7 @@ test('R31 (#63) promptLaunchWorkerSession reuses launchId on "plugin unavailable
   });
 });
 
+<<<<<<< HEAD
 test('R38 (#73) SolonyCards.sortBoardCards - Happy Path & Failure Paths: sorts inactive 100% completed sessions below active sessions', () => {
   const completedNewer = {
     conversationId: 'ui-done-100',
@@ -5168,5 +5171,102 @@ test('R38 (#73) SolonyCards.sortBoardCards - Happy Path & Failure Paths: sorts i
   assert.throws(() => sortBoardCards([], { sortMode: 'bogus' }), {
     name: 'TypeError',
     message: /CRITICAL: sortMode must be one of:/
+  });
+});
+
+test('Persist Collapsed / Expanded Workspace State in Program Portfolio View (R39 / #77) - Happy Path & Failure Paths', () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); }
+  };
+
+  // Happy Path 1: defaults to empty sets when storage is null or empty
+  const emptyFromNull = resolveInitialWorkspaceCollapseState(null);
+  assert.equal(emptyFromNull.collapsedWorkspaceIds instanceof Set, true);
+  assert.equal(emptyFromNull.expandedIdleWorkspaceIds instanceof Set, true);
+  assert.equal(emptyFromNull.collapsedWorkspaceIds.size, 0);
+  assert.equal(emptyFromNull.expandedIdleWorkspaceIds.size, 0);
+
+  const emptyFromStore = resolveInitialWorkspaceCollapseState(mockStorage);
+  assert.equal(emptyFromStore.collapsedWorkspaceIds.size, 0);
+  assert.equal(emptyFromStore.expandedIdleWorkspaceIds.size, 0);
+
+  // Happy Path 2: persists collapsed active and expanded idle workspace IDs and restores them
+  const collapsedWorkspaceIds = new Set(['solony', '  other-ws  ', '']);
+  const expandedIdleWorkspaceIds = new Set(['idle-ws-1']);
+  persistWorkspaceCollapseState(mockStorage, { collapsedWorkspaceIds, expandedIdleWorkspaceIds });
+
+  const restored = resolveInitialWorkspaceCollapseState(mockStorage);
+  assert.deepEqual(Array.from(restored.collapsedWorkspaceIds), ['solony', 'other-ws']);
+  assert.deepEqual(Array.from(restored.expandedIdleWorkspaceIds), ['idle-ws-1']);
+
+  // Happy Path 3: renders Program Portfolio section using restored collapse state
+  const html = renderProgramPortfolioPanel({
+    mode: 'PROGRAM',
+    program: { name: 'Main Portfolio' },
+    workspaces: [
+      {
+        workspaceId: 'solony',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'solony', name: 'Solony' },
+          clusters: [],
+          atomicProjects: [{ conversationId: 'c1', title: 'Task 1', progress: { percent: 50 }, isWorking: true }]
+        }
+      },
+      {
+        workspaceId: 'idle-ws-1',
+        reachable: true,
+        board: {
+          workspace: { workspaceId: 'idle-ws-1', name: 'Idle WS' },
+          clusters: [],
+          atomicProjects: []
+        }
+      }
+    ]
+  }, restored);
+  assert.match(html, /class="program-ws-section is-collapsed is-working" data-program-ws-section="solony"/);
+  assert.match(html, /data-toggle-ws-collapse="idle-ws-1"[^>]*aria-expanded="true"/);
+
+  // Happy Path 4: malformed JSON in storage degrades gracefully to empty sets
+  mockStorage.setItem('solony.programCollapsedWorkspaceIds', '{not-json');
+  mockStorage.setItem('solony.programExpandedIdleWorkspaceIds', JSON.stringify({ not: 'an-array' }));
+  const recovered = resolveInitialWorkspaceCollapseState(mockStorage);
+  assert.equal(recovered.collapsedWorkspaceIds.size, 0);
+  assert.equal(recovered.expandedIdleWorkspaceIds.size, 0);
+
+  // Failure Path 1: invalid storage argument throws TypeError
+  assert.throws(() => resolveInitialWorkspaceCollapseState({}), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with getItem\(key\)\./
+  });
+  assert.throws(() => persistWorkspaceCollapseState({}, {
+    collapsedWorkspaceIds: new Set(),
+    expandedIdleWorkspaceIds: new Set()
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object with setItem\(key, value\)\./
+  });
+
+  // Failure Path 2: invalid collapseState payload throws TypeError
+  assert.throws(() => persistWorkspaceCollapseState(mockStorage, null), {
+    name: 'TypeError',
+    message: /CRITICAL: collapseState must be a non-null plain object\./
+  });
+  assert.throws(() => persistWorkspaceCollapseState(mockStorage, {
+    collapsedWorkspaceIds: ['solony'],
+    expandedIdleWorkspaceIds: new Set()
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: collapseState\.collapsedWorkspaceIds must be a Set\./
+  });
+  assert.throws(() => persistWorkspaceCollapseState(mockStorage, {
+    collapsedWorkspaceIds: new Set(),
+    expandedIdleWorkspaceIds: null
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: collapseState\.expandedIdleWorkspaceIds must be a Set\./
+>>>>>>> main
   });
 });

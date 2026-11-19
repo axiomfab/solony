@@ -16,6 +16,8 @@
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
   const SCRATCH_EXPANDED_STORAGE_KEY = 'solony.scratchExpanded';
   const HIDE_IDLE_STORAGE_KEY = 'solony.hideIdleWorkspaces';
+  const COLLAPSED_WORKSPACES_STORAGE_KEY = 'solony.programCollapsedWorkspaceIds';
+  const EXPANDED_IDLE_WORKSPACES_STORAGE_KEY = 'solony.programExpandedIdleWorkspaceIds';
   const STALE_SESSION_THRESHOLD_MS = 60 * 60 * 1000;
 
   /**
@@ -81,6 +83,79 @@
       storage.setItem(HIDE_IDLE_STORAGE_KEY, String(hideIdle));
     }
     return hideIdle;
+  }
+
+  /**
+   * Parses a JSON-encoded string array from localStorage into a Set of non-empty trimmed IDs.
+   * @param {{ getItem: (key: string) => string|null }|null} storage
+   * @param {string} key
+   * @returns {Set<string>}
+   */
+  function readStoredIdSet(storage, key) {
+    if (!storage) return new Set();
+    const raw = storage.getItem(key);
+    if (typeof raw !== 'string' || !raw.trim()) return new Set();
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return new Set();
+      return new Set(
+        parsed
+          .filter((item) => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+      );
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
+   * Resolves the initial collapsed/expanded workspace ID sets for Program HQ Portfolio view
+   * from localStorage, defaulting to empty sets when no preference is stored.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @returns {{ collapsedWorkspaceIds: Set<string>, expandedIdleWorkspaceIds: Set<string> }}
+   */
+  function resolveInitialWorkspaceCollapseState(storage = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    return {
+      collapsedWorkspaceIds: readStoredIdSet(storage, COLLAPSED_WORKSPACES_STORAGE_KEY),
+      expandedIdleWorkspaceIds: readStoredIdSet(storage, EXPANDED_IDLE_WORKSPACES_STORAGE_KEY)
+    };
+  }
+
+  /**
+   * Persists Program HQ Portfolio collapsed/expanded workspace ID sets into localStorage.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {{ collapsedWorkspaceIds: Set<string>, expandedIdleWorkspaceIds: Set<string> }} collapseState
+   * @returns {{ collapsedWorkspaceIds: Set<string>, expandedIdleWorkspaceIds: Set<string> }}
+   */
+  function persistWorkspaceCollapseState(storage, collapseState) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!collapseState || typeof collapseState !== 'object' || Array.isArray(collapseState)) {
+      throw new TypeError('CRITICAL: collapseState must be a non-null plain object.');
+    }
+    if (!(collapseState.collapsedWorkspaceIds instanceof Set)) {
+      throw new TypeError('CRITICAL: collapseState.collapsedWorkspaceIds must be a Set.');
+    }
+    if (!(collapseState.expandedIdleWorkspaceIds instanceof Set)) {
+      throw new TypeError('CRITICAL: collapseState.expandedIdleWorkspaceIds must be a Set.');
+    }
+
+    const normalizeSet = (set) => Array.from(set)
+      .filter((id) => typeof id === 'string' && id.trim().length > 0)
+      .map((id) => id.trim());
+
+    if (storage) {
+      storage.setItem(COLLAPSED_WORKSPACES_STORAGE_KEY, JSON.stringify(normalizeSet(collapseState.collapsedWorkspaceIds)));
+      storage.setItem(EXPANDED_IDLE_WORKSPACES_STORAGE_KEY, JSON.stringify(normalizeSet(collapseState.expandedIdleWorkspaceIds)));
+    }
+    return {
+      collapsedWorkspaceIds: collapseState.collapsedWorkspaceIds,
+      expandedIdleWorkspaceIds: collapseState.expandedIdleWorkspaceIds
+    };
   }
 
   const WORKERS_SORT_STORAGE_KEY = 'solony.workersSortMode';
@@ -2803,6 +2878,8 @@
     persistScratchExpanded,
     resolveInitialHideIdleWorkspaces,
     persistHideIdleWorkspaces,
+    resolveInitialWorkspaceCollapseState,
+    persistWorkspaceCollapseState,
     dismissOverflowMenus,
     adjustGitDropdownPlacement,
     formatCardDisplayTitle,
