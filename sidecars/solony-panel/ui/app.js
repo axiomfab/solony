@@ -26,6 +26,9 @@
     : { collapsedWorkspaceIds: new Set(), expandedIdleWorkspaceIds: new Set() };
   const collapsedWorkspaceIds = initialCollapseState.collapsedWorkspaceIds;
   const expandedIdleWorkspaceIds = initialCollapseState.expandedIdleWorkspaceIds;
+  const minimizedCardIds = typeof window.SolonyCards.resolveInitialMinimizedCardIds === 'function'
+    ? window.SolonyCards.resolveInitialMinimizedCardIds(storageRef)
+    : new Set();
   const pendingRoadmapIds = new Map();
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
@@ -47,7 +50,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderClusterCard, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptCreateCluster, promptEditCluster, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -422,6 +425,8 @@
         gitActionErrors,
         archiveProgressMap,
         archiveActionErrors,
+        minimizedCardIds,
+        availableModels: currentState.availableModels || [],
         hideIdleWorkspaces,
         collapsedWorkspaceIds,
         expandedIdleWorkspaceIds
@@ -462,7 +467,7 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderClusterCard, renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
@@ -501,7 +506,7 @@
     const hasActiveWorking = clusters.some((c) => c.isWorking) || atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, sortMode: workersSortMode });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -631,6 +636,25 @@
         openGitDropdownId = null;
         openOverflowMenuId = openOverflowMenuId === menuId ? null : menuId;
         render(true);
+      };
+    });
+
+    document.querySelectorAll('[data-toggle-minimize-card]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const cardId = btn.getAttribute('data-toggle-minimize-card');
+        if (!cardId) return;
+        if (minimizedCardIds.has(cardId)) minimizedCardIds.delete(cardId);
+        else minimizedCardIds.add(cardId);
+        if (typeof persistMinimizedCardIds === 'function') {
+          persistMinimizedCardIds(storageRef, minimizedCardIds);
+        }
+        openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
+        render(true);
+        applyMasonryLayout({ minSavingsPx: 0 });
       };
     });
 

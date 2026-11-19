@@ -22,6 +22,8 @@ export {
   DEFAULT_ACTIVE_MODEL_ID,
   clearModelCatalogCache,
   discoverAvailableModels,
+  labelToModelId,
+  formatModelDisplayLabel,
   resolveModelIdForTag,
   buildCanonicalModelTags,
   getAvailableModelsCatalog

@@ -11,6 +11,9 @@
   const MILESTONE_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>`;
   const CALENDAR_SVG = `<svg class="meta-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
   const PLUS_SVG = `<svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+  const MINIMIZE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+  const MAXIMIZE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+  const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
@@ -18,6 +21,7 @@
   const HIDE_IDLE_STORAGE_KEY = 'solony.hideIdleWorkspaces';
   const COLLAPSED_WORKSPACES_STORAGE_KEY = 'solony.programCollapsedWorkspaceIds';
   const EXPANDED_IDLE_WORKSPACES_STORAGE_KEY = 'solony.programExpandedIdleWorkspaceIds';
+  const MINIMIZED_CARDS_STORAGE_KEY = 'solony.minimizedCardIds';
   const STALE_SESSION_THRESHOLD_MS = 60 * 60 * 1000;
 
   /**
@@ -156,6 +160,41 @@
       collapsedWorkspaceIds: collapseState.collapsedWorkspaceIds,
       expandedIdleWorkspaceIds: collapseState.expandedIdleWorkspaceIds
     };
+  }
+
+  /**
+   * Resolves the initial set of minimized worker card IDs from localStorage,
+   * defaulting to an empty Set when no preference is stored.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @returns {Set<string>}
+   */
+  function resolveInitialMinimizedCardIds(storage = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    return readStoredIdSet(storage, MINIMIZED_CARDS_STORAGE_KEY);
+  }
+
+  /**
+   * Persists minimized worker card IDs into localStorage and returns the Set.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {Set<string>} minimizedCardIds
+   * @returns {Set<string>}
+   */
+  function persistMinimizedCardIds(storage, minimizedCardIds) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!(minimizedCardIds instanceof Set)) {
+      throw new TypeError('CRITICAL: minimizedCardIds must be a Set.');
+    }
+    const normalized = Array.from(minimizedCardIds)
+      .filter((id) => typeof id === 'string' && id.trim().length > 0)
+      .map((id) => id.trim());
+    if (storage) {
+      storage.setItem(MINIMIZED_CARDS_STORAGE_KEY, JSON.stringify(normalized));
+    }
+    return minimizedCardIds;
   }
 
   const WORKERS_SORT_STORAGE_KEY = 'solony.workersSortMode';
@@ -1286,13 +1325,12 @@
       const label = (typeof raw.currentLabel === 'string' && raw.currentLabel.trim())
         ? raw.currentLabel.trim()
         : 'Archiving worker session…';
-      const doneSuffix = completedList.length > 0 ? ` • ✓ ${completedList.join(' · ✓ ')}` : '';
-      return `⏳ Wrap-up (${idx}/${total}): ${label}${doneSuffix}`;
+      return `${idx}/${total} - ${label}`;
     };
 
     const clientProgress = (convId && progressMap) ? progressMap.get(convId) : null;
     if (backendWrapUp && backendWrapUp.active === true) {
-      const msg = formatWrapUpState(backendWrapUp) || '⏳ Wrap-up: Archiving worker session…';
+      const msg = formatWrapUpState(backendWrapUp) || 'Archiving worker session…';
       return { text: msg, tooltipText: msg, tone: 'archiving' };
     }
 
@@ -1305,7 +1343,7 @@
 
     if (options.isArchiving === true && !(backendHasError && !clientProgress)) {
       const msg = (clientProgress && formatWrapUpState(clientProgress))
-        || '⏳ Wrap-up: Archiving worker session…';
+        || 'Archiving worker session…';
       return { text: msg, tooltipText: msg, tone: 'archiving' };
     }
 
@@ -1324,7 +1362,96 @@
   }
 
   /**
-   * Resolves the full untruncated hover tooltip text for `.card-narrative` and `.card-inline-progress`.
+   * Resolves a human-readable display label for a raw Antigravity model ID.
+   * @param {string|null|undefined} modelId
+   * @param {Array<{ id: string, label: string }>} [availableModels=[]]
+   * @returns {string}
+   */
+  function formatModelDisplayLabel(modelId, availableModels = []) {
+    if (modelId === null || modelId === undefined) return '';
+    if (typeof modelId !== 'string') {
+      throw new TypeError('CRITICAL: modelId must be a string, null, or undefined.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    const clean = modelId.trim();
+    if (!clean || clean.toLowerCase() === 'default') return '';
+
+    const lower = clean.toLowerCase();
+    for (const item of availableModels) {
+      if (item && typeof item.id === 'string' && item.id.trim().toLowerCase() === lower) {
+        if (typeof item.label === 'string' && item.label.trim()) {
+          return item.label.trim();
+        }
+      }
+    }
+
+    if (lower === 'gemini-pro-orchestrator') return 'Orchestrator (Carbon)';
+    if (lower === 'openai/gpt-oss-120b-maas') return 'GPT-OSS 120B (Medium)';
+    const orchMatch = clean.match(/^gemini-pro-orchestrator-([a-z0-9._-]+)$/i);
+    if (orchMatch) {
+      const variant = orchMatch[1]
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+        .join(' ');
+      return `Orchestrator (${variant})`;
+    }
+
+    const tierMap = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+    const claudeMatch = clean.match(/^claude-([a-z]+)-(\d+)-(\d+)-(low|medium|high|xhigh|max)$/i);
+    if (claudeMatch) {
+      const family = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1).toLowerCase();
+      const tier = tierMap[claudeMatch[4].toLowerCase()] || claudeMatch[4];
+      return `Claude ${family} ${claudeMatch[2]}.${claudeMatch[3]} (${tier})`;
+    }
+
+    const geminiMatch = clean.match(/^gemini-([0-9.]+)-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/i);
+    if (geminiMatch) {
+      const variant = geminiMatch[2]
+        .split('-')
+        .filter(Boolean)
+        .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+        .join(' ');
+      const tier = tierMap[geminiMatch[3].toLowerCase()] || geminiMatch[3];
+      return `Gemini ${geminiMatch[1]} ${variant} (${tier})`;
+    }
+
+    return clean;
+  }
+
+  /**
+   * Resolves the hover tooltip text for `.card-inline-progress`, displaying the agent's
+   * AI model when known alongside completion percentage.
+   * @param {object} sess
+   * @param {{ availableModels?: Array<{ id: string, label: string }> }} [options={}]
+   * @returns {string}
+   */
+  function resolveProgressBarTooltip(sess, options = {}) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+    if (options.availableModels !== undefined && !Array.isArray(options.availableModels)) {
+      throw new TypeError('CRITICAL: options.availableModels must be an Array when provided.');
+    }
+    const progressPct = Math.max(0, Math.min(100, Number(sess.progress?.percent) || 0));
+    const explicitLabel = typeof sess.modelLabel === 'string' ? sess.modelLabel.trim() : '';
+    const modelLabel = explicitLabel || formatModelDisplayLabel(
+      typeof sess.model === 'string' ? sess.model : '',
+      options.availableModels || []
+    );
+    if (modelLabel) {
+      return `Model: ${modelLabel} • ${progressPct}% complete`;
+    }
+    return `${progressPct}% complete`;
+  }
+
+  /**
+   * Resolves the full untruncated hover tooltip text for `.card-narrative`.
    * @param {object} sess
    * @param {{
    *   isScratch?: boolean,
@@ -2196,6 +2323,9 @@
     const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
     const archiveProgressMap = cardOpts && cardOpts.archiveProgressMap instanceof Map ? cardOpts.archiveProgressMap : new Map();
     const archiveActionErrors = cardOpts && cardOpts.archiveActionErrors instanceof Map ? cardOpts.archiveActionErrors : new Map();
+    const minimizedCardIds = cardOpts && cardOpts.minimizedCardIds instanceof Set ? cardOpts.minimizedCardIds : new Set();
+    const availableModels = cardOpts && Array.isArray(cardOpts.availableModels) ? cardOpts.availableModels : [];
+    const isMinimized = minimizedCardIds.has(s.conversationId);
     const isOpen = Boolean(openGitDropdownId && openGitDropdownId === s.conversationId);
     const isOverflowOpen = Boolean(openOverflowMenuId && openOverflowMenuId === `sess:${s.conversationId}`);
     const isGitLoading = pendingGitIds.has(s.conversationId);
@@ -2243,7 +2373,14 @@
     const narrativeCls = archiveNarrative
       ? (archiveNarrative.tone === 'archiving' ? ' is-archiving-progress' : ' is-stalled is-archive-error')
       : (isStalled ? ' is-stalled' : '');
-    const narrativeHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
+    const isArchivingNarrative = Boolean(archiveNarrative && archiveNarrative.tone === 'archiving');
+    const narrativeBodyHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
+    const narrativeHtml = narrativeBodyHtml
+      ? (isArchivingNarrative
+          ? `<span class="archive-progress-spinner" aria-hidden="true">${ARCHIVE_SPINNER_SVG}</span><span class="archive-progress-text">${narrativeBodyHtml}</span>`
+          : narrativeBodyHtml)
+      : '';
+    const progressBarTooltip = resolveProgressBarTooltip(s, { availableModels });
     const archiveErrorActionsHtml = hasArchiveError
       ? `<div class="card-archive-error-actions" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}" title="Review options and retry wrap-up">Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}" title="Dismiss wrap-up error">Dismiss</button></div>`
       : '';
@@ -2285,11 +2422,11 @@
       : '';
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}">
+      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${isMinimized ? ' is-minimized' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}" data-minimized="${isMinimized ? 'true' : 'false'}">
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
-              <div class="card-inline-progress tone-${progressTone}${isActiveProgress ? ' is-active' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(narrativeTooltip || `${progressPct}% complete`)}">
+              <div class="card-inline-progress tone-${progressTone}${isActiveProgress ? ' is-active' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(progressBarTooltip)}">
                 <span class="card-progress-pct">${progressLabel}</span>
                 <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div>${isActiveProgress && progressPct === 0 ? '<span class="card-progress-dot" style="left:0" aria-hidden="true"></span>' : ''}</div>
               </div>
@@ -2303,6 +2440,7 @@
             <div class="overflow-menu-wrap${isOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="sess:${escapeHtml(s.conversationId)}">
               <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}${isStalled ? ' is-stalled-btn' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
               <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
+                <button type="button" class="overflow-menu-item" role="menuitem" data-toggle-minimize-card="${escapeHtml(s.conversationId)}">${isMinimized ? MAXIMIZE_SVG : MINIMIZE_SVG}<span>${isMinimized ? 'Maximize card' : 'Minimize card'}</span></button>
                 <button type="button" class="overflow-menu-item" role="menuitem" data-edit-session="${escapeHtml(s.conversationId)}">${EDIT_SVG}<span>Edit worker details</span></button>
                 <button type="button" class="overflow-menu-item" role="menuitem" data-archive-session="${escapeHtml(s.conversationId)}"><span>Archive / Close session</span></button>
                 <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-terminate-session="${escapeHtml(s.conversationId)}" data-archive-session="${escapeHtml(s.conversationId)}"><span>Terminate worker</span></button>
@@ -2310,7 +2448,7 @@
             </div>
           </div>
         </div>
-        ${narrativeHtml ? `<div class="card-narrative${narrativeCls}" title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>` : ''}
+        ${narrativeHtml ? `<div class="card-narrative${narrativeCls}"${isArchivingNarrative ? ` data-progress-tone="${escapeHtml(progressTone)}"` : ''} title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>` : ''}
         ${archiveErrorActionsHtml}
         <div class="meta-row card-footer">
           <span class="card-meta-left">${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
@@ -2393,6 +2531,8 @@
       gitActionErrors: gitActionErrors instanceof Map ? gitActionErrors : new Map(),
       archiveProgressMap: archiveProgressMap instanceof Map ? archiveProgressMap : new Map(),
       archiveActionErrors: archiveActionErrors instanceof Map ? archiveActionErrors : new Map(),
+      minimizedCardIds: viewOpts.minimizedCardIds instanceof Set ? viewOpts.minimizedCardIds : new Set(),
+      availableModels: Array.isArray(viewOpts.availableModels) ? viewOpts.availableModels : (Array.isArray(state.availableModels) ? state.availableModels : []),
       repoWebUrl: ws.repoWebUrl || null,
       issues: ws.issues || [],
       roadmap
@@ -2559,6 +2699,8 @@
       gitActionErrors: viewOpts.gitActionErrors instanceof Map ? viewOpts.gitActionErrors : new Map(),
       archiveProgressMap: viewOpts.archiveProgressMap instanceof Map ? viewOpts.archiveProgressMap : new Map(),
       archiveActionErrors: viewOpts.archiveActionErrors instanceof Map ? viewOpts.archiveActionErrors : new Map(),
+      minimizedCardIds: viewOpts.minimizedCardIds instanceof Set ? viewOpts.minimizedCardIds : new Set(),
+      availableModels: Array.isArray(viewOpts.availableModels) ? viewOpts.availableModels : [],
       repoWebUrl: ws.repoWebUrl || null,
       issues: Array.isArray(ws.issues) ? ws.issues : [],
       roadmap
@@ -2625,7 +2767,13 @@
         })
       : workspaces;
 
-    const sectionsHtml = visibleWorkspaces.map((w) => renderProgramWorkspaceSection(w, viewOpts)).join('');
+    const effectiveSectionOpts = {
+      ...viewOpts,
+      availableModels: Array.isArray(viewOpts.availableModels)
+        ? viewOpts.availableModels
+        : (Array.isArray(state.availableModels) ? state.availableModels : [])
+    };
+    const sectionsHtml = visibleWorkspaces.map((w) => renderProgramWorkspaceSection(w, effectiveSectionOpts)).join('');
     const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
     const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
     const emptyHint = hideIdle && workspaces.length > 0
@@ -2870,6 +3018,8 @@
     resolveSessionNarrative,
     resolveArchiveProgressNarrative,
     hasActiveArchiveWrapUpInState,
+    formatModelDisplayLabel,
+    resolveProgressBarTooltip,
     resolveSessionNarrativeTooltip,
     formatNarrativeHtml,
     renderIssuePills,
@@ -2899,6 +3049,8 @@
     persistHideIdleWorkspaces,
     resolveInitialWorkspaceCollapseState,
     persistWorkspaceCollapseState,
+    resolveInitialMinimizedCardIds,
+    persistMinimizedCardIds,
     dismissOverflowMenus,
     adjustGitDropdownPlacement,
     formatCardDisplayTitle,

@@ -8,7 +8,7 @@ import { getGitMetadata, getGitMetadataAsync, normalizePath } from './git-resolv
 import { normalizeSessionIssues } from './github-issues.mjs';
 import { normalizeSessionRoadmapIds } from './session-manager.mjs';
 import { primeSessionGitStateCache } from './state-hydration.mjs';
-import { syncAnnotationTitle } from './worker-launcher.mjs';
+import { formatModelDisplayLabel, syncAnnotationTitle } from './worker-launcher.mjs';
 
 export const DEFAULT_AGENTAPI_TIMEOUT_MS = 45_000;
 const AGENTAPI_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -268,7 +268,7 @@ function extractNewConversationId(parsed) {
   );
 }
 
-function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wtPath, git, prep) {
+function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wtPath, git, prep, resolvedModel = '') {
   const nowIso = new Date().toISOString();
   const initialLastPrompt = cleanPromptText(message);
   const preseededIssues = Array.isArray(prep.launchConfig?.issues)
@@ -277,6 +277,12 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
   const preseededRoadmapIds = Array.isArray(prep.launchConfig?.roadmapItemIds)
     ? prep.launchConfig.roadmapItemIds
     : (prep.launchConfig?.milestoneId ? [prep.launchConfig.milestoneId] : []);
+  const rawModel = (typeof resolvedModel === 'string' && resolvedModel.trim() && resolvedModel.trim().toLowerCase() !== 'default')
+    ? resolvedModel.trim()
+    : ((typeof prep.launchConfig?.model === 'string' && prep.launchConfig.model.trim() && prep.launchConfig.model.trim().toLowerCase() !== 'default')
+        ? prep.launchConfig.model.trim()
+        : '');
+  const modelLabel = rawModel ? formatModelDisplayLabel(rawModel) : '';
   return {
     conversationId: newConvId,
     tier: 'ATOMIC',
@@ -284,6 +290,8 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
     summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
     annotationTitle: resolvedTitle,
     ...(initialLastPrompt ? { lastPrompt: initialLastPrompt } : {}),
+    ...(rawModel ? { model: rawModel } : {}),
+    ...(modelLabel ? { modelLabel } : {}),
     roadmapItemId: prep.launchConfig?.milestoneId || (preseededRoadmapIds.length > 0 ? preseededRoadmapIds[0] : null),
     roadmapItemIds: preseededRoadmapIds,
     clusterId: null,
@@ -422,7 +430,7 @@ export function executeAgentApiNewConversation(options) {
         const git = (prep.worktree?.git && typeof prep.worktree.git === 'object')
           ? prep.worktree.git
           : (existsSync(wtPath) ? getGitMetadata(wtPath) : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' });
-        const record = buildPreseededSessionRecord(newConvId, resolvedTitle, options.message, root, wtPath, git, prep);
+        const record = buildPreseededSessionRecord(newConvId, resolvedTitle, options.message, root, wtPath, git, prep, resolvedModel);
         writeJsonAtomic(sessFile, record);
         primeSessionGitStateCache(record, git, { workspaceRoot: root });
       }
@@ -498,7 +506,7 @@ export async function executeAgentApiNewConversationAsync(options) {
           : (existsSync(wtPath)
               ? await getGitMetadataAsync(wtPath, options.gitExecFileFn ? { execFileFn: options.gitExecFileFn } : {})
               : { branch: prep.worktree?.branchName || 'main', uncommittedFiles: 0, lastCommit: '' });
-        const record = buildPreseededSessionRecord(newConvId, resolvedTitle, options.message, root, wtPath, git, prep);
+        const record = buildPreseededSessionRecord(newConvId, resolvedTitle, options.message, root, wtPath, git, prep, resolvedModel);
         writeJsonAtomic(sessFile, record);
         primeSessionGitStateCache(record, git, { workspaceRoot: root });
       }

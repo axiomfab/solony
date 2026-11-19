@@ -1675,10 +1675,8 @@
     }));
   }
 
-  function formatClientArchiveStepMessage(step, completedSteps = []) {
-    const doneList = Array.isArray(completedSteps) ? completedSteps.filter(Boolean) : [];
-    const doneSuffix = doneList.length > 0 ? ` • ✓ ${doneList.join(' · ✓ ')}` : '';
-    return `⏳ Wrap-up (${step.index}/${step.total}): ${step.activeLabel}${doneSuffix}`;
+  function formatClientArchiveStepMessage(step) {
+    return `${step.index}/${step.total} - ${step.activeLabel}`;
   }
 
   /**

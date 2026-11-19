@@ -55,7 +55,14 @@ export function clearModelCatalogCache() {
   cachedActiveBrainModel = { key: '', model: null };
 }
 
-function labelToModelId(label) {
+/**
+ * Converts a human-readable Antigravity model label (e.g. `Gemini 4 Carbon (Medium)`)
+ * into its canonical CLI model ID (e.g. `gemini-4-carbon-medium`).
+ * @param {string} label
+ * @returns {string|null}
+ */
+export function labelToModelId(label) {
+  if (typeof label !== 'string' || !label.trim()) return null;
   const clean = label.trim();
   if (/^GPT-OSS\s+120B/i.test(clean)) return 'openai/gpt-oss-120b-maas';
   const orchMatch = clean.match(/^Orchestrator\s*\(([A-Za-z0-9._ -]+)\)$/i);
@@ -70,6 +77,69 @@ function labelToModelId(label) {
   const tier = m[3].toLowerCase();
   const normVariant = family === 'claude' ? variant.replace(/\./g, '-') : variant;
   return `${family}-${normVariant}-${tier}`;
+}
+
+/**
+ * Resolves a human-readable display label for an Antigravity model ID (e.g.
+ * `gemini-4-carbon-medium` -> `Gemini 4 Carbon (Medium)`). Looks up `availableModels`
+ * first, then `DEFAULT_AGY_MODELS`, then formats unknown IDs cleanly.
+ * @param {string|null|undefined} modelId
+ * @param {Array<{ id: string, label: string }>} [availableModels=DEFAULT_AGY_MODELS]
+ * @returns {string}
+ */
+export function formatModelDisplayLabel(modelId, availableModels = DEFAULT_AGY_MODELS) {
+  if (modelId === null || modelId === undefined) return '';
+  if (typeof modelId !== 'string') {
+    throw new TypeError('CRITICAL: modelId must be a string, null, or undefined.');
+  }
+  if (!Array.isArray(availableModels)) {
+    throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+  }
+  const clean = modelId.trim();
+  if (!clean || clean.toLowerCase() === 'default') return '';
+
+  const lower = clean.toLowerCase();
+  for (const list of [availableModels, DEFAULT_AGY_MODELS]) {
+    for (const item of list) {
+      if (item && typeof item.id === 'string' && item.id.trim().toLowerCase() === lower) {
+        if (typeof item.label === 'string' && item.label.trim()) {
+          return item.label.trim();
+        }
+      }
+    }
+  }
+
+  if (lower === 'gemini-pro-orchestrator') return 'Orchestrator (Carbon)';
+  const orchMatch = clean.match(/^gemini-pro-orchestrator-([a-z0-9._-]+)$/i);
+  if (orchMatch) {
+    const variant = orchMatch[1]
+      .split(/[-_]+/)
+      .filter(Boolean)
+      .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+      .join(' ');
+    return `Orchestrator (${variant})`;
+  }
+
+  const tierMap = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+  const claudeMatch = clean.match(/^claude-([a-z]+)-(\d+)-(\d+)-(low|medium|high|xhigh|max)$/i);
+  if (claudeMatch) {
+    const family = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1).toLowerCase();
+    const tier = tierMap[claudeMatch[4].toLowerCase()] || claudeMatch[4];
+    return `Claude ${family} ${claudeMatch[2]}.${claudeMatch[3]} (${tier})`;
+  }
+
+  const geminiMatch = clean.match(/^gemini-([0-9.]+)-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/i);
+  if (geminiMatch) {
+    const variant = geminiMatch[2]
+      .split('-')
+      .filter(Boolean)
+      .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+      .join(' ');
+    const tier = tierMap[geminiMatch[3].toLowerCase()] || geminiMatch[3];
+    return `Gemini ${geminiMatch[1]} ${variant} (${tier})`;
+  }
+
+  return clean;
 }
 
 function detectActiveModelFromBrain(brainDir) {
