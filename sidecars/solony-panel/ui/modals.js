@@ -300,14 +300,14 @@
           <input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" />
         </div>
       </div>
-      <div class="modal-section-card section-roadmap">
+      <div class="modal-section section-roadmap">
         <div class="modal-section-header tone-roadmap">
           <span class="modal-section-icon">${milestoneSvg}</span>
           <span>Roadmap Milestones</span>
         </div>
         ${roadmapPickerHtml}
       </div>
-      <div class="modal-section-card section-issues">
+      <div class="modal-section section-issues">
         <div class="modal-section-header tone-issues">
           <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
           <span>GitHub Issues</span>
@@ -632,21 +632,21 @@
         <label for="inp-lw-title">Worker Session Title / Focus</label>
         <input id="inp-lw-title" value="${params.title}" placeholder="Worker session title" />
       </div>
-      <div class="modal-section-card section-roadmap">
+      <div class="modal-section section-roadmap">
         <div class="modal-section-header tone-roadmap">
           <span class="modal-section-icon">${milestoneSvg}</span>
           <span>Roadmap Items</span>
         </div>
         ${roadmapPickerHtml}
       </div>
-      <div class="modal-section-card section-issues">
+      <div class="modal-section section-issues">
         <div class="modal-section-header tone-issues">
           <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
           <span>GitHub Issues / Bugs</span>
         </div>
         ${issuePickerHtml}
       </div>
-      <div class="modal-section-card section-git">
+      <div class="modal-section section-git">
         <div class="modal-section-header tone-git">
           <span class="modal-section-icon" id="lw-git-strategy-icon">${gitIconHtml}</span>
           <span>Git &amp; Execution</span>
@@ -675,7 +675,7 @@
           <input id="inp-lw-custom-branch" placeholder="feat/my-custom-feature" />
         </div>
       </div>
-      <div class="modal-section-card section-ai">
+      <div class="modal-section section-ai">
         <div class="modal-section-header tone-ai">
           <span class="modal-section-icon">${aiModelSvg}</span>
           <span>AI Model &amp; Instructions</span>
