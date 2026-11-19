@@ -4,6 +4,7 @@ import {
   VALID_SORT_MODES,
   DEFAULT_SORT_MODE,
   buildCustomOrderMap,
+  isInactiveCompletedCard,
   sortBoardCards,
   sortSessionsStably,
   sortClustersStably
@@ -172,5 +173,97 @@ test('sortBoardCards - Failure Path 1 & 2: invalid cards, options, or sortMode t
   assert.throws(() => sortBoardCards([], { sortMode: 123 }), {
     name: 'TypeError',
     message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone\./
+  });
+});
+
+test('R38 (#73) isInactiveCompletedCard & default sorting - Happy Path: sorts inactive 100% completed sessions below active and incomplete sessions', () => {
+  assert.equal(isInactiveCompletedCard({ isWorking: false, progress: { percent: 100 } }), true);
+  assert.equal(isInactiveCompletedCard({ isWorking: false, status: 'COMPLETED', progress: { percent: 0 } }), true);
+  assert.equal(isInactiveCompletedCard({ isWorking: false, status: 'SHIPPED' }), true);
+  assert.equal(isInactiveCompletedCard({ isWorking: true, progress: { percent: 100, status: 'COMPLETED' } }), false);
+  assert.equal(isInactiveCompletedCard({ isWorking: false, progress: { percent: 99, status: 'IN_PROGRESS' } }), false);
+
+  const completedNewer = {
+    conversationId: 'c-done-100',
+    createdAt: '2026-11-10T12:00:00Z',
+    isWorking: false,
+    progress: { percent: 100 } // even without status === 'COMPLETED'
+  };
+  const completedStatus = {
+    conversationId: 'c-done-status',
+    createdAt: '2026-11-10T11:30:00Z',
+    isWorking: false,
+    status: 'COMPLETED',
+    progress: { percent: 100 }
+  };
+  const activeWorking = {
+    conversationId: 'a-working',
+    createdAt: '2026-11-10T09:00:00Z',
+    isWorking: true,
+    progress: { percent: 45, status: 'IN_PROGRESS' }
+  };
+  const active100Working = {
+    conversationId: 'a-working-100',
+    createdAt: '2026-11-10T10:00:00Z',
+    isWorking: true,
+    progress: { percent: 100, status: 'COMPLETED' }
+  };
+  const idleIncomplete = {
+    conversationId: 'i-50',
+    createdAt: '2026-11-10T08:00:00Z',
+    isWorking: false,
+    progress: { percent: 50, status: 'IN_PROGRESS' }
+  };
+  const pinnedCompleted = {
+    conversationId: 'p-done',
+    createdAt: '2026-11-10T01:00:00Z',
+    pinned: true,
+    isWorking: false,
+    progress: { percent: 100, status: 'COMPLETED' }
+  };
+
+  // Default (manual) mode: pinned first, then active/incomplete (newest createdAt first), then inactive 100% completed
+  const sortedDefault = sortSessionsStably([
+    completedNewer,
+    idleIncomplete,
+    activeWorking,
+    completedStatus,
+    active100Working,
+    pinnedCompleted
+  ]);
+  assert.deepEqual(
+    sortedDefault.map((s) => s.conversationId),
+    ['p-done', 'a-working-100', 'a-working', 'i-50', 'c-done-100', 'c-done-status']
+  );
+
+  // Explicit customOrderMap between two cards preserves manual drag order, while unranked active card stays above ranked completed card
+  const customOrderMap = buildCustomOrderMap(['c-done-100', 'c-done-status']);
+  const sortedWithCustom = sortSessionsStably([completedStatus, completedNewer, activeWorking], { customOrderMap });
+  assert.deepEqual(sortedWithCustom.map((s) => s.conversationId), ['a-working', 'c-done-100', 'c-done-status']);
+
+  // Triage mode: inactive 100% with IN_PROGRESS status ranks as completed (5) behind idle <100% (3) and active (2)
+  const triage100NoStatus = {
+    conversationId: 't-100',
+    isWorking: false,
+    status: 'IN_PROGRESS',
+    progress: { percent: 100 },
+    updatedAt: '2026-11-10T12:00:00Z'
+  };
+  const sortedTriage = sortBoardCards([triage100NoStatus, idleIncomplete, activeWorking], { sortMode: 'triage' });
+  assert.deepEqual(sortedTriage.map((s) => s.conversationId), ['a-working', 'i-50', 't-100']);
+});
+
+test('R38 (#73) isInactiveCompletedCard - Failure Path 1 & 2: rejects non-object inputs', () => {
+  assert.throws(() => isInactiveCompletedCard(null), {
+    name: 'TypeError',
+    message: /CRITICAL: item must be a non-null plain object\./
+  });
+  assert.throws(() => isInactiveCompletedCard([]), {
+    name: 'TypeError',
+    message: /CRITICAL: item must be a non-null plain object\./
+  });
+  assert.throws(() => isInactiveCompletedCard('invalid'), {
+    name: 'TypeError',
+    message: /CRITICAL: item must be a non-null plain object\./
   });
 });
