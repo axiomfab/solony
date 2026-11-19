@@ -1484,6 +1484,11 @@
     const defaultComment = typeof params.defaultComment === 'string' ? params.defaultComment : '';
     const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim() ? params.errorMessage.trim() : '';
 
+    const chipPicker = requireChipPicker();
+    const milestoneSvg = chipPicker.getMilestoneSvg();
+    const issueIcon = chipPicker.getIssueIcon();
+    const gitIconHtml = isLinkedWorktree ? chipPicker.getGitWorktreeSvg() : chipPicker.getGitBranchSvg();
+
     const workingBanner = isWorking
       ? `<div class="archive-warning-banner" role="alert">⚠️ This worker is currently executing turns. Are you sure you want to archive it?</div>`
       : '';
@@ -1524,34 +1529,42 @@
       <span>Push <code>main</code> to <code>origin</code></span>
     </label>`;
 
-    const gitLifecycleHtml = `<div class="archive-options-group" style="margin-bottom:10px">
-      <div class="section-title" style="font-size:10.5px;margin-bottom:2px">Git Lifecycle Actions</div>
-      ${commitOptionHtml}${worktreeOptionsHtml}${pushOptionHtml}
-    </div>`;
-
-    const milestoneOptionHtml = milestoneId
-      ? `<label class="archive-option-row">
-           <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
-           <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
-         </label>`
-      : '';
-
-    const issueLabel = issueNumbers.map((n) => `#${n}`).join(', ');
-    const issueOptionHtml = issueNumbers.length > 0
-      ? `<label class="archive-option-row">
-           <input type="checkbox" id="inp-arch-close-issue" value="${esc(issueNumbers.join(','))}"${closeChecked} />
-           <span>Close linked GitHub Issue${issueNumbers.length > 1 ? 's' : ''} <strong>${esc(issueLabel)}</strong></span>
-         </label>
-         <div class="form-group" id="grp-arch-issue-comment" style="margin-top:6px;${params.defaultCloseIssue ? '' : 'display:none'}">
-           <label>Closing Remarks / Summary (Optional)</label>
-           <textarea id="inp-arch-issue-comment" rows="2" placeholder="Closed upon session completion.">${esc(defaultComment)}</textarea>
+    const roadmapSectionHtml = milestoneId
+      ? `<div class="modal-section section-roadmap">
+           <div class="modal-section-header tone-roadmap">
+             <span class="modal-section-icon">${milestoneSvg}</span>
+             <span>Roadmap Milestone</span>
+           </div>
+           <label class="archive-option-row">
+             <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
+             <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
+           </label>
          </div>`
       : '';
 
-    const trackingSectionHtml = (milestoneOptionHtml || issueOptionHtml)
-      ? `<div class="archive-options-group">
-           <div class="section-title" style="font-size:10.5px;margin-bottom:2px">Tracking &amp; Status Actions</div>
-           ${issueOptionHtml}${milestoneOptionHtml}
+    const gitLifecycleHtml = `<div class="modal-section section-git">
+      <div class="modal-section-header tone-git">
+        <span class="modal-section-icon">${gitIconHtml}</span>
+        <span>Git Lifecycle</span>
+      </div>
+      ${commitOptionHtml}${worktreeOptionsHtml}${pushOptionHtml}
+    </div>`;
+
+    const issueLabel = issueNumbers.map((n) => `#${n}`).join(', ');
+    const issuesSectionHtml = issueNumbers.length > 0
+      ? `<div class="modal-section section-issues">
+           <div class="modal-section-header tone-issues">
+             <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
+             <span>GitHub Issues</span>
+           </div>
+           <label class="archive-option-row">
+             <input type="checkbox" id="inp-arch-close-issue" value="${esc(issueNumbers.join(','))}"${closeChecked} />
+             <span>Close linked GitHub Issue${issueNumbers.length > 1 ? 's' : ''} <strong>${esc(issueLabel)}</strong></span>
+           </label>
+           <div class="form-group" id="grp-arch-issue-comment" style="margin-top:4px;margin-bottom:0;${params.defaultCloseIssue ? '' : 'display:none'}">
+             <label for="inp-arch-issue-comment">Closing Remarks / Summary (Optional)</label>
+             <textarea id="inp-arch-issue-comment" rows="2" placeholder="Closed upon session completion.">${esc(defaultComment)}</textarea>
+           </div>
          </div>`
       : '';
 
@@ -1559,8 +1572,9 @@
       ${workingBanner}
       ${errorBanner}
       <div class="archive-session-summary">Archive <strong>${esc(params.sessionTitle.trim())}</strong> and move it to Antigravity's Archived list.</div>
+      ${roadmapSectionHtml}
       ${gitLifecycleHtml}
-      ${trackingSectionHtml}
+      ${issuesSectionHtml}
     `;
   }
 
