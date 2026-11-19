@@ -76,3 +76,4 @@
 - [x] **[R41]** Mark Roadmap Milestone Shipped Before Commit, Merge, and Push in Archive Wrap-Up Pipeline [#80]
 - [x] **[R42]** Replace Nested Modal Section Cards with Flat Horizontal Separators [#81]
 - [x] **[R43]** Remove Unused Worker Session Clustering (`+ Cluster`) UI and Backend Code [#82]
+- [x] **[R44]** Align Archive & Wrap-Up Modal Section Order (Roadmap → Git → Issues) and Flat Icon Styling with Launch Modal [#83]
