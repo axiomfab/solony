@@ -469,14 +469,15 @@
   }
 
   /**
-   * Resolves the first matching `recommendedModel` ID across selected roadmap milestone/subtask IDs.
+   * Resolves the first matching `recommendedModel` details (milestoneId, tag, modelId, modelLabel)
+   * across selected roadmap milestone/subtask IDs.
    *
    * @param {Array<object>} roadmapOrCatalog
    * @param {Array<string>} milestoneIds
    * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
-   * @returns {string|null}
+   * @returns {{ milestoneId: string, tag: string, modelId: string, modelLabel: string }|null}
    */
-  function resolveRecommendedModelForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
+  function resolveRecommendedModelDetailsForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
     if (!Array.isArray(roadmapOrCatalog)) {
       throw new TypeError('CRITICAL: roadmapOrCatalog must be an Array.');
     }
@@ -507,9 +508,84 @@
       const recTag = typeof entry.recommendedModel === 'string' ? entry.recommendedModel.trim() : '';
       if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
       const resolved = resolveModelIdForTag(recTag, effectiveModels);
-      if (resolved) return resolved;
+      if (resolved) {
+        const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
+        const modelLabel = resolved === 'default'
+          ? 'Workspace Default'
+          : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
+              ? matchedModel.label.trim()
+              : resolved);
+        return {
+          milestoneId: entry.id.trim(),
+          tag: recTag.toLowerCase(),
+          modelId: resolved,
+          modelLabel
+        };
+      }
     }
     return null;
+  }
+
+  /**
+   * Resolves the first matching `recommendedModel` ID across selected roadmap milestone/subtask IDs.
+   *
+   * @param {Array<object>} roadmapOrCatalog
+   * @param {Array<string>} milestoneIds
+   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
+   * @returns {string|null}
+   */
+  function resolveRecommendedModelForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
+    const details = resolveRecommendedModelDetailsForMilestones(roadmapOrCatalog, milestoneIds, availableModels);
+    return details ? details.modelId : null;
+  }
+
+  /**
+   * Computes the visual badge and select-highlight state for a roadmap-recommended AI model.
+   *
+   * @param {{ milestoneId: string, tag: string, modelId: string, modelLabel?: string }|null} recommendedInfo
+   * @param {string} currentModelId
+   * @returns {{ mode: 'none'|'preselected'|'overridden', isPreselected: boolean, isOverridden: boolean, text: string, tooltip: string, className: string }}
+   */
+  function computeModelRecommendationBadgeState(recommendedInfo, currentModelId) {
+    if (recommendedInfo !== null && recommendedInfo !== undefined && typeof recommendedInfo !== 'object') {
+      throw new TypeError('CRITICAL: recommendedInfo must be an object or null.');
+    }
+    if (currentModelId !== undefined && currentModelId !== null && typeof currentModelId !== 'string') {
+      throw new TypeError('CRITICAL: currentModelId must be a string when provided.');
+    }
+    if (!recommendedInfo || typeof recommendedInfo.modelId !== 'string' || !recommendedInfo.modelId.trim()) {
+      return {
+        mode: 'none',
+        isPreselected: false,
+        isOverridden: false,
+        text: '',
+        tooltip: '',
+        className: 'lw-model-badge hidden'
+      };
+    }
+    const normalizedCurrent = typeof currentModelId === 'string' ? currentModelId.trim() : '';
+    const isMatch = normalizedCurrent === recommendedInfo.modelId.trim();
+    if (isMatch) {
+      return {
+        mode: 'preselected',
+        isPreselected: true,
+        isOverridden: false,
+        text: `\u2691 From ${recommendedInfo.milestoneId}`,
+        tooltip: `Preselected from ${recommendedInfo.milestoneId} [model:${recommendedInfo.tag}]`,
+        className: 'lw-model-badge is-preselected'
+      };
+    }
+    const modelDisplay = (typeof recommendedInfo.modelLabel === 'string' && recommendedInfo.modelLabel.trim())
+      ? recommendedInfo.modelLabel.trim()
+      : recommendedInfo.modelId;
+    return {
+      mode: 'overridden',
+      isPreselected: false,
+      isOverridden: true,
+      text: `${recommendedInfo.milestoneId} recommends ${modelDisplay}`,
+      tooltip: `Click to re-apply ${recommendedInfo.milestoneId} [model:${recommendedInfo.tag}] (${modelDisplay})`,
+      className: 'lw-model-badge is-overridden'
+    };
   }
 
   function buildModelOptionsHtml(availableModels, activeModelId) {
@@ -582,10 +658,14 @@
     const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
       ? params.availableModels
       : FALLBACK_AGY_MODELS;
-    const recommendedModelId = resolveRecommendedModelForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels);
+    const recommendedModelInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels);
+    const recommendedModelId = recommendedModelInfo ? recommendedModelInfo.modelId : null;
+    const selectedModelId = recommendedModelId || params.activeModelId || effectiveModels[0].id;
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
       ? params.modelOptionsHtml
-      : buildModelOptionsHtml(params.availableModels, recommendedModelId || params.activeModelId);
+      : buildModelOptionsHtml(params.availableModels, selectedModelId);
+    const badgeState = computeModelRecommendationBadgeState(recommendedModelInfo, selectedModelId);
+    const badgeActionAttrs = badgeState.isOverridden ? ' role="button" tabindex="0"' : '';
     const errMsg = params.errorMessage ? params.errorMessage.trim() : '';
     const errorHtml = errMsg
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
@@ -666,8 +746,11 @@
           <span>AI Model &amp; Instructions</span>
         </div>
         <div class="form-group" style="min-width:0;margin-bottom:8px">
-          <label for="inp-lw-model">AI Model</label>
-          <select id="inp-lw-model">${modelOptionsHtml}</select>
+          <div class="lw-model-label-row">
+            <label for="inp-lw-model">AI Model</label>
+            <span id="lw-model-badge" class="${badgeState.className}" title="${escapeAttrHtml(badgeState.tooltip)}"${badgeActionAttrs}>${escapeAttrHtml(badgeState.text)}</span>
+          </div>
+          <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-roadmap-preselected"' : ''}>${modelOptionsHtml}</select>
         </div>
         <div class="form-group" style="min-width:0;margin-bottom:0">
           <label for="inp-lw-instructions">Additional Instructions (Optional)</label>
@@ -946,6 +1029,7 @@
     let cachedLaunch = null;
     let userEditedIssues = preselectedIssues !== undefined;
     let userEditedModel = false;
+    let latestRoadmapIds = initialRoadmapIds;
     let lwRmPicker = null;
     let lwIssuePicker = null;
 
@@ -1148,6 +1232,64 @@
       }
     });
 
+    const syncModelRecommendationUi = (rmIds) => {
+      const currentModelSelect = doc.getElementById('inp-lw-model');
+      const badgeEl = doc.getElementById('lw-model-badge');
+      const recommendedInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, rmIds, effectiveModels);
+      const currentModelId = currentModelSelect ? currentModelSelect.value : '';
+      const badgeState = computeModelRecommendationBadgeState(recommendedInfo, currentModelId);
+
+      if (currentModelSelect && currentModelSelect.classList) {
+        if (badgeState.isPreselected) {
+          currentModelSelect.classList.add('is-roadmap-preselected');
+        } else {
+          currentModelSelect.classList.remove('is-roadmap-preselected');
+        }
+      }
+
+      if (badgeEl) {
+        badgeEl.textContent = badgeState.text;
+        badgeEl.title = badgeState.tooltip;
+        if (badgeEl.classList) {
+          badgeEl.classList.remove('hidden', 'is-preselected', 'is-overridden');
+          if (badgeState.mode === 'preselected') {
+            badgeEl.classList.add('is-preselected');
+          } else if (badgeState.mode === 'overridden') {
+            badgeEl.classList.add('is-overridden');
+          } else {
+            badgeEl.classList.add('hidden');
+          }
+        }
+        if (badgeState.isOverridden && recommendedInfo) {
+          const reapplyRecommendedModel = () => {
+            if (currentModelSelect) {
+              currentModelSelect.value = recommendedInfo.modelId;
+            }
+            userEditedModel = false;
+            syncModelRecommendationUi(latestRoadmapIds);
+          };
+          badgeEl.onclick = reapplyRecommendedModel;
+          badgeEl.onkeydown = (ev) => {
+            if (ev && (ev.key === 'Enter' || ev.key === ' ')) {
+              if (typeof ev.preventDefault === 'function') ev.preventDefault();
+              reapplyRecommendedModel();
+            }
+          };
+          if (typeof badgeEl.setAttribute === 'function') {
+            badgeEl.setAttribute('role', 'button');
+            badgeEl.setAttribute('tabindex', '0');
+          }
+        } else {
+          badgeEl.onclick = null;
+          badgeEl.onkeydown = null;
+          if (typeof badgeEl.removeAttribute === 'function') {
+            badgeEl.removeAttribute('role');
+            badgeEl.removeAttribute('tabindex');
+          }
+        }
+      }
+    };
+
     lwRmPicker = chipPicker.mountChipPicker(doc, {
       kind: 'roadmap',
       pickerId: 'lw-rm',
@@ -1156,6 +1298,7 @@
       initialValues: initialRoadmapIds,
       catalog: roadmapCatalog,
       onChange: (nextRmIds, meta) => {
+        latestRoadmapIds = nextRmIds;
         if (lwIssuePicker) {
           if (!userEditedIssues) {
             const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
@@ -1174,6 +1317,7 @@
             currentModelSelect.value = nextRecommended || defaultModelId;
           }
         }
+        syncModelRecommendationUi(nextRmIds);
         if (meta && meta.action === 'add' && meta.value) {
           const titleInputEl = doc.getElementById('inp-lw-title');
           if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
@@ -1190,8 +1334,10 @@
     if (modelSelect) {
       modelSelect.onchange = () => {
         userEditedModel = true;
+        syncModelRecommendationUi(latestRoadmapIds);
       };
     }
+    syncModelRecommendationUi(initialRoadmapIds);
 
     if (typeof loadIssues === 'function') {
       Promise.resolve(loadIssues())
@@ -1953,7 +2099,9 @@
     buildEditSessionForm,
     parseEditSessionIssuesInput,
     resolveModelIdForTag,
+    resolveRecommendedModelDetailsForMilestones,
     resolveRecommendedModelForMilestones,
+    computeModelRecommendationBadgeState,
     buildModelOptionsHtml,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,
