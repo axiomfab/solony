@@ -5124,7 +5124,6 @@ test('R31 (#63) promptLaunchWorkerSession reuses launchId on "plugin unavailable
   });
 });
 
-<<<<<<< HEAD
 test('R38 (#73) SolonyCards.sortBoardCards - Happy Path & Failure Paths: sorts inactive 100% completed sessions below active sessions', () => {
   const completedNewer = {
     conversationId: 'ui-done-100',
@@ -5267,6 +5266,5 @@ test('Persist Collapsed / Expanded Workspace State in Program Portfolio View (R3
   }), {
     name: 'TypeError',
     message: /CRITICAL: collapseState\.expandedIdleWorkspaceIds must be a Set\./
->>>>>>> main
   });
 });
