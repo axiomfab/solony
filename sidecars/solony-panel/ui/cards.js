@@ -1028,10 +1028,23 @@
     let title = rawTitle.trim();
     if (!title) return '';
 
-    const stripMilestone = Boolean(options.stripMilestone && options.roadmapItemId);
-    const rmClean = (stripMilestone && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim())
-      ? options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      : '';
+    const stripMilestone = Boolean(options.stripMilestone && (options.roadmapItemId || (Array.isArray(options.roadmapItemIds) && options.roadmapItemIds.length > 0)));
+    const rmTokens = [];
+    if (stripMilestone) {
+      if (Array.isArray(options.roadmapItemIds)) {
+        for (const entry of options.roadmapItemIds) {
+          if (typeof entry === 'string' && entry.trim()) {
+            const esc = entry.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (!rmTokens.includes(esc)) rmTokens.push(esc);
+          }
+        }
+      }
+      if (typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim()) {
+        const esc = options.roadmapItemId.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (!rmTokens.includes(esc)) rmTokens.push(esc);
+      }
+    }
+    const rmPattern = rmTokens.length > 0 ? new RegExp(`^\\[(?:${rmTokens.join('|')})\\]\\s*`, 'i') : null;
 
     const issueTokens = [];
     const collectIssueToken = (val) => {
@@ -1057,7 +1070,6 @@
     const issuePattern = issueTokens.length > 0
       ? new RegExp(`^\\[(?:#|GH-|issue-)?(?:${issueTokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\]\\s*`, 'i')
       : null;
-    const rmPattern = rmClean ? new RegExp(`^\\[${rmClean}\\]\\s*`, 'i') : null;
 
     let changed = true;
     while (changed) {
@@ -2236,18 +2248,22 @@
       ? `<div class="card-archive-error-actions" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}" title="Review options and retry wrap-up">Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}" title="Dismiss wrap-up error">Dismiss</button></div>`
       : '';
 
+    // R23 (#53, #54): consolidated Issue chip + Roadmap chip with hover/click popovers. Their open,
+    // loading, and error state share the Git chip registry under `<kind>:<conversationId>` keys.
+    const chipApi = requireChipPopovers();
     const sessIssues = resolveSessionIssues(s);
+    const sessRoadmapItems = typeof chipApi.resolveSessionRoadmapItems === 'function'
+      ? chipApi.resolveSessionRoadmapItems(s)
+      : ((typeof s.roadmapItemId === 'string' && s.roadmapItemId.trim()) ? [s.roadmapItemId.trim()] : []);
     const displayTitle = formatCardDisplayTitle(label, {
-      stripMilestone: Boolean(s.roadmapItemId),
+      stripMilestone: sessRoadmapItems.length > 0,
       roadmapItemId: s.roadmapItemId,
+      roadmapItemIds: sessRoadmapItems,
       stripIssue: sessIssues.length > 0,
       issue: s.issue,
       issues: sessIssues
     });
 
-    // R23 (#53, #54): consolidated Issue chip + Roadmap chip with hover/click popovers. Their open,
-    // loading, and error state share the Git chip registry under `<kind>:<conversationId>` keys.
-    const chipApi = requireChipPopovers();
     const resolveChipState = (key) => {
       const rawErr = gitActionErrors.get(key) || '';
       return {
@@ -2261,8 +2277,8 @@
       issues: cardOpts && Array.isArray(cardOpts.issues) ? cardOpts.issues : [],
       repoWebUrl: cardOpts && typeof cardOpts.repoWebUrl === 'string' ? cardOpts.repoWebUrl : null
     });
-    const roadmapChipHtml = (typeof s.roadmapItemId === 'string' && s.roadmapItemId.trim())
-      ? chipApi.renderRoadmapChip(s.conversationId, [s.roadmapItemId.trim()], {
+    const roadmapChipHtml = sessRoadmapItems.length > 0
+      ? chipApi.renderRoadmapChip(s.conversationId, sessRoadmapItems, {
         ...resolveChipState(chipApi.buildChipPopoverKey('roadmap', s.conversationId)),
         roadmap: roadmapList
       })
@@ -2834,6 +2850,9 @@
 
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
+    GIT_BRANCH_SVG,
+    GIT_WORKTREE_SVG,
+    MILESTONE_SVG,
     escapeHtml,
     formatDisplayPath,
     formatWorkspaceWorkerBadge,

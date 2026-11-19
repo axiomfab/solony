@@ -5,7 +5,7 @@ import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
-import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus } from './session-manager.mjs';
+import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus, normalizeSessionRoadmapIds } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
@@ -312,6 +312,22 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     if (sess.archived) {
       continue;
     }
+    let finalRoadmapIds = [];
+    try {
+      const fromArr = Array.isArray(sess.roadmapItemIds) ? normalizeSessionRoadmapIds(sess.roadmapItemIds) : [];
+      const fromPrimary = typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()
+        ? normalizeSessionRoadmapIds([sess.roadmapItemId.trim()])
+        : [];
+      finalRoadmapIds = fromArr.length > 0
+        ? normalizeSessionRoadmapIds([...fromArr, ...fromPrimary])
+        : fromPrimary;
+    } catch {
+      finalRoadmapIds = typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()
+        ? [sess.roadmapItemId.trim()]
+        : [];
+    }
+    const finalPrimaryRoadmap = finalRoadmapIds.length > 0 ? finalRoadmapIds[0] : null;
+
     const storedIssues = collectSafeIssues([
       ...(Array.isArray(sess.issues) ? sess.issues : []),
       ...(sess.issue ? [sess.issue] : [])
@@ -320,11 +336,17 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       ? collectSafeIssues([sess.annotationTitle || '', sess.title || ''])
       : [];
     let finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
-    if (finalIssues.length === 0 && !sess.issuesExplicit && sess.tier === 'ATOMIC' && sess.roadmapItemId && milestoneIssuesMap.has(sess.roadmapItemId)) {
-      finalIssues = milestoneIssuesMap.get(sess.roadmapItemId) || [];
+    if (finalIssues.length === 0 && !sess.issuesExplicit && sess.tier === 'ATOMIC' && finalRoadmapIds.length > 0) {
+      finalIssues = collectSafeIssues(finalRoadmapIds.flatMap((rmId) => milestoneIssuesMap.get(rmId) || []));
     }
     const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
-    rawSessions.push({ ...sess, issue: finalPrimaryIssue, issues: finalIssues });
+    rawSessions.push({
+      ...sess,
+      roadmapItemId: finalPrimaryRoadmap,
+      roadmapItemIds: finalRoadmapIds,
+      issue: finalPrimaryIssue,
+      issues: finalIssues
+    });
   }
 
   const orderFile = join(root, '.solony', 'board-order.json');
@@ -394,16 +416,23 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   ), { customOrderMap: scratchOrderMap });
 
+  const sessionMatchesRoadmap = (proj, predicate) => {
+    const ids = Array.isArray(proj.roadmapItemIds) && proj.roadmapItemIds.length > 0
+      ? proj.roadmapItemIds
+      : (proj.roadmapItemId ? [proj.roadmapItemId] : []);
+    return ids.some(predicate);
+  };
+
   const roadmap = rawRoadmap.map((item) => {
     const matchesItemOrChild = (rmId) => rmId === item.id || (typeof rmId === 'string' && rmId.startsWith(`${item.id}.`));
     const linkedClusters = clusters.filter((c) => matchesItemOrChild(c.roadmapItemId));
-    const linkedAtomics = atomicProjects.filter((a) => matchesItemOrChild(a.roadmapItemId));
+    const linkedAtomics = atomicProjects.filter((a) => sessionMatchesRoadmap(a, matchesItemOrChild));
     const allLinked = [...linkedClusters, ...linkedAtomics];
 
     const enrichedSubTasks = (item.subTasks || []).map((st) => {
       const subLinked = [
         ...clusters.filter((c) => c.roadmapItemId === st.id),
-        ...atomicProjects.filter((a) => a.roadmapItemId === st.id)
+        ...atomicProjects.filter((a) => sessionMatchesRoadmap(a, (rmId) => rmId === st.id))
       ];
       let subPct = st.done ? 100 : 0;
       if (!st.done && subLinked.length > 0) {

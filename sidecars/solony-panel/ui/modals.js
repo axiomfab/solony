@@ -96,7 +96,25 @@
     }
   }
 
-  function openModal(doc, title, html, onConfirm) {
+  function requireChipPicker() {
+    const api = (typeof window !== 'undefined' && window && window.SolonyChipPicker) || root.SolonyChipPicker;
+    if (!api || typeof api.renderChipPickerHtml !== 'function' || typeof api.mountChipPicker !== 'function') {
+      throw new Error('CRITICAL: SolonyChipPicker is not loaded; include ui/chip-picker.js before ui/modals.js.');
+    }
+    return api;
+  }
+
+  function setModalWideMode(doc, isWide) {
+    const cardEl = typeof doc.querySelector === 'function' ? doc.querySelector('.modal-card') : null;
+    if (!cardEl || !cardEl.classList) return;
+    if (isWide && typeof cardEl.classList.add === 'function') {
+      cardEl.classList.add('is-wide-modal');
+    } else if (!isWide && typeof cardEl.classList.remove === 'function') {
+      cardEl.classList.remove('is-wide-modal');
+    }
+  }
+
+  function openModal(doc, title, html, onConfirm, options = {}) {
     assertDocument(doc);
     if (typeof title !== 'string' || !title.trim()) {
       throw new TypeError('CRITICAL: Modal title must be a non-empty string.');
@@ -106,6 +124,9 @@
     }
     if (typeof onConfirm !== 'function') {
       throw new TypeError('CRITICAL: Modal onConfirm must be a function.');
+    }
+    if (options !== null && typeof options !== 'object') {
+      throw new TypeError('CRITICAL: options must be a plain object when provided.');
     }
 
     const titleEl = doc.getElementById('modal-title');
@@ -137,11 +158,12 @@
 
     titleEl.textContent = title;
     bodyEl.innerHTML = html;
+    setModalWideMode(doc, Boolean(options && options.wide));
     setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.remove('hidden');
 
     if (typeof doc.querySelector === 'function') {
-      const firstInput = doc.querySelector('#modal-body input, #modal-body select');
+      const firstInput = doc.querySelector('#modal-body input:not([type="hidden"]), #modal-body select');
       if (firstInput && typeof firstInput.focus === 'function') {
         firstInput.focus();
       }
@@ -155,6 +177,7 @@
     if (!overlayEl) {
       throw new Error('CRITICAL: Modal overlay element (#modal-overlay) is missing.');
     }
+    setModalWideMode(doc, false);
     setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.add('hidden');
     return null;
@@ -184,20 +207,114 @@
             <div class="form-group"><label>Roadmap Milestone</label><select id="inp-cl-rm">${params.roadmapOptionsHtml}</select></div>`;
   }
 
+  function extractSelectedFromOptionsHtml(roadmapOptionsHtml) {
+    if (typeof roadmapOptionsHtml !== 'string' || !roadmapOptionsHtml.trim()) return [];
+    const match = roadmapOptionsHtml.match(/<option[^>]*value="([^"]+)"[^>]*\bselected\b/i)
+      || roadmapOptionsHtml.match(/<option[^>]*\bselected\b[^>]*value="([^"]+)"/i);
+    return match && match[1] && match[1].trim() ? [match[1].trim()] : [];
+  }
+
+  /**
+   * Builds the redesigned Edit Worker Details modal HTML (#74) with matching worker-card
+   * Roadmap (`MILESTONE_SVG`) and Issue (`ISSUE_ICON`) icons, removable multi-select chips,
+   * and searchable autocomplete pickers.
+   *
+   * @param {object} params
+   * @returns {string}
+   */
   function buildEditSessionForm(params) {
-    if (!params || typeof params !== 'object') {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
       throw new TypeError('CRITICAL: params must be a non-null object.');
     }
-    if (typeof params.title !== 'string' || typeof params.issue !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
+    if (
+      typeof params.title !== 'string' ||
+      (params.issue !== undefined && typeof params.issue !== 'string') ||
+      (params.roadmapOptionsHtml !== undefined && typeof params.roadmapOptionsHtml !== 'string') ||
+      (params.issue === undefined && !Array.isArray(params.issues)) ||
+      (params.roadmapOptionsHtml === undefined && !Array.isArray(params.roadmap))
+    ) {
       throw new TypeError('CRITICAL: title, issue, and roadmapOptionsHtml must be strings.');
     }
     if (typeof params.progressPercent !== 'number' || Number.isNaN(params.progressPercent)) {
       throw new TypeError('CRITICAL: progressPercent must be a valid number.');
     }
-    return `<div class="form-group"><label>Project Title</label><input id="inp-ed-title" value="${params.title}" /></div>
-            <div class="form-group"><label>Roadmap Milestone</label><select id="inp-ed-rm">${params.roadmapOptionsHtml}</select></div>
-            <div class="form-group"><label>Issue / Ticket IDs</label><input id="inp-ed-issue" value="${params.issue}" placeholder="#12, #13" /></div>
-            <div class="form-group"><label>Progress (%)</label><input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" /></div>`;
+    if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
+      throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
+    }
+
+    const chipPicker = requireChipPicker();
+    const milestoneSvg = chipPicker.getMilestoneSvg();
+    const issueIcon = chipPicker.getIssueIcon();
+
+    const roadmapCatalog = Array.isArray(params.roadmapCatalog)
+      ? params.roadmapCatalog
+      : chipPicker.buildRoadmapPickerCatalog(Array.isArray(params.roadmap) ? params.roadmap : []);
+    const issueCatalog = Array.isArray(params.issueCatalog)
+      ? params.issueCatalog
+      : chipPicker.buildIssuePickerCatalog(Array.isArray(params.issuesCatalog) ? params.issuesCatalog : []);
+
+    const selectedRoadmapIds = Array.isArray(params.roadmapItemIds)
+      ? chipPicker.normalizePickerValues('roadmap', params.roadmapItemIds)
+      : (typeof params.roadmapItemId === 'string' && params.roadmapItemId.trim()
+          ? chipPicker.normalizePickerValues('roadmap', [params.roadmapItemId])
+          : extractSelectedFromOptionsHtml(params.roadmapOptionsHtml));
+
+    const selectedIssues = Array.isArray(params.issues)
+      ? chipPicker.normalizePickerValues('issues', params.issues)
+      : chipPicker.normalizePickerValues('issues', params.issue || '');
+
+    const errMsg = params.errorMessage ? params.errorMessage.trim() : '';
+    const errorHtml = errMsg
+      ? `<div class="git-dropdown-error" id="edit-session-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
+      : `<div class="git-dropdown-error hidden" id="edit-session-error" role="alert" style="margin-bottom:10px"></div>`;
+
+    const roadmapPickerHtml = chipPicker.renderChipPickerHtml({
+      kind: 'roadmap',
+      pickerId: 'ed-rm',
+      valueInputId: 'inp-ed-rm',
+      searchInputId: 'inp-ed-rm-search',
+      selectedValues: selectedRoadmapIds,
+      catalog: roadmapCatalog,
+      placeholder: 'Search R# or milestone title…'
+    });
+
+    const issuePickerHtml = chipPicker.renderChipPickerHtml({
+      kind: 'issues',
+      pickerId: 'ed-issue',
+      valueInputId: 'inp-ed-issue',
+      searchInputId: 'inp-ed-issue-search',
+      selectedValues: selectedIssues,
+      catalog: issueCatalog,
+      placeholder: 'Search #issue, title, or type #123…'
+    });
+
+    return `
+      ${errorHtml}
+      <div class="modal-edit-top-grid">
+        <div class="form-group" style="min-width:0;margin-bottom:0">
+          <label for="inp-ed-title">Worker Title</label>
+          <input id="inp-ed-title" value="${params.title}" placeholder="Worker session title" />
+        </div>
+        <div class="form-group" style="min-width:0;margin-bottom:0">
+          <label for="inp-ed-prog">Progress (%)</label>
+          <input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" />
+        </div>
+      </div>
+      <div class="modal-section-card section-roadmap">
+        <div class="modal-section-header tone-roadmap">
+          <span class="modal-section-icon">${milestoneSvg}</span>
+          <span>Roadmap Milestones</span>
+        </div>
+        ${roadmapPickerHtml}
+      </div>
+      <div class="modal-section-card section-issues">
+        <div class="modal-section-header tone-issues">
+          <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
+          <span>GitHub Issues</span>
+        </div>
+        ${issuePickerHtml}
+      </div>
+    `.trim();
   }
 
   /**
@@ -245,16 +362,57 @@
     return `${itemsHtml}<option value="default"${defaultSel}>Workspace Default</option>`;
   }
 
+  /**
+   * Builds the redesigned Launch Worker Session modal HTML (#75) with matching worker-card
+   * icons (`MILESTONE_SVG`, `ISSUE_ICON`, `GIT_WORKTREE_SVG` / `GIT_BRANCH_SVG`, `AI_MODEL_SVG`),
+   * reusable Roadmap & Issues chip pickers, Git section, and AI Model & Instructions section.
+   *
+   * @param {object} params
+   * @returns {string}
+   */
   function buildLaunchWorkerForm(params) {
-    if (!params || typeof params !== 'object') {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
       throw new TypeError('CRITICAL: params must be a non-null object.');
     }
-    if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
+    if (
+      typeof params.title !== 'string' ||
+      (params.roadmapOptionsHtml !== undefined && typeof params.roadmapOptionsHtml !== 'string') ||
+      (params.roadmapOptionsHtml === undefined && !Array.isArray(params.roadmap))
+    ) {
       throw new TypeError('CRITICAL: title and roadmapOptionsHtml must be strings.');
     }
     if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
       throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
     }
+
+    const chipPicker = requireChipPicker();
+    const milestoneSvg = chipPicker.getMilestoneSvg();
+    const issueIcon = chipPicker.getIssueIcon();
+    const gitWorktreeSvg = chipPicker.getGitWorktreeSvg();
+    const gitBranchSvg = chipPicker.getGitBranchSvg();
+    const aiModelSvg = chipPicker.AI_MODEL_SVG;
+
+    const roadmapCatalog = Array.isArray(params.roadmapCatalog)
+      ? params.roadmapCatalog
+      : chipPicker.buildRoadmapPickerCatalog(Array.isArray(params.roadmap) ? params.roadmap : []);
+    const issueCatalog = Array.isArray(params.issueCatalog)
+      ? params.issueCatalog
+      : chipPicker.buildIssuePickerCatalog(Array.isArray(params.issuesCatalog) ? params.issuesCatalog : []);
+
+    const selectedRoadmapIds = Array.isArray(params.roadmapItemIds)
+      ? chipPicker.normalizePickerValues('roadmap', params.roadmapItemIds)
+      : (typeof params.roadmapItemId === 'string' && params.roadmapItemId.trim()
+          ? chipPicker.normalizePickerValues('roadmap', [params.roadmapItemId])
+          : extractSelectedFromOptionsHtml(params.roadmapOptionsHtml));
+
+    const selectedIssues = Array.isArray(params.issues)
+      ? chipPicker.normalizePickerValues('issues', params.issues)
+      : [];
+
+    const branchStrategy = typeof params.branchStrategy === 'string' && params.branchStrategy.trim()
+      ? params.branchStrategy.trim()
+      : 'isolated_worktree';
+    const gitIconHtml = branchStrategy === 'current_branch' ? gitBranchSvg : gitWorktreeSvg;
 
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
       ? params.modelOptionsHtml
@@ -264,46 +422,88 @@
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
       : `<div class="git-dropdown-error hidden" id="launch-worker-error" role="alert" style="margin-bottom:10px"></div>`;
 
+    const roadmapPickerHtml = chipPicker.renderChipPickerHtml({
+      kind: 'roadmap',
+      pickerId: 'lw-rm',
+      valueInputId: 'inp-lw-rm',
+      searchInputId: 'inp-lw-rm-search',
+      selectedValues: selectedRoadmapIds,
+      catalog: roadmapCatalog,
+      placeholder: 'Search R# or milestone title…'
+    });
+
+    const issuePickerHtml = chipPicker.renderChipPickerHtml({
+      kind: 'issues',
+      pickerId: 'lw-issue',
+      valueInputId: 'inp-lw-issue',
+      searchInputId: 'inp-lw-issue-search',
+      selectedValues: selectedIssues,
+      catalog: issueCatalog,
+      placeholder: 'Search #issue, title, or type #123…'
+    });
+
     return `
       ${errorHtml}
-      <div class="form-group">
-        <label>Roadmap Milestone / Sub-task</label>
-        <select id="inp-lw-rm">${params.roadmapOptionsHtml}</select>
-      </div>
-      <div class="form-group">
-        <label>Worker Session Title / Focus</label>
+      <div class="form-group modal-top-title-group">
+        <label for="inp-lw-title">Worker Session Title / Focus</label>
         <input id="inp-lw-title" value="${params.title}" placeholder="Worker session title" />
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        <div class="form-group" style="min-width:0">
-          <label>Execution Mode</label>
-          <select id="inp-lw-mode">
-            <option value="standard" selected>Standard Execution</option>
-            <option value="plan">Plan First (/plan)</option>
-            <option value="goal">Autonomous Goal (/goal)</option>
-            <option value="boost">Deep Boost (/boost)</option>
-          </select>
+      <div class="modal-section-card section-roadmap">
+        <div class="modal-section-header tone-roadmap">
+          <span class="modal-section-icon">${milestoneSvg}</span>
+          <span>Roadmap Items</span>
         </div>
-        <div class="form-group" style="min-width:0">
-          <label>Model</label>
+        ${roadmapPickerHtml}
+      </div>
+      <div class="modal-section-card section-issues">
+        <div class="modal-section-header tone-issues">
+          <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
+          <span>GitHub Issues / Bugs</span>
+        </div>
+        ${issuePickerHtml}
+      </div>
+      <div class="modal-section-card section-git">
+        <div class="modal-section-header tone-git">
+          <span class="modal-section-icon" id="lw-git-strategy-icon">${gitIconHtml}</span>
+          <span>Git &amp; Execution</span>
+        </div>
+        <div class="modal-two-col-grid">
+          <div class="form-group" style="min-width:0;margin-bottom:0">
+            <label for="inp-lw-branch-strategy">Branch &amp; Worktree Strategy</label>
+            <select id="inp-lw-branch-strategy">
+              <option value="isolated_worktree"${branchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
+              <option value="current_branch"${branchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
+              <option value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>Custom Feature Branch</option>
+            </select>
+          </div>
+          <div class="form-group" style="min-width:0;margin-bottom:0">
+            <label for="inp-lw-mode">Execution Mode</label>
+            <select id="inp-lw-mode">
+              <option value="standard" selected>Standard Execution</option>
+              <option value="plan">Plan First (/plan)</option>
+              <option value="goal">Autonomous Goal (/goal)</option>
+              <option value="boost">Deep Boost (/boost)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group" id="grp-lw-custom-branch" style="display:${branchStrategy === 'custom_branch' ? 'flex' : 'none'};margin-top:8px;margin-bottom:0">
+          <label for="inp-lw-custom-branch">Custom Branch Name</label>
+          <input id="inp-lw-custom-branch" placeholder="feat/my-custom-feature" />
+        </div>
+      </div>
+      <div class="modal-section-card section-ai">
+        <div class="modal-section-header tone-ai">
+          <span class="modal-section-icon">${aiModelSvg}</span>
+          <span>AI Model &amp; Instructions</span>
+        </div>
+        <div class="form-group" style="min-width:0;margin-bottom:8px">
+          <label for="inp-lw-model">AI Model</label>
           <select id="inp-lw-model">${modelOptionsHtml}</select>
         </div>
-      </div>
-      <div class="form-group">
-        <label>Branch & Worktree Strategy</label>
-        <select id="inp-lw-branch-strategy">
-          <option value="isolated_worktree" selected>Dedicated Worktree (Isolated Branch)</option>
-          <option value="current_branch">Current Branch (In-place)</option>
-          <option value="custom_branch">Custom Feature Branch</option>
-        </select>
-      </div>
-      <div class="form-group" id="grp-lw-custom-branch" style="display:none">
-        <label>Custom Branch Name</label>
-        <input id="inp-lw-custom-branch" placeholder="feat/my-custom-feature" />
-      </div>
-      <div class="form-group">
-        <label>Additional Instructions (Optional)</label>
-        <textarea id="inp-lw-instructions" rows="3" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:7px 9px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
+        <div class="form-group" style="min-width:0;margin-bottom:0">
+          <label for="inp-lw-instructions">Additional Instructions (Optional)</label>
+          <textarea id="inp-lw-instructions" rows="2" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:7px 9px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
+        </div>
       </div>
     `;
   }
@@ -356,43 +556,182 @@
     );
   }
 
+  /**
+   * Opens the redesigned Edit Worker Details modal (#74) with multi-select Roadmap & Issue
+   * chips, live search pickers, and multi-milestone persistence (`roadmapItemIds` + `roadmapItemId`).
+   *
+   * @param {object} ctx
+   * @returns {Function}
+   */
   function promptEditSession(ctx) {
-    const { doc, sess, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
+    }
+    const { doc, sess, roadmap, issues: workspaceIssues, escapeHtml, buildRoadmapOptions, apiCall, loadIssues, onCompleted, onError } = ctx;
+    assertDocument(doc);
+    if (!sess || typeof sess !== 'object' || typeof sess.conversationId !== 'string' || !sess.conversationId.trim()) {
+      throw new TypeError('CRITICAL: ctx.sess with a valid conversationId is required.');
+    }
+    if (loadIssues !== undefined && typeof loadIssues !== 'function') {
+      throw new TypeError('CRITICAL: ctx.loadIssues must be a function when provided.');
+    }
+
+    const chipPicker = requireChipPicker();
     const convId = sess.conversationId;
-    const currentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+    const rawCurrentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
+    const initialRoadmapIds = (root.SolonyChipPopovers && typeof root.SolonyChipPopovers.resolveSessionRoadmapItems === 'function')
+      ? root.SolonyChipPopovers.resolveSessionRoadmapItems(sess)
+      : chipPicker.normalizePickerValues('roadmap', sess.roadmapItemIds || sess.roadmapItemId || []);
+    const prefillIssueList = (Array.isArray(sess.issues) && sess.issues.length > 0)
+      ? chipPicker.normalizePickerValues('issues', sess.issues)
+      : chipPicker.normalizePickerValues('issues', sess.issue || '');
+    const currentTitle = (root.SolonyCards && typeof root.SolonyCards.formatCardDisplayTitle === 'function')
+      ? root.SolonyCards.formatCardDisplayTitle(rawCurrentTitle, {
+          stripMilestone: initialRoadmapIds.length > 0,
+          roadmapItemId: initialRoadmapIds[0] || sess.roadmapItemId || null,
+          roadmapItemIds: initialRoadmapIds,
+          stripIssue: prefillIssueList.length > 0,
+          issue: sess.issue,
+          issues: prefillIssueList
+        })
+      : rawCurrentTitle;
     const currentPct = sess.progress?.percent ?? 0;
-    const prefillIssue = (Array.isArray(sess.issues) && sess.issues.length > 0)
-      ? sess.issues.join(', ')
-      : (sess.issue || '');
-    return openModal(
+    const prefillIssue = prefillIssueList.join(', ');
+
+    const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(Array.isArray(roadmap) ? roadmap : []);
+    const issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
+    const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
+    const rmOptsHtml = typeof buildRoadmapOptions === 'function' ? buildRoadmapOptions(roadmap, initialRoadmapIds[0] || '') : '';
+
+    const html = buildEditSessionForm({
+      title: escFn(currentTitle),
+      roadmapOptionsHtml: rmOptsHtml,
+      roadmapCatalog,
+      issueCatalog,
+      roadmapItemIds: initialRoadmapIds,
+      issues: prefillIssueList,
+      issue: escFn(prefillIssue),
+      progressPercent: currentPct
+    });
+
+    let rmPicker = null;
+    let issuePicker = null;
+
+    const confirmAction = openModal(
       doc,
-      'Edit Project Details',
-      buildEditSessionForm({
-        title: escapeHtml(currentTitle),
-        roadmapOptionsHtml: buildRoadmapOptions(roadmap, sess.roadmapItemId),
-        issue: escapeHtml(prefillIssue),
-        progressPercent: currentPct
-      }),
+      'Edit Worker Details',
+      html,
       async () => {
-        const title = doc.getElementById('inp-ed-title').value.trim();
-        const roadmapItemId = doc.getElementById('inp-ed-rm').value || null;
-        const rawIssueText = doc.getElementById('inp-ed-issue').value.trim();
-        const issues = parseEditSessionIssuesInput(rawIssueText);
-        const issue = issues.length > 0 ? issues[0] : null;
-        const rawPct = Number(doc.getElementById('inp-ed-prog').value);
-        const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
-          ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
-          : undefined;
-        const nextState = await apiCall('/api/session-update', 'POST', { conversationId: convId, title, roadmapItemId, issue, issues, ...(progress ? { progress } : {}) });
-        closeModal(doc);
-        onCompleted(nextState);
-      }
+        const errEl = doc.getElementById('edit-session-error');
+        if (errEl) {
+          errEl.textContent = '';
+          if (errEl.classList && typeof errEl.classList.add === 'function') {
+            errEl.classList.add('hidden');
+          }
+        }
+
+        try {
+          const titleEl = doc.getElementById('inp-ed-title');
+          const title = titleEl ? titleEl.value.trim() : currentTitle;
+
+          let roadmapItemIds = [];
+          if (rmPicker) {
+            roadmapItemIds = rmPicker.commitPendingInput();
+          } else {
+            const rawRm = doc.getElementById('inp-ed-rm')?.value || '';
+            roadmapItemIds = chipPicker.normalizePickerValues('roadmap', rawRm);
+          }
+          const roadmapItemId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
+
+          let issues = [];
+          const searchIssueEl = doc.getElementById('inp-ed-issue-search');
+          const pendingSearchIssue = searchIssueEl && typeof searchIssueEl.value === 'string' ? searchIssueEl.value.trim() : '';
+          const rawHiddenIssue = doc.getElementById('inp-ed-issue')?.value ?? '';
+          if (issuePicker) {
+            const baseSelected = issuePicker.getSelected();
+            const combinedRaw = [...baseSelected, ...(pendingSearchIssue ? [pendingSearchIssue] : [])].join(', ');
+            issues = parseEditSessionIssuesInput(combinedRaw);
+            if (pendingSearchIssue) {
+              issuePicker.setSelected(issues, { silent: true });
+              if (searchIssueEl) searchIssueEl.value = '';
+            }
+          } else {
+            issues = parseEditSessionIssuesInput(String(rawHiddenIssue).trim());
+          }
+          const issue = issues.length > 0 ? issues[0] : null;
+
+          const progEl = doc.getElementById('inp-ed-prog');
+          const rawPct = progEl ? Number(progEl.value) : currentPct;
+          const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
+            ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
+            : undefined;
+
+          const nextState = await apiCall('/api/session-update', 'POST', {
+            conversationId: convId,
+            title,
+            roadmapItemId,
+            roadmapItemIds,
+            issue,
+            issues,
+            ...(progress ? { progress } : {})
+          });
+          closeModal(doc);
+          onCompleted(nextState);
+        } catch (err) {
+          const cleanErr = String(err?.message || err || 'Invalid session details').replace(/^CRITICAL:\s*/i, '');
+          if (errEl) {
+            errEl.textContent = cleanErr;
+            if (errEl.classList && typeof errEl.classList.remove === 'function') {
+              errEl.classList.remove('hidden');
+            }
+          }
+          if (typeof onError === 'function') {
+            onError(err);
+          } else {
+            throw err;
+          }
+        }
+      },
+      { wide: true }
     );
+
+    rmPicker = chipPicker.mountChipPicker(doc, {
+      kind: 'roadmap',
+      pickerId: 'ed-rm',
+      valueInputId: 'inp-ed-rm',
+      searchInputId: 'inp-ed-rm-search',
+      initialValues: initialRoadmapIds,
+      catalog: roadmapCatalog
+    });
+
+    issuePicker = chipPicker.mountChipPicker(doc, {
+      kind: 'issues',
+      pickerId: 'ed-issue',
+      valueInputId: 'inp-ed-issue',
+      searchInputId: 'inp-ed-issue-search',
+      initialValues: prefillIssueList,
+      catalog: issueCatalog
+    });
+
+    if (typeof loadIssues === 'function') {
+      Promise.resolve(loadIssues())
+        .then((freshIssues) => {
+          if (Array.isArray(freshIssues) && issuePicker) {
+            issuePicker.updateCatalog(chipPicker.buildIssuePickerCatalog(freshIssues));
+          }
+        })
+        .catch(() => { /* best-effort issue catalog hydration */ });
+    }
+
+    confirmAction.pickers = { roadmap: rmPicker, issues: issuePicker };
+    return confirmAction;
   }
 
   /**
-   * Opens the configurable Launch Worker Session modal and handles preparation,
-   * conversation launch, loading state, in-modal error reporting, and Retry recovery.
+   * Opens the configurable Launch Worker Session modal (#75) and handles multi-milestone &
+   * multi-issue chip selection, milestone issue auto-prepopulation, preparation, conversation
+   * launch, loading state, in-modal error reporting, and Retry recovery.
+   *
    * @param {object} ctx
    * @returns {Function}
    */
@@ -400,21 +739,63 @@
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
     }
-    const { doc, roadmap, availableModels, activeModelId, preselectedMilestoneId, preselectedTitle, escapeHtml, buildRoadmapOptions, apiCall, startConversation, onLaunchStart, onCompleted, onError } = ctx;
+    const {
+      doc,
+      roadmap,
+      issues: workspaceIssues,
+      availableModels,
+      activeModelId,
+      preselectedMilestoneId,
+      preselectedMilestoneIds,
+      preselectedIssues,
+      preselectedTitle,
+      escapeHtml,
+      buildRoadmapOptions,
+      apiCall,
+      loadIssues,
+      startConversation,
+      onLaunchStart,
+      onCompleted,
+      onError
+    } = ctx;
     assertDocument(doc);
     if (startConversation !== undefined && typeof startConversation !== 'function') {
       throw new TypeError('CRITICAL: ctx.startConversation must be a function when provided.');
+    }
+    if (loadIssues !== undefined && typeof loadIssues !== 'function') {
+      throw new TypeError('CRITICAL: ctx.loadIssues must be a function when provided.');
     }
     if (ctx.logger !== undefined && ctx.logger !== null && (typeof ctx.logger !== 'object' || typeof ctx.logger.error !== 'function')) {
       throw new TypeError('CRITICAL: ctx.logger must be an object with an error function when provided.');
     }
 
-    const initialTitle = preselectedTitle ? escapeHtml(preselectedTitle) : '';
-    const initialRmId = preselectedMilestoneId || '';
+    const chipPicker = requireChipPicker();
+    const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
+    const initialTitle = preselectedTitle ? escFn(preselectedTitle) : '';
+    const roadmapList = Array.isArray(roadmap) ? roadmap : [];
+    const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(roadmapList);
+    const issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
+
+    const initialRoadmapIds = Array.isArray(preselectedMilestoneIds)
+      ? chipPicker.normalizePickerValues('roadmap', preselectedMilestoneIds)
+      : (preselectedMilestoneId ? chipPicker.normalizePickerValues('roadmap', [preselectedMilestoneId]) : []);
+    const initialRmId = initialRoadmapIds[0] || '';
+
+    const initialIssues = preselectedIssues !== undefined
+      ? chipPicker.normalizePickerValues('issues', preselectedIssues)
+      : chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, initialRoadmapIds);
+
+    const rmOptsHtml = typeof buildRoadmapOptions === 'function'
+      ? buildRoadmapOptions(roadmapList, initialRmId)
+      : '';
 
     const html = buildLaunchWorkerForm({
       title: initialTitle,
-      roadmapOptionsHtml: buildRoadmapOptions(roadmap, initialRmId),
+      roadmapOptionsHtml: rmOptsHtml,
+      roadmapCatalog,
+      issueCatalog,
+      roadmapItemIds: initialRoadmapIds,
+      issues: initialIssues,
       availableModels,
       activeModelId
     });
@@ -422,9 +803,15 @@
     let isSubmitting = false;
     let attemptCount = 0;
     let cachedLaunch = null;
+    let userEditedIssues = preselectedIssues !== undefined;
+    let lwRmPicker = null;
+    let lwIssuePicker = null;
 
     const buildClientLaunchSignature = (fields) => JSON.stringify({
       milestoneId: fields.milestoneId || null,
+      roadmapItemIds: fields.roadmapItemIds || [],
+      issues: fields.issues || [],
+      issuesExplicit: Boolean(fields.issuesExplicit),
       title: fields.title,
       executionMode: fields.executionMode,
       model: fields.model,
@@ -436,7 +823,54 @@
     const confirmAction = openModal(doc, 'Launch Worker Session', html, async () => {
       if (isSubmitting) return;
 
-      const milestoneId = doc.getElementById('inp-lw-rm').value || null;
+      const errEl = doc.getElementById('launch-worker-error');
+      if (errEl) {
+        errEl.textContent = '';
+        if (errEl.classList && typeof errEl.classList.add === 'function') {
+          errEl.classList.add('hidden');
+        }
+      }
+
+      let roadmapItemIds = [];
+      let selectedIssues = [];
+      let pendingIssueTyped = false;
+      try {
+        if (lwRmPicker) {
+          roadmapItemIds = lwRmPicker.commitPendingInput();
+        } else {
+          const rawRmVal = doc.getElementById('inp-lw-rm')?.value || '';
+          roadmapItemIds = chipPicker.normalizePickerValues('roadmap', rawRmVal);
+        }
+
+        const issueSearchEl = doc.getElementById('inp-lw-issue-search');
+        const rawPendingIssue = issueSearchEl && typeof issueSearchEl.value === 'string' ? issueSearchEl.value.trim() : '';
+        if (rawPendingIssue) pendingIssueTyped = true;
+        if (lwIssuePicker) {
+          selectedIssues = lwIssuePicker.commitPendingInput();
+        } else {
+          const rawIssVal = doc.getElementById('inp-lw-issue')?.value || '';
+          selectedIssues = chipPicker.normalizePickerValues('issues', rawIssVal);
+        }
+      } catch (validationErr) {
+        const cleanMsg = formatLaunchErrorMessage(validationErr);
+        if (errEl) {
+          errEl.textContent = cleanMsg;
+          if (errEl.classList && typeof errEl.classList.remove === 'function') {
+            errEl.classList.remove('hidden');
+          }
+        }
+        if (typeof onError === 'function') {
+          onError(validationErr, roadmapItemIds[0] || null);
+          return;
+        }
+        throw validationErr;
+      }
+
+      if (pendingIssueTyped) {
+        userEditedIssues = true;
+      }
+
+      const milestoneId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
       const rawTitle = doc.getElementById('inp-lw-title').value.trim();
       const executionMode = doc.getElementById('inp-lw-mode').value;
       const model = doc.getElementById('inp-lw-model').value;
@@ -450,14 +884,7 @@
 
       const fallbackTitle = milestoneId ? `Milestone ${milestoneId} Execution` : 'New Worker Initiative';
       const title = rawTitle || fallbackTitle;
-      const errEl = doc.getElementById('launch-worker-error');
-
-      if (errEl) {
-        errEl.textContent = '';
-        if (errEl.classList && typeof errEl.classList.add === 'function') {
-          errEl.classList.add('hidden');
-        }
-      }
+      const issuesExplicit = Boolean(userEditedIssues && selectedIssues.length === 0);
 
       isSubmitting = true;
       attemptCount += 1;
@@ -466,6 +893,9 @@
       let stage = 'prepare-launch';
       const requestSignature = buildClientLaunchSignature({
         milestoneId,
+        roadmapItemIds,
+        issues: selectedIssues,
+        issuesExplicit,
         title,
         executionMode,
         model,
@@ -486,6 +916,9 @@
       try {
         const preparePayload = {
           milestoneId,
+          ...(roadmapItemIds.length > 1 ? { roadmapItemIds } : {}),
+          ...(selectedIssues.length > 0 || userEditedIssues ? { issues: selectedIssues } : {}),
+          ...(issuesExplicit ? { issuesExplicit: true } : {}),
           title,
           executionMode,
           model,
@@ -559,16 +992,77 @@
           throw err;
         }
       }
+    }, { wide: true });
+
+    lwIssuePicker = chipPicker.mountChipPicker(doc, {
+      kind: 'issues',
+      pickerId: 'lw-issue',
+      valueInputId: 'inp-lw-issue',
+      searchInputId: 'inp-lw-issue-search',
+      initialValues: initialIssues,
+      catalog: issueCatalog,
+      onChange: () => {
+        userEditedIssues = true;
+      }
     });
+
+    lwRmPicker = chipPicker.mountChipPicker(doc, {
+      kind: 'roadmap',
+      pickerId: 'lw-rm',
+      valueInputId: 'inp-lw-rm',
+      searchInputId: 'inp-lw-rm-search',
+      initialValues: initialRoadmapIds,
+      catalog: roadmapCatalog,
+      onChange: (nextRmIds, meta) => {
+        if (!lwIssuePicker) return;
+        if (!userEditedIssues) {
+          const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
+          lwIssuePicker.setSelected(linked, { silent: true });
+        } else if (meta && meta.action === 'add' && meta.value) {
+          const addedLinked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, [meta.value]);
+          if (addedLinked.length > 0) {
+            lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
+          }
+        }
+        if (meta && meta.action === 'add' && meta.value) {
+          const titleInputEl = doc.getElementById('inp-lw-title');
+          if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
+            const matchedRm = roadmapCatalog.find((c) => c.id.toLowerCase() === String(meta.value).toLowerCase());
+            if (matchedRm && matchedRm.title) {
+              titleInputEl.value = matchedRm.title;
+            }
+          }
+        }
+      }
+    });
+
+    if (typeof loadIssues === 'function') {
+      Promise.resolve(loadIssues())
+        .then((freshIssues) => {
+          if (Array.isArray(freshIssues) && lwIssuePicker) {
+            lwIssuePicker.updateCatalog(chipPicker.buildIssuePickerCatalog(freshIssues));
+          }
+        })
+        .catch(() => { /* best-effort issue catalog hydration */ });
+    }
 
     const stratSelect = doc.getElementById('inp-lw-branch-strategy');
     const customGroup = doc.getElementById('grp-lw-custom-branch');
-    if (stratSelect && customGroup) {
+    const gitIconWrap = doc.getElementById('lw-git-strategy-icon');
+    if (stratSelect) {
       stratSelect.onchange = () => {
-        customGroup.style.display = stratSelect.value === 'custom_branch' ? 'block' : 'none';
+        if (customGroup && customGroup.style) {
+          customGroup.style.display = stratSelect.value === 'custom_branch' ? 'flex' : 'none';
+        }
+        if (gitIconWrap) {
+          gitIconWrap.innerHTML = stratSelect.value === 'current_branch'
+            ? chipPicker.getGitBranchSvg()
+            : chipPicker.getGitWorktreeSvg();
+        }
       };
     }
 
+    confirmAction.pickers = { roadmap: lwRmPicker, issues: lwIssuePicker };
     return confirmAction;
   }
 
@@ -614,9 +1108,12 @@
     const worktreeCleaned = Boolean(sess.git?.worktreeCleaned);
     const isWorkCompleted = !isScratch && (pct >= 80 || isMerged || worktreeCleaned);
 
+    const allRoadmapIds = Array.isArray(sess.roadmapItemIds) && sess.roadmapItemIds.length > 0
+      ? sess.roadmapItemIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())
+      : ((typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()) ? [sess.roadmapItemId.trim()] : []);
     const milestoneId = (typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim())
       ? sess.roadmapItemId.trim()
-      : null;
+      : (allRoadmapIds[0] || null);
     let milestoneTitle = '';
     let milestoneAlreadyShipped = false;
     const issueNums = new Set();
@@ -649,41 +1146,47 @@
     extractNums(sess.title || '');
     extractNums(sess.annotationTitle || '');
 
-    if (milestoneId && Array.isArray(roadmap)) {
-      for (const item of roadmap) {
-        if (item && item.id === milestoneId) {
-          milestoneTitle = typeof item.title === 'string' ? item.title : '';
-          milestoneAlreadyShipped = Boolean(item.status === 'SHIPPED' || Number(item.progress) === 100 || Number(item.subProgress?.percent) === 100);
-          extractNums(item.title || '');
-          for (const li of item.linkedIssues || []) {
-            if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+    if (allRoadmapIds.length > 0 && Array.isArray(roadmap)) {
+      for (const targetRmId of allRoadmapIds) {
+        for (const item of roadmap) {
+          if (item && item.id === targetRmId) {
+            if (targetRmId === milestoneId) {
+              milestoneTitle = typeof item.title === 'string' ? item.title : '';
+              milestoneAlreadyShipped = Boolean(item.status === 'SHIPPED' || Number(item.progress) === 100 || Number(item.subProgress?.percent) === 100);
+            }
+            extractNums(item.title || '');
+            for (const li of item.linkedIssues || []) {
+              if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+            }
+            if (issueNums.size === 0) {
+              for (const st of item.subTasks || []) {
+                if (!st) continue;
+                extractNums(`${st.title || ''} ${st.description || ''}`);
+                for (const li of st.linkedIssues || []) {
+                  if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+                }
+              }
+            }
+            break;
           }
-          if (issueNums.size === 0) {
-            for (const st of item.subTasks || []) {
-              if (!st) continue;
+          for (const st of item?.subTasks || []) {
+            if (st && st.id === targetRmId) {
+              if (targetRmId === milestoneId) {
+                milestoneTitle = typeof st.title === 'string' ? st.title : '';
+                milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED' || Number(st.progress) === 100);
+              }
               extractNums(`${st.title || ''} ${st.description || ''}`);
               for (const li of st.linkedIssues || []) {
                 if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
               }
-            }
-          }
-          break;
-        }
-        for (const st of item?.subTasks || []) {
-          if (st && st.id === milestoneId) {
-            milestoneTitle = typeof st.title === 'string' ? st.title : '';
-            milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED' || Number(st.progress) === 100);
-            extractNums(`${st.title || ''} ${st.description || ''}`);
-            for (const li of st.linkedIssues || []) {
-              if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
-            }
-            if (issueNums.size === 0) {
-              extractNums(item.title || '');
-              for (const li of item.linkedIssues || []) {
-                if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+              if (issueNums.size === 0) {
+                extractNums(item.title || '');
+                for (const li of item.linkedIssues || []) {
+                  if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
+                }
               }
+              break;
             }
-            break;
           }
         }
       }
@@ -1280,6 +1783,7 @@
     buildAddMilestoneForm,
     buildClusterForm,
     buildEditSessionForm,
+    parseEditSessionIssuesInput,
     buildModelOptionsHtml,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,

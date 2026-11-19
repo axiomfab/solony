@@ -6,6 +6,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { getGitMetadata, getGitMetadataAsync, normalizePath } from './git-resolver.mjs';
 import { normalizeSessionIssues } from './github-issues.mjs';
+import { normalizeSessionRoadmapIds } from './session-manager.mjs';
 import { primeSessionGitStateCache } from './state-hydration.mjs';
 import { syncAnnotationTitle } from './worker-launcher.mjs';
 
@@ -270,6 +271,12 @@ function extractNewConversationId(parsed) {
 function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wtPath, git, prep) {
   const nowIso = new Date().toISOString();
   const initialLastPrompt = cleanPromptText(message);
+  const preseededIssues = Array.isArray(prep.launchConfig?.issues)
+    ? prep.launchConfig.issues
+    : (prep.launchConfig?.issue ? [prep.launchConfig.issue] : []);
+  const preseededRoadmapIds = Array.isArray(prep.launchConfig?.roadmapItemIds)
+    ? prep.launchConfig.roadmapItemIds
+    : (prep.launchConfig?.milestoneId ? [prep.launchConfig.milestoneId] : []);
   return {
     conversationId: newConvId,
     tier: 'ATOMIC',
@@ -277,12 +284,12 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
     summary: resolvedTitle || prep.rawTitle || `Session ${newConvId.slice(0, 8)}`,
     annotationTitle: resolvedTitle,
     ...(initialLastPrompt ? { lastPrompt: initialLastPrompt } : {}),
-    roadmapItemId: prep.launchConfig?.milestoneId || null,
+    roadmapItemId: prep.launchConfig?.milestoneId || (preseededRoadmapIds.length > 0 ? preseededRoadmapIds[0] : null),
+    roadmapItemIds: preseededRoadmapIds,
     clusterId: null,
     issue: prep.launchConfig?.issue || null,
-    issues: Array.isArray(prep.launchConfig?.issues)
-      ? prep.launchConfig.issues
-      : (prep.launchConfig?.issue ? [prep.launchConfig.issue] : []),
+    issues: preseededIssues,
+    ...(prep.launchConfig?.issuesExplicit === true && preseededIssues.length === 0 ? { issuesExplicit: true } : {}),
     workspaceRoot: root,
     worktreePath: wtPath,
     isLinkedWorktree: Boolean(prep.worktree?.isLinkedWorktree),
@@ -730,7 +737,15 @@ export function buildLaunchRequestSignature(canonicalRoot, data) {
   }
 
   const root = normalizePath(canonicalRoot);
-  const milestoneId = (typeof data.milestoneId === 'string' && data.milestoneId.trim()) ? data.milestoneId.trim() : null;
+  const rawRmIds = data.roadmapItemIds !== undefined ? data.roadmapItemIds : data.milestoneIds;
+  const fromArrayRm = rawRmIds !== undefined ? normalizeSessionRoadmapIds(rawRmIds) : [];
+  const primaryRm = (typeof data.milestoneId === 'string' && data.milestoneId.trim())
+    ? data.milestoneId.trim()
+    : ((typeof data.roadmapItemId === 'string' && data.roadmapItemId.trim()) ? data.roadmapItemId.trim() : null);
+  const roadmapItemIds = fromArrayRm.length > 0
+    ? normalizeSessionRoadmapIds([...fromArrayRm, ...(primaryRm ? [primaryRm] : [])])
+    : (primaryRm ? normalizeSessionRoadmapIds([primaryRm]) : []);
+  const milestoneId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
   const executionMode = (typeof data.executionMode === 'string' && data.executionMode.trim()) ? data.executionMode.trim() : 'standard';
   const model = (typeof data.model === 'string' && data.model.trim()) ? data.model.trim() : 'default';
   const branchStrategy = (typeof data.branchStrategy === 'string' && data.branchStrategy.trim()) ? data.branchStrategy.trim() : 'isolated_worktree';
@@ -741,17 +756,20 @@ export function buildLaunchRequestSignature(canonicalRoot, data) {
   const explicitArray = data.issues !== undefined ? normalizeSessionIssues(data.issues) : [];
   const explicitScalar = (typeof data.issue === 'string' && data.issue.trim()) ? normalizeSessionIssues(data.issue) : [];
   const issues = normalizeSessionIssues([...explicitArray, ...explicitScalar]);
+  const issuesExplicit = Boolean(data.issuesExplicit);
 
   return JSON.stringify({
     canonicalRoot: root,
     milestoneId,
+    roadmapItemIds,
     title: data.title.trim(),
     executionMode,
     model,
     branchStrategy,
     customBranch,
     customInstructions,
-    issues
+    issues,
+    issuesExplicit
   });
 }
 

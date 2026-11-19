@@ -56,6 +56,7 @@ export {
   matchBranchPattern,
   harvestArtifactMetadata,
   writeScratchSession,
+  normalizeSessionRoadmapIds,
   evaluateAutoElevation,
   elevateSession,
   demoteSessionToScratch,

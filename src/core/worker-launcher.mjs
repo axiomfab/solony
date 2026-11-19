@@ -15,6 +15,7 @@ import {
 import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
 import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
 import { parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { normalizeSessionRoadmapIds } from './session-manager.mjs';
 
 export {
   DEFAULT_AGENTAPI_TIMEOUT_MS,
@@ -205,16 +206,26 @@ export function discoverAvailableModels(options = {}) {
   return { models: catalog.models.map((m) => ({ ...m })), activeModelId };
 }
 
-function cleanRawTitle(rawTitle, roadmapItemId = null) {
+function cleanRawTitle(rawTitle, roadmapItemId = null, roadmapItemIds = []) {
   let clean = rawTitle
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestones?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
     .replace(/^Atomic Project:?\s*/i, '')
     .trim();
 
-  if (roadmapItemId) {
-    const escapedRm = roadmapItemId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-    clean = clean.replace(new RegExp(`^\\[?${escapedRm}\\]?:?\\s*`, 'i'), '').trim();
+  const rmCandidates = [];
+  if (Array.isArray(roadmapItemIds)) {
+    for (const id of roadmapItemIds) {
+      if (typeof id === 'string' && id.trim()) rmCandidates.push(id.trim());
+    }
+  }
+  if (roadmapItemId && typeof roadmapItemId === 'string' && roadmapItemId.trim()) {
+    rmCandidates.push(roadmapItemId.trim());
+  }
+  if (rmCandidates.length > 0) {
+    const escapedAlts = rmCandidates.map((id) => id.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('|');
+    clean = clean.replace(new RegExp(`^(?:\\[?(?:${escapedAlts})\\]?:?\\s*)+`, 'i'), '').trim();
   }
   // Strip leading numeric issue bracket prefixes (preserving non-issue tags like [webgpu])
   clean = clean.replace(/^(?:\[(?:#|GH-|issue-)?\d+\]\s*)+/i, '').trim();
@@ -301,7 +312,7 @@ export function resolveMilestoneLinkedIssue(canonicalRoot, milestoneId) {
 /**
  * Formats a standardized AGY sidebar title such as `[R10][#33][#34] Title`.
  *
- * @param {{ title: string, roadmapItemId?: string|null, issue?: string|null, issues?: string[]|string|null, clusterTitle?: string|null, maxLen?: number }} params
+ * @param {{ title: string, roadmapItemId?: string|null, roadmapItemIds?: string[]|string|null, issue?: string|null, issues?: string[]|string|null, clusterTitle?: string|null, maxLen?: number }} params
  * @returns {string}
  */
 export function formatWorkerSessionTitle(params) {
@@ -322,19 +333,26 @@ export function formatWorkerSessionTitle(params) {
   }
 
   const maxLen = typeof params.maxLen === 'number' && params.maxLen > 10 ? params.maxLen : 80;
-  const rmId = params.roadmapItemId ? params.roadmapItemId.trim() : null;
+  const rmFromArray = params.roadmapItemIds !== undefined ? normalizeSessionRoadmapIds(params.roadmapItemIds) : [];
+  const rmFromScalar = params.roadmapItemId && params.roadmapItemId.trim() ? [params.roadmapItemId.trim()] : [];
+  const rmIds = rmFromArray.length > 0
+    ? normalizeSessionRoadmapIds([...rmFromArray, ...rmFromScalar])
+    : rmFromScalar;
+  const rmId = rmIds.length > 0 ? rmIds[0] : null;
   const issuesFromArray = params.issues !== undefined ? normalizeSessionIssues(params.issues) : [];
   const issuesFromScalar = params.issue ? normalizeSessionIssues(params.issue) : [];
   const resolvedIssues = normalizeSessionIssues([...issuesFromArray, ...issuesFromScalar]);
   const cluster = params.clusterTitle ? params.clusterTitle.trim() : null;
 
-  const baseTitle = cleanRawTitle(params.title, rmId);
+  const baseTitle = cleanRawTitle(params.title, rmId, rmIds);
   const tagParts = [];
-  if (rmId) tagParts.push(`[${rmId}]`);
+  for (const id of rmIds) {
+    tagParts.push(`[${id}]`);
+  }
   for (const iss of resolvedIssues) {
     tagParts.push(`[${iss}]`);
   }
-  if (resolvedIssues.length === 0 && !rmId && cluster) {
+  if (resolvedIssues.length === 0 && rmIds.length === 0 && cluster) {
     tagParts.push(`[${cluster}]`);
   }
 
@@ -416,23 +434,37 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     throw new TypeError(`CRITICAL: branchStrategy must be one of: ${[...VALID_BRANCH_STRATEGIES].join(', ')}.`);
   }
 
-  const milestoneId = (options.milestoneId && typeof options.milestoneId === 'string' && options.milestoneId.trim())
+  const rawIdsInput = options.roadmapItemIds !== undefined ? options.roadmapItemIds : options.milestoneIds;
+  const fromArrayMilestones = rawIdsInput !== undefined ? normalizeSessionRoadmapIds(rawIdsInput) : [];
+  const rawPrimaryMilestone = (options.milestoneId && typeof options.milestoneId === 'string' && options.milestoneId.trim())
     ? options.milestoneId.trim()
-    : null;
+    : ((options.roadmapItemId && typeof options.roadmapItemId === 'string' && options.roadmapItemId.trim())
+        ? options.roadmapItemId.trim()
+        : null);
+  const milestoneIds = fromArrayMilestones.length > 0
+    ? normalizeSessionRoadmapIds([...fromArrayMilestones, ...(rawPrimaryMilestone ? [rawPrimaryMilestone] : [])])
+    : (rawPrimaryMilestone ? normalizeSessionRoadmapIds([rawPrimaryMilestone]) : []);
+  const milestoneId = milestoneIds.length > 0 ? milestoneIds[0] : null;
 
   if (options.issue !== undefined && options.issue !== null && typeof options.issue !== 'string') {
     throw new TypeError('CRITICAL: options.issue must be a string or null when provided.');
+  }
+  if (options.issuesExplicit !== undefined && typeof options.issuesExplicit !== 'boolean') {
+    throw new TypeError('CRITICAL: options.issuesExplicit must be a boolean when provided.');
   }
   const explicitFromArray = options.issues !== undefined ? normalizeSessionIssues(options.issues) : [];
   const explicitFromScalar = (typeof options.issue === 'string' && options.issue.trim())
     ? normalizeSessionIssues(options.issue)
     : [];
   const explicitIssues = normalizeSessionIssues([...explicitFromArray, ...explicitFromScalar]);
-  const milestoneIssues = milestoneId ? resolveMilestoneLinkedIssues(root, milestoneId) : [];
+  const milestoneIssues = milestoneIds.length > 0
+    ? normalizeSessionIssues(milestoneIds.flatMap((id) => resolveMilestoneLinkedIssues(root, id)))
+    : [];
   const titleIssueRefs = extractIssueReferences(options.title).map((n) => `#${n}`);
+  const issuesExplicit = options.issuesExplicit === true;
   const resolvedIssues = explicitIssues.length > 0
     ? explicitIssues
-    : (milestoneIssues.length > 0 ? milestoneIssues : titleIssueRefs);
+    : (issuesExplicit ? [] : (milestoneIssues.length > 0 ? milestoneIssues : titleIssueRefs));
   const resolvedIssue = resolvedIssues.length > 0 ? resolvedIssues[0] : null;
 
   let customBranch = null;
@@ -446,10 +478,11 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
   const formattedTitle = formatWorkerSessionTitle({
     title: options.title,
     roadmapItemId: milestoneId,
+    roadmapItemIds: milestoneIds,
     issue: resolvedIssue,
     issues: resolvedIssues
   });
-  const cleanPromptTitle = cleanRawTitle(options.title, milestoneId);
+  const cleanPromptTitle = cleanRawTitle(options.title, milestoneId, milestoneIds);
   const customInstructions = (options.customInstructions && typeof options.customInstructions === 'string' && options.customInstructions.trim())
     ? options.customInstructions.trim()
     : '';
@@ -460,6 +493,8 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     model,
     branchStrategy,
     milestoneId,
+    milestoneIds,
+    issuesExplicit,
     resolvedIssue,
     resolvedIssues,
     customBranch,
@@ -473,9 +508,11 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   const modePrefix = plan.executionMode === 'plan'
     ? '/plan '
     : (plan.executionMode === 'goal' ? '/goal ' : (plan.executionMode === 'boost' ? '/boost ' : ''));
-  const corePrompt = plan.milestoneId
-    ? `Start an Atomic Project addressing Roadmap Milestone [${plan.milestoneId}] ${plan.cleanPromptTitle}.`
-    : `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`;
+  const corePrompt = plan.milestoneIds.length > 1
+    ? `Start an Atomic Project addressing Roadmap Milestones [${plan.milestoneIds.join('] [')}] ${plan.cleanPromptTitle}.`
+    : (plan.milestoneId
+        ? `Start an Atomic Project addressing Roadmap Milestone [${plan.milestoneId}] ${plan.cleanPromptTitle}.`
+        : `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`);
 
   const promptSections = [`${modePrefix}${corePrompt}`];
   if (plan.model !== 'default') promptSections.push(`[Execution Model Preference: ${plan.model}]`);
@@ -493,6 +530,8 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
     worktree: worktreeInfo,
     launchConfig: {
       milestoneId: plan.milestoneId,
+      roadmapItemIds: plan.milestoneIds,
+      ...(plan.issuesExplicit ? { issuesExplicit: true } : {}),
       issue: plan.resolvedIssue,
       issues: plan.resolvedIssues,
       executionMode: plan.executionMode,
