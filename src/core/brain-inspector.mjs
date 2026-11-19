@@ -497,11 +497,17 @@ export function detectSubagentFromBrain(conversationId, explicitBrainDir) {
   return { isSubagent: false, parentConversationId: null };
 }
 
+const PROMPT_MODEL_PREF_RE = /\[Execution Model Preference:\s*([a-zA-Z0-9._/@-]+)\]/i;
+const MODEL_SELECTION_SWITCH_RE = /changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS|Orchestrator)[^)\n]+\))/g;
+
 const TRANSCRIPT_REDUCER = {
   createState: () => ({
     seenUserInput: false,
     firstPrompt: '',
     latestPrompt: '',
+    detectedModel: null,
+    detectedModelLabel: null,
+    detectedModelFromSwitch: false,
     isSubagent: false,
     parentConversationId: null,
     lastUserInputMs: 0,
@@ -517,11 +523,25 @@ const TRANSCRIPT_REDUCER = {
     s.lastStep = step;
     const stepTimeMs = step.created_at ? new Date(step.created_at).getTime() : 0;
     const validStepMs = Number.isNaN(stepTimeMs) ? 0 : stepTimeMs;
+    if (typeof step.content === 'string' && step.content.includes('Model Selection')) {
+      const switchMatches = [...step.content.matchAll(MODEL_SELECTION_SWITCH_RE)];
+      if (switchMatches.length > 0) {
+        s.detectedModelLabel = switchMatches[switchMatches.length - 1][1].trim();
+        s.detectedModel = null;
+        s.detectedModelFromSwitch = true;
+      }
+    }
     if (step.type === 'USER_INPUT' && typeof step.content === 'string') {
       s.seenUserInput = true;
       if (validStepMs > 0) s.lastUserInputMs = validStepMs;
       s.pendingAskQuestion = false;
       s.pendingSubagents.clear();
+      if (!s.detectedModelFromSwitch) {
+        const prefMatch = step.content.match(PROMPT_MODEL_PREF_RE);
+        if (prefMatch && prefMatch[1] && prefMatch[1].trim().toLowerCase() !== 'default') {
+          s.detectedModel = prefMatch[1].trim();
+        }
+      }
       const cleaned = cleanPromptText(step.content);
       if (cleaned) {
         if (!s.firstPrompt) s.firstPrompt = cleaned;
@@ -544,6 +564,14 @@ const TRANSCRIPT_REDUCER = {
         s.pendingSubagents.clear();
       }
     } else if (step.type === 'PLANNER_RESPONSE') {
+      if (!s.detectedModelFromSwitch) {
+        const rawStepModel = typeof step.model === 'string'
+          ? step.model.trim()
+          : (typeof step.metadata?.model === 'string' ? step.metadata.model.trim() : '');
+        if (rawStepModel && rawStepModel.toLowerCase() !== 'default') {
+          s.detectedModel = rawStepModel;
+        }
+      }
       if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
         s.pendingAskQuestion = true;
       }
@@ -576,6 +604,15 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
 
   let firstPrompt = '';
   let latestPrompt = lastUserInput ? cleanPromptText(lastUserInput) : '';
+  let detectedModel = null;
+  let detectedModelLabel = null;
+  let detectedModelFromSwitch = false;
+  if (typeof lastUserInput === 'string') {
+    const inputModelMatch = lastUserInput.match(PROMPT_MODEL_PREF_RE);
+    if (inputModelMatch && inputModelMatch[1] && inputModelMatch[1].trim().toLowerCase() !== 'default') {
+      detectedModel = inputModelMatch[1].trim();
+    }
+  }
   const initialSubagent = detectSubagentFromBrain(convId, explicitBrainDir);
   let isSubagent = initialSubagent.isSubagent;
   let parentConversationId = initialSubagent.parentConversationId;
@@ -614,6 +651,14 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
       const st = folded.state;
       if (st.firstPrompt) firstPrompt = st.firstPrompt;
       if (st.latestPrompt) latestPrompt = st.latestPrompt;
+      if (st.detectedModelFromSwitch) {
+        detectedModelFromSwitch = true;
+        detectedModelLabel = st.detectedModelLabel || null;
+        detectedModel = st.detectedModel || null;
+      } else {
+        if (st.detectedModel) detectedModel = st.detectedModel;
+        if (st.detectedModelLabel) detectedModelLabel = st.detectedModelLabel;
+      }
       if (st.seenUserInput) {
         isSubagent = false;
         parentConversationId = null;
@@ -660,6 +705,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   const summary = annotationTitle || firstPrompt || latestPrompt || firstArtifactSummary || `Session ${convId.slice(0, 8)}`;
   return {
     summary, annotationTitle, firstPrompt, latestPrompt, lastPrompt: latestPrompt || firstPrompt || summary,
+    detectedModel, detectedModelLabel, detectedModelFromSwitch,
     isSubagent, parentConversationId, pinned, archived, artifactCount, artifacts,
     derivedProgress: bestProgress, isWorking, isWaitingForUser, lastUserInputMs
   };

@@ -5,6 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  extractSessionSummaryFromBrain,
+  clearBrainInspectorCache
+} from '../src/core/brain-inspector.mjs';
+import {
+  writeScratchSession,
+  updateSessionInline
+} from '../src/core/session-manager.mjs';
+import {
   DEFAULT_AGY_MODELS,
   clearModelCatalogCache,
   clearCachedAgentApiProjectId,
@@ -21,6 +29,7 @@ import {
   executeAgentApiGetConversationMetadataAsync,
   buildLaunchRequestSignature,
   createPreparedLaunchRegistry,
+  formatModelDisplayLabel,
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   prepareWorkerLaunchAsync,
@@ -1253,5 +1262,104 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
     });
   } finally {
     rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('R37.3 (#79) Session model persistence, display formatting, and brain fallback detection - Happy Path & Failure Paths', async () => {
+  // 1. formatModelDisplayLabel
+  assert.equal(formatModelDisplayLabel('gemini-4-carbon-medium'), 'Gemini 4 Carbon (Medium)');
+  assert.equal(formatModelDisplayLabel('gemini-4-neon-medium'), 'Gemini 4 Neon (Medium)');
+  assert.equal(formatModelDisplayLabel('claude-opus-5-5-high'), 'Claude Opus 5.5 (High)');
+  assert.equal(formatModelDisplayLabel('default'), '');
+  assert.equal(formatModelDisplayLabel(null), '');
+
+  assert.throws(() => formatModelDisplayLabel(42), {
+    name: 'TypeError',
+    message: /CRITICAL: modelId must be a string, null, or undefined\./
+  });
+  assert.throws(() => formatModelDisplayLabel('gemini-4-carbon-medium', {}), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-r37-model-'));
+  try {
+    const repoDir = join(tmpDir, 'repo');
+    const brainDir = join(tmpDir, 'brain');
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(join(brainDir, '.system_generated', 'logs'), { recursive: true });
+
+    // 2. executeAgentApiNewConversationAsync persists model & modelLabel on pre-seeded session
+    await executeAgentApiNewConversationAsync({
+      message: 'Start R37 work.\n[Execution Model Preference: gemini-4-neon-medium]',
+      model: 'gemini-4-neon-medium',
+      title: '[R37][#79] Model Tooltip',
+      preparedLaunch: {
+        canonicalRoot: repoDir,
+        rawTitle: 'Model Tooltip',
+        worktree: {
+          worktreePath: repoDir,
+          branchName: 'feat/r37',
+          isLinkedWorktree: true,
+          git: { branch: 'feat/r37', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc123', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
+        },
+        launchConfig: { milestoneId: 'R37', issue: '#79', issues: ['#79'], model: 'gemini-4-neon-medium' }
+      },
+      execFileFn: (_file, _args, _opts, cb) => {
+        cb(null, JSON.stringify({ response: { newConversation: { conversationId: 'conv-r37-launch' } } }), '');
+      }
+    });
+    const preseeded = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r37-launch.json'), 'utf8'));
+    assert.equal(preseeded.model, 'gemini-4-neon-medium');
+    assert.equal(preseeded.modelLabel, 'Gemini 4 Neon (Medium)');
+
+    // 3. Fallback detection from transcript prompt & Model Selection switch
+    clearBrainInspectorCache();
+    const transcriptFile = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          content: 'Implement feature\n[Execution Model Preference: gemini-4-carbon-medium]',
+          created_at: '2026-11-19T10:00:00.000Z'
+        }),
+        JSON.stringify({
+          type: 'SYSTEM_MESSAGE',
+          content: 'User changed setting `Model Selection` from Gemini 4 Carbon (Medium) to Claude Opus 5.5 (High)',
+          created_at: '2026-11-19T10:05:00.000Z'
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const brainInfo = extractSessionSummaryFromBrain('conv-r37-brain', brainDir, null, null);
+    assert.equal(brainInfo.detectedModelFromSwitch, true);
+    assert.equal(brainInfo.detectedModelLabel, 'Claude Opus 5.5 (High)');
+
+    // 4. writeScratchSession & updateSessionInline persist model metadata and validate types
+    const scratch = writeScratchSession(repoDir, {
+      conversationId: 'conv-r37-scratch',
+      artifactDirectoryPath: brainDir,
+      git: { branch: 'main', uncommittedFiles: 0 }
+    });
+    assert.equal(scratch.modelLabel, 'Claude Opus 5.5 (High)');
+
+    const updated = updateSessionInline(repoDir, 'conv-r37-scratch', {
+      model: 'gemini-4-hydrogen-high',
+      modelLabel: 'Gemini 4 Hydrogen (High)'
+    });
+    assert.equal(updated.model, 'gemini-4-hydrogen-high');
+    assert.equal(updated.modelLabel, 'Gemini 4 Hydrogen (High)');
+
+    assert.throws(() => updateSessionInline(repoDir, 'conv-r37-scratch', { model: 123 }), {
+      name: 'TypeError',
+      message: /CRITICAL: patch\.model must be a string or null when provided\./
+    });
+    assert.throws(() => updateSessionInline(repoDir, 'conv-r37-scratch', { modelLabel: [] }), {
+      name: 'TypeError',
+      message: /CRITICAL: patch\.modelLabel must be a string or null when provided\./
+    });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

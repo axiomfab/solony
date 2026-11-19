@@ -297,8 +297,7 @@ export function formatArchiveWrapUpProgressMessage(progressState) {
     const label = (typeof progressState.currentLabel === 'string' && progressState.currentLabel.trim())
       ? progressState.currentLabel.trim()
       : 'Archiving worker session…';
-    const doneSuffix = completedList.length > 0 ? ` • ✓ ${completedList.join(' · ✓ ')}` : '';
-    return `⏳ Wrap-up (${stepIdx}/${total}): ${label}${doneSuffix}`;
+    return `${stepIdx}/${total} - ${label}`;
   }
 
   return '';

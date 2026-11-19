@@ -9,6 +9,7 @@ import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckp
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
+import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
 import {
   buildProvisionalGitState,
   clearSessionGitStateCache,
@@ -183,6 +184,22 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
         ? { ...sess.archiveWrapUp }
         : null);
 
+  const storedModel = (typeof sess.model === 'string' && sess.model.trim() && sess.model.trim().toLowerCase() !== 'default')
+    ? sess.model.trim()
+    : null;
+  const storedModelLabel = (typeof sess.modelLabel === 'string' && sess.modelLabel.trim())
+    ? sess.modelLabel.trim()
+    : null;
+  const switchedModelId = brainInfo.detectedModelFromSwitch && brainInfo.detectedModelLabel
+    ? (labelToModelId(brainInfo.detectedModelLabel) || brainInfo.detectedModel || null)
+    : null;
+  const resolvedModel = brainInfo.detectedModelFromSwitch
+    ? (switchedModelId || storedModel)
+    : (storedModel || brainInfo.detectedModel || (brainInfo.detectedModelLabel ? labelToModelId(brainInfo.detectedModelLabel) : null) || null);
+  const resolvedModelLabel = brainInfo.detectedModelFromSwitch
+    ? (brainInfo.detectedModelLabel || (resolvedModel ? formatModelDisplayLabel(resolvedModel) : null) || storedModelLabel)
+    : (storedModelLabel || brainInfo.detectedModelLabel || (resolvedModel ? formatModelDisplayLabel(resolvedModel) : null) || null);
+
   return {
     ...sess,
     ...(liveGit.cleanedBranch && !sess.cleanedBranch ? { cleanedBranch: liveGit.cleanedBranch } : {}),
@@ -190,6 +207,8 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
     summary: brainInfo.annotationTitle || healedSummary || brainInfo.summary,
     annotationTitle: brainInfo.annotationTitle || sess.annotationTitle || '',
     lastPrompt: resolvedLastPrompt,
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedModelLabel ? { modelLabel: resolvedModelLabel } : {}),
     archiveWrapUp,
     isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,

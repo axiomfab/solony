@@ -178,6 +178,9 @@
 
     const effectiveCardOpts = {
       ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
+      availableModels: Array.isArray(cardOpts?.availableModels)
+        ? cardOpts.availableModels
+        : (Array.isArray(state.availableModels) ? state.availableModels : []),
       roadmap: Array.isArray(cardOpts?.roadmap)
         ? cardOpts.roadmap
         : (Array.isArray(state.workspace?.roadmap) ? state.workspace.roadmap : [])
@@ -364,6 +367,9 @@
 
         const wsCardOpts = {
           ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
+          availableModels: Array.isArray(cardOpts?.availableModels)
+            ? cardOpts.availableModels
+            : (Array.isArray(state.availableModels) ? state.availableModels : []),
           repoWebUrl: ws.repoWebUrl || null,
           issues: Array.isArray(ws.issues) ? ws.issues : [],
           roadmap
