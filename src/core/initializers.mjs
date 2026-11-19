@@ -4,7 +4,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, normalizePath } from './git-resolver.mjs';
 
 /**
- * Initializes a Solony Workspace (.solony/workspace.json, projects/, sessions/).
+ * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
  * @param {{ workspaceId: string, name: string, description: string, roadmap?: Array<object> }} options
  * @returns {object} The created or updated workspace configuration.
@@ -32,10 +32,8 @@ export function initWorkspace(canonicalRoot, options) {
   }
 
   const solonyDir = join(root, '.solony');
-  const projectsDir = join(solonyDir, 'projects');
   const sessionsDir = join(solonyDir, 'sessions');
 
-  mkdirSync(projectsDir, { recursive: true });
   mkdirSync(sessionsDir, { recursive: true });
 
   const workspaceFile = join(solonyDir, 'workspace.json');

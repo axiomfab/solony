@@ -144,21 +144,22 @@ test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids an
   };
 
   const state = {
-    clusters: [{ clusterId: 'c1', title: 'Cluster 1' }],
-    atomicProjects: [{ conversationId: 'a1', title: 'Atomic 1' }],
+    atomicProjects: [
+      { conversationId: 'a1', title: 'Atomic 1' },
+      { conversationId: 'a2', title: 'Atomic 2' }
+    ],
     scratchSessions: [{ conversationId: 's1', title: 'Scratch 1' }]
   };
 
   const renderers = {
-    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
     renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
   };
 
   const result = reconcileWorkersBoard(mockDoc, state, renderers);
   assert.equal(result, true);
   assert.equal(activeGrid.children.length, 2);
-  assert.equal(activeGrid.children[0].getAttribute('data-cluster-card'), 'c1');
-  assert.equal(activeGrid.children[1].getAttribute('data-session-id'), 'a1');
+  assert.equal(activeGrid.children[0].getAttribute('data-session-id'), 'a1');
+  assert.equal(activeGrid.children[1].getAttribute('data-session-id'), 'a2');
   assert.equal(scratchGrid.children.length, 1);
   assert.equal(scratchGrid.children[0].getAttribute('data-session-id'), 's1');
   assert.equal(scratchTitle.textContent, 'Scratch Tray (1)');
@@ -175,7 +176,7 @@ test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing rendere
   });
   assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, null), {
     name: 'TypeError',
-    message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
+    message: /CRITICAL: renderers must contain a renderSessionCard function\./
   });
 });
 
@@ -193,8 +194,10 @@ test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scrat
   };
 
   const state = {
-    clusters: [{ clusterId: 'c1', title: 'Low Progress Cluster', progress: { percent: 10 } }],
-    atomicProjects: [{ conversationId: 'a1', title: 'High Progress Atomic', progress: { percent: 95 } }],
+    atomicProjects: [
+      { conversationId: 'a0', title: 'Low Progress Atomic', progress: { percent: 10 } },
+      { conversationId: 'a1', title: 'High Progress Atomic', progress: { percent: 95 } }
+    ],
     scratchSessions: [
       { conversationId: 's1', title: 'Scratch 20%', progress: { percent: 20 } },
       { conversationId: 's2', title: 'Scratch 70%', progress: { percent: 70 } }
@@ -202,7 +205,6 @@ test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scrat
   };
 
   const renderers = {
-    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
     renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
   };
 
@@ -210,10 +212,10 @@ test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scrat
   const ok = reconcileWorkersBoard(mockDoc, state, renderers, { sortMode: 'progress-desc' });
   assert.equal(ok, true);
 
-  // High progress atomic (95%) must precede low progress cluster (10%)
+  // High progress atomic (95%) must precede low progress atomic (10%)
   assert.equal(activeGrid.children.length, 2);
   assert.equal(activeGrid.children[0].getAttribute('data-session-id'), 'a1');
-  assert.equal(activeGrid.children[1].getAttribute('data-cluster-card'), 'c1');
+  assert.equal(activeGrid.children[1].getAttribute('data-session-id'), 'a0');
 
   // Scratch cards must also sort: s2 (70%) before s1 (20%)
   assert.equal(scratchGrid.children.length, 2);
@@ -222,11 +224,11 @@ test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scrat
 });
 
 test('reconcileWorkersBoard (R6 / #28) - Failure Path 1 & 2: invalid cardOpts throws TypeError', () => {
-  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderClusterCard: () => '', renderSessionCard: () => '' }, 'not_an_object'), {
+  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderSessionCard: () => '' }, 'not_an_object'), {
     name: 'TypeError',
     message: /CRITICAL: cardOpts must be an object or undefined./
   });
-  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderClusterCard: () => '', renderSessionCard: () => '' }, 12345), {
+  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, { renderSessionCard: () => '' }, 12345), {
     name: 'TypeError',
     message: /CRITICAL: cardOpts must be an object or undefined./
   });
@@ -295,8 +297,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
         reachable: true,
         board: {
           workspace: { workspaceId: 'ws-2', roadmap: [] },
-          clusters: [{ clusterId: 'c2', title: 'Cluster 2' }],
-          atomicProjects: []
+          atomicProjects: [{ conversationId: 'a2', title: 'Worker 2' }]
         }
       },
       {
@@ -304,7 +305,6 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
         reachable: true,
         board: {
           workspace: { workspaceId: 'ws-idle', roadmap: [] },
-          clusters: [],
           atomicProjects: []
         }
       }
@@ -312,7 +312,6 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
   };
 
   const renderers = {
-    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}" class="cluster-card">${c.title}</div>`,
     renderSessionCard: (s) => `<div data-session-id="${s.conversationId}" class="session-card">${s.title}</div>`
   };
 
@@ -321,7 +320,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
   assert.equal(grid1.children[0], existingCard);
   assert.equal(existingCard.innerHTML, 'Updated Worker Title');
   assert.equal(grid2.children.length, 1);
-  assert.equal(grid2.children[0].getAttribute('data-cluster-card'), 'c2');
+  assert.equal(grid2.children[0].getAttribute('data-session-id'), 'a2');
   assert.equal(titleEl.textContent, '3 Workspaces • 2 Active Workers');
 });
 
@@ -336,7 +335,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Failure Path 1 & 2:
   });
   assert.throws(() => reconcileProgramPortfolioBoard({ getElementById: () => null }, {}, null), {
     name: 'TypeError',
-    message: /CRITICAL: renderers must contain renderClusterCard and renderSessionCard functions\./
+    message: /CRITICAL: renderers must contain a renderSessionCard function\./
   });
 });
 
@@ -393,7 +392,6 @@ test('reconcileProgramPortfolioBoard (R10 / #33) - Happy Path: toggles .has-open
     getElementById: (id) => (id === 'program-workspaces-list' ? listEl : (id === 'program-ws-grid-ws-1' ? grid1 : null))
   };
   const renderers = {
-    renderClusterCard: (c) => `<div data-cluster-card="${c.clusterId}">${c.title}</div>`,
     renderSessionCard: (s) => `<div data-session-id="${s.conversationId}">${s.title}</div>`
   };
   const state = {

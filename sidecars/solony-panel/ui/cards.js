@@ -380,7 +380,7 @@
   }
 
   function resolveOrderRank(item, customOrder, idKey) {
-    const id = item[idKey] || item.conversationId || item.clusterId || item.id;
+    const id = item[idKey] || item.conversationId || item.id;
     if (customOrder) {
       if (customOrder instanceof Map && id && customOrder.has(id)) return customOrder.get(id);
       if (typeof customOrder === 'object' && id && typeof customOrder[id] === 'number') return customOrder[id];
@@ -391,11 +391,11 @@
   }
 
   function resolveItemId(item) {
-    return String(item.conversationId || item.clusterId || item.id || '');
+    return String(item.conversationId || item.id || '');
   }
 
   /**
-   * Stably sorts board cards (sessions, clusters, or mixed) by the chosen mode.
+   * Stably sorts board cards by the chosen mode.
    * @param {Array<object>} cards
    * @param {object} [options={}]
    * @returns {Array<object>}
@@ -467,8 +467,8 @@
         if (aCreated !== bCreated) return bCreated.localeCompare(aCreated);
       } else {
         // Manual
-        const aRank = resolveOrderRank(a, customOrder, a.clusterId ? 'clusterId' : 'conversationId');
-        const bRank = resolveOrderRank(b, customOrder, b.clusterId ? 'clusterId' : 'conversationId');
+        const aRank = resolveOrderRank(a, customOrder, 'conversationId');
+        const bRank = resolveOrderRank(b, customOrder, 'conversationId');
         if (Number.isFinite(aRank) && Number.isFinite(bRank) && aRank !== bRank) {
           return aRank - bRank;
         }
@@ -561,22 +561,17 @@
   /**
    * Formats compact workspace worker indicator text (`1 worker`, `2 workers`, or `Idle`)
    * without internal tier jargon or verbose zero-count redundancy.
-   * @param {number} clusterCount
-   * @param {number} atomicCount
+   * @param {number} workerCount
    * @returns {string}
    */
-  function formatWorkspaceWorkerBadge(clusterCount, atomicCount) {
-    if (typeof clusterCount !== 'number' || !Number.isInteger(clusterCount) || clusterCount < 0) {
-      throw new TypeError('CRITICAL: clusterCount must be a non-negative integer.');
+  function formatWorkspaceWorkerBadge(workerCount) {
+    if (typeof workerCount !== 'number' || !Number.isInteger(workerCount) || workerCount < 0) {
+      throw new TypeError('CRITICAL: workerCount must be a non-negative integer.');
     }
-    if (typeof atomicCount !== 'number' || !Number.isInteger(atomicCount) || atomicCount < 0) {
-      throw new TypeError('CRITICAL: atomicCount must be a non-negative integer.');
-    }
-    const total = clusterCount + atomicCount;
-    if (total === 0) {
+    if (workerCount === 0) {
       return 'Idle';
     }
-    return `${total} worker${total === 1 ? '' : 's'}`;
+    return `${workerCount} worker${workerCount === 1 ? '' : 's'}`;
   }
 
   /**
@@ -879,9 +874,9 @@
 
   /**
    * Resolves the card-level semantic border/status tone for a session (`SCRATCH` or `ATOMIC`)
-   * or a cluster card so card borders harmonize with progress indicators and waiting/stalled states.
+   * so card borders harmonize with progress indicators and waiting/stalled states.
    *
-   * @param {object} target - Session or Cluster object
+   * @param {object} target - Session object
    * @param {{ isScratch?: boolean, nowMs?: number }} [options={}]
    * @returns {'working'|'healthy'|'completed'|'waiting'|'waiting-silenced'|'stalled'|'neutral'}
    */
@@ -900,35 +895,6 @@
     }
 
     const toneOpts = options.nowMs !== undefined ? { nowMs: options.nowMs } : {};
-    const isCluster = Boolean(typeof target.clusterId === 'string' && target.clusterId.trim() && !target.conversationId);
-
-    if (isCluster) {
-      const clusterCheckpoint = resolveSessionCheckpointStatus(target);
-      if (clusterCheckpoint === 'BLOCKED') {
-        return 'stalled';
-      }
-      if (Boolean(target.isWorking)) {
-        return 'working';
-      }
-      const members = Array.isArray(target.sessions)
-        ? target.sessions.filter((m) => m && typeof m === 'object' && !Array.isArray(m))
-        : [];
-      const memberTones = members.map((m) => resolveSessionProgressTone(m, toneOpts));
-      if (memberTones.includes('stalled')) {
-        return 'stalled';
-      }
-      if (memberTones.includes('waiting')) {
-        return 'waiting';
-      }
-      if (clusterCheckpoint === 'COMPLETED' || (members.length > 0 && memberTones.every((t) => t === 'completed'))) {
-        return 'completed';
-      }
-      if (members.length > 0 && memberTones.every((t) => t === 'waiting-silenced')) {
-        return 'waiting-silenced';
-      }
-      return 'healthy';
-    }
-
     const isScratch = options.isScratch !== undefined ? options.isScratch : target.tier === 'SCRATCH';
     const progressTone = resolveSessionProgressTone(target, toneOpts);
 
@@ -945,11 +911,11 @@
   }
 
   /**
-   * Determines whether a session, cluster, or Program HQ workspace section currently has
+   * Determines whether a session or Program HQ workspace section currently has
    * an open popover menu (Git dropdown, card/workspace overflow menu, or silence menu),
    * so parent containers can lift their CSS stacking context and force `opacity: 1`.
    *
-   * @param {object} target - Session, Cluster, or Program HQ workspace entry object
+   * @param {object} target - Session or Program HQ workspace entry object
    * @param {object} [cardOpts={}] - UI popover state (`openGitDropdownId`, `openOverflowMenuId`, `pendingGitIds`)
    * @returns {boolean}
    */
@@ -974,17 +940,15 @@
     const openMenuId = typeof cardOpts.openOverflowMenuId === 'string' ? cardOpts.openOverflowMenuId : '';
     const pendingGitIds = cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
 
-    const sessionHasOpen = (sess, { requireGitObject = false } = {}) => {
+    const sessionHasOpen = (sess) => {
       if (!sess || typeof sess !== 'object' || Array.isArray(sess)) return false;
       const cid = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
       if (!cid) return false;
       if (openGitId && openGitId === cid && !pendingGitIds.has(cid)) {
-        if (!requireGitObject || Boolean(sess.git)) {
-          return true;
-        }
+        return true;
       }
       // R23: footer Issue / Roadmap chip popovers (`issues:<cid>`, `roadmap:<cid>`)
-      if (!requireGitObject && openGitId && (openGitId === `issues:${cid}` || openGitId === `roadmap:${cid}`) && !pendingGitIds.has(openGitId)) {
+      if (openGitId && (openGitId === `issues:${cid}` || openGitId === `roadmap:${cid}`) && !pendingGitIds.has(openGitId)) {
         return true;
       }
       if (openMenuId && openMenuId === `sess:${cid}`) {
@@ -998,12 +962,6 @@
       return false;
     };
 
-    const clusterHasOpen = (cluster) => {
-      if (!cluster || typeof cluster !== 'object' || Array.isArray(cluster)) return false;
-      const members = Array.isArray(cluster.sessions) ? cluster.sessions : [];
-      return members.some((m) => sessionHasOpen(m, { requireGitObject: true }));
-    };
-
     const isWorkspaceEntry = target.workspaceId !== undefined || target.board !== undefined || typeof target.reachable === 'boolean';
     if (isWorkspaceEntry) {
       const wsId = String(target.workspaceId || target.board?.workspace?.workspaceId || 'unknown').trim() || 'unknown';
@@ -1011,18 +969,13 @@
         return true;
       }
       if (target.reachable && target.board && typeof target.board === 'object') {
-        const clusters = Array.isArray(target.board.clusters) ? target.board.clusters : [];
         const atomics = Array.isArray(target.board.atomicProjects) ? target.board.atomicProjects : [];
-        return clusters.some(clusterHasOpen) || atomics.some((a) => sessionHasOpen(a, { requireGitObject: false }));
+        return atomics.some(sessionHasOpen);
       }
       return false;
     }
 
-    if (typeof target.clusterId === 'string' && target.clusterId.trim() && !target.conversationId) {
-      return clusterHasOpen(target);
-    }
-
-    return sessionHasOpen(target, { requireGitObject: false });
+    return sessionHasOpen(target);
   }
 
   /**
@@ -1192,7 +1145,7 @@
     const reason = typeof rawReason === 'string' ? stripLauncherMetadata(rawReason) : '';
     if (reason) return reason;
 
-    const launcherPrefixRe = /^(?:\/(?:plan|goal|boost)\s+)?Start (?:an Atomic|a Cluster) Project addressing (?:Roadmap )?(?:Milestone )?(?:\[[^\]]+\]\s*)?/i;
+    const launcherPrefixRe = /^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing (?:Roadmap )?(?:Milestone )?(?:\[[^\]]+\]\s*)?/i;
 
     const sanitizePrompt = (raw) => {
       if (!raw || typeof raw !== 'string') return '';
@@ -2184,7 +2137,7 @@
 
   function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
     const pendingSet = pendingRoadmapIds || new Set();
-    const linkedCount = (r.activeClusters?.length || 0) + (r.activeAtomicProjects?.length || 0);
+    const linkedCount = r.activeAtomicProjects?.length || 0;
     const pct = r.progress?.percent || 0;
     const isShipped = r.status === 'SHIPPED';
     const isInProgress = r.status === 'IN_PROGRESS' || pct > 0;
@@ -2248,66 +2201,6 @@
           </div>
         </div>
         ${subHtml}
-      </div>
-    `;
-  }
-
-  function renderClusterCard(c, cardOpts = {}) {
-    const openGitDropdownId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openGitDropdownId : null;
-    const openOverflowMenuId = cardOpts && typeof cardOpts === 'object' ? cardOpts.openOverflowMenuId : null;
-    const pendingGitIds = cardOpts && cardOpts.pendingGitIds instanceof Set ? cardOpts.pendingGitIds : new Set();
-    const pendingGitActions = cardOpts && cardOpts.pendingGitActions instanceof Map ? cardOpts.pendingGitActions : new Map();
-    const gitActionErrors = cardOpts && cardOpts.gitActionErrors instanceof Map ? cardOpts.gitActionErrors : new Map();
-    const memberHtml = (c.sessions || []).map((s) => {
-      const label = s.title || s.annotationTitle || s.summary || s.conversationId.slice(0, 8);
-      const isGitLoading = pendingGitIds.has(s.conversationId);
-      const gitLoadingAction = isGitLoading ? (pendingGitActions.get(s.conversationId) || '') : '';
-      const rawGitErr = gitActionErrors.get(s.conversationId) || '';
-      const gitErr = typeof rawGitErr === 'string' ? rawGitErr : (rawGitErr && typeof rawGitErr.message === 'string' ? rawGitErr.message : '');
-      const gitErrCode = rawGitErr && typeof rawGitErr === 'object' && typeof rawGitErr.errorCode === 'string' ? rawGitErr.errorCode : '';
-      const gitErrDetails = rawGitErr && typeof rawGitErr === 'object' ? rawGitErr : null;
-      const chatControlHtml = renderSessionChatControl(s, { openOverflowMenuId });
-      const miniGit = s.git ? renderGitStatusChip(s, { isScratch: true, compact: true, isOpen: openGitDropdownId === s.conversationId, isLoading: isGitLoading, loadingAction: gitLoadingAction, errorMessage: gitErr, errorCode: gitErrCode, errorDetails: gitErrDetails }) : '';
-      const isMiniPopoverOpen = Boolean(
-        (s.git && openGitDropdownId === s.conversationId && !isGitLoading)
-        || (openOverflowMenuId && hasCardOpenPopover(s, { openOverflowMenuId }))
-      );
-      return `
-        <div class="bundled-mini-card ${s.isWorking ? 'is-working' : ''}${isMiniPopoverOpen ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-from-cluster="${escapeHtml(c.clusterId)}">
-          <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;flex:1">
-            ${escapeHtml(label)}
-          </span>
-          <div class="card-top-actions">
-            ${miniGit}
-            ${chatControlHtml}
-            <button class="icon-btn" data-unbundle="${escapeHtml(s.conversationId)}" data-cluster="${escapeHtml(c.clusterId)}" title="Unbundle from Cluster">✕</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    const clusterTone = resolveCardStatusTone(c);
-    const clusterHasPopover = hasCardOpenPopover(c, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
-
-    return `
-      <div class="project-card cluster-card ${c.isWorking ? 'is-working' : ''}${clusterHasPopover ? ' has-open-popover' : ''}" data-cluster-card="${escapeHtml(c.clusterId)}" data-status-tone="${escapeHtml(clusterTone)}">
-        <div class="card-header">
-          <div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">
-
-            <span class="badge badge-purple">CLUSTER</span>
-            <div class="card-title-text" title="${escapeHtml(c.title)}">${escapeHtml(formatCardDisplayTitle(c.title, { stripMilestone: Boolean(c.roadmapItemId), roadmapItemId: c.roadmapItemId }))}</div>
-          </div>
-          <div class="card-top-actions">
-            <button class="icon-btn" data-edit-cluster="${escapeHtml(c.clusterId)}" title="Edit Cluster details">${EDIT_SVG}</button>
-          </div>
-        </div>
-        <div class="inline-controls-row">
-          ${c.roadmapItemId ? `<span class="inline-pill${isMilestoneShipped(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []) ? ' is-shipped' : ''}" title="${escapeHtml(resolveMilestoneTooltip(c.roadmapItemId, cardOpts && Array.isArray(cardOpts.roadmap) ? cardOpts.roadmap : []))}">${MILESTONE_SVG} ${escapeHtml(c.roadmapItemId)}</span>` : ''}
-          <span class="inline-pill"><code>${escapeHtml(c.clusterId)}</code></span>
-          <span class="inline-pill cluster-progress-pct">${c.progress?.percent || 0}%</span>
-        </div>
-        <div class="progress-track"><div class="progress-fill" style="width:${c.progress?.percent || 0}%"></div></div>
-        <div class="cluster-dropzone" data-cluster-dropzone="${escapeHtml(c.clusterId)}">${memberHtml}</div>
       </div>
     `;
   }
@@ -2538,23 +2431,14 @@
       roadmap
     };
 
-    const rawClusters = Array.isArray(state.clusters) ? state.clusters : [];
     const rawAtomics = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
     const rawScratch = Array.isArray(state.scratchSessions) ? state.scratchSessions : [];
 
-    const rawActiveCards = [
-      ...rawClusters.map((c) => ({ ...c, __kind: 'cluster' })),
-      ...rawAtomics.map((a) => ({ ...a, __kind: 'atomic' }))
-    ];
     const activeCards = (sortMode !== 'manual')
-      ? sortBoardCards(rawActiveCards, { sortMode })
-      : rawActiveCards;
+      ? sortBoardCards(rawAtomics, { sortMode })
+      : rawAtomics;
 
-    const activeHtml = activeCards.map((item) =>
-      item.__kind === 'cluster'
-        ? renderClusterCard(item, cardOpts)
-        : renderSessionCard(item, false, cardOpts)
-    ).join('');
+    const activeHtml = activeCards.map((item) => renderSessionCard(item, false, cardOpts)).join('');
 
     const scratchList = (sortMode !== 'manual')
       ? sortBoardCards(rawScratch, { sortMode })
@@ -2571,7 +2455,6 @@
             <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
               ${renderWorkersSortSelect(sortMode)}
               <button class="btn btn-primary" id="btn-launch-worker">+ Worker</button>
-              <button class="btn" id="btn-new-cluster">+ Cluster</button>
             </div>
           </div>
           <div id="active-board-grid" class="card-grid" data-empty-hint="No active workers">${activeHtml}</div>
@@ -2672,17 +2555,14 @@
     const board = wsEntry.board;
     const ws = board.workspace || {};
     const roadmap = Array.isArray(ws.roadmap) ? ws.roadmap : [];
-    const clusters = Array.isArray(board.clusters) ? board.clusters : [];
     const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
-    const activeWorkersCount = clusters.length + atomics.length;
+    const activeWorkersCount = atomics.length;
     const isIdle = activeWorkersCount === 0;
-    const isAnyWorking = clusters.some((c) => Boolean(c.isWorking)) || atomics.some((a) => Boolean(a.isWorking));
-    const workerBadgeText = formatWorkspaceWorkerBadge(clusters.length, atomics.length);
+    const isAnyWorking = atomics.some((a) => Boolean(a.isWorking));
+    const workerBadgeText = formatWorkspaceWorkerBadge(activeWorkersCount);
     const workerCountTooltip = isIdle
       ? 'No active workers'
-      : (clusters.length > 0 && atomics.length > 0
-          ? `${activeWorkersCount} active workers (${clusters.length} cluster${clusters.length === 1 ? '' : 's'}, ${atomics.length} session${atomics.length === 1 ? '' : 's'})`
-          : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`);
+      : `${activeWorkersCount} active worker${activeWorkersCount === 1 ? '' : 's'}`;
 
     const collapsedSet = viewOpts.collapsedWorkspaceIds instanceof Set ? viewOpts.collapsedWorkspaceIds : new Set();
     const expandedIdleSet = viewOpts.expandedIdleWorkspaceIds instanceof Set ? viewOpts.expandedIdleWorkspaceIds : new Set();
@@ -2706,7 +2586,6 @@
       roadmap
     };
 
-    const clustersHtml = clusters.map((c) => renderClusterCard(c, cardOpts)).join('');
     const atomicsHtml = atomics.map((a) => renderSessionCard(a, false, cardOpts)).join('');
     const gridHiddenCls = (isCollapsed || isIdle) ? ' hidden' : '';
 
@@ -2728,7 +2607,7 @@
             ${wsOverflowHtml}
           </div>
         </div>
-        <div id="program-ws-grid-${escapeHtml(wsId)}" class="card-grid program-ws-grid${gridHiddenCls}" data-program-ws-grid="${escapeHtml(wsId)}">${clustersHtml}${atomicsHtml}</div>
+        <div id="program-ws-grid-${escapeHtml(wsId)}" class="card-grid program-ws-grid${gridHiddenCls}" data-program-ws-grid="${escapeHtml(wsId)}">${atomicsHtml}</div>
       </section>
     `;
   }
@@ -2751,18 +2630,18 @@
     const hideIdle = Boolean(viewOpts.hideIdleWorkspaces);
     const totalWorkers = workspaces.reduce((sum, w) => {
       if (!w || !w.reachable || !w.board) return sum;
-      return sum + (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+      return sum + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
     }, 0);
     const idleCount = workspaces.filter((w) => {
       if (!w || !w.reachable || !w.board) return false;
-      const count = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+      const count = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
       return count === 0;
     }).length;
 
     const visibleWorkspaces = hideIdle
       ? workspaces.filter((w) => {
           if (!w || !w.reachable || !w.board) return true;
-          const count = (Array.isArray(w.board.clusters) ? w.board.clusters.length : 0) + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
+          const count = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
           return count > 0;
         })
       : workspaces;
@@ -2982,8 +2861,7 @@
       if (hasActiveInJobsMap(board.archiveJobs)) return true;
       const sessions = [
         ...(Array.isArray(board.atomicProjects) ? board.atomicProjects : []),
-        ...(Array.isArray(board.scratchSessions) ? board.scratchSessions : []),
-        ...((Array.isArray(board.clusters) ? board.clusters : []).flatMap((c) => (c && Array.isArray(c.sessions) ? c.sessions : [])))
+        ...(Array.isArray(board.scratchSessions) ? board.scratchSessions : [])
       ];
       return sessions.some((s) => Boolean(s && s.archiveWrapUp && s.archiveWrapUp.active === true));
     };
@@ -3035,7 +2913,6 @@
     renderGitChipIcon,
     renderGitStatusChip,
     renderRoadmapRow,
-    renderClusterCard,
     renderSessionCard,
     renderWorkspaceTabs,
     renderWorkspaceTabPanel,

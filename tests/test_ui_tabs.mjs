@@ -44,7 +44,6 @@ const {
   resolveMilestoneTooltip,
   formatArtifactsTooltip,
   renderRoadmapRow,
-  renderClusterCard,
   renderSessionCard,
   isMilestoneShipped,
   resolveInitialScratchExpanded,
@@ -73,7 +72,6 @@ const {
   closeModal,
   formatLaunchErrorMessage,
   buildAddMilestoneForm,
-  buildClusterForm,
   buildEditSessionForm,
   buildModelOptionsHtml,
   buildLaunchWorkerForm,
@@ -271,9 +269,6 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
         { id: 'R1', title: 'Separate roadmap and workers tabs', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
       ]
     },
-    clusters: [
-      { clusterId: 'c1', title: 'UI Cluster', roadmapItemId: 'R1', progress: { percent: 40 }, sessions: [] }
-    ],
     atomicProjects: [
       { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', roadmapItemId: 'R1', git: { branch: 'feat/tabs', uncommittedFiles: 2, aheadCount: 1, isMerged: false }, progress: { percent: 60 } }
     ],
@@ -303,7 +298,7 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
   assert.match(workersPanel, /id="active-board-grid"/);
   assert.match(workersPanel, /id="scratch-tray-grid"/);
   assert.match(workersPanel, /id="btn-launch-worker"/);
-  assert.match(workersPanel, /UI Cluster/);
+  assert.doesNotMatch(workersPanel, /id="btn-new-cluster"/);
   assert.match(workersPanel, /Tab Bar Implementation/);
   assert.match(workersPanel, /● 2 uncommitted/);
   assert.match(workersPanel, /↑1 ahead/);
@@ -355,7 +350,6 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms 
   assert.equal(afterClose, null);
   assert.equal(classes.has('hidden'), true);
 
-  assert.match(buildClusterForm({ includeIdField: true, clusterId: 'c-1', title: 'Cluster 1', roadmapOptionsHtml: '<option>R1</option>' }), /inp-cl-id/);
   assert.match(buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '', progressPercent: 50 }), /value="50"/);
 
   const customModels = [
@@ -500,7 +494,7 @@ test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFall
   const fakeSortable = {
     create: (el, opts) => {
       const inst = { el, opts, destroy: () => { destroyedCount += 1; } };
-      createdMap.set(el.id || 'cluster', inst);
+      createdMap.set(el.id, inst);
       return inst;
     }
   };
@@ -517,8 +511,7 @@ test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFall
       if (id === 'active-board-grid') return activeGridEl;
       if (id === 'scratch-tray-grid') return scratchGridEl;
       return null;
-    },
-    querySelectorAll: () => [{ getAttribute: () => 'c1' }]
+    }
   };
 
   const apiCalls = [];
@@ -526,7 +519,7 @@ test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFall
   const instances = initWorkspaceDragAndDrop({
     doc: fakeDoc,
     Sortable: fakeSortable,
-    state: { clusters: [{ clusterId: 'c1', title: 'Cluster 1', roadmapItemId: 'R1' }] },
+    state: { atomicProjects: [], scratchSessions: [] },
     apiCall: async (path, method, body) => {
       apiCalls.push({ path, method, body });
       return { promoted: true, path };
@@ -534,7 +527,7 @@ test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFall
     onStateChange: (next) => { lastChangedState = next; },
     onDragStateChange: () => {}
   });
-  assert.equal(instances.length, 3);
+  assert.equal(instances.length, 2);
 
   const activeSortable = createdMap.get('active-board-grid');
   assert.equal(activeSortable.opts.forceFallback, true);
@@ -562,7 +555,7 @@ test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFall
 
   const cleared = destroySortables(instances);
   assert.deepEqual(cleared, []);
-  assert.equal(destroyedCount, 3);
+  assert.equal(destroyedCount, 2);
 });
 
 test('SolonyDragDrop - Failure Path 1 & 2: invalid instances or options throw TypeError', () => {
@@ -1282,11 +1275,10 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
     '[R1] Implement Portfolio prototype • [R2] Cross-workspace dependencies'
   );
 
-  assert.equal(formatWorkspaceWorkerBadge(0, 0), 'Idle');
-  assert.equal(formatWorkspaceWorkerBadge(0, 1), '1 worker');
-  assert.equal(formatWorkspaceWorkerBadge(0, 3), '3 workers');
-  assert.equal(formatWorkspaceWorkerBadge(1, 2), '3 workers');
-  assert.equal(formatWorkspaceWorkerBadge(2, 0), '2 workers');
+  assert.equal(formatWorkspaceWorkerBadge(0), 'Idle');
+  assert.equal(formatWorkspaceWorkerBadge(1), '1 worker');
+  assert.equal(formatWorkspaceWorkerBadge(3), '3 workers');
+  assert.equal(formatWorkspaceWorkerBadge(2), '2 workers');
 
   assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Desktop\\solony'), {
     display: '~/Desktop/solony',
@@ -1328,9 +1320,6 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
             ],
             issues: [{ number: 15, title: 'Portfolio prototype', state: 'OPEN', type: 'feature' }]
           },
-          clusters: [
-            { clusterId: 'c-portfolio', title: 'Portfolio Cluster', roadmapItemId: 'R1', progress: { percent: 50 }, sessions: [] }
-          ],
           atomicProjects: [
             {
               conversationId: 'sess-r1-worker',
@@ -1340,6 +1329,14 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
               isWorking: true,
               progress: { percent: 75 },
               git: { branch: 'feat/r1-portfolio', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+            },
+            {
+              conversationId: 'sess-r1-worker-2',
+              title: '[R1] Portfolio UI Polish',
+              roadmapItemId: 'R1',
+              isWorking: false,
+              progress: { percent: 50 },
+              git: { branch: 'feat/r1-polish', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
             }
           ],
           scratchSessions: []
@@ -1358,7 +1355,6 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
             name: 'Idle Repo',
             roadmap: [{ id: 'R1', title: 'Shipped item', status: 'SHIPPED' }]
           },
-          clusters: [],
           atomicProjects: [],
           scratchSessions: []
         }
@@ -1384,12 +1380,12 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /data-program-ws-drag-handle="missing-repo"/);
   assert.match(panelHtml, /Solony Core/);
   assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
-  assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers \(1 cluster, 1 session\)">2 workers<\/span>/);
+  assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers">2 workers<\/span>/);
   assert.doesNotMatch(panelHtml, /data-program-ws-milestone/);
   assert.doesNotMatch(panelHtml, /\b\d+\s+atomic\b/i);
   assert.doesNotMatch(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
-  assert.match(panelHtml, /title="Milestone R1: Implement Portfolio prototype \[#15\]"/);
-  assert.match(panelHtml, /Portfolio Cluster/);
+  assert.match(panelHtml, /title="Milestone R1: Implement Portfolio prototype \[#15\] \(In Progress\)"/);
+  assert.match(panelHtml, /Portfolio UI Polish/);
   assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
   assert.match(panelHtml, /data-overflow-toggle="ws:solony-core"/);
   assert.match(panelHtml, /data-program-remove-ws="solony-core"[^>]*><span>Remove workspace from Program HQ<\/span>/);
@@ -1452,13 +1448,13 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Failure Path 1 & 2
     name: 'TypeError',
     message: /CRITICAL: options\.maxSegments must be a positive integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge(-1, 0), {
+  assert.throws(() => formatWorkspaceWorkerBadge(-1), {
     name: 'TypeError',
-    message: /CRITICAL: clusterCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
-  assert.throws(() => formatWorkspaceWorkerBadge(0, '2'), {
+  assert.throws(() => formatWorkspaceWorkerBadge('2'), {
     name: 'TypeError',
-    message: /CRITICAL: atomicCount must be a non-negative integer\./
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
   assert.throws(() => isSessionStale(null), {
     name: 'TypeError',
@@ -1514,15 +1510,15 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Failure Path 1 & 2
   });
 });
 
-test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js computes workersCount from clusters and atomics only', async () => {
+test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js computes workersCount from atomics only', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const vm = await import('node:vm');
 
   const appSource = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
-  assert.doesNotMatch(appSource, /clusters\.length\s*\+\s*atomics\.length\s*\+\s*scratchList\.length/);
-  const matches = appSource.match(/const workersCount = clusters\.length \+ atomics\.length;/g) || [];
-  assert.equal(matches.length, 2, 'Both live reconcile and full render paths in app.js must compute workersCount as clusters.length + atomics.length');
+  assert.doesNotMatch(appSource, /atomics\.length\s*\+\s*scratchList\.length/);
+  const matches = appSource.match(/const workersCount = atomics\.length;/g) || [];
+  assert.equal(matches.length, 2, 'Both live reconcile and full render paths in app.js must compute workersCount as atomics.length');
 
   const recordedTabsCounts = [];
   const mainEl = { innerHTML: '' };
@@ -1556,7 +1552,6 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
           name: 'Solony',
           roadmap: [{ id: 'R1', title: 'Milestone 1', status: 'PLANNED' }]
         },
-        clusters: [{ clusterId: 'c1', title: 'Cluster 1', sessions: [] }],
         atomicProjects: [
           { conversationId: 'atom-1', title: 'Atomic 1', git: { branch: 'feat/1', uncommittedFiles: 0 } },
           { conversationId: 'atom-2', title: 'Atomic 2', git: { branch: 'feat/2', uncommittedFiles: 0 } }
@@ -1599,10 +1594,10 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
 
   assert.equal(recordedTabsCounts.length, 1);
   assert.equal(recordedTabsCounts[0].roadmapCount, 1);
-  assert.equal(recordedTabsCounts[0].workersCount, 3, 'workersCount must equal 1 cluster + 2 atomics (excluding 3 scratch sessions)');
+  assert.equal(recordedTabsCounts[0].workersCount, 2, 'workersCount must equal 2 atomics (excluding 3 scratch sessions)');
   assert.equal(recordedTabsCounts[0].hasActiveWorking, true);
-  assert.match(mainEl.innerHTML, /<span class="tab-count">3<\/span>/);
-  assert.doesNotMatch(mainEl.innerHTML, /<span class="tab-count">6<\/span>/);
+  assert.match(mainEl.innerHTML, /<span class="tab-count">2<\/span>/);
+  assert.doesNotMatch(mainEl.innerHTML, /<span class="tab-count">5<\/span>/);
 });
 
 test('Exclude scratch workers from Workers tab count (#16) - Failure Path 1 & 2: renderWorkspaceTabs rejects negative or non-numeric workersCount', () => {
@@ -2423,7 +2418,6 @@ test('isSessionProgressPulsing (#26) - Failure Path 1 & 2: throws TypeError when
 });
 
 test('Active 0% worker progress bar & blinking dot indicator (#26, R27 / #57) - Happy Path: renders blinking dot at 0% working state without glowing pulse', async () => {
-  const { renderClusterCard } = globalThis.SolonyCards;
   const fsMod = await import('node:fs');
 
   // 1. Worker session actively working at 0% progress
@@ -2444,21 +2438,7 @@ test('Active 0% worker progress bar & blinking dot indicator (#26, R27 / #57) - 
   // Must render 0% width fill and blinking dot within progress track
   assert.ok(html.includes('<div class="card-progress-track"><div class="card-progress-fill" style="width:0%"></div><span class="card-progress-dot" style="left:0" aria-hidden="true"></span></div>'));
 
-  // 2. Cluster card with isWorking: true
-  const clusterWorking = {
-    clusterId: 'cluster-demo',
-    title: 'Cluster Active',
-    isWorking: true,
-    progress: { percent: 0 },
-    memberCount: 1,
-    members: []
-  };
-  const clusterHtml = renderClusterCard(clusterWorking);
-  assert.match(clusterHtml, /class="project-card cluster-card is-working"/);
-  assert.ok(clusterHtml.includes('<span class="inline-pill cluster-progress-pct">0%</span>'));
-  assert.ok(clusterHtml.includes('<div class="progress-track"><div class="progress-fill" style="width:0%"></div></div>'));
-
-  // 3. Verify CSS properties in styles.css
+  // 2. Verify CSS properties in styles.css
   const stylesContent = fsMod.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
 
   // Verify blinking dot keyframes and sizing equal to progress track height (6px x 6px)
@@ -2554,10 +2534,8 @@ test('renderWorkersSortSelect (R6 / #28) - Happy Path: renders select dropdown w
 test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path & Failure Paths', () => {
   const mockState = {
     workspace: { name: 'Solony', roadmap: [{ id: 'R1', title: 'Roadmap 1', status: 'SHIPPED' }] },
-    clusters: [
-      { clusterId: 'c1', title: 'Cluster Beta', roadmapItemId: 'R2', progress: { percent: 20 }, updatedAt: '2026-11-10T08:00:00Z' }
-    ],
     atomicProjects: [
+      { conversationId: 'a0', title: 'Atomic Beta', roadmapItemId: 'R2', progress: { percent: 20 }, updatedAt: '2026-11-10T08:00:00Z' },
       { conversationId: 'a1', title: 'Atomic Alpha', roadmapItemId: 'R1', progress: { percent: 80 }, updatedAt: '2026-11-10T12:00:00Z', isWorking: true },
       { conversationId: 'a2', title: 'Atomic Gamma', roadmapItemId: 'R3', progress: { percent: 10 }, status: 'BLOCKED' }
     ],
@@ -2576,7 +2554,7 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
   assert.match(htmlDefault, /id="select-workers-sort"/);
   assert.match(htmlDefault, /<option value="manual" selected>/);
 
-  // 2. Happy Path: sorting by triage puts BLOCKED (a2) first, then active working (a1), then c1
+  // 2. Happy Path: sorting by triage puts BLOCKED (a2) first, then active working (a1), then a0
   const htmlTriage = renderWorkspaceTabPanel(mockState, {
     activeTab: 'workers',
     scratchExpanded: true,
@@ -2588,7 +2566,7 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
   const a1Index = htmlTriage.indexOf('data-session-id="a1"');
   assert.ok(a2Index < a1Index, 'BLOCKED card a2 must appear before IN_PROGRESS card a1 in triage mode');
 
-  // 3. Happy Path: sorting by progress-desc puts highest progress first (a1 at 80% before c1 at 20%)
+  // 3. Happy Path: sorting by progress-desc puts highest progress first (a1 at 80% before a0 at 20%)
   const htmlProgress = renderWorkspaceTabPanel(mockState, {
     activeTab: 'workers',
     scratchExpanded: true,
@@ -2597,8 +2575,8 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
   assert.doesNotMatch(htmlProgress, /Sorted by:/);
   assert.match(htmlProgress, /<option value="progress-desc" selected>/);
   const a1ProgIndex = htmlProgress.indexOf('data-session-id="a1"');
-  const c1ProgIndex = htmlProgress.indexOf('data-cluster-card="c1"');
-  assert.ok(a1ProgIndex < c1ProgIndex, '80% atomic project must appear before 20% cluster in progress-desc mode');
+  const a0ProgIndex = htmlProgress.indexOf('data-session-id="a0"');
+  assert.ok(a1ProgIndex < a0ProgIndex, '80% atomic project must appear before 20% atomic project in progress-desc mode');
 
   // 4. Failure Paths: invalid sortMode throws TypeError
   assert.throws(() => renderWorkspaceTabPanel(mockState, {
@@ -2757,9 +2735,6 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
         { id: 'R5', title: 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
       ]
     },
-    clusters: [
-      { clusterId: 'c1', title: 'UI Cluster', roadmapItemId: 'R5', progress: { percent: 40 }, sessions: [] }
-    ],
     atomicProjects: [
       {
         conversationId: 'abcdef123456',
@@ -2785,11 +2760,12 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   assert.doesNotMatch(workersPanel, /Drag up to promote • Drag Active cards down here to demote/);
 
   // 2. Active Workers section header must include dynamic count
-  assert.match(workersPanel, /<h4 id="active-workers-title" class="section-title">Active Workers \(2\)<\/h4>/);
+  assert.match(workersPanel, /<h4 id="active-workers-title" class="section-title">Active Workers \(1\)<\/h4>/);
 
-  // 3. Compact button labels
+  // 3. Compact button labels (without unused + Cluster button)
   assert.ok(workersPanel.includes('<button class="btn btn-primary" id="btn-launch-worker">+ Worker</button>'));
-  assert.ok(workersPanel.includes('<button class="btn" id="btn-new-cluster">+ Cluster</button>'));
+  assert.doesNotMatch(workersPanel, /id="btn-new-cluster"/);
+  assert.doesNotMatch(workersPanel, /\+ Cluster/);
 
   // 4. Compact empty states
   assert.match(workersPanel, /data-empty-hint="No active workers"/);
@@ -2932,7 +2908,7 @@ test('R9 sidecar server.mjs & app.js wiring: structured Git errors, recovery par
   assert.match(appSrc, /data-resolve-mode/);
 });
 
-test('resolveCardStatusTone (R10 / #36) - Happy Path: resolves working, healthy, completed, waiting, waiting-silenced, stalled, cluster, and SCRATCH neutral tones', () => {
+test('resolveCardStatusTone (R10 / #36) - Happy Path: resolves working, healthy, completed, waiting, waiting-silenced, stalled, and SCRATCH neutral tones', () => {
   const fixedNow = Date.parse('2026-08-01T12:00:00Z');
   assert.equal(resolveCardStatusTone({ conversationId: 'a1', isWorking: true, progress: { percent: 25 } }, { nowMs: fixedNow }), 'working');
   assert.equal(resolveCardStatusTone({ conversationId: 'a2', isWorking: false, progress: { percent: 40 } }, { nowMs: fixedNow }), 'healthy');
@@ -2946,44 +2922,6 @@ test('resolveCardStatusTone (R10 / #36) - Happy Path: resolves working, healthy,
   assert.equal(resolveCardStatusTone({ conversationId: 'sc2', isWorking: false, progress: { percent: 50 } }, { isScratch: true, nowMs: fixedNow }), 'neutral');
   assert.equal(resolveCardStatusTone({ conversationId: 'sc3', tier: 'SCRATCH', isWorking: true }, { nowMs: fixedNow }), 'working');
   assert.equal(resolveCardStatusTone({ conversationId: 'sc4', tier: 'SCRATCH', status: 'STALLED' }, { nowMs: fixedNow }), 'stalled');
-
-  // Cluster precedence: cluster stalled > working > member stalled > member waiting > completed > all-member waiting-silenced > healthy
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c1',
-    status: 'BLOCKED',
-    isWorking: true,
-    sessions: [{ conversationId: 'm1', isWorking: true }]
-  }, { nowMs: fixedNow }), 'stalled');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c2',
-    isWorking: true,
-    sessions: [{ conversationId: 'm1', status: 'BLOCKED' }]
-  }, { nowMs: fixedNow }), 'working');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c3',
-    isWorking: false,
-    sessions: [{ conversationId: 'm1', status: 'ERROR' }, { conversationId: 'm2', isWaitingForUser: true }]
-  }, { nowMs: fixedNow }), 'stalled');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c4',
-    isWorking: false,
-    sessions: [{ conversationId: 'm1', isWaitingForUser: true }, { conversationId: 'm2', isWaitingForUser: true, silencedUntil: 'indefinite' }]
-  }, { nowMs: fixedNow }), 'waiting');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c5',
-    isWorking: false,
-    sessions: [{ conversationId: 'm1', progress: { percent: 100 } }, { conversationId: 'm2', progress: { percent: 100 } }]
-  }, { nowMs: fixedNow }), 'completed');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c6',
-    isWorking: false,
-    sessions: [{ conversationId: 'm1', isWaitingForUser: true, silencedUntil: 'indefinite' }]
-  }, { nowMs: fixedNow }), 'waiting-silenced');
-  assert.equal(resolveCardStatusTone({
-    clusterId: 'c7',
-    isWorking: false,
-    sessions: [{ conversationId: 'm1', progress: { percent: 30 } }]
-  }, { nowMs: fixedNow }), 'healthy');
 });
 
 test('resolveCardStatusTone (R10 / #36) - Failure Paths: invalid target, options, isScratch, or nowMs throw TypeError', () => {
@@ -3005,36 +2943,24 @@ test('resolveCardStatusTone (R10 / #36) - Failure Paths: invalid target, options
   });
 });
 
-test('hasCardOpenPopover (R10 / #33) - Happy Path: detects open git, overflow, silence, cluster-member, and Program HQ workspace popovers', () => {
+test('hasCardOpenPopover (R10 / #33) - Happy Path: detects open git, overflow, silence, and Program HQ workspace popovers', () => {
   assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openGitDropdownId: 's1' }), true);
   assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openGitDropdownId: 's1', pendingGitIds: new Set(['s1']) }), false);
   assert.equal(hasCardOpenPopover({ conversationId: 's1' }, { openOverflowMenuId: 'sess:s1' }), true);
   assert.equal(hasCardOpenPopover({ conversationId: 's1', isWaitingForUser: true }, { openOverflowMenuId: 'silence:s1' }), true);
   assert.equal(hasCardOpenPopover({ conversationId: 's1', isWorking: false }, { openOverflowMenuId: 'silence:s1' }), false);
 
-  const cluster = {
-    clusterId: 'c1',
-    sessions: [
-      { conversationId: 'm1', git: { branch: 'feat/m1' } },
-      { conversationId: 'm2', isWaitingForUser: true }
-    ]
-  };
-  assert.equal(hasCardOpenPopover(cluster, { openGitDropdownId: 'm1' }), true);
-  assert.equal(hasCardOpenPopover(cluster, { openOverflowMenuId: 'silence:m2' }), true);
-  assert.equal(hasCardOpenPopover(cluster, { openGitDropdownId: 'other' }), false);
-
   const wsEntry = {
     workspaceId: 'ws-a',
     reachable: true,
     board: {
       workspace: { workspaceId: 'ws-a' },
-      clusters: [cluster],
       atomicProjects: [{ conversationId: 'a1' }]
     }
   };
   assert.equal(hasCardOpenPopover(wsEntry, { openOverflowMenuId: 'ws:ws-a' }), true);
   assert.equal(hasCardOpenPopover(wsEntry, { openOverflowMenuId: 'sess:a1' }), true);
-  assert.equal(hasCardOpenPopover(wsEntry, { openGitDropdownId: 'm1' }), true);
+  assert.equal(hasCardOpenPopover(wsEntry, { openGitDropdownId: 'a1' }), true);
   assert.equal(hasCardOpenPopover(wsEntry, {}), false);
 });
 
@@ -3083,20 +3009,12 @@ test('R10.1 (#33) DOM & CSS Popover Layering: elevates open popover hosts, preve
     assert.match(openHtml, /class="project-card session-card\s+is-stale has-open-popover"/);
   }
 
-  const clusterHtml = renderClusterCard({
-    clusterId: 'clus-1',
-    title: 'Cluster',
-    sessions: [{ conversationId: 'm1', title: 'Member 1', git: { branch: 'feat/m1' } }]
-  }, { openGitDropdownId: 'm1' });
-  assert.match(clusterHtml, /class="project-card cluster-card\s+has-open-popover"/);
-  assert.match(clusterHtml, /class="bundled-mini-card\s+has-open-popover"/);
-
   const idleWsHtml = renderProgramWorkspaceSection({
     workspaceId: 'ws-idle',
     name: 'Idle WS',
     path: 'C:/repo/idle',
     reachable: true,
-    board: { workspace: { workspaceId: 'ws-idle', roadmap: [] }, clusters: [], atomicProjects: [] }
+    board: { workspace: { workspaceId: 'ws-idle', roadmap: [] }, atomicProjects: [] }
   }, { openOverflowMenuId: 'ws:ws-idle' });
   assert.match(idleWsHtml, /<section class="program-ws-section is-idle is-collapsed has-open-popover"/);
 
@@ -3133,7 +3051,6 @@ test('R10.1 (#33) DOM & CSS Popover Layering: elevates open popover hosts, preve
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.72;/);
   assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.bundled-mini-card\.has-open-popover,\s*\.bundled-mini-card:has\(\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*55;/s);
   assert.match(css, /\.program-ws-section\.is-idle:not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.78;/);
   assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*65;/s);
   assert.match(css, /\.overflow-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*70;/s);
@@ -3164,8 +3081,6 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   assert.match(silencedHtml, /data-status-tone="waiting-silenced"/);
   const scratchIdleHtml = renderSessionCard({ conversationId: 'w4', isWorking: false }, true, {});
   assert.match(scratchIdleHtml, /data-status-tone="neutral"/);
-  const clusterHtml = renderClusterCard({ clusterId: 'c1', title: 'Cluster 1', isWorking: true, sessions: [] }, {});
-  assert.match(clusterHtml, /data-status-tone="working"/);
 
   // Live reconciler updates data-status-tone in-place on the same DOM node across polls
   const makeNode = (tagName = 'div', attrsObj = {}) => {
@@ -3226,17 +3141,17 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   const doc = {
     getElementById: (id) => (id === 'active-board-grid' ? activeGrid : (id === 'scratch-tray-grid' ? scratchGrid : (id === 'scratch-tray-title' ? scratchTitle : null)))
   };
-  const renderers = { renderClusterCard, renderSessionCard };
+  const renderers = { renderSessionCard };
 
-  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: true, progress: { percent: 0 } }], scratchSessions: [] }, renderers);
+  reconcileWorkersBoard(doc, { atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: true, progress: { percent: 0 } }], scratchSessions: [] }, renderers);
   const liveNode = activeGrid.children[0];
   assert.equal(liveNode.getAttribute('data-status-tone'), 'working');
 
-  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, isWaitingForUser: true, progress: { percent: 45 } }], scratchSessions: [] }, renderers);
+  reconcileWorkersBoard(doc, { atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, isWaitingForUser: true, progress: { percent: 45 } }], scratchSessions: [] }, renderers);
   assert.equal(activeGrid.children[0], liveNode);
   assert.equal(liveNode.getAttribute('data-status-tone'), 'waiting');
 
-  reconcileWorkersBoard(doc, { clusters: [], atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, status: 'BLOCKED', progress: { percent: 45 } }], scratchSessions: [] }, renderers);
+  reconcileWorkersBoard(doc, { atomicProjects: [{ conversationId: 's-live', title: 'Live', isWorking: false, status: 'BLOCKED', progress: { percent: 45 } }], scratchSessions: [] }, renderers);
   assert.equal(activeGrid.children[0], liveNode);
   assert.equal(liveNode.getAttribute('data-status-tone'), 'stalled');
 
@@ -4296,8 +4211,7 @@ test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry
         {
           reachable: true,
           board: {
-            clusters: [{ clusterId: 'cl-1', sessions: [{ conversationId: 'c-2', archiveWrapUp: { active: true } }] }],
-            atomicProjects: []
+            atomicProjects: [{ conversationId: 'c-2', archiveWrapUp: { active: true } }]
           }
         }
       ]
@@ -4511,7 +4425,7 @@ test('R24 (#55) renderGitStatusChip & board wiring - Happy Path: displays active
   assert.match(defaultLoadingHtml, /title="Git operation in progress\.\.\."/);
   assert.match(defaultLoadingHtml, /<span>Git operation in progress\.\.\.<\/span>/);
 
-  // 3. renderSessionCard, renderClusterCard, and renderWorkspaceTabPanel forward pendingGitActions Map
+  // 3. renderSessionCard and renderWorkspaceTabPanel forward pendingGitActions Map
   const pendingGitIds = new Set(['sess-r24-1']);
   const pendingGitActions = new Map([['sess-r24-1', 'Committing changes...']]);
 
@@ -4519,18 +4433,8 @@ test('R24 (#55) renderGitStatusChip & board wiring - Happy Path: displays active
   assert.match(cardHtml, /title="Committing changes\.\.\."/);
   assert.match(cardHtml, /<span>Committing changes\.\.\.<\/span>/);
 
-  const clusterHtml = renderClusterCard({
-    clusterId: 'c-r24',
-    title: 'Cluster R24',
-    sessions: [sess],
-    progress: { percent: 50 }
-  }, { pendingGitIds, pendingGitActions });
-  assert.match(clusterHtml, /title="Committing changes\.\.\."/);
-  assert.match(clusterHtml, /<span>Committing changes\.\.\.<\/span>/);
-
   const panelHtml = renderWorkspaceTabPanel({
     workspace: { workspaceId: 'ws-r24', name: 'Solony', roadmap: [], issues: [] },
-    clusters: [],
     atomicProjects: [sess],
     scratchSessions: []
   }, {
@@ -4666,10 +4570,9 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
     getElementById: (id) => (id === 'active-board-grid' ? activeGrid : null)
   };
   activeGrid.ownerDocument = mockDoc;
-  const renderers = { renderClusterCard: () => '<div></div>', renderSessionCard };
+  const renderers = { renderSessionCard };
 
   reconcileWorkersBoard(mockDoc, {
-    clusters: [],
     atomicProjects: [{ conversationId: 'r27-sync', title: 'Sync', isWorking: false, progress: { percent: 0, status: 'IN_PROGRESS' } }],
     scratchSessions: []
   }, renderers);
@@ -4677,7 +4580,6 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
   assert.doesNotMatch(cardNode.innerHTML, /card-progress-dot/);
 
   reconcileWorkersBoard(mockDoc, {
-    clusters: [],
     atomicProjects: [{ conversationId: 'r27-sync', title: 'Sync', isWorking: true, progress: { percent: 0, status: 'IN_PROGRESS' } }],
     scratchSessions: []
   }, renderers);
@@ -4685,7 +4587,6 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
   assert.match(cardNode.innerHTML, /card-progress-dot/);
 
   reconcileWorkersBoard(mockDoc, {
-    clusters: [],
     atomicProjects: [{ conversationId: 'r27-sync', title: 'Sync', isWorking: false, progress: { percent: 0, status: 'IN_PROGRESS' } }],
     scratchSessions: []
   }, renderers);
@@ -4835,8 +4736,7 @@ test('R34 (#69) Hover and focus-within popovers elevate z-index and opacity on c
   // Masonry-positioned cards keep position: absolute while elevating z-index: 60
   assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*60;/s);
 
-  // .bundled-mini-card and .program-ws-section also elevate for hovered/focused-within popovers
-  assert.match(css, /\.bundled-mini-card:has\(\.git-chip-wrap:hover\)[^}]*z-index:\s*55;/s);
+  // .program-ws-section also elevates for hovered/focused-within popovers
   assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;/s);
   assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
   assert.match(css, /\.program-ws-section:has\(\.overflow-menu-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
@@ -5433,5 +5333,36 @@ test('R37.3 (#79) Progress Bar Hover Tooltip: shows AI model label and falls bac
   assert.throws(() => resolveProgressBarTooltip(withModel, { availableModels: {} }), {
     name: 'TypeError',
     message: /CRITICAL: options\.availableModels must be an Array when provided\./
+  });
+});
+
+test('R43 (#82) Remove unused worker session clustering UI and backend routes - Happy Path & Failure Paths', () => {
+  assert.equal(globalThis.SolonyCards.renderClusterCard, undefined);
+  assert.equal(globalThis.SolonyModals.buildClusterForm, undefined);
+  assert.equal(globalThis.SolonyModals.promptCreateCluster, undefined);
+  assert.equal(globalThis.SolonyModals.promptEditCluster, undefined);
+
+  const workersHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', roadmapFile: '.solony/ROADMAP.md', roadmap: [] },
+    atomicProjects: [{ conversationId: 'r43-1', title: 'Clean worker', progress: { percent: 40 } }],
+    scratchSessions: []
+  }, { activeTab: 'workers', scratchExpanded: true });
+  assert.doesNotMatch(workersHtml, /btn-new-cluster|\+ Cluster|cluster-dropzone|bundled-mini-card|data-cluster-card/);
+
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  assert.doesNotMatch(serverSrc, /\/api\/bundle|\/api\/unbundle|\/api\/cluster-deliverable|bundleSessionsToCluster|unbundleSession|upsertClusterDeliverable/);
+  assert.match(serverSrc, /CRITICAL: targetTier must be ATOMIC or SCRATCH\./);
+
+  const cssSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(cssSrc, /\.cluster-dropzone|\.bundled-mini-card|\.badge-purple/);
+
+  // Failure Paths
+  assert.throws(() => reconcileWorkersBoard({ getElementById: () => null }, {}, {}), {
+    name: 'TypeError',
+    message: /CRITICAL: renderers must contain a renderSessionCard function\./
+  });
+  assert.throws(() => formatWorkspaceWorkerBadge(-1), {
+    name: 'TypeError',
+    message: /CRITICAL: workerCount must be a non-negative integer\./
   });
 });

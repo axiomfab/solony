@@ -6,8 +6,7 @@ import {
   buildCustomOrderMap,
   isInactiveCompletedCard,
   sortBoardCards,
-  sortSessionsStably,
-  sortClustersStably
+  sortSessionsStably
 } from '../src/core/card-ordering.mjs';
 
 test('sortSessionsStably - Happy Path: preserves stable order during live updates, respects pinned and custom ordering', () => {
@@ -42,35 +41,6 @@ test('sortSessionsStably - Failure Path 1 & 2: invalid sessions or options throw
     message: /CRITICAL: (?:sessions|cards) must be an Array\./
   });
   assert.throws(() => sortSessionsStably([], 'not_an_object'), {
-    name: 'TypeError',
-    message: /CRITICAL: options must be an object/
-  });
-});
-
-test('sortClustersStably - Happy Path: sorts clusters by custom rank, creation time, or title', () => {
-  const c1 = { clusterId: 'c1', title: 'Beta Core', createdAt: '2026-11-09T10:00:00Z' };
-  const c2 = { clusterId: 'c2', title: 'Alpha Feature', createdAt: '2026-11-09T10:30:00Z' };
-
-  // Newer created first
-  const sorted = sortClustersStably([c1, c2]);
-  assert.deepEqual(sorted.map((c) => c.clusterId), ['c2', 'c1']);
-
-  // Custom ordering
-  const customOrder = buildCustomOrderMap(['c1', 'c2']);
-  const sortedCustom = sortClustersStably([c1, c2], { customOrderMap: customOrder });
-  assert.deepEqual(sortedCustom.map((c) => c.clusterId), ['c1', 'c2']);
-});
-
-test('sortClustersStably - Failure Path 1 & 2: invalid clusters or options throw TypeError', () => {
-  assert.throws(() => sortClustersStably(null), {
-    name: 'TypeError',
-    message: /CRITICAL: (?:clusters|cards) must be an Array\./
-  });
-  assert.throws(() => sortClustersStably({}), {
-    name: 'TypeError',
-    message: /CRITICAL: (?:clusters|cards) must be an Array\./
-  });
-  assert.throws(() => sortClustersStably([], 12345), {
     name: 'TypeError',
     message: /CRITICAL: options must be an object/
   });
@@ -145,12 +115,6 @@ test('sortBoardCards - Happy Path: sorts correctly across all candidate sorting 
   const sortedMilestone = sortBoardCards([m10, m2, mNone, m1, m1_1, mPinned], { sortMode: 'milestone' });
   // Pinned first, then R1, then R1.1, then R2, then R10, then items with no milestone
   assert.deepEqual(sortedMilestone.map((s) => s.conversationId), ['mPinned', 'm1', 'm1.1', 'm2', 'm10', 'mNone']);
-
-  // Mixed list: clusters and sessions together
-  const mixedCluster = { clusterId: 'c1', title: 'Cluster R1', roadmapItemId: 'R1', progress: { percent: 90 } };
-  const mixedSession = { conversationId: 's1', title: 'Session R2', roadmapItemId: 'R2', progress: { percent: 40 } };
-  const sortedMixed = sortBoardCards([mixedSession, mixedCluster], { sortMode: 'progress-desc' });
-  assert.deepEqual(sortedMixed.map((item) => item.clusterId || item.conversationId), ['c1', 's1']);
 });
 
 test('sortBoardCards - Failure Path 1 & 2: invalid cards, options, or sortMode throw TypeError', () => {

@@ -2,12 +2,11 @@ import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
-import { computeProgress } from './initializers.mjs';
 import { loadWorkspaceRoadmap, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus, normalizeSessionRoadmapIds } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
-import { buildCustomOrderMap, sortClustersStably, sortSessionsStably } from './card-ordering.mjs';
+import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
 import {
@@ -233,8 +232,10 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
 
 /**
  * Aggregates the complete Workspace Board State (Mode 1), including reverse-indexed Roadmap,
- * Cluster Projects with bundled sessions, standalone Atomic Projects, and Scratch Sessions.
+ * Atomic Projects, and Scratch Sessions.
  * Automatically filters out child subagent sessions and removes stale subagent files.
+ * Gracefully ignores any legacy `.solony/projects/*.json` files and treats legacy `clusterId`
+ * or `tier: "CLUSTER"` session records cleanly as `ATOMIC`.
  * @param {string} canonicalRoot
  * @param {{ hydration?: 'sync' | 'background' }} [options={}] With `hydration: 'background'` the
  *   result never waits on `git`/`gh` subprocesses and carries `hydrating: true` while live data is
@@ -265,7 +266,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     };
     writeJsonAtomic(workspaceFile, workspace);
   }
-  const rawClusters = readJsonDirectory(join(root, '.solony', 'projects'));
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
   const hydrationTracker = { cold: false };
@@ -331,6 +331,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     if (sess.archived) {
       continue;
     }
+    const normalizedTier = sess.tier === 'CLUSTER' ? 'ATOMIC' : sess.tier;
     let finalRoadmapIds = [];
     try {
       const fromArr = Array.isArray(sess.roadmapItemIds) ? normalizeSessionRoadmapIds(sess.roadmapItemIds) : [];
@@ -355,12 +356,14 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       ? collectSafeIssues([sess.annotationTitle || '', sess.title || ''])
       : [];
     let finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
-    if (finalIssues.length === 0 && !sess.issuesExplicit && sess.tier === 'ATOMIC' && finalRoadmapIds.length > 0) {
+    if (finalIssues.length === 0 && !sess.issuesExplicit && normalizedTier === 'ATOMIC' && finalRoadmapIds.length > 0) {
       finalIssues = collectSafeIssues(finalRoadmapIds.flatMap((rmId) => milestoneIssuesMap.get(rmId) || []));
     }
     const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
+    const { clusterId: _legacyClusterId, ...cleanSess } = sess;
     rawSessions.push({
-      ...sess,
+      ...cleanSess,
+      tier: normalizedTier,
       roadmapItemId: finalPrimaryRoadmap,
       roadmapItemIds: finalRoadmapIds,
       issue: finalPrimaryIssue,
@@ -372,7 +375,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const customOrders = existsSync(orderFile) ? readJsonSafe(orderFile, null) : null;
   const activeOrderMap = Array.isArray(customOrders?.active) ? buildCustomOrderMap(customOrders.active) : null;
   const scratchOrderMap = Array.isArray(customOrders?.scratch) ? buildCustomOrderMap(customOrders.scratch) : null;
-  const clusterOrderMap = Array.isArray(customOrders?.clusters) ? buildCustomOrderMap(customOrders.clusters) : null;
 
   const sortedRawSessions = sortSessionsStably(rawSessions);
 
@@ -400,35 +402,8 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     }
   }
 
-  const clusters = sortClustersStably(rawClusters.map((cluster) => {
-    const memberIds = Array.isArray(cluster.bundledSessions) ? cluster.bundledSessions : [];
-    const memberSessions = memberIds
-      .map((id) => sessionMap.get(id))
-      .filter(Boolean);
-
-    let progress = cluster.progress || { percent: 0, source: 'DERIVED' };
-    if (!cluster.progress || cluster.progress.source !== 'MANUAL') {
-      if (Array.isArray(cluster.deliverables) && cluster.deliverables.length > 0) {
-        progress = computeProgress(cluster.deliverables, 'done');
-      } else if (memberSessions.length > 0) {
-        const avg = Math.round(
-          memberSessions.reduce((acc, s) => acc + (s.progress?.percent || 0), 0) /
-            memberSessions.length
-        );
-        progress = { percent: avg, source: 'DERIVED' };
-      }
-    }
-
-    return {
-      ...cluster,
-      isWorking: memberSessions.some((s) => Boolean(s.isWorking)),
-      progress,
-      sessions: memberSessions
-    };
-  }), { customOrderMap: clusterOrderMap });
-
   const atomicProjects = sortSessionsStably(sortedRawSessions.filter(
-    (s) => s.tier === 'ATOMIC' && (!s.clusterId || !rawClusters.some((c) => c.clusterId === s.clusterId))
+    (s) => s.tier === 'ATOMIC'
   ), { customOrderMap: activeOrderMap });
 
   const scratchSessions = sortSessionsStably(sortedRawSessions.filter(
@@ -444,15 +419,10 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
 
   const roadmap = rawRoadmap.map((item) => {
     const matchesItemOrChild = (rmId) => rmId === item.id || (typeof rmId === 'string' && rmId.startsWith(`${item.id}.`));
-    const linkedClusters = clusters.filter((c) => matchesItemOrChild(c.roadmapItemId));
     const linkedAtomics = atomicProjects.filter((a) => sessionMatchesRoadmap(a, matchesItemOrChild));
-    const allLinked = [...linkedClusters, ...linkedAtomics];
 
     const enrichedSubTasks = (item.subTasks || []).map((st) => {
-      const subLinked = [
-        ...clusters.filter((c) => c.roadmapItemId === st.id),
-        ...atomicProjects.filter((a) => sessionMatchesRoadmap(a, (rmId) => rmId === st.id))
-      ];
+      const subLinked = atomicProjects.filter((a) => sessionMatchesRoadmap(a, (rmId) => rmId === st.id));
       let subPct = st.done ? 100 : 0;
       if (!st.done && subLinked.length > 0) {
         subPct = Math.round(subLinked.reduce((s, p) => s + (p.progress?.percent || 0), 0) / subLinked.length);
@@ -477,15 +447,15 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       const weightedSum = enrichedSubTasks.reduce((sum, t) => sum + (t.progressPercent || 0), 0);
       derivedPercent = item.status === 'SHIPPED' ? 100 : Math.round(weightedSum / total);
       subProgress = { percent: derivedPercent, done: doneCount, total };
-    } else if (item.status !== 'SHIPPED' && allLinked.length > 0) {
+    } else if (item.status !== 'SHIPPED' && linkedAtomics.length > 0) {
       derivedPercent = Math.round(
-        allLinked.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / allLinked.length
+        linkedAtomics.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / linkedAtomics.length
       );
     }
 
     const effectiveStatus = item.status === 'SHIPPED'
       ? 'SHIPPED'
-      : (derivedPercent > 0 || allLinked.length > 0 ? 'IN_PROGRESS' : item.status);
+      : (derivedPercent > 0 || linkedAtomics.length > 0 ? 'IN_PROGRESS' : item.status);
 
     return {
       ...item,
@@ -493,11 +463,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       subTasks: enrichedSubTasks,
       subProgress,
       progress: { percent: derivedPercent, source: 'DERIVED' },
-      activeClusters: linkedClusters.map((c) => ({
-        clusterId: c.clusterId,
-        title: c.title,
-        progress: c.progress
-      })),
       activeAtomicProjects: linkedAtomics.map((a) => ({
         conversationId: a.conversationId,
         title: a.title,
@@ -524,7 +489,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       issues,
       repoWebUrl: remoteInfo?.webUrl || null
     },
-    clusters,
     atomicProjects,
     scratchSessions,
     archiveJobs,
@@ -581,18 +545,12 @@ export function getProgramPortfolioState(programRoot, options = {}) {
       };
     }
     const board = getWorkspaceBoardState(wsPath, { hydration });
-    const clustersCount = Array.isArray(board.clusters) ? board.clusters.length : 0;
-    const atomicsCount = Array.isArray(board.atomicProjects) ? board.atomicProjects.length : 0;
-    const activeWorkersCount = clustersCount + atomicsCount;
-    const allActiveSessions = [
-      ...(Array.isArray(board.atomicProjects) ? board.atomicProjects : []),
-      ...((Array.isArray(board.clusters) ? board.clusters : []).flatMap((c) => Array.isArray(c.sessions) ? c.sessions : []))
-    ];
+    const allActiveSessions = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
+    const activeWorkersCount = allActiveSessions.length;
     const waitingForUserCount = allActiveSessions.filter(
       (s) => s && !s.isWorking && Boolean(s.isWaitingForUser) && !Boolean(s.isSilenced)
     ).length;
-    const isWorking = (Array.isArray(board.clusters) && board.clusters.some((c) => Boolean(c.isWorking))) ||
-      (Array.isArray(board.atomicProjects) && board.atomicProjects.some((a) => Boolean(a.isWorking)));
+    const isWorking = allActiveSessions.some((a) => Boolean(a.isWorking));
     return {
       ...entry,
       workspaceId: board.workspace?.workspaceId || entry.workspaceId || basename(wsPath),
@@ -618,9 +576,7 @@ export function getProgramPortfolioState(programRoot, options = {}) {
   ).length;
   const totalWorkingNow = workspaceRollups.reduce((sum, w) => {
     if (!w || !w.reachable || !w.board) return sum;
-    const workingClusters = (w.board.clusters || []).filter((c) => Boolean(c.isWorking)).length;
-    const workingAtomics = (w.board.atomicProjects || []).filter((a) => Boolean(a.isWorking)).length;
-    return sum + workingClusters + workingAtomics;
+    return sum + (w.board.atomicProjects || []).filter((a) => Boolean(a.isWorking)).length;
   }, 0);
 
   const archiveJobs = {};

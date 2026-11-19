@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { writeFileAtomic } from './fs-atomic.mjs';
+import { basename, join } from 'node:path';
+import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { extractInlineModelTag, markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
 
@@ -146,4 +146,127 @@ export function loadWorkspaceRoadmap(canonicalRoot, workspaceConfig) {
   const mdContent = serializeRoadmapMarkdown(initialItems, workspaceConfig.name || 'Workspace');
   writeFileAtomic(roadmapMdPath, mdContent);
   return parseRoadmapMarkdown(mdContent);
+}
+
+/**
+ * Adds or updates a Roadmap milestone item in `.solony/workspace.json` and `.solony/ROADMAP.md`.
+ * @param {string} canonicalRoot
+ * @param {{ id: string, title: string, status: string, targetDate?: string, timeframe?: string, horizon?: string }} item
+ * @returns {object}
+ */
+export function upsertRoadmapItem(canonicalRoot, item) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!item || typeof item !== 'object') {
+    throw new TypeError('CRITICAL: item must be a non-null object.');
+  }
+  if (typeof item.id !== 'string' || !item.id.trim()) {
+    throw new TypeError('CRITICAL: item.id must be a non-empty string.');
+  }
+  if (typeof item.title !== 'string' || !item.title.trim()) {
+    throw new TypeError('CRITICAL: item.title must be a non-empty string.');
+  }
+  if (typeof item.status !== 'string' || !item.status.trim()) {
+    throw new TypeError('CRITICAL: item.status must be a non-empty string.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const workspaceFile = join(root, '.solony', 'workspace.json');
+  if (!existsSync(workspaceFile)) {
+    throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
+  }
+
+  const folderName = basename(root) || 'Workspace';
+  const rawWorkspace = readJsonSafe(workspaceFile, null);
+  const needsWorkspaceRepair = !rawWorkspace || typeof rawWorkspace !== 'object' || Array.isArray(rawWorkspace);
+  const workspace = needsWorkspaceRepair
+    ? {
+        schemaVersion: '0.2.0',
+        workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
+        name: folderName,
+        enabled: true,
+        description: '',
+        roadmap: []
+      }
+    : rawWorkspace;
+  const cleanItem = {
+    id: item.id.trim(),
+    title: item.title.trim(),
+    status: item.status.trim(),
+    targetDate: item.targetDate ? String(item.targetDate).trim() : null,
+    timeframe: item.timeframe ? String(item.timeframe).trim() : null,
+    horizon: item.horizon ? String(item.horizon).trim() : 'NOW'
+  };
+
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
+  const updatedRoadmap = updateRoadmapMarkdownInPlace(roadmapMdPath, cleanItem, workspace.name || 'Workspace');
+
+  const updatedWorkspace = {
+    ...workspace,
+    roadmap: updatedRoadmap
+  };
+  if (needsWorkspaceRepair) {
+    writeJsonAtomic(workspaceFile, updatedWorkspace);
+  }
+  return updatedWorkspace;
+}
+
+export const ROADMAP_ITEM_STATUSES = Object.freeze(['PLANNED', 'IN_PROGRESS', 'SHIPPED']);
+
+/**
+ * Sets the status of an EXISTING roadmap milestone (`R1`) or sub-task (`R1.2`) to
+ * `PLANNED` (`[ ]`), `IN_PROGRESS` (`[/]`), or `SHIPPED` (`[x]`), preserving its title and the
+ * surrounding Markdown. Unlike `upsertRoadmapItem`, unknown ids are rejected instead of appended.
+ *
+ * @param {string} canonicalRoot
+ * @param {{ id: string, status: 'PLANNED' | 'IN_PROGRESS' | 'SHIPPED' }} params
+ * @returns {object} Updated workspace config (same shape as `upsertRoadmapItem`).
+ */
+export function setRoadmapItemStatus(canonicalRoot, params) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    throw new TypeError('CRITICAL: params must be a non-null plain object.');
+  }
+  if (typeof params.id !== 'string' || !params.id.trim()) {
+    throw new TypeError('CRITICAL: params.id must be a non-empty string.');
+  }
+  const status = typeof params.status === 'string' ? params.status.trim().toUpperCase() : '';
+  if (!ROADMAP_ITEM_STATUSES.includes(status)) {
+    throw new TypeError(`CRITICAL: params.status must be one of: ${ROADMAP_ITEM_STATUSES.join(', ')}.`);
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const workspaceFile = join(root, '.solony', 'workspace.json');
+  if (!existsSync(workspaceFile)) {
+    throw new Error(`CRITICAL: workspace.json not found at '${workspaceFile}'.`);
+  }
+  const workspace = readJsonSafe(workspaceFile, null);
+  if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
+    throw new Error(`CRITICAL: workspace.json at '${workspaceFile}' is not a valid JSON object.`);
+  }
+  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
+  if (!existsSync(roadmapMdPath)) {
+    throw new Error(`CRITICAL: roadmap file not found at '${roadmapMdPath}'.`);
+  }
+
+  const targetId = params.id.trim();
+  const roadmap = parseRoadmapMarkdown(readFileSync(roadmapMdPath, 'utf8').replace(/\0/g, ''));
+  let existing = null;
+  for (const item of roadmap) {
+    if (item && item.id === targetId) { existing = item; break; }
+    const sub = (item?.subTasks || []).find((st) => st && st.id === targetId);
+    if (sub) { existing = sub; break; }
+  }
+  if (!existing) {
+    throw new Error(`CRITICAL: roadmap item '${targetId}' does not exist in '${roadmapMdPath}'.`);
+  }
+
+  return upsertRoadmapItem(root, {
+    id: targetId,
+    title: typeof existing.title === 'string' && existing.title.trim() ? existing.title.trim() : targetId,
+    status
+  });
 }

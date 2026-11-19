@@ -155,7 +155,7 @@ export function resolveMilestoneLinkedIssue(canonicalRoot, milestoneId) {
 /**
  * Formats a standardized AGY sidebar title such as `[R10][#33][#34] Title`.
  *
- * @param {{ title: string, roadmapItemId?: string|null, roadmapItemIds?: string[]|string|null, issue?: string|null, issues?: string[]|string|null, clusterTitle?: string|null, maxLen?: number }} params
+ * @param {{ title: string, roadmapItemId?: string|null, roadmapItemIds?: string[]|string|null, issue?: string|null, issues?: string[]|string|null, maxLen?: number }} params
  * @returns {string}
  */
 export function formatWorkerSessionTitle(params) {
@@ -171,9 +171,6 @@ export function formatWorkerSessionTitle(params) {
   if (params.issue !== undefined && params.issue !== null && typeof params.issue !== 'string') {
     throw new TypeError('CRITICAL: params.issue must be a string or null.');
   }
-  if (params.clusterTitle !== undefined && params.clusterTitle !== null && typeof params.clusterTitle !== 'string') {
-    throw new TypeError('CRITICAL: params.clusterTitle must be a string or null.');
-  }
 
   const maxLen = typeof params.maxLen === 'number' && params.maxLen > 10 ? params.maxLen : 80;
   const rmFromArray = params.roadmapItemIds !== undefined ? normalizeSessionRoadmapIds(params.roadmapItemIds) : [];
@@ -185,7 +182,6 @@ export function formatWorkerSessionTitle(params) {
   const issuesFromArray = params.issues !== undefined ? normalizeSessionIssues(params.issues) : [];
   const issuesFromScalar = params.issue ? normalizeSessionIssues(params.issue) : [];
   const resolvedIssues = normalizeSessionIssues([...issuesFromArray, ...issuesFromScalar]);
-  const cluster = params.clusterTitle ? params.clusterTitle.trim() : null;
 
   const baseTitle = cleanRawTitle(params.title, rmId, rmIds);
   const tagParts = [];
@@ -194,9 +190,6 @@ export function formatWorkerSessionTitle(params) {
   }
   for (const iss of resolvedIssues) {
     tagParts.push(`[${iss}]`);
-  }
-  if (resolvedIssues.length === 0 && rmIds.length === 0 && cluster) {
-    tagParts.push(`[${cluster}]`);
   }
 
   const prefix = tagParts.length > 0 ? `${tagParts.join('')} ` : '';

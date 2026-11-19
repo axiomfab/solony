@@ -6,7 +6,7 @@ import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } f
 import { closeGitHubIssueAsync } from './github-issues.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import { archiveSession } from './session-manager.mjs';
-import { upsertRoadmapItem } from './cluster-manager.mjs';
+import { upsertRoadmapItem } from './roadmap-updater.mjs';
 import {
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,

@@ -168,13 +168,10 @@ test('writeScratchSession & evaluateAutoElevation - Happy Path: creates thin scr
     assert.equal(scratch.tier, 'SCRATCH');
     assert.equal(scratch.summary, 'Investigate shader reflection bug');
 
-    const elevated = evaluateAutoElevation(
-      {
-        ...scratch,
-        git: { branch: 'fix/issue-42-water', uncommittedFiles: 2 }
-      },
-      []
-    );
+    const elevated = evaluateAutoElevation({
+      ...scratch,
+      git: { branch: 'fix/issue-42-water', uncommittedFiles: 2 }
+    });
     assert.equal(elevated.tier, 'ATOMIC');
     assert.equal(elevated.elevationReason, 'feature_or_issue_branch');
     assert.equal(elevated.issue, '#42');
@@ -199,13 +196,13 @@ test('writeScratchSession - Failure Path 1 & 2: missing payload or conversationI
 });
 
 test('evaluateAutoElevation - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
-  assert.throws(() => evaluateAutoElevation(null, []), {
+  assert.throws(() => evaluateAutoElevation(null), {
     name: 'TypeError',
     message: /CRITICAL: sessionData must be a non-null object\./
   });
-  assert.throws(() => evaluateAutoElevation({}, null), {
+  assert.throws(() => evaluateAutoElevation([]), {
     name: 'TypeError',
-    message: /CRITICAL: clusters must be an Array\./
+    message: /CRITICAL: sessionData must be a non-null object\./
   });
 });
 
@@ -237,7 +234,6 @@ test('elevateSession, demoteSessionToScratch & updateSessionInline - Happy Path 
 
     const demoted = demoteSessionToScratch(tmpDir, 'conv-9999');
     assert.equal(demoted.tier, 'SCRATCH_LOCKED');
-    assert.equal(demoted.clusterId, null);
 
     assert.throws(() => demoteSessionToScratch('', 'conv-9999'), {
       name: 'TypeError',
@@ -1082,12 +1078,12 @@ test('evaluateAutoElevation (R19 / #49) - Happy Path & Failure Paths: preserves 
   assert.deepEqual(cleared.issues, []);
   assert.equal(cleared.issuesExplicit, true);
 
-  assert.throws(() => evaluateAutoElevation(null, []), {
+  assert.throws(() => evaluateAutoElevation(null), {
     name: 'TypeError',
     message: /CRITICAL: sessionData must be a non-null object\./
   });
-  assert.throws(() => evaluateAutoElevation({ conversationId: 'c1' }, 'not-an-array'), {
+  assert.throws(() => evaluateAutoElevation('not-an-object'), {
     name: 'TypeError',
-    message: /CRITICAL: clusters must be an Array\./
+    message: /CRITICAL: sessionData must be a non-null object\./
   });
 });

@@ -184,7 +184,7 @@
 
   function getCardItemId(card, idx) {
     if (card && typeof card.getAttribute === 'function') {
-      const id = card.getAttribute('data-session-id') || card.getAttribute('data-cluster-card') || card.getAttribute('data-id');
+      const id = card.getAttribute('data-session-id') || card.getAttribute('data-id');
       if (id && id.trim()) return id.trim();
     }
     return `__card_${idx}`;

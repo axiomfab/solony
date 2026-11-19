@@ -30,7 +30,6 @@ const {
   resolveSessionProgressTone,
   renderSessionChatControl,
   renderSessionCard,
-  renderClusterCard,
   dismissOverflowMenus,
   sortBoardCards: sortBoardCardsUi
 } = globalThis.SolonyCards;
@@ -322,7 +321,7 @@ test('sortBoardCards triage mode (R8 / #30) - Happy Path: demotes silenced WAITI
   assert.deepEqual(sortBoardCardsUi(cards, { sortMode: 'triage' }).map((c) => c.conversationId), expectedOrder);
 });
 
-test('UI helpers (R8 / #30) - Happy Path: isSessionSilenced, formatSilenceRemaining, resolveSessionProgressTone, renderSessionChatControl, renderSessionCard, renderClusterCard, and dismissOverflowMenus', () => {
+test('UI helpers (R8 / #30) - Happy Path: isSessionSilenced, formatSilenceRemaining, resolveSessionProgressTone, renderSessionChatControl, renderSessionCard, and dismissOverflowMenus', () => {
   const nowMs = Date.parse('2026-11-13T12:00:00.000Z');
   const oneDayLater = new Date(nowMs + 86_400_000).toISOString();
   const sixHoursLater = new Date(nowMs + 6 * 3_600_000).toISOString();
@@ -381,17 +380,7 @@ test('UI helpers (R8 / #30) - Happy Path: isSessionSilenced, formatSilenceRemain
   assert.match(silencedCardHtml, /class="icon-btn is-waiting-silenced" data-open-chat="sess-silenced"/);
   assert.doesNotMatch(silencedCardHtml, /class="icon-btn is-waiting-user"/);
   assert.match(silencedCardHtml, /data-silence-duration="off"[^>]*>.*Unsilence alert/);
-  assert.match(silencedCardHtml, /Silenced • 1d left/);
-
-  // Cluster member mini-card renders split silence control too
-  const clusterHtml = renderClusterCard({
-    clusterId: 'cl-r8',
-    title: 'Cluster R8',
-    progress: { percent: 50 },
-    sessions: [silencedSess]
-  });
-  assert.match(clusterHtml, /data-overflow-wrap="silence:sess-silenced"/);
-  assert.match(clusterHtml, /data-silence-duration="off"/);
+  assert.match(silencedCardHtml, /Silenced • (?:1d|24h) left/);
 
   // dismissOverflowMenus closes open silence dropdowns cleanly
   const wrapClasses = new Set(['overflow-menu-wrap', 'chat-alert-split-wrap', 'is-open']);

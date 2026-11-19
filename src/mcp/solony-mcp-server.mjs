@@ -46,7 +46,7 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
  * @returns {Record<string, unknown>}
  */
 function summarizeSession(session) {
-  const keys = ['conversationId', 'tier', 'title', 'annotationTitle', 'roadmapItemId', 'clusterId', 'issue', 'issues', 'issuesExplicit', 'status', 'progress', 'worktreePath', 'git', 'updatedAt'];
+  const keys = ['conversationId', 'tier', 'title', 'annotationTitle', 'roadmapItemId', 'issue', 'issues', 'issuesExplicit', 'status', 'progress', 'worktreePath', 'git', 'updatedAt'];
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const k of keys) {

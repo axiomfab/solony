@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  bundleSessionsToCluster,
   demoteSessionToScratch,
   elevateSession,
   getProgramPortfolioState,
@@ -13,9 +12,7 @@ import {
   initProgram,
   initWorkspace,
   readJsonSafe,
-  unbundleSession,
   updateSessionInline,
-  upsertClusterDeliverable,
   upsertRoadmapItem,
   writeFileAtomic,
   writeJsonAtomic,
@@ -118,7 +115,7 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
   });
 
   describe('End-to-End Crash Recovery Across Core & Hooks', () => {
-    it('recovers cleanly when session, cluster, artifact metadata, workspace.json, or program.json are NUL-corrupted or truncated', () => {
+    it('recovers cleanly when session, legacy projects, artifact metadata, workspace.json, or program.json are NUL-corrupted or truncated', () => {
       initWorkspace(tempDir, {
         workspaceId: 'resilient-ws',
         name: 'Resilient Workspace',
@@ -127,6 +124,7 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
 
       const sessionsDir = join(tempDir, '.solony', 'sessions');
       const projectsDir = join(tempDir, '.solony', 'projects');
+      mkdirSync(projectsDir, { recursive: true });
 
       // 1. Corrupt an existing session file with NUL bytes, then update/elevate/demote it
       const convId = '11111111-2222-3333-4444-555555555555';
@@ -156,29 +154,12 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
       const demoted = demoteSessionToScratch(tempDir, convId);
       assert.equal(demoted.tier, 'SCRATCH_LOCKED');
 
-      // 2. Corrupt cluster file and verify bundle/deliverable/unbundle recovery
-      const clusterFile = join(projectsDir, 'c1.json');
-      writeFileSync(clusterFile, '\u0000\u0000', 'utf8');
-      const bundled = bundleSessionsToCluster(tempDir, {
-        clusterId: 'c1',
-        title: 'Recovered Cluster',
-        sessionIds: [convId]
-      });
-      assert.equal(bundled.title, 'Recovered Cluster');
-
-      writeFileSync(clusterFile, '{"clusterId":"c1", truncated', 'utf8');
-      const withDeliv = upsertClusterDeliverable(tempDir, 'c1', { id: 'd1', title: 'Task 1', done: true });
-      assert.equal(withDeliv.progress.percent, 100);
-
-      writeFileSync(clusterFile, '\u0000', 'utf8');
-      const unbundled = unbundleSession(tempDir, convId, 'c1');
-      assert.equal(unbundled.session.clusterId, null);
-
-      // 3. Orphaned .tmp file in sessions/ and projects/ is ignored by board aggregator
+      // 2. Orphaned .tmp file in sessions/ and legacy corrupted files in projects/ are ignored by board aggregator
       writeFileSync(join(sessionsDir, '.orphan.123.tmp.json'), '{"conversationId":"ghost"}', 'utf8');
+      writeFileSync(join(projectsDir, 'c1.json'), '\u0000\u0000', 'utf8');
       writeFileSync(join(projectsDir, '.orphan.123.tmp.json'), '{"clusterId":"ghost"}', 'utf8');
 
-      // 4. Corrupt workspace.json and verify getWorkspaceBoardState and upsertRoadmapItem self-heal
+      // 3. Corrupt workspace.json and verify getWorkspaceBoardState and upsertRoadmapItem self-heal
       const wsFile = join(tempDir, '.solony', 'workspace.json');
       writeFileSync(wsFile, '\u0000\u0000\u0000', 'utf8');
       const board = getWorkspaceBoardState(tempDir);
@@ -189,7 +170,7 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
       const updatedWs = upsertRoadmapItem(tempDir, { id: 'R3', title: 'Crash resilience', status: 'SHIPPED' });
       assert.ok(Array.isArray(updatedWs.roadmap));
 
-      // 5. Corrupt artifact .metadata.json in brain dir and verify harvestArtifactMetadata skips it
+      // 4. Corrupt artifact .metadata.json in brain dir and verify harvestArtifactMetadata skips it
       const brainDir = join(tempDir, 'mock-brain');
       mkdirSync(brainDir, { recursive: true });
       writeFileSync(join(brainDir, 'bad.md.metadata.json'), '\u0000\u0000', 'utf8');
@@ -198,7 +179,7 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
       assert.equal(harvested.artifacts['bad.md'], undefined);
       assert.equal(harvested.artifacts['good.md'].summary, 'Valid artifact');
 
-      // 6. Corrupt cluster & session files during Hook execution (SessionStart / PreInvocation / Stop)
+      // 5. Corrupt legacy projects/ & session files during Hook execution (SessionStart / PreInvocation / Stop)
       writeFileSync(join(projectsDir, 'corrupt-cluster.json'), '\u0000\u0000', 'utf8');
       writeFileSync(sessFile, '\u0000\u0000', 'utf8');
       const startOut = processHookEvent('SessionStart', {

@@ -3,13 +3,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { initWorkspace } from '../src/core/initializers.mjs';
 import {
   cleanSubTaskTitle,
   loadWorkspaceRoadmap,
   parseRoadmapMarkdown,
   resolveRoadmapFilePath,
   serializeRoadmapMarkdown,
-  updateRoadmapMarkdownInPlace
+  updateRoadmapMarkdownInPlace,
+  upsertRoadmapItem
 } from '../src/core/roadmap-markdown.mjs';
 
 test('parseRoadmapMarkdown - Happy Path: resilient bullets, headings, marks and indentation', () => {
@@ -136,4 +138,56 @@ test('updateRoadmapMarkdownInPlace - Failure Path 1 & 2: invalid inputs throw Ty
     name: 'TypeError',
     message: /CRITICAL: item with a valid non-empty id string is required\./
   });
+});
+
+test('upsertRoadmapItem, serializeRoadmapMarkdown & loadWorkspaceRoadmap - Happy Path & Failure Paths', () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-roadmap-upsert-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'diorama',
+      name: 'Diorama',
+      description: '3D builder'
+    });
+    const wsPath = join(tmpDir, '.solony', 'workspace.json');
+    const beforeWsRaw = readFileSync(wsPath, 'utf8');
+
+    const updatedWs = upsertRoadmapItem(tmpDir, {
+      id: 'R2',
+      title: 'WebGPU Pipeline',
+      status: 'IN_PROGRESS',
+      targetDate: '2026-12-31',
+      timeframe: 'Q4 2026',
+      horizon: 'NOW'
+    });
+    assert.equal(updatedWs.roadmap.length, 1);
+    assert.equal(updatedWs.roadmap[0].targetDate, '2026-12-31');
+    assert.equal(readFileSync(wsPath, 'utf8'), beforeWsRaw);
+
+    const roundTrip = parseRoadmapMarkdown(serializeRoadmapMarkdown(updatedWs.roadmap, 'Diorama'));
+    assert.equal(roundTrip.length, 1);
+    assert.equal(roundTrip[0].id, 'R2');
+
+    const loaded = loadWorkspaceRoadmap(tmpDir, updatedWs);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0].id, 'R2');
+
+    assert.throws(() => upsertRoadmapItem('', { id: 'R1', title: 'X', status: 'PLANNED' }), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    assert.throws(() => upsertRoadmapItem(tmpDir, { id: '', title: 'X', status: 'PLANNED' }), {
+      name: 'TypeError',
+      message: /CRITICAL: item\.id must be a non-empty string\./
+    });
+    assert.throws(() => serializeRoadmapMarkdown('not-array', 'Radio'), {
+      name: 'TypeError',
+      message: /CRITICAL: items must be an Array\./
+    });
+    assert.throws(() => loadWorkspaceRoadmap('', {}), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -9,7 +9,6 @@ import {
   writeScratchSession,
   elevateSession,
   updateSessionInline,
-  bundleSessionsToCluster,
   detectWorkspaceMode,
   getWorkspaceBoardState,
   getProgramPortfolioState,
@@ -18,7 +17,7 @@ import {
   reorderProgramWorkspaces
 } from '../src/core/solony-core.mjs';
 
-test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reverse-indexed roadmap, clusters, atomics, and scratch', () => {
+test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reverse-indexed roadmap, atomics, scratch, and ignores legacy cluster data', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-board-'));
   try {
     assert.equal(detectWorkspaceMode(tmpDir).mode, 'UNINITIALIZED');
@@ -56,28 +55,60 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reve
       progress: { percent: 80, source: 'DERIVED' }
     });
 
-    // 1 Cluster project linked to R2 bundling session 'clustered-1'
-    bundleSessionsToCluster(tmpDir, {
-      clusterId: 'webgpu-core',
-      title: 'WebGPU Core Migration',
-      roadmapItemId: 'R2',
-      sessionIds: ['clustered-1'],
-      deliverables: [
-        { id: 'D1', title: 'Context init', done: true },
-        { id: 'D2', title: 'Shader port', done: false }
-      ]
-    });
+    // Legacy session with leftover clusterId and legacy .solony/projects/*.json file on disk
+    const legacyProjectsDir = path.join(tmpDir, '.solony', 'projects');
+    fs.mkdirSync(legacyProjectsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyProjectsDir, 'webgpu-core.json'),
+      JSON.stringify({ clusterId: 'webgpu-core', title: 'Legacy Cluster', bundledSessions: ['legacy-clustered-1'] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(legacyProjectsDir, 'corrupt.json'),
+      '\u0000\u0000{truncated',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'legacy-clustered-1.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'legacy-clustered-1',
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        clusterId: 'webgpu-core',
+        title: 'Legacy Bundled Worker',
+        roadmapItemId: 'R2',
+        progress: { percent: 50, source: 'DERIVED' },
+        git: { branch: 'main', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', 'legacy-tier-cluster.json'),
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: 'legacy-tier-cluster',
+        workspaceRoot: tmpDir,
+        tier: 'CLUSTER',
+        clusterId: 'webgpu-core',
+        title: 'Legacy Tier Cluster Worker',
+        progress: { percent: 20, source: 'DERIVED' },
+        git: { branch: 'main', uncommittedFiles: 0 }
+      }),
+      'utf8'
+    );
 
     const board = getWorkspaceBoardState(tmpDir);
     assert.equal(board.mode, 'WORKSPACE');
-    assert.equal(board.clusters.length, 1);
-    assert.equal(board.atomicProjects.length, 1);
+    assert.equal('clusters' in board, false);
+    assert.equal(board.atomicProjects.length, 3);
+    assert.equal(board.atomicProjects.every((s) => s.tier === 'ATOMIC' && !('clusterId' in s)), true);
     assert.equal(board.scratchSessions.length, 1);
 
     const r2 = board.workspace.roadmap[0];
-    assert.equal(r2.activeClusters.length, 1);
-    assert.equal(r2.activeAtomicProjects.length, 1);
-    assert.equal(r2.progress.percent, 65); // average of 50% cluster and 80% atomic
+    assert.equal('activeClusters' in r2, false);
+    assert.equal(r2.activeAtomicProjects.length, 2);
+    assert.equal(r2.progress.percent, 65); // average of 80% and 50% atomic sessions
     assert.equal('repoWebUrl' in board.workspace, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

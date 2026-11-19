@@ -192,21 +192,6 @@
             <div class="form-group"><label>Target Date / Window</label><input id="inp-rm-date" placeholder="2026-12-31 or Q4 2026" /></div>`;
   }
 
-  function buildClusterForm(params) {
-    if (!params || typeof params !== 'object') {
-      throw new TypeError('CRITICAL: params must be a non-null object.');
-    }
-    if (typeof params.title !== 'string' || typeof params.roadmapOptionsHtml !== 'string') {
-      throw new TypeError('CRITICAL: params.title and params.roadmapOptionsHtml must be strings.');
-    }
-    const idField = params.includeIdField
-      ? `<div class="form-group"><label>Cluster ID</label><input id="inp-cl-id" value="${params.clusterId || ''}" /></div>`
-      : '';
-    return `${idField}
-            <div class="form-group"><label>Cluster Title</label><input id="inp-cl-title" value="${params.title}" /></div>
-            <div class="form-group"><label>Roadmap Milestone</label><select id="inp-cl-rm">${params.roadmapOptionsHtml}</select></div>`;
-  }
-
   function extractSelectedFromOptionsHtml(roadmapOptionsHtml) {
     if (typeof roadmapOptionsHtml !== 'string' || !roadmapOptionsHtml.trim()) return [];
     const match = roadmapOptionsHtml.match(/<option[^>]*value="([^"]+)"[^>]*\bselected\b/i)
@@ -702,42 +687,6 @@
       closeModal(doc);
       onCompleted(nextState);
     });
-  }
-
-  function promptCreateCluster(ctx) {
-    const { doc, clustersCount, roadmap, buildRoadmapOptions, apiCall, onCompleted } = ctx;
-    const idx = clustersCount + 1;
-    return openModal(
-      doc,
-      'Create Cluster Project',
-      buildClusterForm({ includeIdField: true, clusterId: `cluster-${idx}`, title: `Cluster Initiative ${idx}`, roadmapOptionsHtml: buildRoadmapOptions(roadmap, '') }),
-      async () => {
-        const clusterId = doc.getElementById('inp-cl-id').value.trim();
-        const title = doc.getElementById('inp-cl-title').value.trim();
-        const roadmapItemId = doc.getElementById('inp-cl-rm').value || null;
-        if (!clusterId || !title) return;
-        const nextState = await apiCall('/api/bundle', 'POST', { clusterId, title, roadmapItemId, sessionIds: [] });
-        closeModal(doc);
-        onCompleted(nextState);
-      }
-    );
-  }
-
-  function promptEditCluster(ctx) {
-    const { doc, clusterObj, roadmap, escapeHtml, buildRoadmapOptions, apiCall, onCompleted } = ctx;
-    return openModal(
-      doc,
-      'Edit Cluster Project',
-      buildClusterForm({ includeIdField: false, title: escapeHtml(clusterObj.title), roadmapOptionsHtml: buildRoadmapOptions(roadmap, clusterObj.roadmapItemId) }),
-      async () => {
-        const title = doc.getElementById('inp-cl-title').value.trim();
-        const roadmapItemId = doc.getElementById('inp-cl-rm').value || null;
-        if (!title) return;
-        const nextState = await apiCall('/api/bundle', 'POST', { clusterId: clusterObj.clusterId, title, roadmapItemId, sessionIds: [] });
-        closeModal(doc);
-        onCompleted(nextState);
-      }
-    );
   }
 
   /**
@@ -1987,7 +1936,6 @@
     closeModal,
     formatLaunchErrorMessage,
     buildAddMilestoneForm,
-    buildClusterForm,
     buildEditSessionForm,
     parseEditSessionIssuesInput,
     resolveModelIdForTag,
@@ -2000,8 +1948,6 @@
     buildArchiveSessionForm,
     buildEnrollWorkspaceForm,
     promptAddMilestone,
-    promptCreateCluster,
-    promptEditCluster,
     promptEditSession,
     promptLaunchWorkerSession,
     promptArchiveSession,

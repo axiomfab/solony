@@ -263,17 +263,17 @@ test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects
     assert.deepEqual(processHookEvent('PreInvocation', payload), {});
     assert.equal(ws.read().isWorking, true);
 
-    // Promote SCRATCH -> ATOMIC (as /api/elevate or /api/bundle would)
-    ws.patch({ tier: 'ATOMIC', clusterId: 'monitoring', isLinkedWorktree: true, worktreePath: 'C:/wt/r8', git: { branch: 'feat/r8' } });
+    // Promote SCRATCH -> ATOMIC (as /api/elevate would; no title/roadmapItemId so no real .pbtxt is written)
+    ws.patch({ tier: 'ATOMIC', issue: '#82', isLinkedWorktree: true, worktreePath: 'C:/wt/r8', git: { branch: 'feat/r8' } });
     const first = processHookEvent('PreInvocation', payload);
     const firstSys = systemMessagesOf(first);
     assert.equal(firstSys.length, 1);
     assert.match(firstSys[0], /\[Solony Active Project Context\]/);
-    assert.match(firstSys[0], /Cluster: monitoring/);
+    assert.match(firstSys[0], /Issue: #82/);
     assert.match(firstSys[0], /\[Solony Worktree Isolation\].*C:\/wt\/r8.*feat\/r8/);
     assert.deepEqual(ephemeralOf(first), [CHECKPOINT_RULE_MESSAGE]);
     const afterFirst = ws.read();
-    assert.equal(afterFirst.injectedContextKey, 'ATOMIC||monitoring|C:/wt/r8');
+    assert.equal(afterFirst.injectedContextKey, 'ATOMIC||C:/wt/r8');
 
     // Subsequent tool steps: no persistent message, no rewrite within the heartbeat window
     for (let i = 0; i < 5; i += 1) {
@@ -283,8 +283,8 @@ test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects
     }
     assert.equal(ws.read().updatedAt, afterFirst.updatedAt);
 
-    // Reassignment changes the key -> exactly one new injection
-    ws.patch({ clusterId: 'monitoring-v2' });
+    // Worktree reassignment changes the key -> exactly one new injection
+    ws.patch({ worktreePath: 'C:/wt/r8-v2' });
     assert.equal(systemMessagesOf(processHookEvent('PreInvocation', payload)).length, 1);
     assert.equal(systemMessagesOf(processHookEvent('PreInvocation', payload)).length, 0);
 
@@ -299,9 +299,9 @@ test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects
   }
 });
 
-test('buildSessionContextKey - Happy Path & Failure Paths: keys on tier, milestone, cluster and linked worktree only', () => {
-  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', clusterId: null, isLinkedWorktree: true, worktreePath: 'C:/wt' }), 'ATOMIC|R8||C:/wt');
-  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', isLinkedWorktree: false, worktreePath: 'C:/repo' }), 'ATOMIC|R8||');
+test('buildSessionContextKey - Happy Path & Failure Paths: keys on tier, milestone, and linked worktree only', () => {
+  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', isLinkedWorktree: true, worktreePath: 'C:/wt' }), 'ATOMIC|R8|C:/wt');
+  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', isLinkedWorktree: false, worktreePath: 'C:/repo' }), 'ATOMIC|R8|');
   assert.throws(() => buildSessionContextKey(null), { name: 'TypeError', message: /CRITICAL: session must be a non-null object\./ });
   assert.throws(() => buildSessionContextKey({ roadmapItemId: 'R8' }), { name: 'TypeError', message: /CRITICAL: session\.tier must be a non-empty string\./ });
 });
