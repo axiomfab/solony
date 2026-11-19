@@ -555,3 +555,126 @@ test('R19 (#49) buildActiveProjectContextMessage & Stop hook - Happy Path & Fail
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('R47 (#86) PreInvocation & Stop hooks: preserves newer AGENT_MCP progress on Stop, protects mid-turn WAITING_FOR_USER, clears stale WAITING_FOR_USER on next USER_INPUT, and propagates grandchild subagent heartbeats cleanly', async () => {
+  const { clearBrainInspectorCache } = await import('../src/core/brain-inspector.mjs');
+  clearBrainInspectorCache();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-r47-'));
+  const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-r47-'));
+  const convId = 'conv-r47-orch';
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, { workspaceId: 'hook-r47', name: 'Hook R47', description: '' });
+
+    const logsDir = path.join(brainDir, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const transcriptFile = path.join(logsDir, 'transcript.jsonl');
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+
+    const t1 = Date.now() - 1800_000; // 30m ago: old AGENT_ESTIMATE WAITING_FOR_USER
+    const t2 = Date.now() - 600_000;  // 10m ago: AGENT_MCP WAITING_FOR_USER
+    const t3 = Date.now() - 60_000;   // 1m ago: USER_INPUT resuming work
+    const t4 = Date.now() - 50_000;   // 50s ago: AGENT_MCP IN_PROGRESS
+
+    // 1. Mid-turn PreInvocation right after solony_set_progress(WAITING_FOR_USER) must NOT clobber WAITING_FOR_USER
+    fs.writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ type: 'USER_INPUT', created_at: new Date(t1 - 5_000).toISOString(), content: '<USER_REQUEST>Start</USER_REQUEST>' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: new Date(t1).toISOString(), content: '[Solony Progress: 28% | WAITING_FOR_USER — Old text tag.]', tool_calls: [] })
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        schemaVersion: '0.2.0',
+        conversationId: convId,
+        workspaceRoot: tmpDir,
+        tier: 'ATOMIC',
+        isWorking: true,
+        lastEvent: 'PreInvocation',
+        status: 'WAITING_FOR_USER',
+        progress: { percent: 30, status: 'WAITING_FOR_USER', reason: 'Awaiting review', source: 'AGENT_MCP', updatedAtMs: t2 },
+        git: { branch: 'main', uncommittedFiles: 0 },
+        updatedAt: new Date(t2).toISOString()
+      }),
+      'utf8'
+    );
+
+    processHookEvent('PreInvocation', {
+      conversationId: convId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: brainDir
+    });
+    const afterMidTurnPre = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterMidTurnPre.progress.status, 'WAITING_FOR_USER', 'mid-turn PreInvocation must preserve newly set AGENT_MCP WAITING_FOR_USER');
+
+    // 2. Next turn USER_INPUT (t3 > t2) triggers PreInvocation -> clears stale WAITING_FOR_USER to IN_PROGRESS
+    fs.appendFileSync(
+      transcriptFile,
+      JSON.stringify({ type: 'USER_INPUT', created_at: new Date(t3).toISOString(), content: '<USER_REQUEST>ok, go ahead</USER_REQUEST>' }) + '\n',
+      'utf8'
+    );
+    clearBrainInspectorCache();
+    processHookEvent('PreInvocation', {
+      conversationId: convId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: brainDir
+    });
+    const afterResumePre = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterResumePre.status, 'IN_PROGRESS');
+    assert.equal(afterResumePre.progress.status, 'IN_PROGRESS');
+
+    // 3. Agent sets AGENT_MCP (33%, IN_PROGRESS at t4) and finishes turn without text tag -> Stop hook must NOT overwrite with old 28% WAITING_FOR_USER text tag!
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        ...afterResumePre,
+        status: 'IN_PROGRESS',
+        progress: { percent: 33, status: 'IN_PROGRESS', reason: 'Running Stage 3', source: 'AGENT_MCP', updatedAtMs: t4 }
+      }),
+      'utf8'
+    );
+    fs.appendFileSync(
+      transcriptFile,
+      JSON.stringify({ type: 'PLANNER_RESPONSE', created_at: new Date(t4 + 1_000).toISOString(), content: 'Stage 3 running via subagents.', tool_calls: [] }) + '\n',
+      'utf8'
+    );
+    clearBrainInspectorCache();
+    processHookEvent('Stop', {
+      conversationId: convId,
+      workspacePaths: [tmpDir],
+      artifactDirectoryPath: brainDir
+    });
+    const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterStop.progress.percent, 33);
+    assert.equal(afterStop.progress.status, 'IN_PROGRESS');
+    assert.equal(afterStop.progress.source, 'AGENT_MCP');
+    assert.equal(afterStop.status, 'IN_PROGRESS');
+
+    // 4. Child subagent PreInvocation refreshes root parent heartbeat without creating phantom subagent session file
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        ...afterStop,
+        isWorking: false,
+        updatedAt: new Date(Date.now() - 120_000).toISOString()
+      }),
+      'utf8'
+    );
+    processHookEvent('PreInvocation', {
+      conversationId: 'subagent-leaf-99',
+      parentConversationId: convId,
+      workspacePaths: [tmpDir]
+    });
+    const afterChildHeartbeat = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterChildHeartbeat.isWorking, true);
+    assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'sessions', 'subagent-leaf-99.json')), false);
+  } finally {
+    clearBrainInspectorCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(brainDir, { recursive: true, force: true });
+  }
+});

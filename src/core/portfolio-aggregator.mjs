@@ -4,7 +4,7 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { isRoadmapItemShipped, loadWorkspaceRoadmap, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
-import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeCheckpointStatus, normalizeSessionRoadmapIds } from './session-manager.mjs';
+import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeSessionRoadmapIds, resolveEffectiveSessionProgress } from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
@@ -111,39 +111,35 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
     null,
     null
   );
+  const nowMs = Date.now();
+  const sessUpdatedAtMs = sess.updatedAt ? new Date(sess.updatedAt).getTime() : 0;
   const hookWorkingRecent = Boolean(
     sess.isWorking &&
-    sess.updatedAt &&
-    (Date.now() - new Date(sess.updatedAt).getTime() < 180_000)
+    Number.isFinite(sessUpdatedAtMs) &&
+    sessUpdatedAtMs > 0 &&
+    (nowMs - sessUpdatedAtMs < 180_000)
   );
-  const storedPctTime = sess.progress?.updatedAtMs || 0;
-  const brainPctTime = brainInfo.derivedProgress?.updatedAtMs || 0;
-  // USER_MANUAL (board edits) and AGENT_MCP (solony_set_progress tool) checkpoints are authoritative while newest.
-  const isUserManual = sess.progress && (sess.progress.source === 'USER_MANUAL' || sess.progress.source === 'AGENT_MCP') && storedPctTime >= brainPctTime;
-  const rawProgress = isUserManual
-    ? sess.progress
-    : (brainInfo.derivedProgress || sess.progress || { percent: 0, source: 'DERIVED' });
-  const clampedPercent = Math.max(0, Math.min(100, Number(rawProgress?.percent) || 0));
-  const resolvedCheckpointStatus = normalizeCheckpointStatus(
-    rawProgress?.status || (sess.status !== 'IDLE' && sess.status !== 'ARCHIVED' ? sess.status : null),
-    clampedPercent
-  );
-  const resolvedProgress = {
-    ...rawProgress,
-    percent: clampedPercent,
-    status: resolvedCheckpointStatus
-  };
-
-  const nowMs = Date.now();
   const isWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
-  const isWaitingForUser = Boolean(!isWorking && (brainInfo.isWaitingForUser || resolvedCheckpointStatus === 'WAITING_FOR_USER'));
   const lastUserInputMs = brainInfo.lastUserInputMs || sess.lastUserInputMs || 0;
+  const {
+    progress: resolvedProgress,
+    checkpointStatus: resolvedCheckpointStatus,
+    isWaitingForUser
+  } = resolveEffectiveSessionProgress({
+    storedProgress: sess.progress || null,
+    storedStatus: sess.status || null,
+    storedUpdatedAtMs: Number.isFinite(sessUpdatedAtMs) ? sessUpdatedAtMs : 0,
+    brainProgress: brainInfo.derivedProgress || null,
+    lastUserInputMs,
+    isWorking,
+    brainIsWaitingForUser: Boolean(brainInfo.isWaitingForUser)
+  });
   const isSilenced = isSessionAlertSilenced({ ...sess, isWorking }, { nowMs, lastUserInputMs });
   const resolvedSessionStatus = (sess.archived || sess.status === 'ARCHIVED' || sess.tier === 'ARCHIVED')
     ? 'ARCHIVED'
     : (sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED'
         ? (sess.status || 'IDLE')
-        : (isWaitingForUser && resolvedCheckpointStatus === 'IN_PROGRESS' ? 'WAITING_FOR_USER' : resolvedCheckpointStatus));
+        : resolvedCheckpointStatus);
 
   const isHiddenFromBoard = Boolean(
     sess.isSubagent || brainInfo.isSubagent || brainInfo.archived || sess.archived || sess.tier === 'ARCHIVED'

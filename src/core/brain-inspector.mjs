@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { normalizePath } from './git-resolver.mjs';
 import { foldJsonlIncremental, clearJsonlFoldCache } from './transcript-tailer.mjs';
 
@@ -20,6 +21,13 @@ export function clearBrainInspectorCache() {
 }
 
 const WORKING_STALE_MS = 180_000;
+const SUBAGENT_WORKING_STALE_MS = 600_000;
+const LONG_BLOCKING_TOOL_STALE_MS = 3_600_000;
+const BACKGROUND_TASK_LOG_ACTIVE_MS = 600_000;
+const BACKGROUND_TASK_MAX_SILENT_MS = 3_600_000;
+const SWARM_MAX_SILENT_MS = 3_600_000;
+const MAX_SUBAGENT_DEPTH = 5;
+const LONG_BLOCKING_TOOL_NAMES = new Set(['run_workflow', 'swarm_wait']);
 const DEFAULT_9STAGE_CUMULATIVE = { 1: 5, 2: 15, 3: 35, 4: 40, 5: 55, 6: 65, 7: 85, 8: 95, 9: 100 };
 const WAITING_PROMPT_REGEX = /\?(\s*$|\s*\n|\s*\[Solony)|\b(for user approval|waiting for user|awaiting your|please review|once approved|let me know|would you like|shall we|should I|please confirm)\b/i;
 
@@ -189,15 +197,25 @@ export function readAnnotationMetadata(conversationId, explicitAnnotationsDir) {
 /**
  * Determines whether the last parsed step of a `transcript.jsonl` file indicates
  * an actively executing agent turn (within the staleness window).
+ * Long-blocking orchestration tools (`run_workflow`, `swarm_wait`) receive an extended window.
  */
-export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs) {
+export function isTranscriptStepWorking(lastStep, mtimeMs, nowMs, explicitStaleMs = undefined) {
   if (!lastStep || typeof lastStep !== 'object') {
     throw new TypeError('CRITICAL: lastStep must be a non-null object.');
   }
   if (typeof mtimeMs !== 'number' || typeof nowMs !== 'number') {
     throw new TypeError('CRITICAL: mtimeMs and nowMs must be numbers.');
   }
-  if (nowMs - mtimeMs > WORKING_STALE_MS) return false;
+  if (explicitStaleMs !== undefined && (typeof explicitStaleMs !== 'number' || !Number.isFinite(explicitStaleMs) || explicitStaleMs <= 0)) {
+    throw new TypeError('CRITICAL: explicitStaleMs must be a positive finite number when provided.');
+  }
+  const hasLongBlockingTool = lastStep.type === 'PLANNER_RESPONSE' &&
+    Array.isArray(lastStep.tool_calls) &&
+    lastStep.tool_calls.some((tc) => typeof tc?.name === 'string' && LONG_BLOCKING_TOOL_NAMES.has(tc.name.trim()));
+  const staleWindowMs = explicitStaleMs !== undefined
+    ? explicitStaleMs
+    : (hasLongBlockingTool ? LONG_BLOCKING_TOOL_STALE_MS : WORKING_STALE_MS);
+  if (nowMs - mtimeMs > staleWindowMs) return false;
   if (lastStep.status === 'RUNNING' || lastStep.status === 'PENDING' || lastStep.status === 'IN_PROGRESS') return true;
   if (lastStep.type === 'USER_INPUT' || lastStep.type === 'GENERIC' || lastStep.type === 'SYSTEM_MESSAGE' || lastStep.type === 'EPHEMERAL_MESSAGE') return true;
   if (lastStep.type === 'PLANNER_RESPONSE') return Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0;
@@ -499,6 +517,62 @@ export function detectSubagentFromBrain(conversationId, explicitBrainDir) {
 
 const PROMPT_MODEL_PREF_RE = /\[Execution Model Preference:\s*([a-zA-Z0-9._/@-]+)\]/i;
 const MODEL_SELECTION_SWITCH_RE = /changed setting `Model Selection` from [^\n]+? to ((?:Gemini|Claude|GPT-OSS|Orchestrator)[^)\n]+\))/g;
+const CREATED_SUBAGENT_BLOCK_RE = /Created the following subagent:\s*\{([\s\S]*?)\}/gi;
+const SENT_MESSAGE_RE = /Message sent to\s+"([A-Za-z0-9._-]{4,})"\./gi;
+const BACKGROUND_TASK_START_RE = /Tool is running as a background task with task id:\s*([^\s\r\n"]+)/gi;
+const BACKGROUND_TASK_LOG_URI_RE = /Task logs are available at:\s*(file:\/\/\/[^\s\r\n"]+)/i;
+const TASK_FINISHED_ID_RE = /Task id\s+"([^"\r\n]+)"\s+(?:finished|stopped|killed|failed|terminated|cancelled|canceled)/gi;
+const SWARM_AUX_WORKER_RE = /^(?:narrator|monitor)(?:-\d+)?$/i;
+
+/**
+ * Unwraps a tool-call argument value that may be double-encoded as a JSON string in `transcript.jsonl`.
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function unwrapTranscriptArgValue(val) {
+  if (typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    trimmed === 'true' ||
+    trimmed === 'false'
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+/**
+ * Normalizes a tool-call `args` / `arguments` field from `transcript.jsonl` into a plain object.
+ * @param {object} tc
+ * @returns {Record<string, unknown>}
+ */
+function parseTranscriptToolArgs(tc) {
+  const raw = tc?.args ?? tc?.arguments;
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      out[k] = unwrapTranscriptArgValue(v);
+    }
+    return out;
+  }
+  return {};
+}
 
 const TRANSCRIPT_REDUCER = {
   createState: () => ({
@@ -512,8 +586,13 @@ const TRANSCRIPT_REDUCER = {
     parentConversationId: null,
     lastUserInputMs: 0,
     lastSubagentSpawnMs: 0,
+    lastSwarmDispatchMs: 0,
     pendingAskQuestion: false,
-    pendingSubagents: new Set(),
+    lastTurnDaemonOnly: false,
+    knownSubagents: new Map(),
+    pendingSubagents: new Map(),
+    pendingBackgroundTasks: new Map(),
+    pendingSwarmWorkers: new Set(),
     customStageWeights: null,
     agentEstimate: null,
     lastStep: null
@@ -535,7 +614,13 @@ const TRANSCRIPT_REDUCER = {
       s.seenUserInput = true;
       if (validStepMs > 0) s.lastUserInputMs = validStepMs;
       s.pendingAskQuestion = false;
+      s.lastTurnDaemonOnly = false;
       s.pendingSubagents.clear();
+      s.pendingBackgroundTasks.clear();
+      s.pendingSwarmWorkers.clear();
+      if (s.agentEstimate && s.agentEstimate.status === 'WAITING_FOR_USER') {
+        s.agentEstimate = { ...s.agentEstimate, status: 'IN_PROGRESS' };
+      }
       if (!s.detectedModelFromSwitch) {
         const prefMatch = step.content.match(PROMPT_MODEL_PREF_RE);
         if (prefMatch && prefMatch[1] && prefMatch[1].trim().toLowerCase() !== 'default') {
@@ -548,22 +633,68 @@ const TRANSCRIPT_REDUCER = {
         s.latestPrompt = cleaned;
       }
     } else if (step.type === 'GENERIC' && typeof step.content === 'string') {
-      const subMatch = step.content.match(/Created the following subagent:\s*\{\s*"conversationId":\s*"([0-9a-f-]{36})"/i);
-      if (subMatch) {
-        s.pendingSubagents.add(subMatch[1]);
+      if (step.content.includes('user cancelled ask_question')) {
+        s.pendingAskQuestion = false;
+      }
+      for (const match of step.content.matchAll(CREATED_SUBAGENT_BLOCK_RE)) {
+        const block = match[1] || '';
+        const idMatch = block.match(/"conversationId":\s*"([A-Za-z0-9._-]{4,})"/);
+        if (!idMatch) continue;
+        const subId = idMatch[1].trim();
+        const logMatch = block.match(/"logAbsoluteUri":\s*"([^"]+)"/);
+        const logUri = logMatch ? logMatch[1].trim() : null;
+        s.knownSubagents.set(subId, { logUri });
+        s.pendingSubagents.set(subId, { dispatchedAtMs: validStepMs, logUri });
         if (validStepMs > s.lastSubagentSpawnMs) s.lastSubagentSpawnMs = validStepMs;
       }
-    } else if (step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
-      const senderMatch = step.content.match(/\bsender=([0-9a-f-]{36})\b/i);
-      if (!s.seenUserInput && (senderMatch || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
-        s.isSubagent = true;
-        s.parentConversationId = senderMatch ? senderMatch[1] : null;
+      for (const msgMatch of step.content.matchAll(SENT_MESSAGE_RE)) {
+        const recipientId = msgMatch[1].trim();
+        if (!recipientId || recipientId === s.parentConversationId) continue;
+        const knownInfo = s.knownSubagents.get(recipientId);
+        if (s.seenUserInput || !s.isSubagent || knownInfo || recipientId !== s.parentConversationId) {
+          s.pendingSubagents.set(recipientId, {
+            dispatchedAtMs: validStepMs,
+            logUri: knownInfo?.logUri || null
+          });
+          if (validStepMs > s.lastSubagentSpawnMs) s.lastSubagentSpawnMs = validStepMs;
+        }
       }
-      if (senderMatch) s.pendingSubagents.delete(senderMatch[1]);
+      for (const bgMatch of step.content.matchAll(BACKGROUND_TASK_START_RE)) {
+        const taskId = bgMatch[1].trim();
+        if (taskId && !s.lastTurnDaemonOnly) {
+          const logUriMatch = step.content.match(BACKGROUND_TASK_LOG_URI_RE);
+          s.pendingBackgroundTasks.set(taskId, {
+            startedAtMs: validStepMs,
+            logUri: logUriMatch ? logUriMatch[1].trim() : null
+          });
+        }
+      }
+    } else if (step.type === 'SYSTEM_MESSAGE' && typeof step.content === 'string') {
+      const senderMatch = step.content.match(/\bsender=([^\s\r\n>]+)/i);
+      const rawSender = senderMatch ? senderMatch[1].trim() : '';
+      if (rawSender) {
+        if (rawSender.includes('/task-')) {
+          s.pendingBackgroundTasks.delete(rawSender);
+        } else if (rawSender !== 'system') {
+          if (!s.seenUserInput && (rawSender || step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
+            s.isSubagent = true;
+            if (!s.parentConversationId) s.parentConversationId = rawSender;
+          }
+          s.pendingSubagents.delete(rawSender);
+        }
+      } else if (!s.seenUserInput && (step.content.includes('Assigned Working Directory:') || step.content.includes('Target Manifest / Stage Guide:'))) {
+        s.isSubagent = true;
+      }
+      for (const taskDoneMatch of step.content.matchAll(TASK_FINISHED_ID_RE)) {
+        s.pendingBackgroundTasks.delete(taskDoneMatch[1].trim());
+      }
       if (step.content.includes('All your subagents and background tasks have been stopped')) {
         s.pendingSubagents.clear();
+        s.pendingBackgroundTasks.clear();
+        s.pendingSwarmWorkers.clear();
       }
     } else if (step.type === 'PLANNER_RESPONSE') {
+      s.lastTurnDaemonOnly = false;
       if (!s.detectedModelFromSwitch) {
         const rawStepModel = typeof step.model === 'string'
           ? step.model.trim()
@@ -572,8 +703,80 @@ const TRANSCRIPT_REDUCER = {
           s.detectedModel = rawStepModel;
         }
       }
-      if (Array.isArray(step.tool_calls) && step.tool_calls.some((tc) => typeof tc?.name === 'string' && tc.name.includes('ask_question'))) {
-        s.pendingAskQuestion = true;
+      if (Array.isArray(step.tool_calls) && step.tool_calls.length > 0) {
+        let sawAsyncCapable = false;
+        let sawNonDaemonAsync = false;
+        for (const tc of step.tool_calls) {
+          const toolName = typeof tc?.name === 'string' ? tc.name.trim() : '';
+          if (!toolName) continue;
+          if (toolName.includes('ask_question')) {
+            s.pendingAskQuestion = true;
+          } else if (toolName === 'run_workflow') {
+            sawAsyncCapable = true;
+            sawNonDaemonAsync = true;
+          } else if (toolName === 'schedule') {
+            sawAsyncCapable = true;
+          } else if (toolName === 'run_command') {
+            sawAsyncCapable = true;
+            const args = parseTranscriptToolArgs(tc);
+            if (args.IsDaemon !== true && args.IsDaemon !== 'true') {
+              sawNonDaemonAsync = true;
+            }
+          } else if (toolName === 'manage_subagents') {
+            const args = parseTranscriptToolArgs(tc);
+            const action = typeof args.Action === 'string' ? args.Action.trim().toLowerCase() : '';
+            if (action === 'kill_all') {
+              s.pendingSubagents.clear();
+            } else if (action === 'kill' && Array.isArray(args.ConversationIds)) {
+              for (const id of args.ConversationIds) {
+                if (typeof id === 'string' && id.trim()) s.pendingSubagents.delete(id.trim());
+              }
+            }
+          } else if (toolName === 'manage_task') {
+            const args = parseTranscriptToolArgs(tc);
+            const action = typeof args.Action === 'string' ? args.Action.trim().toLowerCase() : '';
+            if (action === 'kill' && typeof args.TaskId === 'string' && args.TaskId.trim()) {
+              s.pendingBackgroundTasks.delete(args.TaskId.trim());
+            }
+          } else if (toolName === 'swarm') {
+            const args = parseTranscriptToolArgs(tc);
+            const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+            const workerName = typeof args.name === 'string' ? args.name.trim().toLowerCase() : '';
+            if (action === 'add' && workerName && !SWARM_AUX_WORKER_RE.test(workerName)) {
+              const count = Array.isArray(args.tasks) && args.tasks.length > 1
+                ? args.tasks.length
+                : (typeof args.n === 'number' && args.n > 1 ? Math.floor(args.n) : 1);
+              if (count > 1) {
+                for (let idx = 1; idx <= count; idx += 1) s.pendingSwarmWorkers.add(`${workerName}-${idx}`);
+              } else {
+                s.pendingSwarmWorkers.add(workerName);
+              }
+              if (validStepMs > s.lastSwarmDispatchMs) s.lastSwarmDispatchMs = validStepMs;
+            } else if (action === 'kill' && workerName) {
+              s.pendingSwarmWorkers.delete(workerName);
+              for (const existingName of [...s.pendingSwarmWorkers]) {
+                if (existingName.startsWith(`${workerName}-`)) s.pendingSwarmWorkers.delete(existingName);
+              }
+            }
+          } else if (toolName === 'post_message') {
+            const args = parseTranscriptToolArgs(tc);
+            const text = typeof args.text === 'string' ? args.text.trim() : '';
+            if (/^\[done\](?:\s|$|:)/i.test(text) && !text.includes('@')) {
+              s.pendingSwarmWorkers.clear();
+            } else if (text.includes('@')) {
+              for (const m of text.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)) {
+                const mentioned = m[1].toLowerCase();
+                if (mentioned !== 'coordinator' && !SWARM_AUX_WORKER_RE.test(mentioned)) {
+                  s.pendingSwarmWorkers.add(mentioned);
+                  if (validStepMs > s.lastSwarmDispatchMs) s.lastSwarmDispatchMs = validStepMs;
+                }
+              }
+            }
+          }
+        }
+        if (sawAsyncCapable && !sawNonDaemonAsync) {
+          s.lastTurnDaemonOnly = true;
+        }
       }
       if (typeof step.content === 'string') {
         const parsedWeights = parseStageWeightsFromText(step.content);
@@ -584,6 +787,194 @@ const TRANSCRIPT_REDUCER = {
     }
   }
 };
+
+/**
+ * Resolves a `file://` URI safely to a normalized local path, or returns `null` if invalid.
+ * @param {string|null|undefined} uri
+ * @returns {string|null}
+ */
+function fileUriToLocalPath(uri) {
+  if (typeof uri !== 'string' || !uri.trim().startsWith('file://')) return null;
+  try {
+    return normalizePath(fileURLToPath(uri.trim()));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether a conversation has any actively running non-daemon background tasks
+ * (`run_workflow` or async `run_command`) by inspecting `.system_generated/tasks/<task>.log`
+ * and task start timestamps.
+ * @param {Map<string, { startedAtMs: number, logUri: string|null }>} pendingBackgroundTasks
+ * @param {string} brainDir
+ * @param {number} nowMs
+ * @returns {boolean}
+ */
+function hasActiveBackgroundTasks(pendingBackgroundTasks, brainDir, nowMs) {
+  if (!(pendingBackgroundTasks instanceof Map) || pendingBackgroundTasks.size === 0) return false;
+  for (const [taskId, info] of pendingBackgroundTasks.entries()) {
+    const taskSlug = taskId.includes('/') ? taskId.slice(taskId.lastIndexOf('/') + 1) : taskId;
+    const candidateLogFromUri = fileUriToLocalPath(info?.logUri);
+    const fallbackLogPath = join(brainDir, '.system_generated', 'tasks', `${taskSlug}.log`);
+    const logPath = (candidateLogFromUri && existsSync(candidateLogFromUri))
+      ? candidateLogFromUri
+      : (existsSync(fallbackLogPath) ? fallbackLogPath : null);
+    if (logPath) {
+      try {
+        const logMtimeMs = statSync(logPath).mtimeMs;
+        if (nowMs - logMtimeMs <= BACKGROUND_TASK_LOG_ACTIVE_MS) {
+          return true;
+        }
+      } catch {
+        // ignore transient stat error
+      }
+    }
+    const startedAtMs = typeof info?.startedAtMs === 'number' && Number.isFinite(info.startedAtMs) ? info.startedAtMs : 0;
+    if (startedAtMs > 0 && (nowMs - startedAtMs) <= BACKGROUND_TASK_MAX_SILENT_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves a child subagent's brain directory on disk without requiring global homedir state in tests.
+ * Checks `logUri`, sibling directory `<dirname(parentBrainDir)>/<subId>`, explicit `brainsRoot`,
+ * and `~/.gemini/antigravity/brain/<subId>`.
+ * @param {string} subId
+ * @param {{ parentBrainDir?: string|null, brainsRoot?: string|null, logUri?: string|null }} options
+ * @returns {string|null}
+ */
+function resolveChildSubagentBrainDir(subId, options) {
+  const fromLogPath = fileUriToLocalPath(options.logUri);
+  if (fromLogPath) {
+    const candidateFromLog = normalizePath(join(dirname(fromLogPath), '..', '..'));
+    if (existsSync(candidateFromLog)) return candidateFromLog;
+  }
+  if (typeof options.brainsRoot === 'string' && options.brainsRoot.trim()) {
+    const candidateRoot = normalizePath(join(options.brainsRoot.trim(), subId));
+    if (existsSync(candidateRoot)) return candidateRoot;
+  }
+  if (typeof options.parentBrainDir === 'string' && options.parentBrainDir.trim()) {
+    const parentNorm = normalizePath(options.parentBrainDir.trim());
+    const siblingCandidate = normalizePath(join(dirname(parentNorm), subId));
+    if (siblingCandidate !== parentNorm && existsSync(siblingCandidate)) {
+      return siblingCandidate;
+    }
+  }
+  const defaultCandidate = normalizePath(join(homedir(), '.gemini', 'antigravity', 'brain', subId));
+  return existsSync(defaultCandidate) ? defaultCandidate : null;
+}
+
+/**
+ * Inspects a pending child subagent's own brain directory, transcript, background tasks,
+ * and nested subagents (`stage_orchestrator` -> workers) to determine whether it is actively running,
+ * allowing long-running (>10m) subagents to keep the parent orchestrator session `isWorking: true`.
+ * @param {string} subagentId
+ * @param {{
+ *   nowMs?: number,
+ *   parentBrainDir?: string|null,
+ *   brainsRoot?: string|null,
+ *   dispatchedAtMs?: number,
+ *   parentMtimeMs?: number,
+ *   logUri?: string|null,
+ *   _visited?: Set<string>,
+ *   _depth?: number
+ * }} [options={}]
+ * @returns {boolean}
+ */
+export function isChildSubagentWorking(subagentId, options = {}) {
+  if (typeof subagentId !== 'string' || !subagentId.trim()) {
+    throw new TypeError('CRITICAL: subagentId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs) || options.nowMs <= 0)) {
+    throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+  }
+  if (options.parentBrainDir !== undefined && options.parentBrainDir !== null && typeof options.parentBrainDir !== 'string') {
+    throw new TypeError('CRITICAL: options.parentBrainDir must be a string or null.');
+  }
+
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  const subId = subagentId.trim();
+  const visited = options._visited instanceof Set ? options._visited : new Set();
+  const depth = typeof options._depth === 'number' ? options._depth : 0;
+  if (visited.has(subId) || depth > MAX_SUBAGENT_DEPTH) {
+    return false;
+  }
+  visited.add(subId);
+
+  if (typeof options.parentBrainDir === 'string' && options.parentBrainDir.trim()) {
+    const subMetaPath = join(normalizePath(options.parentBrainDir.trim()), '.system_generated', 'subagents', `${subId}.json`);
+    if (existsSync(subMetaPath)) {
+      try {
+        const subMeta = JSON.parse(readFileSync(subMetaPath, 'utf8'));
+        if (subMeta && subMeta.state === 'SUBAGENT_STATE_KILLED') {
+          return false;
+        }
+      } catch {
+        // ignore unreadable sidecar
+      }
+    }
+  }
+
+  const dispatchedAtMs = typeof options.dispatchedAtMs === 'number' && Number.isFinite(options.dispatchedAtMs)
+    ? options.dispatchedAtMs
+    : 0;
+  const parentMtimeMs = typeof options.parentMtimeMs === 'number' && Number.isFinite(options.parentMtimeMs)
+    ? options.parentMtimeMs
+    : 0;
+  const dispatchRefMs = Math.max(dispatchedAtMs, parentMtimeMs);
+
+  const subBrainDir = resolveChildSubagentBrainDir(subId, options);
+  if (!subBrainDir) {
+    return dispatchRefMs > 0 && (nowMs - dispatchRefMs) <= WORKING_STALE_MS;
+  }
+
+  const subTranscriptFile = join(subBrainDir, '.system_generated', 'logs', 'transcript.jsonl');
+  const subFolded = foldJsonlIncremental(subTranscriptFile, TRANSCRIPT_REDUCER);
+  if (!subFolded || !subFolded.state.lastStep) {
+    return dispatchRefMs > 0 && (nowMs - dispatchRefMs) <= WORKING_STALE_MS;
+  }
+
+  const subState = subFolded.state;
+  const subMtimeMs = subFolded.mtimeMs;
+
+  // Newly dispatched `send_message` wakeup before the child flushes its wakeup SYSTEM_MESSAGE
+  if (dispatchedAtMs > subMtimeMs && (nowMs - dispatchedAtMs) <= WORKING_STALE_MS) {
+    return true;
+  }
+
+  if (isTranscriptStepWorking(subState.lastStep, subMtimeMs, nowMs, SUBAGENT_WORKING_STALE_MS)) {
+    return true;
+  }
+
+  if (hasActiveBackgroundTasks(subState.pendingBackgroundTasks, subBrainDir, nowMs)) {
+    return true;
+  }
+
+  for (const [grandChildId, grandInfo] of subState.pendingSubagents.entries()) {
+    if (
+      isChildSubagentWorking(grandChildId, {
+        nowMs,
+        parentBrainDir: subBrainDir,
+        brainsRoot: options.brainsRoot || null,
+        dispatchedAtMs: grandInfo?.dispatchedAtMs || 0,
+        parentMtimeMs: subMtimeMs,
+        logUri: grandInfo?.logUri || null,
+        _visited: visited,
+        _depth: depth + 1
+      })
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Extracts human-readable session title, latest user prompt, subagent status/parent,
@@ -620,6 +1011,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   const artifacts = [];
   let firstArtifactSummary = '';
   let isWorking = false;
+  let hasActiveSubagents = false;
   let derivedProgress = null;
   let agentEstimate = null;
   let customStageWeights = null;
@@ -628,7 +1020,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   let lastSubagentSpawnMs = 0;
   let pendingAskQuestion = false;
   let lastStep = null;
-  const pendingSubagents = new Set();
+  const pendingSubagents = new Map();
 
   if (existsSync(brainDir)) {
     for (const entry of readdirSync(brainDir).sort()) {
@@ -672,11 +1064,37 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
       customStageWeights = st.customStageWeights;
       agentEstimate = st.agentEstimate;
       lastStep = st.lastStep;
-      for (const id of st.pendingSubagents) pendingSubagents.add(id);
+      for (const [id, info] of st.pendingSubagents.entries()) {
+        if (id !== convId && id !== parentConversationId) {
+          pendingSubagents.set(id, info);
+        }
+      }
       const nowMs = Date.now();
+      const visited = new Set([convId]);
+      for (const [subId, subInfo] of pendingSubagents.entries()) {
+        if (
+          isChildSubagentWorking(subId, {
+            nowMs,
+            parentBrainDir: brainDir,
+            dispatchedAtMs: subInfo?.dispatchedAtMs || 0,
+            parentMtimeMs: folded.mtimeMs,
+            logUri: subInfo?.logUri || null,
+            _visited: visited,
+            _depth: 1
+          })
+        ) {
+          hasActiveSubagents = true;
+          break;
+        }
+      }
+      const hasActiveBgTasks = hasActiveBackgroundTasks(st.pendingBackgroundTasks, brainDir, nowMs);
+      const hasActiveSwarm = st.pendingSwarmWorkers.size > 0 &&
+        (nowMs - Math.max(st.lastSwarmDispatchMs || 0, folded.mtimeMs)) <= SWARM_MAX_SILENT_MS;
       if (lastStep) {
         isWorking = isTranscriptStepWorking(lastStep, folded.mtimeMs, nowMs) ||
-          (pendingSubagents.size > 0 && (nowMs - folded.mtimeMs) <= 600_000);
+          hasActiveSubagents ||
+          hasActiveBgTasks ||
+          hasActiveSwarm;
       }
     }
     derivedProgress = deriveSessionProgress(brainDir, customStageWeights);
@@ -688,6 +1106,13 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
   } else if (agentEstimate) {
     bestProgress = agentEstimate;
   }
+  if (
+    bestProgress &&
+    bestProgress.status === 'WAITING_FOR_USER' &&
+    (isWorking || (lastUserInputMs > 0 && (bestProgress.updatedAtMs || 0) > 0 && lastUserInputMs > bestProgress.updatedAtMs))
+  ) {
+    bestProgress = { ...bestProgress, status: 'IN_PROGRESS' };
+  }
 
   const isWaitingForUser = isSessionWaitingForUser({
     isWorking,
@@ -696,7 +1121,7 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
     latestFeedbackReqMs,
     lastUserInputMs,
     lastSubagentSpawnMs,
-    pendingSubagentCount: pendingSubagents.size,
+    pendingSubagentCount: hasActiveSubagents ? pendingSubagents.size : 0,
     agentStatus: bestProgress?.status || agentEstimate?.status || null
   });
   if (bestProgress && isWaitingForUser && bestProgress.status === 'IN_PROGRESS') {
@@ -707,6 +1132,6 @@ export function extractSessionSummaryFromBrain(conversationId, explicitBrainDir,
     summary, annotationTitle, firstPrompt, latestPrompt, lastPrompt: latestPrompt || firstPrompt || summary,
     detectedModel, detectedModelLabel, detectedModelFromSwitch,
     isSubagent, parentConversationId, pinned, archived, artifactCount, artifacts,
-    derivedProgress: bestProgress, isWorking, isWaitingForUser, lastUserInputMs
+    derivedProgress: bestProgress, isWorking, hasActiveSubagents, isWaitingForUser, lastUserInputMs
   };
 }
