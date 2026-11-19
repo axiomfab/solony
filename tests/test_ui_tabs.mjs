@@ -1150,13 +1150,27 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     defaultCloseIssue: defaults.defaultCloseIssue
   });
 
-  assert.match(formHtml, /Git Lifecycle Actions/);
+  assert.doesNotMatch(formHtml, /archive-options-group/);
+  assert.match(formHtml, /class="modal-section section-roadmap"/);
+  assert.match(formHtml, /class="modal-section-header tone-roadmap"/);
+  assert.match(formHtml, /Roadmap Milestone/);
+  assert.match(formHtml, /class="modal-section section-git"/);
+  assert.match(formHtml, /class="modal-section-header tone-git"/);
+  assert.match(formHtml, /Git Lifecycle/);
   assert.match(formHtml, /id="inp-arch-commit" checked/);
   assert.match(formHtml, /id="inp-arch-commit-msg" value="feat\(r15\): wrap up Git lifecycle wrap-up"/);
   assert.match(formHtml, /id="inp-arch-merge" checked/);
   assert.match(formHtml, /id="inp-arch-prune" checked/);
   assert.match(formHtml, /id="inp-arch-push" checked/);
-  assert.match(formHtml, /Tracking &amp; Status Actions/);
+  assert.match(formHtml, /class="modal-section section-issues"/);
+  assert.match(formHtml, /class="modal-section-header tone-issues"/);
+  assert.match(formHtml, /GitHub Issues/);
+
+  const rmIdx = formHtml.indexOf('section-roadmap');
+  const gitIdx = formHtml.indexOf('section-git');
+  const issIdx = formHtml.indexOf('section-issues');
+  assert.ok(rmIdx !== -1 && gitIdx !== -1 && issIdx !== -1 && rmIdx < gitIdx && gitIdx < issIdx,
+    'Archive modal sections must appear in pipeline order: Roadmap -> Git -> Issues');
 
   // Verify already-merged worktree renders disabled merge indicator and pre-checked prune
   const mergedFormHtml = buildArchiveSessionForm({
@@ -1168,6 +1182,9 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     defaultPushRemote: true
   });
   assert.doesNotMatch(mergedFormHtml, /id="inp-arch-commit"/);
+  assert.doesNotMatch(mergedFormHtml, /section-roadmap/);
+  assert.doesNotMatch(mergedFormHtml, /section-issues/);
+  assert.match(mergedFormHtml, /section-git/);
   assert.match(mergedFormHtml, /id="inp-arch-merge" disabled/);
   assert.match(mergedFormHtml, /✓ Already merged into <code>main<\/code>/);
   assert.match(mergedFormHtml, /id="inp-arch-prune" checked/);
@@ -1259,6 +1276,44 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   assert.ok(pushIdx > pruneIdx, 'cleanupSessionWorktree must run before git push origin main');
   assert.ok(closeIdx > pushIdx, 'git push origin main must run before closeIssue');
   assert.ok(archiveIdx > closeIdx, 'closeIssue must run before archiveSession');
+});
+
+test('R44 (#83) Archive & Wrap-Up modal uses flat .modal-section dividers in Roadmap -> Git -> Issues order with Launch-style icons', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.doesNotMatch(stylesCss, /\.archive-options-group\b/);
+
+  const worktreeHtml = buildArchiveSessionForm({
+    sessionTitle: '[R44] Align Archive Modal',
+    isLinkedWorktree: true,
+    milestoneId: 'R44',
+    milestoneTitle: 'Align Archive Modal',
+    issueNumbers: [83],
+    defaultShipMilestone: true,
+    defaultCloseIssue: true
+  });
+  assert.doesNotMatch(worktreeHtml, /archive-options-group/);
+  assert.match(worktreeHtml, /class="modal-section-header tone-roadmap"[\s\S]*?<svg class="meta-icon"/);
+  assert.match(worktreeHtml, /class="modal-section-header tone-git"[\s\S]*?data-git-icon="worktree"/);
+  assert.match(worktreeHtml, /class="modal-section-header tone-issues"[\s\S]*?⊙/);
+
+  const repoHtml = buildArchiveSessionForm({
+    sessionTitle: '[R44] Align Archive Modal',
+    isLinkedWorktree: false,
+    milestoneId: 'R44',
+    issueNumbers: [83]
+  });
+  assert.match(repoHtml, /class="modal-section-header tone-git"[\s\S]*?data-git-icon="canonical"/);
+
+  assert.throws(() => buildArchiveSessionForm(null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null plain object\./
+  });
+  assert.throws(() => buildArchiveSessionForm({ sessionTitle: '   ' }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.sessionTitle must be a non-empty string\./
+  });
 });
 
 test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: renders flattened collapsible workspace sections, compact badges, shortened paths, idle workspace collapse/filtering, and ⋯ overflow menus', async () => {

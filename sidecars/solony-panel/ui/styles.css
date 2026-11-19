@@ -2052,16 +2052,6 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   line-height: 1.4;
 }
 
-.archive-options-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.03);
-}
-
 .archive-option-row {
   display: flex;
   align-items: flex-start;
