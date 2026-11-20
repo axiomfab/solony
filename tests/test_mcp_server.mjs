@@ -86,7 +86,7 @@ function makeWorkspace() {
 /** @param {string} file */
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('TOOLS - exposes the 14 Solony tools without destructive Git tools', () => {
+test('TOOLS - exposes the 15 Solony tools without destructive Git tools', () => {
   const names = TOOLS.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'solony_add_roadmap_item',
@@ -102,6 +102,7 @@ test('TOOLS - exposes the 14 Solony tools without destructive Git tools', () => 
     'solony_set_progress',
     'solony_set_roadmap_model',
     'solony_set_roadmap_status',
+    'solony_set_roadmap_wave',
     'solony_update_session'
   ]);
   for (const tool of TOOLS) {

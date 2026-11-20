@@ -347,6 +347,242 @@
     `.trim();
   }
 
+  const ROADMAP_SORT_STORAGE_KEY = 'solony.roadmapSortMode';
+  const VALID_ROADMAP_SORT_MODES = new Set(['default', 'wave']);
+  const DEFAULT_ROADMAP_SORT_MODE = 'default';
+
+  /**
+   * Resolves the initial Roadmap view sorting mode preference from localStorage,
+   * defaulting to 'default'. Supports per-workspace scoping when workspaceId is provided.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function resolveInitialRoadmapSortMode(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (!storage) return DEFAULT_ROADMAP_SORT_MODE;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    if (trimmedWsId) {
+      const scopedVal = storage.getItem(`${ROADMAP_SORT_STORAGE_KEY}:${trimmedWsId}`);
+      if (scopedVal && VALID_ROADMAP_SORT_MODES.has(scopedVal)) return scopedVal;
+    }
+
+    const val = storage.getItem(ROADMAP_SORT_STORAGE_KEY);
+    if (val && VALID_ROADMAP_SORT_MODES.has(val)) return val;
+    return DEFAULT_ROADMAP_SORT_MODE;
+  }
+
+  /**
+   * Persists the Roadmap view sorting mode preference into localStorage and returns the saved mode.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {string} sortMode
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function persistRoadmapSortMode(storage, sortMode, workspaceId = null) {
+    if (typeof sortMode !== 'string' || !VALID_ROADMAP_SORT_MODES.has(sortMode)) {
+      throw new TypeError(`CRITICAL: sortMode must be one of: ${Array.from(VALID_ROADMAP_SORT_MODES).join(', ')}.`);
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (storage) {
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ROADMAP_SORT_STORAGE_KEY}:${trimmedWsId}`, sortMode);
+      }
+      storage.setItem(ROADMAP_SORT_STORAGE_KEY, sortMode);
+    }
+    return sortMode;
+  }
+
+  /**
+   * Renders the Roadmap tab sort dropdown control (`Default Order` vs `Execution Wave`).
+   * @param {string} [currentSortMode='default']
+   * @returns {string}
+   */
+  function renderRoadmapSortSelect(currentSortMode = DEFAULT_ROADMAP_SORT_MODE) {
+    if (currentSortMode !== undefined && currentSortMode !== null && typeof currentSortMode !== 'string') {
+      throw new TypeError('CRITICAL: currentSortMode must be a string, null, or undefined.');
+    }
+    const selectedMode = (typeof currentSortMode === 'string' && VALID_ROADMAP_SORT_MODES.has(currentSortMode))
+      ? currentSortMode
+      : DEFAULT_ROADMAP_SORT_MODE;
+
+    const opt = (val, label) =>
+      `<option value="${val}"${selectedMode === val ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+
+    return `
+      <div class="sort-control-group">
+        ${SORT_SVG}
+        <select id="select-roadmap-sort" class="sort-select" aria-label="Sort roadmap milestones">
+          ${opt('default', 'Default Order')}
+          ${opt('wave', 'Execution Wave')}
+        </select>
+      </div>
+    `.trim();
+  }
+
+  function extractInlineRoadmapTagsUi(rawText) {
+    if (typeof rawText !== 'string') {
+      throw new TypeError('CRITICAL: rawText must be a string.');
+    }
+    let wave = null;
+    let recommendedModel = null;
+    const withoutModel = rawText.replace(
+      /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _tok, tag) => {
+        if (codeSpan !== undefined) return codeSpan;
+        recommendedModel = tag.trim().toLowerCase();
+        return '';
+      }
+    );
+    const withoutWave = withoutModel.replace(
+      /(`[^`]*`)|(\[\s*wave:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _tok, tag) => {
+        if (codeSpan !== undefined) return codeSpan;
+        wave = tag.trim();
+        return '';
+      }
+    );
+    const cleanText = withoutWave
+      .split(/(`[^`]*`)/g)
+      .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+      .join('')
+      .trim();
+    return { cleanText, wave, recommendedModel };
+  }
+
+  function normalizeWaveValueUi(rawWave, paramName) {
+    if (rawWave === null || rawWave === undefined) return null;
+    if (typeof rawWave === 'number') {
+      if (!Number.isFinite(rawWave)) {
+        throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+      }
+      return String(rawWave);
+    }
+    if (typeof rawWave !== 'string') {
+      throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+    }
+    const trimmed = rawWave.trim();
+    return trimmed ? trimmed : null;
+  }
+
+  function tokenizeWaveSegmentUi(seg) {
+    const parts = [];
+    const re = /(\d+)|([^\d]+)/g;
+    let m;
+    while ((m = re.exec(seg)) !== null) {
+      if (m[1] !== undefined) {
+        parts.push({ isNum: true, num: parseInt(m[1], 10) });
+      } else {
+        parts.push({ isNum: false, str: m[2].toLowerCase() });
+      }
+    }
+    return parts;
+  }
+
+  /**
+   * Natural comparator for roadmap `wave` values (`1 < 1a < 1b < 2 < 2.1 < 2.10 < 10`),
+   * placing waved items before un-waved (`null` / `undefined` / `''`) items.
+   * @param {string|number|null|undefined} waveA
+   * @param {string|number|null|undefined} waveB
+   * @returns {number}
+   */
+  function compareWaveValues(waveA, waveB) {
+    const normA = normalizeWaveValueUi(waveA, 'waveA');
+    const normB = normalizeWaveValueUi(waveB, 'waveB');
+    if (normA === null && normB === null) return 0;
+    if (normA === null) return 1;
+    if (normB === null) return -1;
+
+    const segsA = normA.split(/[._-]+/).filter(Boolean).map(tokenizeWaveSegmentUi);
+    const segsB = normB.split(/[._-]+/).filter(Boolean).map(tokenizeWaveSegmentUi);
+    const maxSegs = Math.max(segsA.length, segsB.length);
+
+    for (let s = 0; s < maxSegs; s += 1) {
+      if (s >= segsA.length) return -1;
+      if (s >= segsB.length) return 1;
+      const chunksA = segsA[s];
+      const chunksB = segsB[s];
+      const maxChunks = Math.max(chunksA.length, chunksB.length);
+      for (let c = 0; c < maxChunks; c += 1) {
+        if (c >= chunksA.length) return -1;
+        if (c >= chunksB.length) return 1;
+        const ca = chunksA[c];
+        const cb = chunksB[c];
+        if (ca.isNum && cb.isNum) {
+          if (ca.num !== cb.num) return ca.num - cb.num;
+        } else if (ca.isNum !== cb.isNum) {
+          return ca.isNum ? -1 : 1;
+        } else if (ca.str !== cb.str) {
+          return ca.str < cb.str ? -1 : 1;
+        }
+      }
+    }
+    return 0;
+  }
+
+  function resolveEffectiveItemWave(item) {
+    if (item && item.wave !== undefined && item.wave !== null && String(item.wave).trim()) {
+      return String(item.wave).trim();
+    }
+    if (item && typeof item.title === 'string' && item.title) {
+      return extractInlineRoadmapTagsUi(item.title).wave;
+    }
+    return null;
+  }
+
+  /**
+   * Sorts open (`PLANNED` / `IN_PROGRESS`) milestones naturally by `wave` (`1 < 1a < 2 < 2.1 < 10`),
+   * placing un-waved open milestones cleanly after waved open milestones and `SHIPPED` milestones below open milestones.
+   * Preserves original relative order on ties without mutating the input array.
+   * @param {Array<object>} roadmap
+   * @returns {Array<object>}
+   */
+  function sortRoadmapByWave(roadmap) {
+    if (!Array.isArray(roadmap)) {
+      throw new TypeError('CRITICAL: roadmap must be an Array.');
+    }
+    for (let i = 0; i < roadmap.length; i += 1) {
+      const entry = roadmap[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError(`CRITICAL: roadmap[${i}] must be a non-null plain object.`);
+      }
+    }
+    return [...roadmap].sort((a, b) => {
+      const aShipped = a.status === 'SHIPPED' || a.done === true;
+      const bShipped = b.status === 'SHIPPED' || b.done === true;
+      if (aShipped !== bShipped) {
+        return aShipped ? 1 : -1;
+      }
+      if (aShipped && bShipped) {
+        return 0;
+      }
+      return compareWaveValues(resolveEffectiveItemWave(a), resolveEffectiveItemWave(b));
+    });
+  }
+
+  /**
+   * Renders a compact execution wave badge (`Wave 1`, `Wave 1a`) when a wave value is present.
+   * @param {string|number|null|undefined} wave
+   * @returns {string}
+   */
+  function renderWaveBadge(wave) {
+    const cleanWave = normalizeWaveValueUi(wave, 'wave');
+    if (!cleanWave) return '';
+    return `<span class="wave-pill" data-wave="${escapeHtml(cleanWave)}" title="Execution Wave ${escapeHtml(cleanWave)}">Wave ${escapeHtml(cleanWave)}</span>`;
+  }
+
   function resolveActivityTimestamp(item) {
     let latest = 0;
     if (typeof item.lastUserInputMs === 'number' && Number.isFinite(item.lastUserInputMs)) {
@@ -2185,7 +2421,19 @@
     `;
   }
 
+  function formatRoadmapRowTitle(rawTitle, hasLinkedIssuePills = false) {
+    const extracted = extractInlineRoadmapTagsUi(String(rawTitle || ''));
+    let cleaned = extracted.cleanText;
+    if (hasLinkedIssuePills) {
+      cleaned = cleaned.replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '').trim();
+    }
+    return cleaned || extracted.cleanText || String(rawTitle || '').trim();
+  }
+
   function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) {
+      throw new TypeError('CRITICAL: r must be a non-null plain object.');
+    }
     const pendingSet = pendingRoadmapIds || new Set();
     const linkedCount = r.activeAtomicProjects?.length || 0;
     const pct = r.progress?.percent || 0;
@@ -2195,6 +2443,9 @@
     const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
     const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
     const isParentPending = pendingSet.has(r.id);
+    const parentWave = resolveEffectiveItemWave(r);
+    const parentHasIssuePills = Array.isArray(r.linkedIssues) && r.linkedIssues.length > 0;
+    const parentDisplayTitle = formatRoadmapRowTitle(r.title, parentHasIssuePills);
 
     const subHtml = (hasSub && isExpanded)
       ? `<div class="roadmap-sublist">
@@ -2204,19 +2455,24 @@
             const stSym = stDone ? '✓' : (stProg > 0 ? '•' : '');
             const stCls = stDone ? 'checked' : (stProg > 0 ? 'in-progress' : '');
             const isSubPending = pendingSet.has(st.id);
+            const stWave = resolveEffectiveItemWave(st) || (typeof st.description === 'string' && st.description ? extractInlineRoadmapTagsUi(st.description).wave : null);
+            const stHasIssuePills = Array.isArray(st.linkedIssues) && st.linkedIssues.length > 0;
+            const stDisplayTitle = formatRoadmapRowTitle(st.title, stHasIssuePills);
+            const stTooltip = st.description ? formatRoadmapRowTitle(st.description, stHasIssuePills) : stDisplayTitle;
             return `
               <div class="roadmap-subrow ${stDone ? 'is-shipped' : ''}">
                 <div class="roadmap-left">
                   <button class="roadmap-check ${stCls}" data-toggle-roadmap="${escapeHtml(st.id)}" data-current-status="${stDone ? 'SHIPPED' : 'PLANNED'}" title="Toggle ${escapeHtml(st.id)}">${stSym}</button>
                   <span class="badge" style="opacity:0.85">${escapeHtml(st.id)}</span>
-                  <span class="roadmap-title" title="${escapeHtml(st.description || st.title)}">${escapeHtml(st.title)}</span>
+                  ${renderWaveBadge(stWave)}
+                  <span class="roadmap-title" title="${escapeHtml(stTooltip)}">${escapeHtml(stDisplayTitle)}</span>
                   ${renderIssuePills(st.linkedIssues)}
                 </div>
                 <div class="roadmap-right">
                   ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
                   ${isSubPending
                     ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
-                    : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(st.title)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`
+                    : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(stDisplayTitle)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`
                   }
                 </div>
               </div>
@@ -2232,7 +2488,8 @@
             ${hasSub ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
             <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status">${checkSymbol}</button>
             <span class="badge">${escapeHtml(r.id)}</span>
-            <span class="roadmap-title">${escapeHtml(r.title)}</span>
+            ${renderWaveBadge(parentWave)}
+            <span class="roadmap-title">${escapeHtml(parentDisplayTitle)}</span>
             ${renderIssuePills(r.linkedIssues)}
           </div>
           <div class="roadmap-right">
@@ -2246,7 +2503,7 @@
             </div>
             ${isParentPending
               ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
-              : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(r.title)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`
+              : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(parentDisplayTitle)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`
             }
           </div>
         </div>
@@ -2442,7 +2699,21 @@
     const expandedSet = expandedMilestones instanceof Set ? expandedMilestones : new Set();
 
     if (activeTab === 'roadmap') {
-      const roadmapHtml = roadmap.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
+      const roadmapSortMode = (viewOpts.roadmapSortMode !== undefined && viewOpts.roadmapSortMode !== null)
+        ? viewOpts.roadmapSortMode
+        : DEFAULT_ROADMAP_SORT_MODE;
+      if (typeof roadmapSortMode !== 'string' || !VALID_ROADMAP_SORT_MODES.has(roadmapSortMode)) {
+        throw new TypeError(`CRITICAL: viewOpts.roadmapSortMode must be one of: ${Array.from(VALID_ROADMAP_SORT_MODES).join(', ')}.`);
+      }
+      const orderedRoadmap = roadmapSortMode === 'wave'
+        ? sortRoadmapByWave(roadmap).map((r) => {
+            if (Array.isArray(r.subTasks) && r.subTasks.some((st) => st && resolveEffectiveItemWave(st))) {
+              return { ...r, subTasks: sortRoadmapByWave(r.subTasks) };
+            }
+            return r;
+          })
+        : roadmap;
+      const roadmapHtml = orderedRoadmap.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
       return `
         <div id="tab-panel-roadmap" class="tab-panel" role="tabpanel">
           <div>
@@ -2451,7 +2722,10 @@
                 <h4 class="section-title">Roadmap (${roadmap.length})</h4>
                 <span class="section-hint" title="Milestones defined in ${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')}">${escapeHtml(ws.roadmapFile || '.solony/ROADMAP.md')}</span>
               </div>
-              <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
+              <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
+                ${renderRoadmapSortSelect(roadmapSortMode)}
+                <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
+              </div>
             </div>
             <div class="roadmap-list" data-empty-hint="No roadmap milestones">${roadmapHtml}</div>
           </div>
@@ -2963,6 +3237,7 @@
     classifyGitErrorForUi,
     renderGitChipIcon,
     renderGitStatusChip,
+    renderWaveBadge,
     renderRoadmapRow,
     renderSessionCard,
     renderWorkspaceTabs,
@@ -2989,6 +3264,13 @@
     resolveInitialWorkersSortMode,
     persistWorkersSortMode,
     renderWorkersSortSelect,
-    sortBoardCards
+    sortBoardCards,
+    VALID_ROADMAP_SORT_MODES,
+    DEFAULT_ROADMAP_SORT_MODE,
+    resolveInitialRoadmapSortMode,
+    persistRoadmapSortMode,
+    renderRoadmapSortSelect,
+    compareWaveValues,
+    sortRoadmapByWave
   };
 })();

@@ -167,14 +167,23 @@
 
   function extractInlineModelTag(rawText) {
     if (typeof rawText !== 'string') {
-      return { cleanText: '', recommendedModel: null };
+      return { cleanText: '', recommendedModel: null, wave: null };
     }
     let recommendedModel = null;
-    const stripped = rawText.replace(
+    let wave = null;
+    const strippedModel = rawText.replace(
       /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
       (_full, codeSpan, _modelToken, tag) => {
         if (codeSpan !== undefined) return codeSpan;
         recommendedModel = tag.trim().toLowerCase();
+        return '';
+      }
+    );
+    const stripped = strippedModel.replace(
+      /(`[^`]*`)|(\[\s*wave:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _waveToken, tag) => {
+        if (codeSpan !== undefined) return codeSpan;
+        wave = tag.trim();
         return '';
       }
     );
@@ -183,7 +192,7 @@
       .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
       .join('')
       .trim();
-    return { cleanText, recommendedModel };
+    return { cleanText, recommendedModel, wave };
   }
 
   /**

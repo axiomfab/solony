@@ -1,9 +1,13 @@
 export {
+  WAVE_VALUE_REGEX,
   cleanSubTaskTitle,
+  compareWaveValues,
   extractInlineModelTag,
+  extractInlineWaveTag,
   markToStatus,
   parseRoadmapMarkdown,
   serializeRoadmapMarkdown,
+  sortRoadmapItemsByWave,
   statusToMark
 } from './roadmap-parser.mjs';
 

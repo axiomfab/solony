@@ -82,12 +82,14 @@ export {
 } from './session-mutations.mjs';
 
 export {
+  ROADMAP_SORT_VALUES,
   ROADMAP_STATUS_VALUES,
   resolveSolonyWorkspace,
   getWorkspaceRoadmap,
   setRoadmapItemStatus as setWorkspaceRoadmapStatus,
   addRoadmapItem,
   setRoadmapItemModel,
+  setRoadmapItemWave,
   linkRoadmapIssues
 } from './roadmap-mutations.mjs';
 
@@ -157,11 +159,15 @@ export {
 } from './state-hydration.mjs';
 
 export {
+  WAVE_VALUE_REGEX,
+  compareWaveValues,
   extractInlineModelTag,
+  extractInlineWaveTag,
   isRoadmapItemShipped,
   parseRoadmapMarkdown,
   readRoadmapItemInDir,
   serializeRoadmapMarkdown,
+  sortRoadmapItemsByWave,
   loadWorkspaceRoadmap,
   upsertRoadmapItem,
   ROADMAP_ITEM_STATUSES,

@@ -9,6 +9,9 @@
   let workersSortMode = typeof window.SolonyCards.resolveInitialWorkersSortMode === 'function'
     ? window.SolonyCards.resolveInitialWorkersSortMode(storageRef)
     : 'manual';
+  let roadmapSortMode = typeof window.SolonyCards.resolveInitialRoadmapSortMode === 'function'
+    ? window.SolonyCards.resolveInitialRoadmapSortMode(storageRef)
+    : 'default';
   let activeModalAction = null;
   let openGitDropdownId = null;
   let openOverflowMenuId = null;
@@ -51,7 +54,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -498,7 +501,7 @@
     const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -540,6 +543,17 @@
         const nextMode = e.target.value;
         workersSortMode = typeof persistWorkersSortMode === 'function'
           ? persistWorkersSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
+          : nextMode;
+        render();
+      };
+    }
+
+    const roadmapSortSelect = document.getElementById('select-roadmap-sort');
+    if (roadmapSortSelect) {
+      roadmapSortSelect.onchange = (e) => {
+        const nextMode = e.target.value;
+        roadmapSortMode = typeof persistRoadmapSortMode === 'function'
+          ? persistRoadmapSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
           : nextMode;
         render();
       };

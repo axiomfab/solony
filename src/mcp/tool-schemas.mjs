@@ -99,12 +99,14 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_get_roadmap',
-    description: 'Read the structured workspace roadmap (R# milestones, R#.# subtasks, statuses, target dates, and linked #N GitHub issues).',
+    description: 'Read the structured workspace roadmap (R# milestones, R#.# subtasks, statuses, execution waves, recommended models, target dates, and linked #N GitHub issues).',
     inputSchema: {
       type: 'object',
       properties: {
         ...WORKSPACE_PROPERTY,
-        status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Optional milestone status filter.' }
+        status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Optional milestone status filter.' },
+        wave: { type: ['string', 'number'], description: 'Optional execution wave filter (e.g. 1, "1", "1a", "2.1").' },
+        sortBy: { type: 'string', enum: ['default', 'wave'], description: 'Optional sort order ("wave" sorts naturally by [wave:N] with un-waved items last).' }
       },
       required: ['workspacePath'],
       additionalProperties: false
@@ -137,6 +139,10 @@ export const TOOLS = Object.freeze([
         parentId: { type: ['string', 'null'], description: 'Parent milestone id (e.g. "R25") when adding a subtask with an auto-assigned id.' },
         status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Initial status (default PLANNED).' },
         issues: ISSUES_PROPERTY,
+        wave: {
+          type: ['string', 'number', 'null'],
+          description: 'Optional sortable execution wave identifier (e.g. 1, "1", "1a", "2.1"); saved inline as [wave:<N>].'
+        },
         recommendedModel: {
           type: ['string', 'null'],
           description: 'Optional recommended execution model tag or id (e.g. "hydrogen", "carbon", "carbon-high", or "gemini-4-carbon-medium"); saved inline as [model:<tag>].'
@@ -145,6 +151,23 @@ export const TOOLS = Object.freeze([
         timeframe: { type: ['string', 'null'], description: 'Optional timeframe label (e.g. "Q4 2026") for top-level milestones.' }
       },
       required: ['workspacePath', 'title'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'solony_set_roadmap_wave',
+    description: 'Set, update, or clear (null) the inline [wave:<N>] execution wave tag on an existing roadmap milestone (R#) or subtask (R#.#).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...WORKSPACE_PROPERTY,
+        id: { type: 'string', description: 'Roadmap milestone or subtask id (e.g. "R51" or "R51.1").' },
+        wave: {
+          type: ['string', 'number', 'null'],
+          description: 'Sortable wave identifier (e.g. 1, "2", "1a", "2.1"), or null to clear.'
+        }
+      },
+      required: ['workspacePath', 'id', 'wave'],
       additionalProperties: false
     }
   },

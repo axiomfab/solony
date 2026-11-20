@@ -241,6 +241,28 @@ body {
   text-overflow: ellipsis;
 }
 
+.wave-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(20, 184, 166, 0.15);
+  color: #5eead4;
+  border: 1px solid rgba(45, 212, 191, 0.34);
+}
+
+.roadmap-row.is-shipped .wave-pill,
+.roadmap-subrow.is-shipped .wave-pill {
+  opacity: 0.55;
+}
+
 .roadmap-right {
   display: flex;
   align-items: center;
