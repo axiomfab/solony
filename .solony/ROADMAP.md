@@ -91,4 +91,4 @@
   - [ ] **[R53.3]** Disable and gray out `Archive / Close session` menu item while worker is actively working [#95]
 - [x] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96] [model:hydrogen]
 - [x] **[R55]** Move Execution Mode Out of Git Section into AI Model & Instructions in Launch Worker Modal [#88] [model:hydrogen]
-- [ ] **[R56]** Replace Inline Wave Chips with Separate Wave-Grouped Sections in Roadmap View [#97] [model:hydrogen]
+- [x] **[R56]** Replace Inline Wave Chips with Separate Wave-Grouped Sections in Roadmap View [#97] [model:hydrogen]
