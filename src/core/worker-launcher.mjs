@@ -355,7 +355,7 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   if (worktreeInfo.isLinkedWorktree) {
     promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into main to the user via the Solony UI]`);
   }
-  promptSections.push('[Solony Progress Reporting: Mandatory — call solony_set_progress when starting work (IN_PROGRESS), at major checkpoints, and upon completion (100, COMPLETED) before concluding.]');
+  promptSections.push('[Solony Progress Reporting: Mandatory — call solony_set_progress when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason rather than only at start and end, and upon completion (100, COMPLETED) before concluding.]');
   if (plan.customInstructions) {
     promptSections.push(`\nAdditional Instructions:\n${plan.customInstructions}`);
   }

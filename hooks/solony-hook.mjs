@@ -103,7 +103,7 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
     `- Title: ${session.title || session.summary || `Session ${session.conversationId.slice(0, 8)}`}`,
     assignment ? `- ${assignment}` : null,
     `- Session file: ${canonicalRoot}/.solony/sessions/${session.conversationId}.json`,
-    `- Mandatory Progress Reporting: Call \`solony_set_progress\` (workspacePath="${canonicalRoot}", conversationId="${session.conversationId}") when starting work (IN_PROGRESS), at major checkpoints, and upon completion (100, COMPLETED) before concluding.`
+    `- Mandatory Progress Reporting: Call \`solony_set_progress\` (workspacePath="${canonicalRoot}", conversationId="${session.conversationId}") when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED) before concluding.`
   ];
   if (session.isLinkedWorktree && typeof session.worktreePath === 'string' && session.worktreePath) {
     const branch = session.git && typeof session.git.branch === 'string' ? session.git.branch : 'unknown';
@@ -389,7 +389,7 @@ export function processHookEvent(eventName, payload) {
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
       `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
-      `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work, at major checkpoints, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
+      `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
     ].join('\n');
 
     return {

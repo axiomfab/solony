@@ -35,10 +35,10 @@ The Solony plugin ships a stdio MCP server (`solony`, registered via `mcp_config
 
 ### Mandatory Atomic Project Lifecycle Rule
 
-Every **Atomic Project** session MUST report progress to the Solony board via `solony_set_progress` (do not end a session after `git commit` without updating board progress):
-1. **On Start:** Call `solony_set_progress` with `status: "IN_PROGRESS"` and an initial `percent` (e.g., `5`–`15`) once you begin investigating or implementing.
-2. **At Checkpoints / State Changes:** Call `solony_set_progress` at major milestones, or set `status: "WAITING_FOR_USER"` / `"BLOCKED"` if paused for user input or blocked.
-3. **Before Concluding:** Always call `solony_set_progress` with `percent: 100`, `status: "COMPLETED"`, and a 1-sentence `reason` after tests pass and changes are committed.
+Every **Atomic Project** session MUST report progress to the Solony board via `solony_set_progress` (do not end a session after finishing work without updating board progress):
+1. **On Start:** Call `solony_set_progress` with `status: "IN_PROGRESS"` and an initial `percent` (e.g., `5`–`15`) once you begin working on the task.
+2. **At Intermediate Checkpoints (~Every 10–20%):** Call `solony_set_progress` at meaningful intermediate milestones — roughly every ~10–20% of progress or upon completing each major sub-step — with a concise 1-sentence `reason` (never only at start and completion, and never fake or interpolate percentages), or set `status: "WAITING_FOR_USER"` / `"BLOCKED"` if paused for user input or blocked.
+3. **Before Concluding:** Always call `solony_set_progress` with `percent: 100`, `status: "COMPLETED"`, and a 1-sentence `reason` once all deliverables and verification are complete.
 
 ### Roadmap, Model & GitHub Issue Tools
 

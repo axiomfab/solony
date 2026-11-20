@@ -223,7 +223,8 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
     assert.ok(launchPlan.prompt.startsWith('/plan Start an Atomic Project addressing Roadmap Milestone [R5.1]'));
     assert.match(launchPlan.prompt, /\[Execution Model Preference: gemini-4-argon-medium\]/);
     assert.match(launchPlan.prompt, /\[Worktree Isolation:.*leave merging into main to the user via the Solony UI\]/);
-    assert.match(launchPlan.prompt, /\[Solony Progress Reporting:.*solony_set_progress.*100.*COMPLETED.*\]/);
+    assert.match(launchPlan.prompt, /\[Solony Progress Reporting:.*solony_set_progress.*10–20%.*100.*COMPLETED.*\]/);
+    assert.match(launchPlan.prompt, /completed sub-step/);
     assert.match(launchPlan.prompt, /Ensure zero regressions\./);
     assert.equal(launchPlan.worktree.isLinkedWorktree, true);
     assert.ok(existsSync(launchPlan.worktree.worktreePath));
@@ -236,7 +237,7 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
     });
     assert.equal(launchGoal.formattedTitle, 'Quick maintenance fix');
     assert.ok(launchGoal.prompt.startsWith('/goal Start an Atomic Project addressing Quick maintenance fix.'));
-    assert.match(launchGoal.prompt, /\[Solony Progress Reporting:.*solony_set_progress.*100.*COMPLETED.*\]/);
+    assert.match(launchGoal.prompt, /\[Solony Progress Reporting:.*solony_set_progress.*10–20%.*100.*COMPLETED.*\]/);
     assert.equal(launchGoal.worktree.isLinkedWorktree, false);
     assert.equal(launchGoal.worktree.branchName, 'main');
   } finally {
