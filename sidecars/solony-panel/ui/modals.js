@@ -714,26 +714,15 @@
       <div class="modal-section section-git">
         <div class="modal-section-header tone-git">
           <span class="modal-section-icon" id="lw-git-strategy-icon">${gitIconHtml}</span>
-          <span>Git &amp; Execution</span>
+          <span>Git</span>
         </div>
-        <div class="modal-two-col-grid">
-          <div class="form-group" style="min-width:0;margin-bottom:0">
-            <label for="inp-lw-branch-strategy">Branch &amp; Worktree Strategy</label>
-            <select id="inp-lw-branch-strategy">
-              <option value="isolated_worktree"${branchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
-              <option value="current_branch"${branchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
-              <option value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>Custom Feature Branch</option>
-            </select>
-          </div>
-          <div class="form-group" style="min-width:0;margin-bottom:0">
-            <label for="inp-lw-mode">Execution Mode</label>
-            <select id="inp-lw-mode">
-              <option value="standard" selected>Standard Execution</option>
-              <option value="plan">Plan First (/plan)</option>
-              <option value="goal">Autonomous Goal (/goal)</option>
-              <option value="boost">Deep Boost (/boost)</option>
-            </select>
-          </div>
+        <div class="form-group" style="min-width:0;margin-bottom:0">
+          <label for="inp-lw-branch-strategy">Branch &amp; Worktree Strategy</label>
+          <select id="inp-lw-branch-strategy">
+            <option value="isolated_worktree"${branchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
+            <option value="current_branch"${branchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
+            <option value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>Custom Feature Branch</option>
+          </select>
         </div>
         <div class="form-group" id="grp-lw-custom-branch" style="display:${branchStrategy === 'custom_branch' ? 'flex' : 'none'};margin-top:8px;margin-bottom:0">
           <label for="inp-lw-custom-branch">Custom Branch Name</label>
@@ -745,12 +734,23 @@
           <span class="modal-section-icon">${aiModelSvg}</span>
           <span>AI Model &amp; Instructions</span>
         </div>
-        <div class="form-group" style="min-width:0;margin-bottom:8px">
-          <div class="lw-model-label-row">
-            <label for="inp-lw-model">AI Model</label>
-            <span id="lw-model-badge" class="${badgeState.className}" title="${escapeAttrHtml(badgeState.tooltip)}"${badgeActionAttrs}>${escapeAttrHtml(badgeState.text)}</span>
+        <div class="modal-two-col-grid" style="margin-bottom:8px">
+          <div class="form-group" style="min-width:0;margin-bottom:0">
+            <div class="lw-model-label-row">
+              <label for="inp-lw-model">AI Model</label>
+              <span id="lw-model-badge" class="${badgeState.className}" title="${escapeAttrHtml(badgeState.tooltip)}"${badgeActionAttrs}>${escapeAttrHtml(badgeState.text)}</span>
+            </div>
+            <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-roadmap-preselected"' : ''}>${modelOptionsHtml}</select>
           </div>
-          <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-roadmap-preselected"' : ''}>${modelOptionsHtml}</select>
+          <div class="form-group" style="min-width:0;margin-bottom:0">
+            <label for="inp-lw-mode">Execution Mode</label>
+            <select id="inp-lw-mode">
+              <option value="standard" selected>Standard Execution</option>
+              <option value="plan">Plan First (/plan)</option>
+              <option value="goal">Autonomous Goal (/goal)</option>
+              <option value="boost">Deep Boost (/boost)</option>
+            </select>
+          </div>
         </div>
         <div class="form-group" style="min-width:0;margin-bottom:0">
           <label for="inp-lw-instructions">Additional Instructions (Optional)</label>

@@ -789,3 +789,41 @@ test('R42 (#81) flat modal sections: Edit & Launch modals use .modal-section hor
   assert.match(launchHtml, /class="modal-section-header tone-git"/);
   assert.match(launchHtml, /class="modal-section-header tone-ai"/);
 });
+
+test('R55 (#88) Launch Worker modal: Execution Mode lives in AI Model & Instructions 2-col grid, not Git section', () => {
+  const html = buildLaunchWorkerForm({
+    title: 'Launch R55 Modal',
+    roadmap: SAMPLE_ROADMAP,
+    issues: ['#88'],
+    issueCatalog: SAMPLE_ISSUES,
+    roadmapItemId: 'R42',
+    availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
+  });
+
+  const gitIdx = html.indexOf('class="modal-section section-git"');
+  const aiIdx = html.indexOf('class="modal-section section-ai"');
+  assert.ok(gitIdx > 0 && aiIdx > gitIdx);
+
+  const gitSectionHtml = html.slice(gitIdx, aiIdx);
+  const aiSectionHtml = html.slice(aiIdx);
+
+  // Git section header is renamed back to Git and contains only branch/worktree controls
+  assert.match(gitSectionHtml, /<span>Git<\/span>/);
+  assert.doesNotMatch(gitSectionHtml, /Git\s*&amp;\s*Execution/);
+  assert.match(gitSectionHtml, /id="inp-lw-branch-strategy"/);
+  assert.match(gitSectionHtml, /id="grp-lw-custom-branch"/);
+  assert.doesNotMatch(gitSectionHtml, /id="inp-lw-mode"/);
+
+  // AI Model & Instructions section houses AI Model + Execution Mode side-by-side above Additional Instructions
+  assert.match(aiSectionHtml, /<span>AI Model &amp; Instructions<\/span>/);
+  assert.match(aiSectionHtml, /class="modal-two-col-grid"/);
+  const modelIdx = aiSectionHtml.indexOf('id="inp-lw-model"');
+  const badgeIdx = aiSectionHtml.indexOf('id="lw-model-badge"');
+  const modeIdx = aiSectionHtml.indexOf('id="inp-lw-mode"');
+  const instrIdx = aiSectionHtml.indexOf('id="inp-lw-instructions"');
+  assert.ok(badgeIdx > 0 && modelIdx > badgeIdx && modeIdx > modelIdx && instrIdx > modeIdx);
+
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.modal-two-col-grid\s*>\s*\*\s*\{[\s\S]*?min-width:\s*0;/);
+  assert.match(stylesCss, /\.modal-two-col-grid\s*>\s*\.form-group\s*>\s*select\s*\{[\s\S]*?margin-top:\s*auto;/);
+});

@@ -1905,6 +1905,10 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   min-width: 0;
 }
 
+.modal-two-col-grid > .form-group > select {
+  margin-top: auto;
+}
+
 .modal-section {
   display: flex;
   flex-direction: column;
