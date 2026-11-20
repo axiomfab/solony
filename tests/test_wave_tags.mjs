@@ -381,18 +381,24 @@ test('renderWaveBadge, sortRoadmapByWave, Roadmap Sort Persistence & renderWorks
   const sorted = sortRoadmapByWave(roadmap);
   assert.deepEqual(sorted.map((m) => m.id), ['R6', 'R5', 'R4', 'R3', 'R2', 'R1']);
 
-  // Row rendering shows compact Wave pill, strips [wave:1a] & duplicate [#91], keeps backtick `[wave:N]`
+  // Row rendering omits inline Wave pill (replaced by wave-grouped sections), strips [wave:1a] & duplicate [#91], keeps backtick `[wave:N]`
   const rowHtml = renderRoadmapRow(roadmap[4], false, new Set());
-  assert.match(rowHtml, /<span class="wave-pill" data-wave="1a" title="Execution Wave 1a">Wave 1a<\/span>/);
+  assert.doesNotMatch(rowHtml, /wave-pill/);
   assert.match(rowHtml, /<span class="roadmap-title">Support `\[wave:N\]` Tag<\/span>/);
   assert.doesNotMatch(rowHtml, /\[wave:1a\]/);
 
-  // Panel rendering with roadmapSortMode: 'wave' orders milestones in DOM accordingly
+  // Panel rendering with roadmapSortMode: 'wave' groups open milestones into wave sections in natural order
   const panelHtml = renderWorkspaceTabPanel(
     { workspace: { name: 'Solony', roadmapFile: '.solony/ROADMAP.md', roadmap } },
     { activeTab: 'roadmap', scratchExpanded: false, roadmapSortMode: 'wave' }
   );
   assert.match(panelHtml, /id="select-roadmap-sort"/);
+  assert.doesNotMatch(panelHtml, /wave-pill/);
+  assert.match(panelHtml, /data-roadmap-section="wave-1"/);
+  assert.match(panelHtml, /data-roadmap-section="wave-1a"/);
+  assert.match(panelHtml, /data-roadmap-section="wave-1b"/);
+  assert.match(panelHtml, /data-roadmap-section="wave-10"/);
+  assert.match(panelHtml, /data-roadmap-section="wave-unassigned"/);
   const idxR6 = panelHtml.indexOf('>R6<');
   const idxR5 = panelHtml.indexOf('>R5<');
   const idxR4 = panelHtml.indexOf('>R4<');
