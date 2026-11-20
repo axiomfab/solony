@@ -81,3 +81,4 @@
 - [x] **[R46]** Visually Indicate Roadmap-Preselected AI Model in Launch Worker Session Modal [#84] [model:hydrogen]
 - [x] **[R47]** Keep Orchestrator Sessions Active While Subagents Run >10m and Clear Stale `WAITING_FOR_USER` on Resume [#86] [model:carbon]
 - [x] **[R48]** Check Linked Worktree `ROADMAP.md` Shipped State in Archive Modal and No-Op If Already `[x]` [#87] [model:hydrogen]
+- [x] **[R51]** Support Sortable `[wave:N]` Tag on Roadmap Milestones Across Parser, MCP, and UI [#91]
