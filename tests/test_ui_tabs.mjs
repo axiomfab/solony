@@ -65,6 +65,9 @@ const {
   persistWorkersSortMode,
   renderWorkersSortSelect,
   sortBoardCards,
+  resolveInitialRoadmapSectionState,
+  persistRoadmapSectionState,
+  renderRoadmapSection,
   classifyGitErrorForUi
 } = globalThis.SolonyCards;
 const { reconcileWorkersBoard } = globalThis.SolonyReconciler;
@@ -2840,7 +2843,8 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   );
   assert.match(roadmapPanel, /<h4 class="section-title">Roadmap \(0\)<\/h4>/);
   assert.doesNotMatch(roadmapPanel, /Click a milestone to expand sub-items/);
-  assert.match(roadmapPanel, /data-empty-hint="No roadmap milestones"/);
+  assert.match(roadmapPanel, /data-empty-hint="No open or in-progress milestones"/);
+  assert.match(roadmapPanel, /data-empty-hint="No completed milestones"/);
 });
 
 test('classifyGitErrorForUi - Happy Path & Failure Paths', () => {
@@ -5819,3 +5823,123 @@ test('R48 (#87) Linked worktree ROADMAP.md shipped state in Archive modal - Happ
   assert.throws(() => resolveArchiveWrapUpDefaults(null, unshippedMainRoadmap), { name: 'TypeError' });
   assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 'x' }, 'bad'), { name: 'TypeError' });
 });
+
+test('R49 (#89) Collapsible Roadmap Sections (Open/In-Progress vs Completed) - Happy Path & Failure Paths', () => {
+  // Happy Path 1: Default section state & localStorage persistence (global + workspace-scoped)
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, v); }
+  };
+  assert.deepEqual(resolveInitialRoadmapSectionState(null), { openExpanded: true, completedExpanded: false });
+  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: true, completedExpanded: false });
+
+  // Corrupted JSON falls back cleanly to defaults
+  store.set('solony.roadmapSectionsState:solony', '{bad-json');
+  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: true, completedExpanded: false });
+
+  const saved = persistRoadmapSectionState(mockStorage, { openExpanded: false, completedExpanded: true }, 'solony');
+  assert.deepEqual(saved, { openExpanded: false, completedExpanded: true });
+  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: false, completedExpanded: true });
+  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage), { openExpanded: false, completedExpanded: true });
+
+  // Happy Path 2: renderWorkspaceTabPanel splits Open/In-Progress (expanded) and Completed (collapsed by default)
+  const mockState = {
+    workspace: {
+      name: 'Solony',
+      roadmapFile: '.solony/ROADMAP.md',
+      roadmap: [
+        { id: 'R1', title: 'Shipped Foundation', status: 'SHIPPED', progress: { percent: 100 }, subTasks: [] },
+        { id: 'R2', title: 'Active Feature', status: 'IN_PROGRESS', progress: { percent: 45 }, subTasks: [{ id: 'R2.1', title: 'Subtask A', done: false }] },
+        { id: 'R3', title: 'Planned Feature', status: 'PLANNED', progress: { percent: 0 }, subTasks: [] }
+      ]
+    }
+  };
+
+  const defaultHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'roadmap',
+    scratchExpanded: false,
+    expandedMilestones: new Set(['R2']),
+    pendingRoadmapIds: new Set()
+  });
+
+  // Open / In Progress section (count 2) is expanded by default
+  assert.match(defaultHtml, /data-roadmap-section="open"/);
+  assert.match(defaultHtml, /data-toggle-roadmap-section="open" aria-expanded="true" aria-controls="roadmap-list-open"/);
+  assert.match(defaultHtml, /Open \/ In Progress[\s\S]*?\(2\)/);
+  assert.match(defaultHtml, /<div id="roadmap-list-open" class="roadmap-list"/);
+  assert.doesNotMatch(defaultHtml, /<div id="roadmap-list-open" class="roadmap-list hidden"/);
+
+  // Completed section (count 1) is collapsed by default
+  assert.match(defaultHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
+  assert.match(defaultHtml, /data-toggle-roadmap-section="completed" aria-expanded="false" aria-controls="roadmap-list-completed"/);
+  assert.match(defaultHtml, /Completed[\s\S]*?\(1\)/);
+  assert.match(defaultHtml, /<div id="roadmap-list-completed" class="roadmap-list hidden"/);
+
+  // Verify items are placed in their respective sections and subtasks / + Worker / + Milestone are preserved
+  const openListIdx = defaultHtml.indexOf('id="roadmap-list-open"');
+  const completedListIdx = defaultHtml.indexOf('id="roadmap-list-completed"');
+  const r2Idx = defaultHtml.indexOf('>R2<');
+  const r3Idx = defaultHtml.indexOf('>R3<');
+  const r1Idx = defaultHtml.indexOf('>R1<');
+  assert.ok(openListIdx > 0 && r2Idx > openListIdx && r3Idx > openListIdx && r2Idx < completedListIdx && r3Idx < completedListIdx);
+  assert.ok(r1Idx > completedListIdx);
+  assert.match(defaultHtml, /Subtask A/);
+  assert.match(defaultHtml, /data-new-sess-roadmap="R2"/);
+  assert.match(defaultHtml, /id="btn-add-roadmap"/);
+
+  // Happy Path 3: Toggled section state expands Completed and collapses Open/In-Progress
+  const toggledHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'roadmap',
+    scratchExpanded: false,
+    roadmapSections: { openExpanded: false, completedExpanded: true }
+  });
+  assert.match(toggledHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="open">/);
+  assert.match(toggledHtml, /data-toggle-roadmap-section="open" aria-expanded="false"/);
+  assert.match(toggledHtml, /<div id="roadmap-list-open" class="roadmap-list hidden"/);
+  assert.match(toggledHtml, /<section class="roadmap-section" data-roadmap-section="completed">/);
+  assert.match(toggledHtml, /data-toggle-roadmap-section="completed" aria-expanded="true"/);
+  assert.match(toggledHtml, /<div id="roadmap-list-completed" class="roadmap-list"/);
+
+  // Verify app.js wiring and styles.css classes
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appJs, /resolveInitialRoadmapSectionState/);
+  assert.match(appJs, /persistRoadmapSectionState/);
+  assert.match(appJs, /data-toggle-roadmap-section/);
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.roadmap-sections\s*\{/);
+  assert.match(stylesCss, /\.roadmap-section-header\s*\{/);
+
+  // Failure Path 1: Invalid inputs to resolveInitialRoadmapSectionState / persistRoadmapSectionState throw TypeError
+  assert.throws(() => resolveInitialRoadmapSectionState(/** @type {any} */ ({})), {
+    name: 'TypeError',
+    message: /CRITICAL: storage must be null, undefined, or a Storage-like object/
+  });
+  assert.throws(() => persistRoadmapSectionState(mockStorage, /** @type {any} */ ({ openExpanded: 'yes', completedExpanded: false })), {
+    name: 'TypeError',
+    message: /CRITICAL: sectionState\.openExpanded must be a boolean\./
+  });
+  assert.throws(() => persistRoadmapSectionState(mockStorage, { openExpanded: true, completedExpanded: /** @type {any} */ (1) }), {
+    name: 'TypeError',
+    message: /CRITICAL: sectionState\.completedExpanded must be a boolean\./
+  });
+
+  // Failure Path 2: Invalid inputs to renderRoadmapSection / renderWorkspaceTabPanel roadmapSections throw TypeError
+  assert.throws(() => renderRoadmapSection(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+  assert.throws(() => renderRoadmapSection({ sectionKey: '', title: 'Open', items: [], isExpanded: true, expandedMilestones: new Set(), emptyHint: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.sectionKey must be a non-empty string\./
+  });
+  assert.throws(() => renderWorkspaceTabPanel(mockState, {
+    activeTab: 'roadmap',
+    scratchExpanded: false,
+    roadmapSections: /** @type {any} */ ('bad')
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts\.roadmapSections must be a non-null plain object\./
+  });
+});
+
