@@ -89,4 +89,4 @@
   - [ ] **[R53.1]** Lock Git actions and show active status while worker resolves merge conflict, with explicit completion signal [#93]
   - [ ] **[R53.2]** Automatically trigger worker to resolve `MERGE_CONFLICT` on failed wrap-up merge and show resolving status [#94]
   - [ ] **[R53.3]** Disable and gray out `Archive / Close session` menu item while worker is actively working [#95]
-- [ ] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96] [model:hydrogen]
+- [x] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96] [model:hydrogen]

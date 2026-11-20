@@ -2787,8 +2787,8 @@
           <div class="card-header-left">
             ${!isScratch ? `
               <div class="card-inline-progress tone-${progressTone}${isActiveProgress ? ' is-active' : ''}" data-checkpoint-status="${checkpointStatus}" title="${escapeHtml(progressBarTooltip)}">
-                <span class="card-progress-pct">${progressLabel}</span>
-                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div>${isActiveProgress && progressPct === 0 ? '<span class="card-progress-dot" style="left:0" aria-hidden="true"></span>' : ''}</div>
+                ${isActiveProgress ? `<span class="card-progress-sparkle" aria-hidden="true">${getAiModelSvg()}</span>` : ''}<span class="card-progress-pct">${progressLabel}</span>
+                <div class="card-progress-track"><div class="card-progress-fill" style="width:${progressPct}%"></div></div>
               </div>
             ` : ''}
             <div class="card-title-text" title="${escapeHtml(label)}">
