@@ -1831,7 +1831,8 @@ test('Active worker green progress tone & removal of 4-dot header loading spinne
   );
   assert.match(workingCardHtml, /class="project-card session-card is-working"/);
   assert.match(workingCardHtml, /class="card-inline-progress tone-healthy is-active"/);
-  assert.match(workingCardHtml, /class="card-progress-dot"/);
+  assert.match(workingCardHtml, /class="card-progress-sparkle"/);
+  assert.doesNotMatch(workingCardHtml, /card-progress-dot/);
   assert.doesNotMatch(workingCardHtml, /tone-waiting/);
   assert.doesNotMatch(workingCardHtml, /working-dots/);
 
@@ -1847,7 +1848,7 @@ test('Active worker green progress tone & removal of 4-dot header loading spinne
     false
   );
   assert.match(waitingCardHtml, /class="card-inline-progress tone-waiting"/);
-  assert.doesNotMatch(waitingCardHtml, /card-progress-dot/);
+  assert.doesNotMatch(waitingCardHtml, /card-progress-sparkle|card-progress-dot/);
   assert.doesNotMatch(waitingCardHtml, /working-dots/);
 
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
@@ -1954,7 +1955,7 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 50, status: 'BLOCKED' } }), 'stalled');
   assert.equal(resolveSessionProgressTone({ isWorking: false, progress: { percent: 100, status: 'COMPLETED' } }), 'completed');
 
-  // 3. Actively Working (IN_PROGRESS + isWorking: true) -> emerald green bar with blinking dot (.tone-healthy.is-active)
+  // 3. Actively Working (IN_PROGRESS + isWorking: true) -> emerald green bar with animated AI sparkle (.tone-healthy.is-active)
   const workingCard = renderSessionCard(
     {
       conversationId: 'r4-working-11111111',
@@ -1966,11 +1967,12 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
     false
   );
   assert.match(workingCard, /class="card-inline-progress tone-healthy is-active"/);
+  assert.match(workingCard, /class="card-progress-sparkle"/);
   assert.doesNotMatch(workingCard, /card-progress-dot/);
   assert.match(workingCard, /data-checkpoint-status="IN_PROGRESS"/);
   assert.match(workingCard, /<span class="card-progress-pct">55%<\/span>/);
 
-  // 4. Idle In-Progress (IN_PROGRESS + isWorking: false) -> static emerald green bar (.tone-healthy without .is-active or dot)
+  // 4. Idle In-Progress (IN_PROGRESS + isWorking: false) -> static emerald green bar (.tone-healthy without .is-active or sparkle)
   const idleInProgCard = renderSessionCard(
     {
       conversationId: 'r4-idle-22222222',
@@ -1982,7 +1984,7 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
     false
   );
   assert.match(idleInProgCard, /class="card-inline-progress tone-healthy"/);
-  assert.doesNotMatch(idleInProgCard, /is-active|is-pulsing|card-progress-dot/);
+  assert.doesNotMatch(idleInProgCard, /is-active|is-pulsing|card-progress-dot|card-progress-sparkle/);
 
   // 5. Waiting for User (WAITING_FOR_USER) -> warm amber bar (.tone-waiting) + blinking chat icon (.is-waiting-user)
   const waitingCard = renderSessionCard(
@@ -2017,9 +2019,11 @@ test('High-Level Checkpoint Status Enum & Animated Progress Bar States (R4 / #20
 
   // 7. Verify CSS keyframes and tone-completed styles exist in styles.css
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(stylesCss, /@keyframes solony-progress-dot-blink/);
+  assert.match(stylesCss, /@keyframes solony-sparkle-pulse/);
+  assert.match(stylesCss, /@keyframes solony-progress-shimmer/);
   assert.match(stylesCss, /\.card-inline-progress\.tone-completed \.card-progress-fill/);
-  assert.match(stylesCss, /\.card-progress-dot/);
+  assert.match(stylesCss, /\.card-progress-sparkle/);
+  assert.doesNotMatch(stylesCss, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
 });
 
 test('High-Level Checkpoint Status Enum (R4 / #20) - Failure Path 1 & 2: resolveSessionCheckpointStatus throws TypeError on invalid sess or options', () => {
@@ -2485,7 +2489,7 @@ test('isSessionProgressPulsing (#26) - Failure Path 1 & 2: throws TypeError when
   });
 });
 
-test('Active 0% worker progress bar & blinking dot indicator (#26, R27 / #57) - Happy Path: renders blinking dot at 0% working state without glowing pulse', async () => {
+test('Active 0% worker progress bar, AI sparkle & smooth shimmer (#26, R27 / #57, R54 / #96) - Happy Path: renders animated AI sparkle and smooth shimmer at 0% working state without blinking dot', async () => {
   const fsMod = await import('node:fs');
 
   // 1. Worker session actively working at 0% progress
@@ -2498,26 +2502,29 @@ test('Active 0% worker progress bar & blinking dot indicator (#26, R27 / #57) - 
   };
 
   const html = renderSessionCard(sess0pctWorking, false);
-  // Must render is-active on inline progress container (and no legacy is-pulsing)
+  // Must render is-active on inline progress container (and no legacy is-pulsing or card-progress-dot)
   assert.match(html, /class="card-inline-progress tone-healthy is-active"/);
-  assert.doesNotMatch(html, /is-pulsing/);
-  // Must render 0% percentage text
-  assert.ok(html.includes('<span class="card-progress-pct">0%</span>'));
-  // Must render 0% width fill and blinking dot within progress track
-  assert.ok(html.includes('<div class="card-progress-track"><div class="card-progress-fill" style="width:0%"></div><span class="card-progress-dot" style="left:0" aria-hidden="true"></span></div>'));
+  assert.doesNotMatch(html, /is-pulsing|card-progress-dot/);
+  // Must render animated AI sparkle next to 0% percentage text
+  assert.match(html, /<span class="card-progress-sparkle" aria-hidden="true">.*<\/span><span class="card-progress-pct">0%<\/span>/);
+  // Must render 0% width fill within progress track without blinking dot
+  assert.ok(html.includes('<div class="card-progress-track"><div class="card-progress-fill" style="width:0%"></div></div>'));
 
   // 2. Verify CSS properties in styles.css
   const stylesContent = fsMod.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
 
-  // Verify blinking dot keyframes and sizing equal to progress track height (6px x 6px)
-  assert.match(stylesContent, /@keyframes solony-progress-dot-blink/);
-  assert.match(stylesContent, /\.card-progress-dot\s*\{[^}]*width:\s*6px;\s*height:\s*6px;\s*border-radius:\s*50%;/s);
-  assert.match(stylesContent, /animation:\s*solony-progress-dot-blink\s+[^;]*steps\(1,\s*end\)/);
+  // Verify sparkle pulse and smooth shimmer keyframes, and removal of blinking dot/bar animations
+  assert.match(stylesContent, /@keyframes solony-sparkle-pulse/);
+  assert.match(stylesContent, /@keyframes solony-progress-shimmer/);
+  assert.match(stylesContent, /\.card-progress-sparkle\s*\{[^}]*animation:\s*solony-sparkle-pulse\s+1\.8s\s+ease-in-out\s+infinite;/s);
+  assert.match(stylesContent, /\.card-inline-progress\.is-active \.card-progress-track::after\s*\{[^}]*animation:\s*solony-progress-shimmer\s+1\.6s\s+ease-in-out\s+infinite;/s);
 
-  // Verify legacy glowing pulse animations are removed
+  // Verify legacy blinking/glowing pulse animations are removed
   assert.doesNotMatch(stylesContent, /@keyframes solony-track-pulse/);
   assert.doesNotMatch(stylesContent, /@keyframes solony-percentage-pulse/);
   assert.doesNotMatch(stylesContent, /@keyframes solony-progress-bar-pulse/);
+  assert.doesNotMatch(stylesContent, /@keyframes solony-progress-dot-blink/);
+  assert.doesNotMatch(stylesContent, /\.card-progress-dot/);
 });
 
 test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Happy Path: persists and reads workspace-scoped and global sort mode', () => {
@@ -3227,8 +3234,9 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.doesNotMatch(css, /@keyframes solony-working-border-pulse/);
   assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,/s);
-  assert.match(css, /@keyframes solony-progress-dot-blink/);
-  assert.match(css, /\.card-progress-dot\s*\{[^}]*animation:\s*solony-progress-dot-blink\s+1s\s+steps\(1,\s*end\)\s+infinite;/s);
+  assert.match(css, /@keyframes solony-sparkle-pulse/);
+  assert.match(css, /@keyframes solony-progress-shimmer/);
+  assert.doesNotMatch(css, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
   assert.match(css, /\.project-card\[data-status-tone="waiting"\]\s*\{\s*border-color:\s*rgba\(245,\s*158,\s*11,/);
   assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\]\s*\{\s*border-color:\s*rgba\(148,\s*163,\s*184,/);
   assert.match(css, /\.project-card\[data-status-tone="healthy"\]\s*\{\s*border-color:\s*rgba\(34,\s*197,\s*94,/);
@@ -4540,7 +4548,7 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
   const fs = await import('node:fs');
   const path = await import('node:path');
 
-  // 1. Active session at 75% shows .is-active without dot (fill + pct blink instead)
+  // 1. Active session at 75% shows .is-active and .card-progress-sparkle without dot
   const active75Html = renderSessionCard({
     conversationId: 'r27-active-75',
     title: '[R27] Active 75%',
@@ -4549,6 +4557,7 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
     git: { branch: 'feat/r27', uncommittedFiles: 0 }
   }, false);
   assert.match(active75Html, /class="card-inline-progress tone-healthy is-active"/);
+  assert.match(active75Html, /class="card-progress-sparkle"/);
   assert.doesNotMatch(active75Html, /card-progress-dot/);
 
   // 2. Idle session at 75% does NOT show the dot
@@ -4646,26 +4655,28 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
     scratchSessions: []
   }, renderers);
   const cardNode = activeGrid.children[0];
-  assert.doesNotMatch(cardNode.innerHTML, /card-progress-dot/);
+  assert.doesNotMatch(cardNode.innerHTML, /card-progress-sparkle|card-progress-dot/);
 
   reconcileWorkersBoard(mockDoc, {
     atomicProjects: [{ conversationId: 'r27-sync', title: 'Sync', isWorking: true, progress: { percent: 0, status: 'IN_PROGRESS' } }],
     scratchSessions: []
   }, renderers);
   assert.equal(activeGrid.children[0], cardNode);
-  assert.match(cardNode.innerHTML, /card-progress-dot/);
+  assert.match(cardNode.innerHTML, /card-progress-sparkle/);
+  assert.doesNotMatch(cardNode.innerHTML, /card-progress-dot/);
 
   reconcileWorkersBoard(mockDoc, {
     atomicProjects: [{ conversationId: 'r27-sync', title: 'Sync', isWorking: false, progress: { percent: 0, status: 'IN_PROGRESS' } }],
     scratchSessions: []
   }, renderers);
   assert.equal(activeGrid.children[0], cardNode);
-  assert.doesNotMatch(cardNode.innerHTML, /card-progress-dot/);
+  assert.doesNotMatch(cardNode.innerHTML, /card-progress-sparkle|card-progress-dot/);
 
-  // 5. styles.css tracks height == dot height (6px) and sharp steps(1, end) cadence
+  // 5. styles.css tracks height == 6px and uses smooth sparkle + shimmer instead of steps(1, end) dot blink
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.match(css, /\.card-progress-track\s*\{[^}]*position:\s*relative;[^}]*height:\s*6px;/s);
-  assert.match(css, /\.card-progress-dot\s*\{[^}]*width:\s*6px;\s*height:\s*6px;[^}]*steps\(1,\s*end\)/s);
+  assert.match(css, /\.card-progress-sparkle\s*\{[^}]*animation:\s*solony-sparkle-pulse/s);
+  assert.doesNotMatch(css, /\.card-progress-dot/);
 });
 
 test('R27 (#57) Blinking progress-bar dot - Failure Paths: blocked or git-error active sessions do not render blinking dot and invalid inputs throw TypeError', () => {
@@ -4745,18 +4756,19 @@ test('R32 (#67, #68) Three green shades, 0%-only blinking dot, and synchronized 
   assert.match(active100Html, /class="card-inline-progress tone-completed is-active"/);
   assert.doesNotMatch(active100Html, /card-progress-dot/);
 
-  // #68: 0% active renders dot at left:0; >0% active omits dot and blinks fill + pct synchronously
+  // #68: 0% active renders animated AI sparkle without dot; >0% active omits dot and uses smooth shimmer
   const active0Html = renderSessionCard({
     conversationId: 'r32-active-0',
     title: 'Active 0%',
     isWorking: true,
     progress: { percent: 0, status: 'IN_PROGRESS' }
   }, false);
-  assert.match(active0Html, /<span class="card-progress-dot" style="left:0" aria-hidden="true"><\/span>/);
+  assert.match(active0Html, /<span class="card-progress-sparkle" aria-hidden="true">/);
+  assert.doesNotMatch(active0Html, /card-progress-dot/);
 
-  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{[^}]*animation:\s*solony-progress-dot-blink\s+1s\s+steps\(1,\s*end\)\s+infinite;\s*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-track::after\s*\{[^}]*animation:\s*solony-progress-shimmer\s+1\.6s\s+ease-in-out\s+infinite;\s*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
   assert.doesNotMatch(css, /\.card-inline-progress\.is-active\s+\.card-progress-pct\s*,\s*\.card-inline-progress\.is-active\s+\.card-progress-fill/s);
-  assert.match(css, /\.card-progress-dot\s*\{[^}]*left:\s*0;[^}]*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
+  assert.match(css, /\.card-progress-sparkle\s*\{[^}]*animation-delay:\s*var\(--solony-blink-delay,\s*0ms\);/s);
 
   // #68: syncBlinkPhase sets deterministic negative delay on .card-inline-progress.is-active
   const styleCalls = [];
@@ -6218,5 +6230,75 @@ test('R53 (#93, #94, #95) Git Popover Conflict Lock, Resolving Status Banner/Nar
   assert.throws(() => renderGitStatusChip({ conversationId: 'c1', git: { branch: 'main' } }, /** @type {any} */ ({ isResolvingConflict: 'yes' })), {
     name: 'TypeError',
     message: /CRITICAL: options\.isResolvingConflict must be a boolean when provided\./
+  });
+});
+
+test('R54 (#96) Animated AI sparkle icon and smooth bar shimmer for active workers - Happy Path & Failure Paths', () => {
+  const { syncBlinkPhase } = globalThis.SolonyReconciler;
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  // Happy Path 1: Active workers at 0%, 45%, and 100% render animated AI sparkle next to % and .is-active without blinking dot
+  for (const [percent, status] of [[0, 'IN_PROGRESS'], [45, 'IN_PROGRESS'], [100, 'COMPLETED']]) {
+    const html = renderSessionCard({
+      conversationId: `r54-active-${percent}`,
+      title: `[R54] Active ${percent}%`,
+      isWorking: true,
+      progress: { percent, status },
+      git: { branch: 'feat/r54', uncommittedFiles: 0 }
+    }, false);
+    assert.match(html, /class="card-inline-progress tone-(healthy|completed) is-active"/);
+    assert.match(html, /<span class="card-progress-sparkle" aria-hidden="true"><svg class="meta-icon ai-model-icon"/);
+    assert.match(html, new RegExp(`<span class="card-progress-sparkle" aria-hidden="true">.*?<\\/span><span class="card-progress-pct">${percent}%<\\/span>`));
+    assert.doesNotMatch(html, /card-progress-dot/);
+  }
+
+  // Happy Path 2: CSS uses smooth sparkle pulse + track shimmer and removes hard blinking dot/fill
+  assert.match(css, /@keyframes solony-sparkle-pulse/);
+  assert.match(css, /@keyframes solony-progress-shimmer/);
+  assert.match(css, /\.card-progress-sparkle\s*\{[^}]*color:\s*#4ade80;[^}]*animation:\s*solony-sparkle-pulse\s+1\.8s\s+ease-in-out\s+infinite;/s);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-track::after\s*\{[^}]*animation:\s*solony-progress-shimmer\s+1\.6s\s+ease-in-out\s+infinite;/s);
+  assert.doesNotMatch(css, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
+
+  // Failure Path 1: Idle, waiting, blocked, and git-error sessions do NOT render .card-progress-sparkle or .is-active
+  const idleHtml = renderSessionCard({
+    conversationId: 'r54-idle',
+    title: '[R54] Idle',
+    isWorking: false,
+    progress: { percent: 45, status: 'IN_PROGRESS' }
+  }, false);
+  assert.doesNotMatch(idleHtml, /card-progress-sparkle|is-active/);
+
+  const waitingHtml = renderSessionCard({
+    conversationId: 'r54-waiting',
+    title: '[R54] Waiting',
+    isWorking: false,
+    progress: { percent: 45, status: 'WAITING_FOR_USER' }
+  }, false);
+  assert.doesNotMatch(waitingHtml, /card-progress-sparkle|is-active/);
+
+  const blockedActiveHtml = renderSessionCard({
+    conversationId: 'r54-blocked',
+    title: '[R54] Blocked',
+    isWorking: true,
+    progress: { percent: 45, status: 'BLOCKED' }
+  }, false);
+  assert.doesNotMatch(blockedActiveHtml, /card-progress-sparkle|is-active/);
+
+  const gitErrActiveHtml = renderSessionCard({
+    conversationId: 'r54-git-err',
+    title: '[R54] Git Error',
+    isWorking: true,
+    progress: { percent: 45, status: 'IN_PROGRESS' }
+  }, false, { gitActionErrors: new Map([['r54-git-err', 'Merge conflict']]) });
+  assert.doesNotMatch(gitErrActiveHtml, /card-progress-sparkle|is-active/);
+
+  // Failure Path 2: Invalid inputs to isSessionProgressPulsing and syncBlinkPhase throw TypeError
+  assert.throws(() => isSessionProgressPulsing(null), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => syncBlinkPhase(null, 1000), {
+    name: 'TypeError',
+    message: /CRITICAL: container must be a DOM element\./
   });
 });
