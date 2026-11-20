@@ -15,6 +15,12 @@
   const MAXIMIZE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
   const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
+  const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
+
+  function getAiModelSvg() {
+    const rootObj = typeof window !== 'undefined' ? window : globalThis;
+    return (rootObj.SolonyChipPicker && rootObj.SolonyChipPicker.AI_MODEL_SVG) || FALLBACK_AI_MODEL_SVG;
+  }
   const LOADER_HTML = `<span class="working-dots" title="Agent is actively working..."><span></span><span></span><span></span><span></span></span>`;
   const BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
   const SCRATCH_EXPANDED_STORAGE_KEY = 'solony.scratchExpanded';
@@ -615,6 +621,75 @@
       return extractInlineRoadmapTagsUi(item.title).wave;
     }
     return null;
+  }
+
+  /**
+   * Resolves the effective `[model:...]` tag for a roadmap milestone or subtask without
+   * inheriting from a parent milestone.
+   * @param {object|null|undefined} item
+   * @returns {string|null}
+   */
+  function resolveEffectiveItemRecommendedModel(item) {
+    if (item && typeof item.recommendedModel === 'string' && item.recommendedModel.trim()) {
+      return item.recommendedModel.trim().toLowerCase();
+    }
+    if (item && typeof item.title === 'string' && item.title) {
+      const fromTitle = extractInlineRoadmapTagsUi(item.title).recommendedModel;
+      if (fromTitle) return fromTitle;
+    }
+    if (item && typeof item.description === 'string' && item.description) {
+      return extractInlineRoadmapTagsUi(item.description).recommendedModel;
+    }
+    return null;
+  }
+
+  /**
+   * Formats the hover tooltip for a roadmap item's recommended AI model icon.
+   * @param {string|null|undefined} recommendedModel
+   * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
+   * @returns {string}
+   */
+  function resolveRecommendedModelTooltip(recommendedModel, availableModels = []) {
+    if (recommendedModel === null || recommendedModel === undefined) return '';
+    if (typeof recommendedModel !== 'string') {
+      throw new TypeError('CRITICAL: recommendedModel must be a string, null, or undefined.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    const cleanTag = recommendedModel.trim();
+    if (!cleanTag) return '';
+
+    const rootObj = typeof window !== 'undefined' ? window : globalThis;
+    let resolvedModelId = null;
+    if (rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
+      try {
+        resolvedModelId = rootObj.SolonyModals.resolveModelIdForTag(
+          cleanTag,
+          availableModels.length > 0 ? availableModels : undefined
+        );
+      } catch {
+        resolvedModelId = null;
+      }
+    }
+
+    const displayLabel = (resolvedModelId && resolvedModelId !== 'default')
+      ? (formatModelDisplayLabel(resolvedModelId, availableModels) || resolvedModelId)
+      : (formatModelDisplayLabel(cleanTag, availableModels) || cleanTag);
+    return `Recommended model: ${displayLabel}`;
+  }
+
+  /**
+   * Renders the AI sparkle icon with recommended model tooltip for a roadmap row/subrow,
+   * or an empty string when no `recommendedModel` is set.
+   * @param {string|null|undefined} recommendedModel
+   * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
+   * @returns {string}
+   */
+  function renderRecommendedModelIcon(recommendedModel, availableModels = []) {
+    const tooltip = resolveRecommendedModelTooltip(recommendedModel, availableModels);
+    if (!tooltip) return '';
+    return `<span class="roadmap-model-icon" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${getAiModelSvg()}</span>`;
   }
 
   /**
@@ -2505,9 +2580,12 @@
     return cleaned || extracted.cleanText || String(rawTitle || '').trim();
   }
 
-  function renderRoadmapRow(r, isExpanded, pendingRoadmapIds) {
+  function renderRoadmapRow(r, isExpanded, pendingRoadmapIds, availableModels = []) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) {
       throw new TypeError('CRITICAL: r must be a non-null plain object.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
     }
     const pendingSet = pendingRoadmapIds || new Set();
     const linkedCount = r.activeAtomicProjects?.length || 0;
@@ -2519,6 +2597,8 @@
     const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
     const isParentPending = pendingSet.has(r.id);
     const parentWave = resolveEffectiveItemWave(r);
+    const parentRecommendedModel = resolveEffectiveItemRecommendedModel(r);
+    const parentModelIconHtml = renderRecommendedModelIcon(parentRecommendedModel, availableModels);
     const parentHasIssuePills = Array.isArray(r.linkedIssues) && r.linkedIssues.length > 0;
     const parentDisplayTitle = formatRoadmapRowTitle(r.title, parentHasIssuePills);
 
@@ -2531,6 +2611,8 @@
             const stCls = stDone ? 'checked' : (stProg > 0 ? 'in-progress' : '');
             const isSubPending = pendingSet.has(st.id);
             const stWave = resolveEffectiveItemWave(st) || (typeof st.description === 'string' && st.description ? extractInlineRoadmapTagsUi(st.description).wave : null);
+            const stRecommendedModel = resolveEffectiveItemRecommendedModel(st);
+            const stModelIconHtml = renderRecommendedModelIcon(stRecommendedModel, availableModels);
             const stHasIssuePills = Array.isArray(st.linkedIssues) && st.linkedIssues.length > 0;
             const stDisplayTitle = formatRoadmapRowTitle(st.title, stHasIssuePills);
             const stTooltip = st.description ? formatRoadmapRowTitle(st.description, stHasIssuePills) : stDisplayTitle;
@@ -2545,6 +2627,7 @@
                 </div>
                 <div class="roadmap-right">
                   ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
+                  ${stModelIconHtml}
                   ${isSubPending
                     ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
                     : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(stDisplayTitle)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`
@@ -2576,6 +2659,7 @@
               <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
               <span class="roadmap-pct">${pct}%</span>
             </div>
+            ${parentModelIconHtml}
             ${isParentPending
               ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
               : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(parentDisplayTitle)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`
@@ -2782,9 +2866,13 @@
     if (typeof isExpanded !== 'boolean') {
       throw new TypeError('CRITICAL: opts.isExpanded must be a boolean.');
     }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
 
+    const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
     const expandedSet = expandedMilestones instanceof Set ? expandedMilestones : new Set();
-    const rowsHtml = items.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
+    const rowsHtml = items.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds, availableModels)).join('');
     const listHiddenCls = isExpanded ? '' : ' hidden';
     const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
     const safeKey = escapeHtml(sectionKey.trim());
@@ -2839,6 +2927,9 @@
             return r;
           })
         : roadmap;
+      const availableModels = Array.isArray(viewOpts.availableModels)
+        ? viewOpts.availableModels
+        : (Array.isArray(state.availableModels) ? state.availableModels : []);
       const openMilestones = orderedRoadmap.filter((r) => r && r.status !== 'SHIPPED');
       const completedMilestones = orderedRoadmap.filter((r) => r && r.status === 'SHIPPED');
       const openSectionHtml = renderRoadmapSection({
@@ -2848,6 +2939,7 @@
         isExpanded: openExpanded,
         expandedMilestones: expandedSet,
         pendingRoadmapIds,
+        availableModels,
         emptyHint: 'No open or in-progress milestones'
       });
       const completedSectionHtml = renderRoadmapSection({
@@ -2857,6 +2949,7 @@
         isExpanded: completedExpanded,
         expandedMilestones: expandedSet,
         pendingRoadmapIds,
+        availableModels,
         emptyHint: 'No completed milestones'
       });
       return `
@@ -3386,6 +3479,9 @@
     renderGitChipIcon,
     renderGitStatusChip,
     renderWaveBadge,
+    resolveEffectiveItemRecommendedModel,
+    resolveRecommendedModelTooltip,
+    renderRecommendedModelIcon,
     renderRoadmapRow,
     renderSessionCard,
     renderWorkspaceTabs,

@@ -332,6 +332,25 @@ body {
   opacity: 0.55;
 }
 
+.roadmap-model-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #93c5fd;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.roadmap-model-icon .meta-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.roadmap-row.is-shipped .roadmap-model-icon,
+.roadmap-subrow.is-shipped .roadmap-model-icon {
+  opacity: 0.55;
+}
+
 .roadmap-right {
   display: flex;
   align-items: center;
