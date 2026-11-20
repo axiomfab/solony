@@ -4,7 +4,15 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { isRoadmapItemShipped, loadWorkspaceRoadmap, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
-import { extractSessionSummaryFromBrain, isSessionAlertSilenced, normalizeSessionRoadmapIds, resolveEffectiveSessionProgress } from './session-manager.mjs';
+import {
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  clearSessionResolvingMergeConflict,
+  extractSessionSummaryFromBrain,
+  isSessionAlertSilenced,
+  normalizeSessionRoadmapIds,
+  resolveEffectiveSessionProgress
+} from './session-manager.mjs';
 import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
@@ -173,11 +181,44 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
   const liveArchiveJob = (inMemoryArchiveJobs && typeof inMemoryArchiveJobs === 'object' && inMemoryArchiveJobs[sess.conversationId])
     ? inMemoryArchiveJobs[sess.conversationId]
     : null;
-  const archiveWrapUp = liveArchiveJob
+  let archiveWrapUp = liveArchiveJob
     ? { ...liveArchiveJob }
     : ((sess.archiveWrapUp && typeof sess.archiveWrapUp === 'object' && !Array.isArray(sess.archiveWrapUp))
         ? { ...sess.archiveWrapUp }
         : null);
+
+  const storedResolvingRaw = sess.resolvingMergeConflict;
+  const storedResolving = storedResolvingRaw === true
+    || (Boolean(storedResolvingRaw) && typeof storedResolvingRaw === 'object' && !Array.isArray(storedResolvingRaw) && storedResolvingRaw.active !== false);
+  const conflictStartedMs = Number(sess.mergeConflictResolution?.startedAtMs) || sessUpdatedAtMs || 0;
+  const completedSinceConflictStart = Boolean(
+    (resolvedCheckpointStatus === 'COMPLETED' && Number(resolvedProgress?.updatedAtMs) > conflictStartedMs) ||
+    (/\bmerge\s+conflicts?\s+resolved\b/i.test(String(resolvedProgress?.reason || '')) && Number(resolvedProgress?.updatedAtMs) >= conflictStartedMs)
+  );
+  let effectiveResolvingMergeConflict = storedResolving;
+  let finalProgress = resolvedProgress;
+  if (storedResolving && (!isWorking || completedSinceConflictStart)) {
+    effectiveResolvingMergeConflict = false;
+    if (!isWorking && finalProgress && finalProgress.reason === MERGE_CONFLICT_RESOLVING_MESSAGE) {
+      finalProgress = { ...finalProgress, reason: 'Merge conflict resolution turn completed.' };
+    }
+    if (archiveWrapUp && archiveWrapUp.status === 'RESOLVING_CONFLICT') {
+      archiveWrapUp = {
+        ...archiveWrapUp,
+        active: false,
+        status: 'CONFLICT_RESOLVED',
+        error: null,
+        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE
+      };
+    }
+    if (workspaceRoot && !isHiddenFromBoard) {
+      try {
+        clearSessionResolvingMergeConflict(workspaceRoot, sess.conversationId, { nowMs });
+      } catch {
+        // Non-fatal read-time healing error
+      }
+    }
+  }
 
   const storedModel = (typeof sess.model === 'string' && sess.model.trim() && sess.model.trim().toLowerCase() !== 'default')
     ? sess.model.trim()
@@ -204,6 +245,7 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
     lastPrompt: resolvedLastPrompt,
     ...(resolvedModel ? { model: resolvedModel } : {}),
     ...(resolvedModelLabel ? { modelLabel: resolvedModelLabel } : {}),
+    resolvingMergeConflict: Boolean(effectiveResolvingMergeConflict),
     archiveWrapUp,
     isSubagent: Boolean(sess.isSubagent || brainInfo.isSubagent),
     parentConversationId: sess.parentConversationId || brainInfo.parentConversationId || null,
@@ -216,7 +258,7 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
           ? sess.artifacts
           : (sess.artifacts && typeof sess.artifacts === 'object' ? Object.keys(sess.artifacts).sort() : [])),
     status: resolvedSessionStatus,
-    progress: resolvedProgress,
+    progress: finalProgress,
     isWorking,
     isWaitingForUser,
     lastUserInputMs,
@@ -402,7 +444,12 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   }
   for (const sess of rawSessions) {
     if (sess.archiveWrapUp && !archiveJobs[sess.conversationId]) {
-      if (sess.archiveWrapUp.active === true || (typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())) {
+      if (
+        sess.archiveWrapUp.active === true ||
+        sess.archiveWrapUp.status === 'RESOLVING_CONFLICT' ||
+        sess.archiveWrapUp.status === 'CONFLICT_RESOLVED' ||
+        (typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())
+      ) {
         archiveJobs[sess.conversationId] = {
           conversationId: sess.conversationId,
           ...sess.archiveWrapUp

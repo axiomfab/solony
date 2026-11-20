@@ -29,6 +29,29 @@
   const EXPANDED_IDLE_WORKSPACES_STORAGE_KEY = 'solony.programExpandedIdleWorkspaceIds';
   const MINIMIZED_CARDS_STORAGE_KEY = 'solony.minimizedCardIds';
   const STALE_SESSION_THRESHOLD_MS = 60 * 60 * 1000;
+  const MERGE_CONFLICT_RESOLVING_TEXT = 'Merge conflict detected — worker is resolving it now…';
+  const GIT_RESOLVING_LOCK_TOOLTIP = 'Worker is resolving merge conflict with main…';
+  const ARCHIVE_ACTIVE_WORKER_TOOLTIP = 'Cannot archive while worker is actively running';
+
+  function hasRawResolvingMergeConflictFlag(sess) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) return false;
+    const raw = sess.resolvingMergeConflict;
+    return raw === true || (Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw) && raw.active !== false);
+  }
+
+  /**
+   * Determines whether a worker session is currently locked for active merge-conflict resolution.
+   * Returns `false` when `sess.isWorking` is explicitly `false`.
+   * @param {object} sess
+   * @returns {boolean}
+   */
+  function isSessionResolvingMergeConflict(sess) {
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
+      throw new TypeError('CRITICAL: sess must be a non-null plain object.');
+    }
+    if (!hasRawResolvingMergeConflictFlag(sess)) return false;
+    return sess.isWorking !== false;
+  }
 
   /**
    * Resolves the initial Scratch Tray expansion state, defaulting to false (collapsed)
@@ -1141,6 +1164,10 @@
       return 'BLOCKED';
     }
 
+    if (isSessionResolvingMergeConflict(sess)) {
+      return 'IN_PROGRESS';
+    }
+
     const isExplicitlyCompleted =
       statusStr === 'COMPLETED' ||
       progStatusStr === 'COMPLETED';
@@ -1168,6 +1195,7 @@
 
     if (
       sess.lastEvent === 'Merge Conflict Resolution Requested' ||
+      sess.lastEvent === 'Auto Merge Conflict Resolution Requested' ||
       sess.lastEvent === 'Resolving merge conflict' ||
       sess.lastEvent === 'Dirty Worktree Commit Requested'
     ) {
@@ -1364,8 +1392,12 @@
 
     if (isScratch) {
       if (progressTone === 'stalled') return 'stalled';
-      if (Boolean(target.isWorking)) return 'working';
+      if (Boolean(target.isWorking) || isSessionResolvingMergeConflict(target)) return 'working';
       return 'neutral';
+    }
+
+    if (isSessionResolvingMergeConflict(target)) {
+      return 'working';
     }
 
     if ((progressTone === 'healthy' || progressTone === 'completed') && Boolean(target.isWorking)) {
@@ -1458,6 +1490,9 @@
       throw new TypeError('CRITICAL: options must be a non-null plain object.');
     }
     const hasGitError = Boolean(options.hasGitError || (typeof options.errorMessage === 'string' && options.errorMessage.trim()));
+    if (isSessionResolvingMergeConflict(sess)) {
+      return Boolean(sess.isWorking !== false);
+    }
     if (hasGitError) {
       return false;
     }
@@ -1749,6 +1784,17 @@
     if (backendWrapUp && backendWrapUp.active === true) {
       const msg = formatWrapUpState(backendWrapUp) || 'Archiving worker session…';
       return { text: msg, tooltipText: msg, tone: 'archiving' };
+    }
+
+    if (isSessionResolvingMergeConflict(sess) || (backendWrapUp && backendWrapUp.status === 'RESOLVING_CONFLICT' && sess.isWorking !== false)) {
+      const resolvingMsg = (backendWrapUp && backendWrapUp.status === 'RESOLVING_CONFLICT' && typeof backendWrapUp.message === 'string' && backendWrapUp.message.trim())
+        ? backendWrapUp.message.trim()
+        : MERGE_CONFLICT_RESOLVING_TEXT;
+      return { text: resolvingMsg, tooltipText: resolvingMsg, tone: 'resolving' };
+    }
+
+    if (backendWrapUp && (backendWrapUp.status === 'CONFLICT_RESOLVED' || (backendWrapUp.status === 'RESOLVING_CONFLICT' && sess.isWorking === false))) {
+      return null;
     }
 
     const backendHasError = Boolean(
@@ -2234,6 +2280,7 @@
 
   const VALID_UI_GIT_ERROR_CODES = new Set([
     'MERGE_CONFLICT',
+    'RESOLVING_MERGE_CONFLICT',
     'DIRTY_CANONICAL_ROOT',
     'DIRTY_WORKER_WORKTREE',
     'WRONG_BASE_BRANCH',
@@ -2396,8 +2443,14 @@
     if (options.loadingAction !== undefined && options.loadingAction !== null && typeof options.loadingAction !== 'string') {
       throw new TypeError('CRITICAL: options.loadingAction must be a string when provided.');
     }
+    if (options.isResolvingConflict !== undefined && typeof options.isResolvingConflict !== 'boolean') {
+      throw new TypeError('CRITICAL: options.isResolvingConflict must be a boolean when provided.');
+    }
 
     const isSession = Boolean(target.conversationId || target.git);
+    const isResolvingConflict = options.isResolvingConflict !== undefined
+      ? options.isResolvingConflict
+      : (isSession && isSessionResolvingMergeConflict(target));
     const git = isSession ? (target.git && typeof target.git === 'object' ? target.git : { branch: 'main', uncommittedFiles: 0 }) : target;
     const convId = isSession && typeof target.conversationId === 'string' ? target.conversationId : '';
     const isLinkedWorktree = Boolean((isSession && target.isLinkedWorktree) || git.isLinkedWorktree);
@@ -2440,14 +2493,16 @@
     const hasPreflightConflict = Boolean(!classifiedError && !worktreeCleaned && !isMerged && !isBaseBranch && aheadCount > 0 && git.hasMergeConflict);
     const conflictFiles = Array.isArray(git.conflictFiles) ? git.conflictFiles : [];
 
-    const hasError = Boolean(errorMessage);
-    const chipTone = hasError
-      ? 'tone-error'
-      : (uncommitted > 0
-        ? 'tone-dirty'
-        : (hasPreflightConflict
-          ? 'tone-conflict'
-          : ((isMerged || worktreeCleaned) ? 'tone-merged' : ((aheadCount > 0 || unpushedCount > 0) ? 'tone-ahead' : 'tone-clean'))));
+    const hasError = Boolean(errorMessage && !isResolvingConflict);
+    const chipTone = isResolvingConflict
+      ? 'tone-conflict'
+      : (hasError
+        ? 'tone-error'
+        : (uncommitted > 0
+          ? 'tone-dirty'
+          : (hasPreflightConflict
+            ? 'tone-conflict'
+            : ((isMerged || worktreeCleaned) ? 'tone-merged' : ((aheadCount > 0 || unpushedCount > 0) ? 'tone-ahead' : 'tone-clean')))));
 
     const baseTooltip = worktreeCleaned
       ? `Git branch: ${branch}${cleanedBranch ? ` (pruned ${cleanedBranch})` : ''}`
@@ -2457,7 +2512,7 @@
       : '';
     const tooltip = isLoading
       ? loadingAction
-      : (hasError ? `Git error: ${errorMessage}` : (conflictTooltip || baseTooltip));
+      : (isResolvingConflict ? GIT_RESOLVING_LOCK_TOOLTIP : (hasError ? `Git error: ${errorMessage}` : (conflictTooltip || baseTooltip)));
 
     const gitChipIconHtml = renderGitChipIcon(target);
     const pillLabelHtml = `<span class="git-chip-branch">${gitChipIconHtml}<span>Git</span></span>`;
@@ -2490,10 +2545,13 @@
       `;
     }
 
+    const lockAttr = isResolvingConflict
+      ? ` disabled title="${escapeHtml(GIT_RESOLVING_LOCK_TOOLTIP)}"`
+      : '';
     const pushBranchLabel = branch === 'HEAD' ? 'main' : branch;
     const pushWord = unpushedCount === 1 ? 'commit' : 'commits';
     const pushBtnHtml = (isBaseBranch && unpushedCount > 0)
-      ? `<button type="button" class="git-dropdown-action git-dropdown-push-btn" data-push-branch="${escapeHtml(convId)}">Push ${escapeHtml(pushBranchLabel)} to origin (${unpushedCount} ${pushWord})</button>`
+      ? `<button type="button" class="git-dropdown-action git-dropdown-push-btn" data-push-branch="${escapeHtml(convId)}"${lockAttr}>Push ${escapeHtml(pushBranchLabel)} to origin (${unpushedCount} ${pushWord})</button>`
       : '';
 
     let actionHtml = '';
@@ -2501,13 +2559,13 @@
       const defaultMsg = resolveDefaultCommitMessage(target);
       const fileWord = uncommitted === 1 ? '1 file' : `${uncommitted} files`;
       const secondaryHintHtml = !isBaseBranch && !isMerged && !worktreeCleaned
-        ? `<button type="button" class="git-dropdown-action" disabled title="Working tree changes must be committed before merging into main">Merge into main (${uncommitted} uncommitted file(s))</button>`
+        ? `<button type="button" class="git-dropdown-action" disabled title="${escapeHtml(isResolvingConflict ? GIT_RESOLVING_LOCK_TOOLTIP : 'Working tree changes must be committed before merging into main')}">Merge into main (${uncommitted} uncommitted file(s))</button>`
         : '';
       actionHtml = `
         <div class="git-commit-workflow" data-git-commit-workflow="${escapeHtml(convId)}">
           ${dirtyFilesHtml}
-          <input type="text" class="git-commit-input" data-commit-msg-input="${escapeHtml(convId)}" value="${escapeHtml(defaultMsg)}" placeholder="Commit message..." aria-label="Commit message" />
-          <button type="button" class="git-dropdown-action git-dropdown-commit-btn" data-commit-changes="${escapeHtml(convId)}">Commit changes (${fileWord})</button>
+          <input type="text" class="git-commit-input" data-commit-msg-input="${escapeHtml(convId)}" value="${escapeHtml(defaultMsg)}" placeholder="Commit message..." aria-label="Commit message"${lockAttr} />
+          <button type="button" class="git-dropdown-action git-dropdown-commit-btn" data-commit-changes="${escapeHtml(convId)}"${lockAttr}>Commit changes (${fileWord})</button>
           ${pushBtnHtml}
           ${secondaryHintHtml}
         </div>
@@ -2523,12 +2581,12 @@
     } else if (!isMerged) {
       if (canMerge) {
         const commitWord = aheadCount === 1 ? 'commit' : 'commits';
-        actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}">Merge into main (${aheadCount} ${commitWord})</button>`;
+        actionHtml = `<button type="button" class="git-dropdown-action" data-merge-branch="${escapeHtml(convId)}"${lockAttr}>Merge into main (${aheadCount} ${commitWord})</button>`;
       } else {
-        actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Commit changes on this feature branch before merging into main">Merge into main (no new commits)</button>`;
+        actionHtml = `<button type="button" class="git-dropdown-action" disabled title="${escapeHtml(isResolvingConflict ? GIT_RESOLVING_LOCK_TOOLTIP : 'Commit changes on this feature branch before merging into main')}">Merge into main (no new commits)</button>`;
       }
     } else if (canCleanup) {
-      actionHtml = `<button type="button" class="git-dropdown-action" data-cleanup-worktree="${escapeHtml(convId)}">Prune worktree &amp; delete branch</button>`;
+      actionHtml = `<button type="button" class="git-dropdown-action" data-cleanup-worktree="${escapeHtml(convId)}"${lockAttr}>Prune worktree &amp; delete branch</button>`;
     } else {
       const reason = uncommitted > 0 ? `${uncommitted} uncommitted file(s)` : 'base branch active';
       actionHtml = `<button type="button" class="git-dropdown-action" disabled title="Requires clean working tree to prune worktree">Prune worktree (${escapeHtml(reason)})</button>`;
@@ -2552,12 +2610,12 @@
       `;
 
     const effectiveOpen = isOpen && !isLoading;
-    const rightIndicatorHtml = isLoading
+    const rightIndicatorHtml = (isLoading || isResolvingConflict)
       ? LOADER_HTML
       : (hasError ? `<span class="git-chip-error-dot" aria-label="Git error"></span>` : '');
 
     let recoveryActionHtml = '';
-    if (classifiedError) {
+    if (classifiedError && !isResolvingConflict) {
       if (classifiedError.code === 'MERGE_CONFLICT') {
         recoveryActionHtml = `<button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`;
       } else if (classifiedError.code === 'DIRTY_WORKER_WORKTREE') {
@@ -2570,13 +2628,19 @@
       }
     }
 
-    const preflightWarningHtml = hasPreflightConflict
+    const preflightWarningHtml = hasPreflightConflict && !isResolvingConflict
       ? `<div class="git-dropdown-warning" role="status">Pre-flight: 3-way conflict with main${conflictFiles.length > 0 ? ` in ${escapeHtml(conflictFiles.slice(0, 3).join(', '))}${conflictFiles.length > 3 ? ` (+${conflictFiles.length - 3} more)` : ''}` : ''}</div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}">Ask Worker to Resolve &amp; Merge</button>`
       : '';
 
-    const errorHtml = errorMessage
-      ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>${recoveryActionHtml}`
-      : preflightWarningHtml;
+    const resolvingBannerHtml = isResolvingConflict
+      ? `<div class="git-dropdown-resolving" data-git-resolving-banner="${escapeHtml(convId)}" role="status"><span class="git-loading-status-dot" aria-hidden="true"></span><span>${escapeHtml(MERGE_CONFLICT_RESOLVING_TEXT)}</span></div><button type="button" class="git-dropdown-action git-dropdown-resolve-btn" data-resolve-conflict="${escapeHtml(convId)}" disabled title="${escapeHtml(GIT_RESOLVING_LOCK_TOOLTIP)}">Ask Worker to Resolve &amp; Merge</button>`
+      : '';
+
+    const errorHtml = isResolvingConflict
+      ? resolvingBannerHtml
+      : (errorMessage
+        ? `<div class="git-dropdown-error" role="alert">${escapeHtml(errorMessage)}</div>${recoveryActionHtml}`
+        : preflightWarningHtml);
     const opensDownCls = opensDown ? ' opens-down' : '';
     const wrapTitleAttr = isLoading ? ` title="${escapeHtml(tooltip)}"` : '';
     const loadingStatusHtml = isLoading
@@ -2584,8 +2648,8 @@
       : '';
 
     return `
-      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}"${wrapTitleAttr}>
-        <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
+      <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}"${wrapTitleAttr}>
+        <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
           ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
@@ -2729,6 +2793,9 @@
     const resolvedArtifactCount = (typeof s.artifactCount === 'number' && s.artifactCount > 0)
       ? s.artifactCount
       : artifactList.length;
+    const rawResolvingConflict = hasRawResolvingMergeConflictFlag(s);
+    const isResolvingConflict = isSessionResolvingMergeConflict(s);
+    const isArchiveDisabled = Boolean(s.isWorking || rawResolvingConflict);
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
     const checkpointStatus = resolveSessionCheckpointStatus(s);
     const progressTone = resolveSessionProgressTone(s);
@@ -2738,6 +2805,7 @@
       archiveActionErrors
     });
     const hasArchiveError = Boolean(archiveNarrative && archiveNarrative.tone === 'error');
+    const isResolvingNarrative = Boolean(archiveNarrative && archiveNarrative.tone === 'resolving');
     const baseCardTone = resolveCardStatusTone(s, { isScratch: Boolean(isScratch) });
     const cardTone = hasArchiveError ? 'stalled' : baseCardTone;
     const cardHasPopover = hasCardOpenPopover(s, cardOpts && typeof cardOpts === 'object' ? cardOpts : {});
@@ -2755,9 +2823,11 @@
       archiveActionErrors
     });
     const narrativeCls = archiveNarrative
-      ? (archiveNarrative.tone === 'archiving' ? ' is-archiving-progress' : ' is-stalled is-archive-error')
+      ? (archiveNarrative.tone === 'archiving'
+          ? ' is-archiving-progress'
+          : (archiveNarrative.tone === 'resolving' ? ' is-archiving-progress is-resolving-conflict' : ' is-stalled is-archive-error'))
       : (isStalled ? ' is-stalled' : '');
-    const isArchivingNarrative = Boolean(archiveNarrative && archiveNarrative.tone === 'archiving');
+    const isArchivingNarrative = Boolean(archiveNarrative && (archiveNarrative.tone === 'archiving' || archiveNarrative.tone === 'resolving'));
     const narrativeBodyHtml = narrativeText ? formatNarrativeHtml(narrativeText) : '';
     const narrativeHtml = narrativeBodyHtml
       ? (isArchivingNarrative
@@ -2765,9 +2835,18 @@
           : narrativeBodyHtml)
       : '';
     const progressBarTooltip = resolveProgressBarTooltip(s, { availableModels });
-    const archiveErrorActionsHtml = hasArchiveError
-      ? `<div class="card-archive-error-actions" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}" title="Review options and retry wrap-up">Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}" title="Dismiss wrap-up error">Dismiss</button></div>`
-      : '';
+    const isConflictWrapUpPaused = Boolean(
+      s.archiveWrapUp &&
+      (s.archiveWrapUp.status === 'RESOLVING_CONFLICT' || s.archiveWrapUp.status === 'CONFLICT_RESOLVED')
+    );
+    let archiveErrorActionsHtml = '';
+    if (hasArchiveError) {
+      archiveErrorActionsHtml = `<div class="card-archive-error-actions" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}"${isResolvingConflict ? ` disabled title="${escapeHtml(GIT_RESOLVING_LOCK_TOOLTIP)}"` : ' title="Review options and retry wrap-up"'}>Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}"${isResolvingConflict ? ' disabled' : ''} title="Dismiss wrap-up error">Dismiss</button></div>`;
+    } else if (isConflictWrapUpPaused) {
+      archiveErrorActionsHtml = isResolvingConflict
+        ? `<div class="card-archive-error-actions is-resolving-conflict" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn" data-retry-archive="${escapeHtml(s.conversationId)}" disabled title="${escapeHtml(GIT_RESOLVING_LOCK_TOOLTIP)}">Retry wrap-up</button></div>`
+        : `<div class="card-archive-error-actions is-conflict-resolved" data-archive-error-actions="${escapeHtml(s.conversationId)}"><button type="button" class="btn archive-retry-btn is-ready" data-retry-archive="${escapeHtml(s.conversationId)}" title="Merge conflict resolved — retry wrap-up">Retry wrap-up</button><button type="button" class="btn btn-ghost archive-dismiss-btn" data-dismiss-archive-error="${escapeHtml(s.conversationId)}" title="Dismiss wrap-up notice">Dismiss</button></div>`;
+    }
 
     // R23 (#53, #54): consolidated Issue chip + Roadmap chip with hover/click popovers. Their open,
     // loading, and error state share the Git chip registry under `<kind>:<conversationId>` keys.
@@ -2806,7 +2885,7 @@
       : '';
 
     return `
-      <div class="project-card session-card ${s.isWorking ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${isMinimized ? ' is-minimized' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}" data-minimized="${isMinimized ? 'true' : 'false'}">
+      <div class="project-card session-card ${(s.isWorking || isResolvingNarrative) ? 'is-working' : ''}${isStalled ? ' is-stalled' : ''}${isStale ? ' is-stale' : ''}${isArchiving ? ' is-archiving' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}${isMinimized ? ' is-minimized' : ''}${cardHasPopover ? ' has-open-popover' : ''}" data-session-id="${escapeHtml(s.conversationId)}" data-tier="${isScratch ? 'SCRATCH' : 'ATOMIC'}" data-status-tone="${escapeHtml(cardTone)}" data-minimized="${isMinimized ? 'true' : 'false'}">
         <div class="card-header">
           <div class="card-header-left">
             ${!isScratch ? `
@@ -2826,7 +2905,7 @@
               <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
                 <button type="button" class="overflow-menu-item" role="menuitem" data-toggle-minimize-card="${escapeHtml(s.conversationId)}">${isMinimized ? MAXIMIZE_SVG : MINIMIZE_SVG}<span>${isMinimized ? 'Maximize card' : 'Minimize card'}</span></button>
                 <button type="button" class="overflow-menu-item" role="menuitem" data-edit-session="${escapeHtml(s.conversationId)}">${EDIT_SVG}<span>Edit worker details</span></button>
-                <button type="button" class="overflow-menu-item" role="menuitem" data-archive-session="${escapeHtml(s.conversationId)}"><span>Archive / Close session</span></button>
+                <button type="button" class="overflow-menu-item${isArchiveDisabled ? ' is-disabled' : ''}" role="menuitem" data-archive-session="${escapeHtml(s.conversationId)}"${isArchiveDisabled ? ` disabled aria-disabled="true" title="${escapeHtml(ARCHIVE_ACTIVE_WORKER_TOOLTIP)}"` : ''}><span>Archive / Close session</span></button>
                 <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-terminate-session="${escapeHtml(s.conversationId)}" data-archive-session="${escapeHtml(s.conversationId)}"><span>Terminate worker</span></button>
               </div>
             </div>
@@ -3529,10 +3608,14 @@
     GIT_BRANCH_SVG,
     GIT_WORKTREE_SVG,
     MILESTONE_SVG,
+    MERGE_CONFLICT_RESOLVING_TEXT,
+    GIT_RESOLVING_LOCK_TOOLTIP,
+    ARCHIVE_ACTIVE_WORKER_TOOLTIP,
     escapeHtml,
     formatDisplayPath,
     formatWorkspaceWorkerBadge,
     isSessionStale,
+    isSessionResolvingMergeConflict,
     isNarrativeStalled,
     isSessionSilenced,
     formatSilenceRemaining,

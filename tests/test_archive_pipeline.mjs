@@ -38,6 +38,9 @@ import {
   initWorkspace,
   elevateSession,
   archiveSession,
+  setSessionProgress,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
   getWorkspaceBoardState
 } from '../src/core/solony-core.mjs';
 
@@ -1625,5 +1628,170 @@ test('R48 (#87) readRoadmapItemInDir, isRoadmapItemShipped, getWorkspaceBoardSta
     if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Happy Path & Loop/Non-Conflict Guards: auto-dispatches worker once on MERGE_CONFLICT, sets RESOLVING_CONFLICT status without archiving, skips non-conflict errors, and unlocks on completion', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r53-auto-wrapup-'));
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-r53-wrap', name: 'R53 Wrap', description: '' });
+    const convId = 'conv-r53-wrap-conflict';
+    elevateSession(tmpDir, convId, {
+      title: '[R53][#94] Auto Resolve Conflict',
+      roadmapItemId: 'R53',
+      issue: '#94'
+    });
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    const seeded = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        ...seeded,
+        isLinkedWorktree: true,
+        worktreePath: `${tmpDir}/.solony/worktrees/r53`,
+        git: { branch: 'feat/r53', uncommittedFiles: 0, aheadCount: 1, lastCommit: 'sha1111 feat(r53): initial' }
+      }, null, 2),
+      'utf8'
+    );
+
+    const dispatchedMessages = [];
+    let pruneCalled = false;
+    let archiveCalled = false;
+
+    // 1. First MERGE_CONFLICT during archive wrap-up automatically dispatches worker and records RESOLVING_CONFLICT
+    const run1 = startArchiveWrapUpJob(
+      tmpDir,
+      {
+        conversationId: convId,
+        shipMilestone: false,
+        commitChanges: false,
+        mergeWorktree: true,
+        pruneWorktree: true,
+        pushRemote: false,
+        closeIssue: true,
+        issueNumbers: [94],
+        issueComment: 'Shipped R53'
+      },
+      {
+        yieldFn: async () => {},
+        mergeFn: async () => {
+          const err = new Error('CRITICAL: Merge conflict in sidecars/solony-panel/ui/cards.js');
+          err.code = 'MERGE_CONFLICT';
+          throw err;
+        },
+        cleanupFn: async () => { pruneCalled = true; },
+        archiveFn: async () => { archiveCalled = true; return {}; },
+        sendMessageAsyncFn: async (opts) => {
+          dispatchedMessages.push(opts);
+          return { response: { delivered: true } };
+        }
+      }
+    );
+    const outcome1 = await run1.completionPromise;
+    assert.equal(outcome1.ok, false);
+    assert.equal(outcome1.status, 'RESOLVING_CONFLICT');
+    assert.equal(outcome1.autoTriggeredConflictResolution, true);
+    assert.equal(outcome1.error, null);
+    assert.equal(pruneCalled, false);
+    assert.equal(archiveCalled, false);
+    assert.equal(dispatchedMessages.length, 1);
+    assert.match(dispatchedMessages[0].message, /git merge main/);
+    assert.match(dispatchedMessages[0].message, /solony_set_progress/);
+
+    const boardResolving = getWorkspaceBoardState(tmpDir);
+    const cardResolving = boardResolving.atomicProjects.find((p) => p.conversationId === convId);
+    assert.ok(cardResolving);
+    assert.equal(cardResolving.resolvingMergeConflict, true);
+    assert.equal(cardResolving.isWorking, true);
+    assert.equal(cardResolving.archiveWrapUp.status, 'RESOLVING_CONFLICT');
+    assert.equal(cardResolving.archiveWrapUp.error, null);
+    assert.equal(cardResolving.archiveWrapUp.message, MERGE_CONFLICT_RESOLVING_MESSAGE);
+    assert.equal(cardResolving.archiveWrapUp.requestOptions.issueComment, 'Shipped R53');
+
+    // 2. Worker signals completion via solony_set_progress -> unlocks Git actions and transitions wrap-up to CONFLICT_RESOLVED
+    setSessionProgress(tmpDir, convId, {
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Merge conflict resolved with main, tests passing, and branch committed.'
+    });
+    const afterResolve = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({ ...afterResolve, isWorking: false }, null, 2),
+      'utf8'
+    );
+    const boardUnlocked = getWorkspaceBoardState(tmpDir);
+    const cardUnlocked = boardUnlocked.atomicProjects.find((p) => p.conversationId === convId);
+    assert.equal(cardUnlocked.resolvingMergeConflict, false);
+    assert.equal(cardUnlocked.archiveWrapUp.status, 'CONFLICT_RESOLVED');
+    assert.equal(cardUnlocked.archiveWrapUp.message, MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE);
+
+    // 3. Loop Guard: retrying merge with the SAME commit signature does NOT auto-dispatch a second time
+    const run2 = startArchiveWrapUpJob(
+      tmpDir,
+      {
+        conversationId: convId,
+        mergeWorktree: true,
+        pruneWorktree: false
+      },
+      {
+        yieldFn: async () => {},
+        mergeFn: async () => {
+          const err = new Error('CRITICAL: Merge conflict in sidecars/solony-panel/ui/cards.js');
+          err.code = 'MERGE_CONFLICT';
+          throw err;
+        },
+        sendMessageAsyncFn: async () => {
+          dispatchedMessages.push({ unexpected: true });
+          return {};
+        }
+      }
+    );
+    const outcome2 = await run2.completionPromise;
+    assert.equal(dispatchedMessages.length, 1, 'must not loop auto-dispatch on identical commit signature');
+    assert.equal(outcome2.status, 'FAILED');
+    assert.match(outcome2.error, /Merge conflict in sidecars\/solony-panel\/ui\/cards\.js/);
+
+    // 4. Non-conflict errors (e.g. DIRTY_CANONICAL_ROOT, WRONG_BASE_BRANCH) NEVER auto-trigger worker
+    const nonConflictConvId = 'conv-r53-dirty-root';
+    elevateSession(tmpDir, nonConflictConvId, { title: '[R53] Non-conflict test', roadmapItemId: 'R53' });
+    let nonConflictDispatched = false;
+    const runNonConflict = startArchiveWrapUpJob(
+      tmpDir,
+      { conversationId: nonConflictConvId, mergeWorktree: true },
+      {
+        yieldFn: async () => {},
+        mergeFn: async () => {
+          const err = new Error('CRITICAL: Canonical root has uncommitted overlapping files');
+          err.code = 'DIRTY_CANONICAL_ROOT';
+          throw err;
+        },
+        sendMessageAsyncFn: async () => {
+          nonConflictDispatched = true;
+          return {};
+        }
+      }
+    );
+    const outcomeNonConflict = await runNonConflict.completionPromise;
+    assert.equal(nonConflictDispatched, false);
+    assert.equal(outcomeNonConflict.status, 'FAILED');
+
+    // 5. Failure Paths: invalid deps validation on executeArchiveWrapUpPipelineAsync
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(tmpDir, { conversationId: convId }, { autoResolveConflict: 'yes' }),
+      { name: 'TypeError', message: /CRITICAL: deps\.autoResolveConflict must be a boolean when provided\./ }
+    );
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(tmpDir, { conversationId: convId }, { sendMessageAsyncFn: 123 }),
+      { name: 'TypeError', message: /CRITICAL: deps\.sendMessageAsyncFn must be a function when provided\./ }
+    );
+  } finally {
+    for (const cid of ['conv-r53-wrap-conflict', 'conv-r53-dirty-root']) {
+      const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${cid}.pbtxt`);
+      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+    }
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

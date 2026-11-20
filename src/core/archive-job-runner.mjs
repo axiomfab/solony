@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe } from './fs-atomic.mjs';
+import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssueAsync } from './github-issues.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
-import { archiveSession } from './session-manager.mjs';
+import { MERGE_CONFLICT_RESOLVING_MESSAGE, archiveSession } from './session-manager.mjs';
 import { upsertRoadmapItem } from './roadmap-updater.mjs';
 import {
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
@@ -40,6 +41,8 @@ const OPTIONAL_DEP_FUNCTIONS = [
   'closeIssueFn',
   'upsertRoadmapFn',
   'archiveFn',
+  'sendMessageAsyncFn',
+  'agentApiExecFileFn',
   'onStepProgress',
   'yieldFn',
   'scheduleFn'
@@ -76,6 +79,9 @@ function assertValidDeps(deps) {
   }
   if (deps.ownerPid !== undefined && (typeof deps.ownerPid !== 'number' || !Number.isInteger(deps.ownerPid) || deps.ownerPid <= 0)) {
     throw new TypeError('CRITICAL: deps.ownerPid must be a positive integer when provided.');
+  }
+  if (deps.autoResolveConflict !== undefined && typeof deps.autoResolveConflict !== 'boolean') {
+    throw new TypeError('CRITICAL: deps.autoResolveConflict must be a boolean when provided.');
   }
 }
 
@@ -176,6 +182,8 @@ function serializeJob(entry) {
     currentLabel: entry.currentLabel,
     message: entry.message,
     error: entry.error ?? null,
+    ...(entry.conflictError !== undefined ? { conflictError: entry.conflictError } : {}),
+    ...(entry.autoTriggeredConflictResolution !== undefined ? { autoTriggeredConflictResolution: Boolean(entry.autoTriggeredConflictResolution) } : {}),
     errorCode: entry.errorCode ?? null,
     requestOptions: entry.requestOptions
       ? {
@@ -473,6 +481,57 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
         const errorCode = (err && typeof err.code === 'string' && err.code.trim())
           ? err.code.trim()
           : 'ARCHIVE_WRAP_UP_FAILED';
+
+        const shouldAttemptAutoResolve = Boolean(
+          stepMeta.id === 'merge' &&
+          errorCode === 'MERGE_CONFLICT' &&
+          deps.autoResolveConflict !== false
+        );
+        if (shouldAttemptAutoResolve) {
+          let autoDispatched = false;
+          try {
+            const baseBranch = (err && err.details && typeof err.details.baseBranch === 'string' && err.details.baseBranch.trim())
+              ? err.details.baseBranch.trim()
+              : 'main';
+            const dispatchRes = await dispatchMergeConflictResolutionAsync(root, convId, {
+              errorMessage: cleanErr,
+              baseBranch,
+              source: 'auto_wrapup',
+              onlyIfAutoTriggerable: true,
+              ...(deps.sendMessageAsyncFn ? { sendMessageAsyncFn: deps.sendMessageAsyncFn } : {}),
+              ...(deps.agentApiExecFileFn ? { execFileFn: deps.agentApiExecFileFn } : {})
+            });
+            autoDispatched = Boolean(dispatchRes && dispatchRes.dispatched === true);
+          } catch {
+            // Fall back to standard FAILED wrap-up banner if agentapi cannot reach the conversation
+            autoDispatched = false;
+          }
+
+          if (autoDispatched) {
+            const resolvingState = emitAndPersist({
+              active: false,
+              status: 'RESOLVING_CONFLICT',
+              currentStepId: null,
+              failedStepId: stepMeta.id,
+              currentStepIndex: stepMeta.index,
+              totalSteps: plan.length,
+              completedSteps: [...completedSteps],
+              currentLabel: stepMeta.activeLabel,
+              error: null,
+              conflictError: cleanErr,
+              autoTriggeredConflictResolution: true,
+              errorCode: 'MERGE_CONFLICT',
+              message: MERGE_CONFLICT_RESOLVING_MESSAGE
+            });
+            if (err && typeof err === 'object' && Object.isExtensible(err)) {
+              err.failedStepId = stepMeta.id;
+              err.autoTriggeredConflictResolution = true;
+              err.archiveWrapUp = resolvingState;
+            }
+            throw err;
+          }
+        }
+
         const failedState = emitAndPersist({
           active: false,
           status: 'FAILED',
@@ -736,12 +795,19 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
         resolve({ ok: true, status: 'COMPLETED', jobId, conversationId: convId, result });
       } catch (err) {
         const current = archiveJobs.get(key);
+        const isAutoResolving = Boolean(err && err.autoTriggeredConflictResolution === true);
         let resolvedError = err?.archiveWrapUp?.error || stripCriticalPrefix(err?.message || 'Wrap-up failed');
+        let serializedWrapUp = null;
         if (current && current.jobId === jobId) {
           if (current.aborted === true) {
             current.active = false;
             current.status = 'FAILED';
             resolvedError = current.error || ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE;
+          } else if (isAutoResolving && err.archiveWrapUp && typeof err.archiveWrapUp === 'object') {
+            Object.assign(current, err.archiveWrapUp, { active: false, status: 'RESOLVING_CONFLICT', error: null });
+            serializedWrapUp = serializeJob(current);
+            // Remove from in-memory map so cross-process Stop hook / MCP updates on disk surface immediately.
+            archiveJobs.delete(key);
           } else if (err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object') {
             Object.assign(current, err.archiveWrapUp, { active: false, status: 'FAILED' });
           } else {
@@ -752,15 +818,19 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
             current.message = formatArchiveWrapUpProgressMessage(current);
             current.updatedAt = new Date().toISOString();
           }
+          if (!serializedWrapUp && archiveJobs.get(key)?.jobId === jobId) {
+            serializedWrapUp = serializeJob(current);
+          }
         }
         invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
         resolve({
           ok: false,
-          status: 'FAILED',
+          status: isAutoResolving ? 'RESOLVING_CONFLICT' : 'FAILED',
+          ...(isAutoResolving ? { autoTriggeredConflictResolution: true } : {}),
           jobId,
           conversationId: convId,
-          error: resolvedError,
-          archiveWrapUp: (current && current.jobId === jobId) ? serializeJob(current) : null
+          error: isAutoResolving ? null : resolvedError,
+          archiveWrapUp: serializedWrapUp
         });
       }
     });

@@ -6,9 +6,14 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { getGitMetadata, getGitMetadataAsync, normalizePath } from './git-resolver.mjs';
 import { normalizeSessionIssues } from './github-issues.mjs';
-import { normalizeSessionRoadmapIds } from './session-manager.mjs';
-import { primeSessionGitStateCache } from './state-hydration.mjs';
-import { formatModelDisplayLabel, syncAnnotationTitle } from './worker-launcher.mjs';
+import {
+  canAutoTriggerMergeConflictResolution,
+  isSessionResolvingMergeConflict,
+  markSessionResolvingMergeConflict,
+  normalizeSessionRoadmapIds
+} from './session-manager.mjs';
+import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './state-hydration.mjs';
+import { buildConflictResolutionPrompt, formatModelDisplayLabel, syncAnnotationTitle } from './worker-launcher.mjs';
 
 export const DEFAULT_AGENTAPI_TIMEOUT_MS = 45_000;
 const AGENTAPI_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -988,4 +993,89 @@ export function createPreparedLaunchRegistry(options = {}) {
       entries.clear();
     }
   };
+}
+
+/**
+ * Dispatches merge-conflict resolution instructions to an existing worker conversation,
+ * enforces single-shot loop protection when `onlyIfAutoTriggerable` is true, and records
+ * `resolvingMergeConflict: true` on `.solony/sessions/<conversationId>.json`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{
+ *   errorMessage?: string,
+ *   baseBranch?: string,
+ *   source?: 'manual' | 'auto_wrapup' | 'auto_merge',
+ *   onlyIfAutoTriggerable?: boolean,
+ *   sendMessageAsyncFn?: Function,
+ *   execFileFn?: Function,
+ *   nowMs?: number
+ * }} [options={}]
+ * @returns {Promise<{ dispatched: boolean, reason?: string, prompt?: string, session: object }>}
+ */
+export async function dispatchMergeConflictResolutionAsync(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.sendMessageAsyncFn !== undefined && typeof options.sendMessageAsyncFn !== 'function') {
+    throw new TypeError('CRITICAL: options.sendMessageAsyncFn must be a function when provided.');
+  }
+  if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
+  }
+  if (options.onlyIfAutoTriggerable !== undefined && typeof options.onlyIfAutoTriggerable !== 'boolean') {
+    throw new TypeError('CRITICAL: options.onlyIfAutoTriggerable must be a boolean when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot.trim());
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+  const convId = conversationId.trim();
+  const baseBranch = (typeof options.baseBranch === 'string' && options.baseBranch.trim())
+    ? options.baseBranch.trim()
+    : 'main';
+  const source = options.source || 'manual';
+  const errorMessage = (typeof options.errorMessage === 'string' && options.errorMessage.trim())
+    ? options.errorMessage.trim()
+    : `Merge conflict with ${baseBranch} branch.`;
+
+  const sessFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  const sessionData = existsSync(sessFile)
+    ? (readJsonSafe(sessFile, null) || { conversationId: convId })
+    : { conversationId: convId };
+
+  if (isSessionResolvingMergeConflict(sessionData)) {
+    return { dispatched: false, reason: 'ALREADY_RESOLVING', session: sessionData };
+  }
+  if (options.onlyIfAutoTriggerable === true && !canAutoTriggerMergeConflictResolution(sessionData, { baseBranch })) {
+    return { dispatched: false, reason: 'AUTO_TRIGGER_GUARD', session: sessionData };
+  }
+
+  const prompt = buildConflictResolutionPrompt(sessionData, errorMessage, {
+    baseBranch,
+    canonicalRoot: root
+  });
+  const sendFn = options.sendMessageAsyncFn || executeAgentApiSendMessageAsync;
+  await sendFn({
+    conversationId: convId,
+    message: prompt,
+    canonicalRoot: root,
+    lastEvent: source === 'manual' ? 'Merge Conflict Resolution Requested' : 'Auto Merge Conflict Resolution Requested',
+    ...(options.execFileFn ? { execFileFn: options.execFileFn } : {})
+  });
+
+  const updatedSession = markSessionResolvingMergeConflict(root, convId, {
+    source,
+    baseBranch,
+    errorMessage,
+    ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {})
+  });
+  invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
+  return { dispatched: true, prompt, session: updatedSession };
 }

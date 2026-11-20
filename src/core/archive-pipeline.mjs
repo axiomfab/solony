@@ -6,7 +6,11 @@ import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessi
 import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
 import { isRoadmapItemShipped, loadWorkspaceRoadmap, parseRoadmapMarkdown, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
-import { archiveSession } from './session-manager.mjs';
+import {
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  archiveSession
+} from './session-manager.mjs';
 import { upsertRoadmapItem } from './roadmap-updater.mjs';
 
 export const DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS = 30_000;
@@ -274,6 +278,13 @@ export function formatArchiveWrapUpProgressMessage(progressState) {
   const completedList = Array.isArray(progressState.completedSteps)
     ? progressState.completedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
     : [];
+
+  if (progressState.status === 'RESOLVING_CONFLICT') {
+    return MERGE_CONFLICT_RESOLVING_MESSAGE;
+  }
+  if (progressState.status === 'CONFLICT_RESOLVED') {
+    return MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE;
+  }
 
   const rawError = typeof progressState.error === 'string' ? progressState.error.trim() : '';
   if (rawError) {

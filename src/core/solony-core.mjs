@@ -38,7 +38,9 @@ export {
 export {
   GIT_UI_ACTIONS,
   applyScopedGitActionCacheInvalidation,
-  runScopedGitBoardMutationAsync
+  runScopedGitBoardMutationAsync,
+  assertSessionGitActionUnlocked,
+  mergeSessionWithAutoConflictResolutionAsync
 } from './git-ui-actions.mjs';
 
 export {
@@ -49,6 +51,8 @@ export {
 
 export {
   CHECKPOINT_STATUS_VALUES,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
   normalizeCheckpointStatus,
   readAnnotationMetadata,
   detectSubagentFromBrain,
@@ -64,6 +68,11 @@ export {
   demoteSessionToScratch,
   updateSessionInline,
   archiveSession,
+  isSessionResolvingMergeConflict,
+  buildMergeConflictAutoTriggerKey,
+  canAutoTriggerMergeConflictResolution,
+  markSessionResolvingMergeConflict,
+  clearSessionResolvingMergeConflict,
   SILENCE_DURATION_PRESETS,
   resolveSilenceUntilValue,
   isSessionAlertSilenced,
@@ -214,11 +223,13 @@ export {
   getCachedAgentApiProjectId,
   executeAgentApiNewConversation,
   executeAgentApiNewConversationAsync,
+  MERGE_CONFLICT_RESOLVED_MARKER,
   buildConflictResolutionPrompt,
   buildDirtyWorktreeCommitPrompt,
   executeAgentApiSendMessage,
   executeAgentApiSendMessageAsync,
   executeAgentApiGetConversationMetadataAsync,
+  dispatchMergeConflictResolutionAsync,
   buildLaunchRequestSignature,
   createPreparedLaunchRegistry,
   clearModelCatalogCache
