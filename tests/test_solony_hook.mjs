@@ -36,7 +36,7 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.match(startRes.injectSteps[0].systemMessage.systemMessage, /Lighting Engine/);
     assert.match(
       startRes.injectSteps[0].systemMessage.systemMessage,
-      /solony_set_progress/
+      /solony_set_progress.*10–20%.*completed sub-step/
     );
     assert.match(
       startRes.injectSteps[0].systemMessage.systemMessage,
@@ -312,6 +312,7 @@ test('buildActiveProjectContextMessage - Happy Path & Failure Paths: renders ass
   assert.match(msg, /Roadmap Milestone: R8 \| Issue: #4/);
   assert.match(msg, /C:\/repo\/\.solony\/sessions\/conv-1\.json/);
   assert.match(msg, /solony_set_progress/);
+  assert.match(msg, /10–20%.*completed sub-step/);
   assert.doesNotMatch(msg, /Worktree Isolation/);
   assert.throws(() => buildActiveProjectContextMessage({ conversationId: '' }, 'C:/repo'), { name: 'TypeError', message: /CRITICAL: session\.conversationId must be a non-empty string\./ });
   assert.throws(() => buildActiveProjectContextMessage({ conversationId: 'conv-1' }, ''), { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ });

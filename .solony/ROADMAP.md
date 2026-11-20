@@ -84,4 +84,4 @@
 - [ ] **[R49]** Split Roadmap View into Collapsible Open/In-Progress and Completed (Collapsed by Default) Sections [#89] [model:hydrogen]
 - [ ] **[R50]** Show AI Sparkle Icon with Recommended Model Tooltip on Roadmap Items with `[model:...]` Tag [#90] [model:hydrogen]
 - [ ] **[R51]** Support Sortable `[wave:N]` Tag on Roadmap Milestones Across Parser, MCP, and UI [#91] [model:carbon]
-- [ ] **[R52]** Instruct Workers to Report Domain-Agnostic `solony_set_progress` Checkpoints Every ~10–20% [#92] [model:hydrogen]
+- [x] **[R52]** Instruct Workers to Report Domain-Agnostic `solony_set_progress` Checkpoints Every ~10–20% [#92] [model:hydrogen]
