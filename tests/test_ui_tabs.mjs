@@ -43,6 +43,9 @@ const {
   renderSessionIssueLinks,
   resolveMilestoneTooltip,
   formatArtifactsTooltip,
+  resolveEffectiveItemRecommendedModel,
+  resolveRecommendedModelTooltip,
+  renderRecommendedModelIcon,
   renderRoadmapRow,
   renderSessionCard,
   isMilestoneShipped,
@@ -5818,4 +5821,95 @@ test('R48 (#87) Linked worktree ROADMAP.md shipped state in Archive modal - Happ
   // Failure Path 1 & 2: invalid inputs to resolveArchiveWrapUpDefaults throw TypeError
   assert.throws(() => resolveArchiveWrapUpDefaults(null, unshippedMainRoadmap), { name: 'TypeError' });
   assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 'x' }, 'bad'), { name: 'TypeError' });
+});
+
+test('R50 (#90) Roadmap AI sparkle icon and recommended model tooltip - Happy Path & Failure Paths', () => {
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+    { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' }
+  ];
+
+  // 1. resolveEffectiveItemRecommendedModel & resolveRecommendedModelTooltip
+  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50', recommendedModel: 'hydrogen' }), 'hydrogen');
+  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50.1', title: 'Subtask [model:flash-high]' }), 'flash-high');
+  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50.2', title: 'Untagged subtask' }), null);
+
+  assert.equal(
+    resolveRecommendedModelTooltip('hydrogen', models),
+    'Recommended model: Gemini 4 Hydrogen (Medium)'
+  );
+  assert.equal(
+    resolveRecommendedModelTooltip('custom-tag', []),
+    'Recommended model: custom-tag'
+  );
+  assert.equal(resolveRecommendedModelTooltip(null, models), '');
+
+  // 2. renderRecommendedModelIcon renders AI_MODEL_SVG + tooltip when present, empty when absent
+  const iconHtml = renderRecommendedModelIcon('hydrogen', models);
+  assert.match(iconHtml, /class="roadmap-model-icon"/);
+  assert.match(iconHtml, /class="meta-icon ai-model-icon"/);
+  assert.match(iconHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
+  assert.equal(renderRecommendedModelIcon(null, models), '');
+
+  // 3. renderRoadmapRow renders sparkle icon on tagged milestones & subtasks and omits on untagged items
+  const taggedMilestone = {
+    id: 'R50',
+    title: 'Show AI Sparkle Icon',
+    status: 'PLANNED',
+    recommendedModel: 'hydrogen',
+    subTasks: [
+      { id: 'R50.1', title: 'Tagged subtask', done: false, recommendedModel: 'flash-high' },
+      { id: 'R50.2', title: 'Untagged subtask', done: false, recommendedModel: null }
+    ]
+  };
+  const expandedHtml = renderRoadmapRow(taggedMilestone, true, new Set(), models);
+  assert.match(expandedHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
+  assert.match(expandedHtml, /title="Recommended model: Gemini 3\.8 Flash \(High\)"/);
+  assert.equal((expandedHtml.match(/class="roadmap-model-icon"/g) || []).length, 2);
+
+  const untaggedMilestone = {
+    id: 'R49',
+    title: 'Untagged milestone',
+    status: 'PLANNED',
+    recommendedModel: null,
+    subTasks: []
+  };
+  const untaggedHtml = renderRoadmapRow(untaggedMilestone, false, new Set(), models);
+  assert.doesNotMatch(untaggedHtml, /roadmap-model-icon/);
+  assert.doesNotMatch(untaggedHtml, /ai-model-icon/);
+
+  // 4. renderWorkspaceTabPanel forwards availableModels to renderRoadmapRow
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      availableModels: models,
+      workspace: {
+        name: 'Solony',
+        roadmap: [taggedMilestone, untaggedMilestone],
+        atomicProjects: [],
+        scratchSessions: []
+      }
+    },
+    {
+      activeTab: 'roadmap',
+      scratchExpanded: false,
+      expandedMilestones: new Set(['R50'])
+    }
+  );
+  assert.match(panelHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
+  assert.match(panelHtml, /title="Recommended model: Gemini 3\.8 Flash \(High\)"/);
+
+  // 5. Failure Paths: invalid inputs throw TypeError with CRITICAL prefix
+  assert.throws(() => resolveRecommendedModelTooltip(123, models), {
+    name: 'TypeError',
+    message: /CRITICAL: recommendedModel must be a string, null, or undefined\./
+  });
+  assert.throws(() => resolveRecommendedModelTooltip('hydrogen', 'not-an-array'), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+  assert.throws(() => renderRoadmapRow(taggedMilestone, false, new Set(), 'bad-models'), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
 });
