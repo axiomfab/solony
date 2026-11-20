@@ -211,6 +211,34 @@ body {
   font-weight: 500;
 }
 
+.roadmap-section.is-wave-group .roadmap-section-header {
+  background: rgba(20, 184, 166, 0.08);
+  border-color: rgba(45, 212, 191, 0.2);
+}
+
+.roadmap-section.is-wave-group .roadmap-section-header:hover {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.34);
+}
+
+.roadmap-section.is-wave-group .roadmap-section-title {
+  color: #5eead4;
+}
+
+.roadmap-section.is-wave-group[data-roadmap-section="wave-unassigned"] .roadmap-section-header {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: transparent;
+}
+
+.roadmap-section.is-wave-group[data-roadmap-section="wave-unassigned"] .roadmap-section-header:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--border-subtle);
+}
+
+.roadmap-section.is-wave-group[data-roadmap-section="wave-unassigned"] .roadmap-section-title {
+  color: var(--text-primary);
+}
+
 .roadmap-list {
   display: flex;
   flex-direction: column;

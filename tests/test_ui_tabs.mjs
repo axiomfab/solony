@@ -70,6 +70,7 @@ const {
   sortBoardCards,
   resolveInitialRoadmapSectionState,
   persistRoadmapSectionState,
+  groupOpenMilestonesByWave,
   renderRoadmapSection,
   classifyGitErrorForUi
 } = globalThis.SolonyCards;
@@ -6116,5 +6117,118 @@ test('R54 (#96) Animated AI sparkle icon and smooth bar shimmer for active worke
   assert.throws(() => syncBlinkPhase(null, 1000), {
     name: 'TypeError',
     message: /CRITICAL: container must be a DOM element\./
+  });
+});
+
+test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Failure Paths', () => {
+  // Happy Path 1: groupOpenMilestonesByWave returns hasWaves: false when no open items have waves
+  const unwaved = [
+    { id: 'R1', title: 'Alpha', status: 'PLANNED', subTasks: [] },
+    { id: 'R2', title: 'Beta', status: 'IN_PROGRESS', subTasks: [] }
+  ];
+  assert.deepEqual(groupOpenMilestonesByWave(unwaved), { hasWaves: false, groups: [] });
+
+  // Happy Path 2: groupOpenMilestonesByWave groups naturally by wave and places Unassigned last
+  const waved = [
+    { id: 'R10', title: 'Later [wave:10]', status: 'PLANNED', wave: '10', subTasks: [] },
+    { id: 'R11', title: 'No wave yet', status: 'PLANNED', subTasks: [] },
+    { id: 'R12', title: 'First [wave:1]', status: 'IN_PROGRESS', wave: '1', subTasks: [] },
+    { id: 'R13', title: 'Subwave [wave:1a]', status: 'PLANNED', wave: '1a', subTasks: [] },
+    { id: 'R14', title: 'Also Wave 1', status: 'PLANNED', wave: '1', subTasks: [] }
+  ];
+  const grouped = groupOpenMilestonesByWave(waved);
+  assert.equal(grouped.hasWaves, true);
+  assert.deepEqual(
+    grouped.groups.map((g) => ({ sectionKey: g.sectionKey, title: g.title, ids: g.items.map((i) => i.id) })),
+    [
+      { sectionKey: 'wave-1', title: 'Wave 1', ids: ['R12', 'R14'] },
+      { sectionKey: 'wave-1a', title: 'Wave 1a', ids: ['R13'] },
+      { sectionKey: 'wave-10', title: 'Wave 10', ids: ['R10'] },
+      { sectionKey: 'wave-unassigned', title: 'Unassigned', ids: ['R11'] }
+    ]
+  );
+
+  // Happy Path 3: renderRoadmapRow omits inline wave-pill on both parent and subtask rows
+  const rowWithSubHtml = renderRoadmapRow({
+    id: 'R20',
+    title: 'Parent [wave:2]',
+    status: 'IN_PROGRESS',
+    wave: '2',
+    subTasks: [{ id: 'R20.1', title: 'Child [wave:2a]', wave: '2a', done: false }]
+  }, true, new Set());
+  assert.doesNotMatch(rowWithSubHtml, /wave-pill/);
+  assert.doesNotMatch(rowWithSubHtml, /\[wave:2\]/);
+  assert.doesNotMatch(rowWithSubHtml, /\[wave:2a\]/);
+  assert.match(rowWithSubHtml, /Parent/);
+  assert.match(rowWithSubHtml, /Child/);
+
+  // Happy Path 4: renderWorkspaceTabPanel renders wave-grouped sections + collapsed Completed when waves exist,
+  // and respects waveSections collapse state + persists via resolveInitialRoadmapSectionState/persistRoadmapSectionState
+  const wavedState = {
+    workspace: {
+      name: 'Solony',
+      roadmapFile: '.solony/ROADMAP.md',
+      roadmap: [
+        { id: 'R1', title: 'Done Item', status: 'SHIPPED', wave: '1', progress: { percent: 100 }, subTasks: [] },
+        ...waved
+      ]
+    }
+  };
+  const wavedPanelHtml = renderWorkspaceTabPanel(wavedState, {
+    activeTab: 'roadmap',
+    scratchExpanded: false,
+    roadmapSections: { openExpanded: true, completedExpanded: false, waveSections: { 'wave-1a': false } }
+  });
+  assert.doesNotMatch(wavedPanelHtml, /data-roadmap-section="open"/);
+  assert.doesNotMatch(wavedPanelHtml, /wave-pill/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-1">/);
+  assert.match(wavedPanelHtml, /Wave 1[\s\S]*?\(2\)/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group is-collapsed" data-roadmap-section="wave-1a">/);
+  assert.match(wavedPanelHtml, /<div id="roadmap-list-wave-1a" class="roadmap-list hidden"/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-10">/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-unassigned">/);
+  assert.match(wavedPanelHtml, /Unassigned[\s\S]*?\(1\)/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
+  assert.match(wavedPanelHtml, /Completed[\s\S]*?\(1\)/);
+
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, v); }
+  };
+  const savedWaveSections = persistRoadmapSectionState(mockStorage, {
+    openExpanded: true,
+    completedExpanded: false,
+    waveSections: { 'wave-1': false }
+  }, 'solony');
+  assert.deepEqual(savedWaveSections, {
+    openExpanded: true,
+    completedExpanded: false,
+    waveSections: { 'wave-1': false }
+  });
+  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), savedWaveSections);
+
+  // Verify styles.css and app.js support wave-grouped sections
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(css, /\.roadmap-section\.is-wave-group\s+\.roadmap-section-header/);
+  assert.match(appJs, /sectionKey\.startsWith\('wave-'\)/);
+
+  // Failure Path 1 & 2: Invalid inputs throw CRITICAL TypeError
+  assert.throws(() => groupOpenMilestonesByWave(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: openMilestones must be an Array\./
+  });
+  assert.throws(() => groupOpenMilestonesByWave(/** @type {any} */ (['bad'])), {
+    name: 'TypeError',
+    message: /CRITICAL: openMilestones\[0\] must be a non-null plain object\./
+  });
+  assert.throws(() => persistRoadmapSectionState(mockStorage, /** @type {any} */ ({
+    openExpanded: true,
+    completedExpanded: false,
+    waveSections: 'bad'
+  })), {
+    name: 'TypeError',
+    message: /CRITICAL: sectionState\.waveSections must be a non-null plain object when provided\./
   });
 });
