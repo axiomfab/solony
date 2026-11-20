@@ -81,7 +81,7 @@
 - [x] **[R46]** Visually Indicate Roadmap-Preselected AI Model in Launch Worker Session Modal [#84] [model:hydrogen]
 - [x] **[R47]** Keep Orchestrator Sessions Active While Subagents Run >10m and Clear Stale `WAITING_FOR_USER` on Resume [#86] [model:carbon]
 - [x] **[R48]** Check Linked Worktree `ROADMAP.md` Shipped State in Archive Modal and No-Op If Already `[x]` [#87] [model:hydrogen]
-- [ ] **[R49]** Split Roadmap View into Collapsible Open/In-Progress and Completed (Collapsed by Default) Sections [#89] [model:hydrogen]
+- [x] **[R49]** Split Roadmap View into Collapsible Open/In-Progress and Completed (Collapsed by Default) Sections [#89] [model:hydrogen]
 - [ ] **[R50]** Show AI Sparkle Icon with Recommended Model Tooltip on Roadmap Items with `[model:...]` Tag [#90] [model:hydrogen]
 - [x] **[R51]** Support Sortable `[wave:N]` Tag on Roadmap Milestones Across Parser, MCP, and UI [#91] [model:carbon]
 - [x] **[R52]** Instruct Workers to Report Domain-Agnostic `solony_set_progress` Checkpoints Every ~10–20% [#92] [model:hydrogen]
