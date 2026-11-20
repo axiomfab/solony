@@ -90,3 +90,4 @@
   - [ ] **[R53.2]** Automatically trigger worker to resolve `MERGE_CONFLICT` on failed wrap-up merge and show resolving status [#94]
   - [ ] **[R53.3]** Disable and gray out `Archive / Close session` menu item while worker is actively working [#95]
 - [x] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96] [model:hydrogen]
+- [x] **[R55]** Move Execution Mode Out of Git Section into AI Model & Instructions in Launch Worker Modal [#88]
