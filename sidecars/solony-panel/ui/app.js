@@ -12,6 +12,9 @@
   let roadmapSortMode = typeof window.SolonyCards.resolveInitialRoadmapSortMode === 'function'
     ? window.SolonyCards.resolveInitialRoadmapSortMode(storageRef)
     : 'default';
+  let roadmapSectionState = typeof window.SolonyCards.resolveInitialRoadmapSectionState === 'function'
+    ? window.SolonyCards.resolveInitialRoadmapSectionState(storageRef)
+    : { openExpanded: true, completedExpanded: false };
   let activeModalAction = null;
   let openGitDropdownId = null;
   let openOverflowMenuId = null;
@@ -54,7 +57,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -501,7 +504,7 @@
     const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1325,6 +1328,23 @@
           console.error('Dismiss archive wrap-up error failed:', err);
           await refresh(true);
         }
+      };
+    });
+
+    document.querySelectorAll('[data-toggle-roadmap-section]').forEach((btn) => {
+      btn.onclick = () => {
+        const sectionKey = btn.getAttribute('data-toggle-roadmap-section');
+        if (sectionKey === 'open') {
+          roadmapSectionState = { ...roadmapSectionState, openExpanded: !roadmapSectionState.openExpanded };
+        } else if (sectionKey === 'completed') {
+          roadmapSectionState = { ...roadmapSectionState, completedExpanded: !roadmapSectionState.completedExpanded };
+        } else {
+          return;
+        }
+        if (typeof persistRoadmapSectionState === 'function') {
+          roadmapSectionState = persistRoadmapSectionState(storageRef, roadmapSectionState, currentState?.workspace?.workspaceId);
+        }
+        render();
       };
     });
 

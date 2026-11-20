@@ -405,6 +405,81 @@
     return sortMode;
   }
 
+  const ROADMAP_SECTIONS_STORAGE_KEY = 'solony.roadmapSectionsState';
+
+  /**
+   * Resolves the initial Roadmap collapsible section states (Open/In-Progress expanded by default,
+   * Completed collapsed by default) from localStorage.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ openExpanded: boolean, completedExpanded: boolean }}
+   */
+  function resolveInitialRoadmapSectionState(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    const defaults = { openExpanded: true, completedExpanded: false };
+    if (!storage) return defaults;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const raw = (trimmedWsId ? storage.getItem(`${ROADMAP_SECTIONS_STORAGE_KEY}:${trimmedWsId}`) : null)
+      || storage.getItem(ROADMAP_SECTIONS_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw.trim()) return defaults;
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+      return {
+        openExpanded: typeof parsed.openExpanded === 'boolean' ? parsed.openExpanded : true,
+        completedExpanded: typeof parsed.completedExpanded === 'boolean' ? parsed.completedExpanded : false
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  /**
+   * Persists the Roadmap collapsible section states into localStorage and returns the saved state.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {{ openExpanded: boolean, completedExpanded: boolean }} sectionState
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ openExpanded: boolean, completedExpanded: boolean }}
+   */
+  function persistRoadmapSectionState(storage, sectionState, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!sectionState || typeof sectionState !== 'object' || Array.isArray(sectionState)) {
+      throw new TypeError('CRITICAL: sectionState must be a non-null plain object.');
+    }
+    if (typeof sectionState.openExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: sectionState.openExpanded must be a boolean.');
+    }
+    if (typeof sectionState.completedExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: sectionState.completedExpanded must be a boolean.');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+
+    const normalized = {
+      openExpanded: sectionState.openExpanded,
+      completedExpanded: sectionState.completedExpanded
+    };
+    if (storage) {
+      const serialized = JSON.stringify(normalized);
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ROADMAP_SECTIONS_STORAGE_KEY}:${trimmedWsId}`, serialized);
+      }
+      storage.setItem(ROADMAP_SECTIONS_STORAGE_KEY, serialized);
+    }
+    return normalized;
+  }
+
   /**
    * Renders the Roadmap tab sort dropdown control (`Default Order` vs `Execution Wave`).
    * @param {string} [currentSortMode='default']
@@ -2685,6 +2760,48 @@
     `;
   }
 
+  /**
+   * Renders a collapsible Roadmap section (`open` or `completed`) with a header count and `.roadmap-list`.
+   * @param {{ sectionKey: string, title: string, items: Array<object>, isExpanded: boolean, expandedMilestones: Set<string>, pendingRoadmapIds?: Set<string>|Map<string, number>, emptyHint: string }} opts
+   * @returns {string}
+   */
+  function renderRoadmapSection(opts) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const { sectionKey, title, items, isExpanded, expandedMilestones, pendingRoadmapIds, emptyHint } = opts;
+    if (typeof sectionKey !== 'string' || !sectionKey.trim()) {
+      throw new TypeError('CRITICAL: opts.sectionKey must be a non-empty string.');
+    }
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new TypeError('CRITICAL: opts.title must be a non-empty string.');
+    }
+    if (!Array.isArray(items)) {
+      throw new TypeError('CRITICAL: opts.items must be an Array.');
+    }
+    if (typeof isExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.isExpanded must be a boolean.');
+    }
+
+    const expandedSet = expandedMilestones instanceof Set ? expandedMilestones : new Set();
+    const rowsHtml = items.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
+    const listHiddenCls = isExpanded ? '' : ' hidden';
+    const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
+    const safeKey = escapeHtml(sectionKey.trim());
+    const listId = `roadmap-list-${safeKey}`;
+
+    return `
+      <section class="roadmap-section${sectionCollapsedCls}" data-roadmap-section="${safeKey}">
+        <button type="button" class="roadmap-section-header" data-toggle-roadmap-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
+          <span class="roadmap-section-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
+          <span class="roadmap-section-title">${escapeHtml(title)}</span>
+          <span class="roadmap-section-count">(${items.length})</span>
+        </button>
+        <div id="${listId}" class="roadmap-list${listHiddenCls}" data-empty-hint="${escapeHtml(emptyHint || '')}">${rowsHtml}</div>
+      </section>
+    `;
+  }
+
   function renderWorkspaceTabPanel(state, viewOpts) {
     if (!state || typeof state !== 'object' || !state.workspace || typeof state.workspace !== 'object') {
       throw new TypeError('CRITICAL: state with a valid workspace object is required.');
@@ -2705,6 +2822,15 @@
       if (typeof roadmapSortMode !== 'string' || !VALID_ROADMAP_SORT_MODES.has(roadmapSortMode)) {
         throw new TypeError(`CRITICAL: viewOpts.roadmapSortMode must be one of: ${Array.from(VALID_ROADMAP_SORT_MODES).join(', ')}.`);
       }
+      if (viewOpts.roadmapSections !== undefined && viewOpts.roadmapSections !== null) {
+        if (typeof viewOpts.roadmapSections !== 'object' || Array.isArray(viewOpts.roadmapSections)) {
+          throw new TypeError('CRITICAL: viewOpts.roadmapSections must be a non-null plain object.');
+        }
+      }
+      const roadmapSections = viewOpts.roadmapSections || {};
+      const openExpanded = typeof roadmapSections.openExpanded === 'boolean' ? roadmapSections.openExpanded : true;
+      const completedExpanded = typeof roadmapSections.completedExpanded === 'boolean' ? roadmapSections.completedExpanded : false;
+
       const orderedRoadmap = roadmapSortMode === 'wave'
         ? sortRoadmapByWave(roadmap).map((r) => {
             if (Array.isArray(r.subTasks) && r.subTasks.some((st) => st && resolveEffectiveItemWave(st))) {
@@ -2713,7 +2839,26 @@
             return r;
           })
         : roadmap;
-      const roadmapHtml = orderedRoadmap.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds)).join('');
+      const openMilestones = orderedRoadmap.filter((r) => r && r.status !== 'SHIPPED');
+      const completedMilestones = orderedRoadmap.filter((r) => r && r.status === 'SHIPPED');
+      const openSectionHtml = renderRoadmapSection({
+        sectionKey: 'open',
+        title: 'Open / In Progress',
+        items: openMilestones,
+        isExpanded: openExpanded,
+        expandedMilestones: expandedSet,
+        pendingRoadmapIds,
+        emptyHint: 'No open or in-progress milestones'
+      });
+      const completedSectionHtml = renderRoadmapSection({
+        sectionKey: 'completed',
+        title: 'Completed',
+        items: completedMilestones,
+        isExpanded: completedExpanded,
+        expandedMilestones: expandedSet,
+        pendingRoadmapIds,
+        emptyHint: 'No completed milestones'
+      });
       return `
         <div id="tab-panel-roadmap" class="tab-panel" role="tabpanel">
           <div>
@@ -2727,7 +2872,10 @@
                 <button class="btn btn-primary" id="btn-add-roadmap">+ Milestone</button>
               </div>
             </div>
-            <div class="roadmap-list" data-empty-hint="No roadmap milestones">${roadmapHtml}</div>
+            <div class="roadmap-sections">
+              ${openSectionHtml}
+              ${completedSectionHtml}
+            </div>
           </div>
         </div>
       `;
@@ -3269,7 +3417,10 @@
     DEFAULT_ROADMAP_SORT_MODE,
     resolveInitialRoadmapSortMode,
     persistRoadmapSortMode,
+    resolveInitialRoadmapSectionState,
+    persistRoadmapSectionState,
     renderRoadmapSortSelect,
+    renderRoadmapSection,
     compareWaveValues,
     sortRoadmapByWave
   };
