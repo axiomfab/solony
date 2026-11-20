@@ -9,6 +9,8 @@ import {
   resolveCanonicalRootFast
 } from '../src/core/git-resolver.mjs';
 import {
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
   detectSubagentFromBrain,
   evaluateAutoElevation,
   extractSessionSummaryFromBrain,
@@ -478,7 +480,7 @@ export function processHookEvent(eventName, payload) {
     const existingUpdatedMs = existing?.updatedAt ? Date.parse(existing.updatedAt) : 0;
     const effectiveLastUserMs = initialBrainCheck.lastUserInputMs || existing?.lastUserInputMs || 0;
     const hasAnyProgress = Boolean(initialBrainCheck.derivedProgress || harvested.taskProgress || existing?.progress);
-    const stopProgress = hasAnyProgress
+    let stopProgress = hasAnyProgress
       ? resolveEffectiveSessionProgress({
           storedProgress: existing?.progress || null,
           storedStatus: existing?.status || null,
@@ -490,6 +492,32 @@ export function processHookEvent(eventName, payload) {
           brainIsWaitingForUser: Boolean(initialBrainCheck.isWaitingForUser)
         }).progress
       : null;
+
+    const wasResolvingConflict = Boolean(
+      existing.resolvingMergeConflict === true ||
+      (existing.resolvingMergeConflict && typeof existing.resolvingMergeConflict === 'object' && !Array.isArray(existing.resolvingMergeConflict) && existing.resolvingMergeConflict.active !== false)
+    );
+    const stopNowIso = new Date().toISOString();
+    const shouldClearConflictOnStop = Boolean(
+      wasResolvingConflict &&
+      (!stopIsWorking || stopProgress?.status === 'COMPLETED' || /\bmerge\s+conflicts?\s+resolved\b/i.test(String(stopProgress?.reason || '')))
+    );
+    if (shouldClearConflictOnStop && stopProgress && stopProgress.reason === MERGE_CONFLICT_RESOLVING_MESSAGE) {
+      stopProgress = {
+        ...stopProgress,
+        reason: 'Merge conflict resolution turn completed.'
+      };
+    }
+    const stopArchiveWrapUp = (shouldClearConflictOnStop && existing.archiveWrapUp && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT')
+      ? {
+          ...existing.archiveWrapUp,
+          active: false,
+          status: 'CONFLICT_RESOLVED',
+          error: null,
+          message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+          updatedAt: stopNowIso
+        }
+      : existing.archiveWrapUp;
 
     const candidate = {
       ...existing,
@@ -505,6 +533,17 @@ export function processHookEvent(eventName, payload) {
       pinned: initialBrainCheck.pinned,
       artifactCount: initialBrainCheck.artifactCount,
       isWorking: stopIsWorking,
+      ...(shouldClearConflictOnStop ? { resolvingMergeConflict: false } : {}),
+      ...(shouldClearConflictOnStop && existing.mergeConflictResolution && typeof existing.mergeConflictResolution === 'object'
+        ? {
+            mergeConflictResolution: {
+              ...existing.mergeConflictResolution,
+              active: false,
+              resolvedAt: stopNowIso
+            }
+          }
+        : {}),
+      ...(stopArchiveWrapUp !== existing.archiveWrapUp ? { archiveWrapUp: stopArchiveWrapUp } : {}),
       lastEvent: 'Stop',
       git,
       ...(existing.silencedUntil || existing.silencedAt ? { silencedUntil: null, silencedAt: null } : {}),

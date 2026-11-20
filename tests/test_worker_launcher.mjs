@@ -10,10 +10,22 @@ import {
 } from '../src/core/brain-inspector.mjs';
 import {
   writeScratchSession,
-  updateSessionInline
+  updateSessionInline,
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+  isSessionResolvingMergeConflict,
+  buildMergeConflictAutoTriggerKey,
+  canAutoTriggerMergeConflictResolution,
+  markSessionResolvingMergeConflict,
+  clearSessionResolvingMergeConflict
 } from '../src/core/session-manager.mjs';
+import { initWorkspace } from '../src/core/initializers.mjs';
+import { getWorkspaceBoardState } from '../src/core/portfolio-aggregator.mjs';
+import { setSessionProgress } from '../src/core/session-mutations.mjs';
+import { processHookEvent } from '../hooks/solony-hook.mjs';
 import {
   DEFAULT_AGY_MODELS,
+  MERGE_CONFLICT_RESOLVED_MARKER,
   clearModelCatalogCache,
   clearCachedAgentApiProjectId,
   getCachedAgentApiProjectId,
@@ -27,6 +39,7 @@ import {
   executeAgentApiSendMessage,
   executeAgentApiSendMessageAsync,
   executeAgentApiGetConversationMetadataAsync,
+  dispatchMergeConflictResolutionAsync,
   buildLaunchRequestSignature,
   createPreparedLaunchRegistry,
   formatModelDisplayLabel,
@@ -1357,4 +1370,240 @@ test('R37.3 (#79) Session model persistence, display formatting, and brain fallb
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('R53.1 (#93) buildConflictResolutionPrompt, dispatchMergeConflictResolutionAsync & resolvingMergeConflict lifecycle - Happy Path: completion instructions, lock persistence, loop guard, and unlock via solony_set_progress / Stop hook / !isWorking', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'solony-r53-conflict-lock-'));
+  try {
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir, stdio: 'ignore' });
+    writeFileSync(join(repoDir, 'README.md'), '# R53\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+    initWorkspace(repoDir, { workspaceId: 'ws-r53', name: 'R53 Test', description: '' });
+
+    // 1. buildConflictResolutionPrompt instructs worker to report 100% / COMPLETED + explicit Merge conflict resolved marker
+    const prompt = buildConflictResolutionPrompt(
+      {
+        conversationId: 'conv-r53-1',
+        workspaceRoot: repoDir,
+        worktreePath: `${repoDir}/.solony/worktrees/r53`,
+        git: { branch: 'feat/r53-lock', lastCommit: 'abc1234 feat: initial' }
+      },
+      'CONFLICT (content): Merge conflict in sidecars/solony-panel/ui/cards.js',
+      { baseBranch: 'main', canonicalRoot: repoDir }
+    );
+    assert.match(prompt, /solony_set_progress/);
+    assert.match(prompt, /percent=100/);
+    assert.match(prompt, /status="COMPLETED"/);
+    assert.match(prompt, new RegExp(MERGE_CONFLICT_RESOLVED_MARKER));
+    assert.match(prompt, /\[Solony Progress: 100% \| COMPLETED — Merge conflict resolved with main/);
+
+    // 2. Seed completed session with a stale non-merge wrap-up failure banner
+    const sessionsDir = join(repoDir, '.solony', 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const sessFile = join(sessionsDir, 'conv-r53-1.json');
+    writeFileSync(
+      sessFile,
+      JSON.stringify({
+        conversationId: 'conv-r53-1',
+        tier: 'ATOMIC',
+        title: '[R53] Harden Merge Conflict Auto-Resolution',
+        roadmapItemId: 'R53',
+        isWorking: false,
+        status: 'COMPLETED',
+        progress: { percent: 100, status: 'COMPLETED', reason: 'Finished R53', source: 'AGENT_MCP', updatedAtMs: 1_000 },
+        archiveWrapUp: { active: false, status: 'FAILED', failedStepId: 'push', error: 'Old push failure' },
+        git: { branch: 'feat/r53-lock', uncommittedFiles: 0, lastCommit: 'abc1234 feat: initial' }
+      }, null, 2),
+      'utf8'
+    );
+
+    const sentPayloads = [];
+    const dispatchRes = await dispatchMergeConflictResolutionAsync(repoDir, 'conv-r53-1', {
+      errorMessage: 'CONFLICT (content): Merge conflict in sidecars/solony-panel/ui/cards.js',
+      source: 'manual',
+      nowMs: 5_000,
+      sendMessageAsyncFn: async (opts) => {
+        sentPayloads.push(opts);
+        return { response: { delivered: true } };
+      }
+    });
+    assert.equal(dispatchRes.dispatched, true);
+    assert.equal(sentPayloads.length, 1);
+    assert.match(sentPayloads[0].message, /Merge conflict resolved with main/);
+
+    const lockedSess = JSON.parse(readFileSync(sessFile, 'utf8'));
+    assert.equal(lockedSess.resolvingMergeConflict, true);
+    assert.equal(isSessionResolvingMergeConflict(lockedSess), true);
+    assert.equal(lockedSess.isWorking, true);
+    assert.equal(lockedSess.status, 'IN_PROGRESS');
+    assert.equal(lockedSess.progress.reason, MERGE_CONFLICT_RESOLVING_MESSAGE);
+    assert.equal(lockedSess.archiveWrapUp, null, 'stale non-merge wrap-up failure is cleared when conflict resolution starts');
+    assert.equal(canAutoTriggerMergeConflictResolution(lockedSess), false, 'cannot auto-trigger while already resolving');
+
+    // Duplicate dispatch while actively resolving is ignored idempotently
+    const dupRes = await dispatchMergeConflictResolutionAsync(repoDir, 'conv-r53-1', {
+      errorMessage: 'Duplicate click',
+      source: 'manual',
+      sendMessageAsyncFn: async () => {
+        throw new Error('must not double-send while resolving');
+      }
+    });
+    assert.equal(dupRes.dispatched, false);
+    assert.equal(dupRes.reason, 'ALREADY_RESOLVING');
+
+    // 3. Unlock Path A: solony_set_progress(100, COMPLETED, "Merge conflict resolved...") clears resolvingMergeConflict and updates paused wrap-up
+    writeFileSync(
+      sessFile,
+      JSON.stringify({
+        ...lockedSess,
+        archiveWrapUp: {
+          active: false,
+          status: 'RESOLVING_CONFLICT',
+          failedStepId: 'merge',
+          error: null,
+          message: MERGE_CONFLICT_RESOLVING_MESSAGE
+        }
+      }, null, 2),
+      'utf8'
+    );
+    const unlockedByMcp = setSessionProgress(
+      repoDir,
+      'conv-r53-1',
+      {
+        percent: 100,
+        status: 'COMPLETED',
+        reason: 'Merge conflict resolved with main, tests passing, and branch committed.'
+      },
+      { nowMs: 10_000 }
+    );
+    assert.equal(unlockedByMcp.resolvingMergeConflict, false);
+    assert.equal(unlockedByMcp.mergeConflictResolution.active, false);
+    assert.equal(unlockedByMcp.archiveWrapUp.status, 'CONFLICT_RESOLVED');
+    assert.equal(unlockedByMcp.archiveWrapUp.message, MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE);
+
+    // Same branch+commit key still guards against auto-trigger loops until a new commit lands
+    assert.equal(canAutoTriggerMergeConflictResolution(unlockedByMcp), false);
+    const withNewCommit = {
+      ...unlockedByMcp,
+      git: { ...unlockedByMcp.git, lastCommit: 'def5678 Merge branch main into feat/r53-lock' }
+    };
+    assert.equal(canAutoTriggerMergeConflictResolution(withNewCommit), true);
+
+    // 4. Unlock Path B: Stop hook clears resolvingMergeConflict automatically when turn finishes
+    markSessionResolvingMergeConflict(repoDir, 'conv-r53-1', {
+      source: 'auto_wrapup',
+      errorMessage: 'Merge conflict in app.js',
+      nowMs: 20_000
+    });
+    assert.equal(JSON.parse(readFileSync(sessFile, 'utf8')).resolvingMergeConflict, true);
+    processHookEvent('Stop', {
+      conversationId: 'conv-r53-1',
+      workspacePaths: [repoDir]
+    });
+    const afterStopHook = JSON.parse(readFileSync(sessFile, 'utf8'));
+    assert.equal(afterStopHook.resolvingMergeConflict, false);
+    assert.equal(afterStopHook.isWorking, false);
+
+    // 5. Unlock Path C: Clean !isWorking transition heals resolvingMergeConflict on board read
+    const staleResolving = markSessionResolvingMergeConflict(repoDir, 'conv-r53-1', {
+      source: 'manual',
+      nowMs: Date.now() - 300_000
+    });
+    writeFileSync(
+      sessFile,
+      JSON.stringify({ ...staleResolving, updatedAt: new Date(Date.now() - 300_000).toISOString() }, null, 2),
+      'utf8'
+    );
+    const board = getWorkspaceBoardState(repoDir);
+    const healedCard = board.atomicProjects.find((p) => p.conversationId === 'conv-r53-1');
+    assert.ok(healedCard);
+    assert.equal(healedCard.isWorking, false);
+    assert.equal(healedCard.resolvingMergeConflict, false);
+    assert.equal(JSON.parse(readFileSync(sessFile, 'utf8')).resolvingMergeConflict, false);
+  } finally {
+    const homedirPath = process.env.USERPROFILE || process.env.HOME || '';
+    if (homedirPath) {
+      const pbtxt = join(homedirPath, '.gemini', 'antigravity', 'annotations', 'conv-r53-1.pbtxt');
+      if (existsSync(pbtxt)) rmSync(pbtxt, { force: true });
+    }
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R53.1 (#93) Conflict-resolution helpers - Failure Paths 1 & 2: strict input validation throws TypeError/Error with CRITICAL prefix', async () => {
+  assert.throws(() => buildConflictResolutionPrompt({ conversationId: 'c1' }, 'Conflict', { baseBranch: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.baseBranch must be a string or null when provided\./
+  });
+  assert.throws(() => buildConflictResolutionPrompt({ conversationId: 'c1' }, 'Conflict', { canonicalRoot: [] }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.canonicalRoot must be a string or null when provided\./
+  });
+
+  assert.throws(() => isSessionResolvingMergeConflict(null), {
+    name: 'TypeError',
+    message: /CRITICAL: session must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionResolvingMergeConflict(['bad']), {
+    name: 'TypeError',
+    message: /CRITICAL: session must be a non-null plain object\./
+  });
+
+  assert.throws(() => buildMergeConflictAutoTriggerKey(null), {
+    name: 'TypeError',
+    message: /CRITICAL: session must be a non-null plain object\./
+  });
+  assert.throws(() => buildMergeConflictAutoTriggerKey({}, '   '), {
+    name: 'TypeError',
+    message: /CRITICAL: baseBranch must be a non-empty string\./
+  });
+
+  assert.throws(() => canAutoTriggerMergeConflictResolution(null), {
+    name: 'TypeError',
+    message: /CRITICAL: session must be a non-null plain object\./
+  });
+  assert.throws(() => canAutoTriggerMergeConflictResolution({}, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+
+  assert.throws(() => markSessionResolvingMergeConflict('', 'c1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => markSessionResolvingMergeConflict('C:/tmp', 'c1', { source: 'invalid_source' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.source must be one of:/
+  });
+  assert.throws(() => markSessionResolvingMergeConflict('C:/nonexistent_r53_root_99999', 'c1'), {
+    name: 'Error',
+    message: /CRITICAL: canonicalRoot does not exist/
+  });
+
+  assert.throws(() => clearSessionResolvingMergeConflict('', 'c1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => clearSessionResolvingMergeConflict('C:/tmp', '', {}), {
+    name: 'TypeError',
+    message: /CRITICAL: conversationId must be a non-empty string\./
+  });
+
+  await assert.rejects(() => dispatchMergeConflictResolutionAsync('', 'c1'), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  await assert.rejects(() => dispatchMergeConflictResolutionAsync('C:/tmp', 'c1', { sendMessageAsyncFn: 'not-fn' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.sendMessageAsyncFn must be a function when provided\./
+  });
+  await assert.rejects(() => dispatchMergeConflictResolutionAsync('C:/nonexistent_r53_dispatch_99999', 'c1'), {
+    name: 'Error',
+    message: /CRITICAL: canonicalRoot does not exist/
+  });
 });

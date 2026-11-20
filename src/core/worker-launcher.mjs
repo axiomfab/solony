@@ -40,6 +40,7 @@ export {
   executeAgentApiSendMessage,
   executeAgentApiSendMessageAsync,
   executeAgentApiGetConversationMetadataAsync,
+  dispatchMergeConflictResolutionAsync,
   buildLaunchRequestSignature,
   createPreparedLaunchRegistry
 } from './agentapi-runner.mjs';
@@ -474,12 +475,15 @@ export async function prepareWorkerLaunchAsync(canonicalRoot, options) {
 }
 
 
+export const MERGE_CONFLICT_RESOLVED_MARKER = 'Merge conflict resolved';
+
 /**
  * Builds an actionable prompt instructing a worker session to merge the base branch into its
- * feature branch, resolve all merge conflicts, run the test suite, and commit the merge resolution.
+ * feature branch, resolve all merge conflicts, run the test suite, commit the merge resolution,
+ * and report explicit completion (`solony_set_progress` 100% / `COMPLETED`) so UI Git actions unlock.
  * @param {object} sessionData Session metadata record
  * @param {string} errorMessage Merge error/conflict message
- * @param {{ baseBranch?: string }} [options={}]
+ * @param {{ baseBranch?: string, canonicalRoot?: string }} [options={}]
  * @returns {string}
  */
 export function buildConflictResolutionPrompt(sessionData, errorMessage, options = {}) {
@@ -492,15 +496,27 @@ export function buildConflictResolutionPrompt(sessionData, errorMessage, options
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null plain object.');
   }
+  if (options.baseBranch !== undefined && options.baseBranch !== null && typeof options.baseBranch !== 'string') {
+    throw new TypeError('CRITICAL: options.baseBranch must be a string or null when provided.');
+  }
+  if (options.canonicalRoot !== undefined && options.canonicalRoot !== null && typeof options.canonicalRoot !== 'string') {
+    throw new TypeError('CRITICAL: options.canonicalRoot must be a string or null when provided.');
+  }
   const baseBranch = (typeof options.baseBranch === 'string' && options.baseBranch.trim())
     ? options.baseBranch.trim()
     : 'main';
   const branchName = (typeof sessionData.git?.branch === 'string' && sessionData.git.branch.trim())
     ? sessionData.git.branch.trim()
     : 'feature branch';
+  const convId = (typeof sessionData.conversationId === 'string' && sessionData.conversationId.trim())
+    ? sessionData.conversationId.trim()
+    : '';
+  const canonicalRoot = (typeof options.canonicalRoot === 'string' && options.canonicalRoot.trim())
+    ? options.canonicalRoot.trim()
+    : (typeof sessionData.workspaceRoot === 'string' && sessionData.workspaceRoot.trim() ? sessionData.workspaceRoot.trim() : '');
   const worktreePath = (typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim())
     ? sessionData.worktreePath.trim()
-    : (typeof sessionData.workspaceRoot === 'string' && sessionData.workspaceRoot.trim() ? sessionData.workspaceRoot.trim() : '');
+    : canonicalRoot;
 
   let cleanError = errorMessage.trim();
   if (cleanError.startsWith('{') && cleanError.endsWith('}')) {
@@ -517,6 +533,10 @@ export function buildConflictResolutionPrompt(sessionData, errorMessage, options
   const locationClause = worktreePath
     ? `in your checkout at '${worktreePath}' on branch '${branchName}'`
     : `on branch '${branchName}'`;
+  const completionReason = `${MERGE_CONFLICT_RESOLVED_MARKER} with ${baseBranch}, tests passing, and branch committed.`;
+  const mcpArgsClause = (canonicalRoot && convId)
+    ? ` (workspacePath="${canonicalRoot}", conversationId="${convId}", percent=100, status="COMPLETED", reason="${completionReason}")`
+    : ` with percent=100, status="COMPLETED", and reason="${completionReason}"`;
 
   return [
     `Merging branch '${branchName}' into '${baseBranch}' failed in the Solony UI with a merge conflict:`,
@@ -526,7 +546,8 @@ export function buildConflictResolutionPrompt(sessionData, errorMessage, options
     `1. Run \`git merge ${baseBranch}\` in ${worktreePath ? `'${worktreePath}'` : 'your branch checkout'} to bring the latest '${baseBranch}' commits into '${branchName}'.`,
     `2. Inspect and resolve all merge conflicts so both the upstream '${baseBranch}' changes and your '${branchName}' changes are preserved cleanly.`,
     `3. Run \`npm test\` to verify all unit tests pass after the merge resolution.`,
-    `4. Stage and commit the merge resolution on '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave final merging to the user via the Solony UI.`
+    `4. Stage and commit the merge resolution on '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave final merging to the user via the Solony UI.`,
+    `5. Explicitly signal completion so the Solony UI unlocks Git actions: call \`solony_set_progress\`${mcpArgsClause} (or output \`[Solony Progress: 100% | COMPLETED — ${completionReason}]\` at the end of your response).`
   ].join('\n');
 }
 

@@ -8,6 +8,7 @@ import {
   GIT_ERROR_CODES,
   GIT_UI_ACTIONS,
   applyScopedGitActionCacheInvalidation,
+  assertSessionGitActionUnlocked,
   cleanupSessionWorktreeAsync,
   commitSessionChangesAsync,
   ensureGitExclude,
@@ -15,7 +16,9 @@ import {
   getGitMetadata,
   getWorkspaceBoardState,
   initWorkspace,
+  markSessionResolvingMergeConflict,
   mergeSessionBranchAsync,
+  mergeSessionWithAutoConflictResolutionAsync,
   normalizePath,
   pushSessionBranchAsync,
   refreshSessionGitAfterCommitAsync,
@@ -464,4 +467,78 @@ test('Sidecar server.mjs & app.js wiring (R26 / #59): async Git handlers, scoped
   assert.match(serverSrc, /invalidateSessionGitStateCache\(/);
   assert.doesNotMatch(serverSrc, /clearSessionGitStateCache\(/);
   assert.match(appSrc, /function applyNextState\(nextState\)[\s\S]*scheduleHydrationPollIfNeeded\(\);/);
+});
+
+test('assertSessionGitActionUnlocked & mergeSessionWithAutoConflictResolutionAsync (R53 / #93, #94) - Happy Path & Failure Paths', async () => {
+  // Input validation failure paths
+  assert.throws(() => assertSessionGitActionUnlocked('', 'c1'), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
+  assert.throws(() => assertSessionGitActionUnlocked('C:/tmp', ''), { name: 'TypeError', message: /CRITICAL: conversationId/ });
+  assert.throws(() => assertSessionGitActionUnlocked('C:/tmp', 'c1', null), { name: 'TypeError', message: /CRITICAL: options/ });
+
+  await assert.rejects(() => mergeSessionWithAutoConflictResolutionAsync('', { conversationId: 'c1' }), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot/
+  });
+  await assert.rejects(() => mergeSessionWithAutoConflictResolutionAsync('C:/tmp', { conversationId: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: payload/
+  });
+  await assert.rejects(() => mergeSessionWithAutoConflictResolutionAsync('C:/tmp', { conversationId: 'c1' }, { autoResolveConflict: 'nope' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.autoResolveConflict/
+  });
+
+  const { rootDir, remoteDir } = createRepoWithRemote('solony-r53-ui-merge-');
+  try {
+    initWorkspace(rootDir, { workspaceId: 'ws-r53-ui', name: 'WS R53 UI', description: '' });
+    const wt = ensureRoadmapWorktree(rootDir, 'R53', 'UI Merge Auto Resolve');
+    const convId = 'conv-r53-ui-merge';
+
+    fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), '# Branch Version\n', 'utf8');
+    gitSync(wt.worktreePath, 'add', 'README.md');
+    gitSync(wt.worktreePath, 'commit', '-q', '-m', 'feat: branch conflict');
+
+    fs.writeFileSync(path.join(rootDir, 'README.md'), '# Main Version\n', 'utf8');
+    gitSync(rootDir, 'add', 'README.md');
+    gitSync(rootDir, 'commit', '-q', '-m', 'feat: main conflict');
+
+    writeAtomicSession(rootDir, convId, {
+      title: '[R53] UI Merge Auto Resolve',
+      roadmapItemId: 'R53',
+      isLinkedWorktree: true,
+      worktreePath: wt.worktreePath,
+      git: getGitMetadata(wt.worktreePath)
+    });
+
+    const sent = [];
+    const boardState = await mergeSessionWithAutoConflictResolutionAsync(
+      rootDir,
+      { conversationId: convId },
+      {
+        hydration: 'sync',
+        sendMessageAsyncFn: async (opts) => {
+          sent.push(opts);
+          return { response: { delivered: true } };
+        }
+      }
+    );
+    assert.equal(boardState.autoTriggeredConflictResolution, true);
+    assert.equal(sent.length, 1);
+    const lockedCard = boardState.atomicProjects.find((p) => p.conversationId === convId);
+    assert.equal(lockedCard.resolvingMergeConflict, true);
+    assert.equal(lockedCard.isWorking, true);
+
+    // While actively resolving, assertSessionGitActionUnlocked rejects concurrent Git mutations with RESOLVING_MERGE_CONFLICT
+    markSessionResolvingMergeConflict(rootDir, convId, { source: 'auto_merge', nowMs: Date.now() });
+    assert.throws(
+      () => assertSessionGitActionUnlocked(rootDir, convId),
+      (err) => {
+        assert.equal(err.code, GIT_ERROR_CODES.RESOLVING_MERGE_CONFLICT);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+    fs.rmSync(remoteDir, { recursive: true, force: true });
+  }
 });

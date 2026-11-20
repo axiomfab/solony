@@ -15,6 +15,10 @@ const {
   formatDisplayPath,
   formatWorkspaceWorkerBadge,
   isSessionStale,
+  isSessionResolvingMergeConflict,
+  MERGE_CONFLICT_RESOLVING_TEXT,
+  GIT_RESOLVING_LOCK_TOOLTIP,
+  ARCHIVE_ACTIVE_WORKER_TOOLTIP,
   isNarrativeStalled,
   resolveSessionCheckpointStatus,
   resolveSessionProgressTone,
@@ -6034,5 +6038,185 @@ test('R49 (#89) Collapsible Roadmap Sections (Open/In-Progress vs Completed) - H
   }), {
     name: 'TypeError',
     message: /CRITICAL: viewOpts\.roadmapSections must be a non-null plain object\./
+  });
+});
+
+test('R53 (#93, #94, #95) Git Popover Conflict Lock, Resolving Status Banner/Narrative, and Active-Worker Archive Menu Guard - Happy Path & Failure Paths', () => {
+  // 1. #93 & #94: While resolvingMergeConflict is active (and isWorking is true), Git popover displays resolving banner
+  //    and disables Ask Worker to Resolve & Merge, Merge into main, Commit changes, Push, Prune, and Retry wrap-up.
+  const resolvingAheadSess = {
+    conversationId: 'sess-r53-ahead',
+    title: '[R53][#93][#94] Resolving Ahead Branch',
+    roadmapItemId: 'R53',
+    issue: '#93',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r53',
+    isWorking: true,
+    resolvingMergeConflict: true,
+    progress: { percent: 90, status: 'IN_PROGRESS', reason: MERGE_CONFLICT_RESOLVING_TEXT },
+    archiveWrapUp: {
+      active: false,
+      status: 'RESOLVING_CONFLICT',
+      failedStepId: 'merge',
+      error: null,
+      message: MERGE_CONFLICT_RESOLVING_TEXT
+    },
+    git: {
+      branch: 'feat/r53',
+      uncommittedFiles: 0,
+      aheadCount: 2,
+      isMerged: false,
+      hasMergeConflict: true,
+      conflictFiles: ['sidecars/solony-panel/ui/cards.js']
+    }
+  };
+  assert.equal(isSessionResolvingMergeConflict(resolvingAheadSess), true);
+
+  const resolvingCardHtml = renderSessionCard(resolvingAheadSess, false, { openGitDropdownId: 'sess-r53-ahead' });
+  // Card is active working (NOT red stalled/archive-error) and narrative shows resolving message with spinner
+  assert.match(resolvingCardHtml, /data-status-tone="working"/);
+  assert.doesNotMatch(resolvingCardHtml, /data-status-tone="stalled"|is-archive-error/);
+  assert.match(resolvingCardHtml, /class="card-narrative is-archiving-progress is-resolving-conflict"/);
+  assert.match(resolvingCardHtml, /Merge conflict detected — worker is resolving it now…/);
+  // Git popover shows resolving status banner and disables Ask Worker to Resolve & Merge + Merge into main
+  assert.match(resolvingCardHtml, /data-git-resolving-banner="sess-r53-ahead"[^>]*>.*Merge conflict detected — worker is resolving it now…/s);
+  assert.match(resolvingCardHtml, /data-resolve-conflict="sess-r53-ahead" disabled title="Worker is resolving merge conflict with main…"/);
+  assert.match(resolvingCardHtml, /data-merge-branch="sess-r53-ahead" disabled title="Worker is resolving merge conflict with main…"/);
+  // Retry wrap-up button is disabled while resolving
+  assert.match(resolvingCardHtml, /data-retry-archive="sess-r53-ahead" disabled title="Worker is resolving merge conflict with main…"/);
+
+  // Dirty + base-branch push + merged prune buttons also render disabled when resolvingMergeConflict is active
+  const dirtyMainHtml = renderGitStatusChip(
+    {
+      conversationId: 'sess-r53-dirty-main',
+      isWorking: true,
+      resolvingMergeConflict: true,
+      git: { branch: 'main', uncommittedFiles: 2, aheadCount: 1, unpushedCommits: 1, isMerged: false }
+    },
+    { isOpen: true }
+  );
+  assert.match(dirtyMainHtml, /data-commit-msg-input="sess-r53-dirty-main"[^>]*disabled/);
+  assert.match(dirtyMainHtml, /data-commit-changes="sess-r53-dirty-main" disabled title="Worker is resolving merge conflict with main…"/);
+  assert.match(dirtyMainHtml, /data-push-branch="sess-r53-dirty-main" disabled title="Worker is resolving merge conflict with main…"/);
+
+  const mergedPruneHtml = renderGitStatusChip(
+    {
+      conversationId: 'sess-r53-prune',
+      isLinkedWorktree: true,
+      isWorking: true,
+      resolvingMergeConflict: true,
+      git: { branch: 'feat/r53', uncommittedFiles: 0, aheadCount: 0, isMerged: true }
+    },
+    { isOpen: true }
+  );
+  assert.match(mergedPruneHtml, /data-cleanup-worktree="sess-r53-prune" disabled title="Worker is resolving merge conflict with main…"/);
+
+  // 2. Once worker completes (isWorking: false, resolvingMergeConflict: false), Git actions and Retry wrap-up unlock cleanly
+  const resolvedSess = {
+    ...resolvingAheadSess,
+    isWorking: false,
+    resolvingMergeConflict: false,
+    status: 'COMPLETED',
+    progress: {
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Merge conflict resolved with main, tests passing, and branch committed.'
+    },
+    archiveWrapUp: {
+      active: false,
+      status: 'CONFLICT_RESOLVED',
+      failedStepId: 'merge',
+      error: null,
+      message: 'Merge conflict resolved — ready to retry wrap-up.'
+    },
+    git: {
+      branch: 'feat/r53',
+      uncommittedFiles: 0,
+      aheadCount: 3,
+      isMerged: false,
+      hasMergeConflict: false,
+      conflictFiles: []
+    }
+  };
+  assert.equal(isSessionResolvingMergeConflict(resolvedSess), false);
+  const resolvedCardHtml = renderSessionCard(resolvedSess, false, { openGitDropdownId: 'sess-r53-ahead' });
+  assert.equal(GIT_RESOLVING_LOCK_TOOLTIP, 'Worker is resolving merge conflict with main…');
+  assert.doesNotMatch(resolvedCardHtml, /data-git-resolving-banner/);
+  assert.match(resolvedCardHtml, /data-merge-branch="sess-r53-ahead">Merge into main \(3 commits\)<\/button>/);
+  assert.match(resolvedCardHtml, /Merge conflict resolved with main, tests passing, and branch committed\./);
+  assert.match(resolvedCardHtml, /data-retry-archive="sess-r53-ahead" title="Merge conflict resolved — retry wrap-up">Retry wrap-up<\/button>/);
+
+  // 3. #95: [data-archive-session] ('Archive / Close session') is disabled & grayed out with tooltip when isWorking: true (or resolvingMergeConflict: true), and enabled when isWorking: false
+  const workingCardHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r53-working',
+      title: '[R53][#95] Active Worker',
+      isWorking: true,
+      progress: { percent: 45, status: 'IN_PROGRESS', reason: 'Running test suite' },
+      git: { branch: 'feat/r53', uncommittedFiles: 0 }
+    },
+    false,
+    { openOverflowMenuId: 'sess:sess-r53-working' }
+  );
+  assert.match(
+    workingCardHtml,
+    new RegExp(`class="overflow-menu-item is-disabled" role="menuitem" data-archive-session="sess-r53-working" disabled aria-disabled="true" title="${ARCHIVE_ACTIVE_WORKER_TOOLTIP}"><span>Archive \\/ Close session<\\/span>`)
+  );
+
+  const idleConflictLockedHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r53-conflict-only',
+      title: '[R53][#95] Resolving Flag Guard',
+      isWorking: false,
+      resolvingMergeConflict: true,
+      progress: { percent: 80, status: 'IN_PROGRESS' },
+      git: { branch: 'feat/r53', uncommittedFiles: 0 }
+    },
+    false,
+    { openOverflowMenuId: 'sess:sess-r53-conflict-only' }
+  );
+  assert.match(
+    idleConflictLockedHtml,
+    /class="overflow-menu-item is-disabled" role="menuitem" data-archive-session="sess-r53-conflict-only" disabled aria-disabled="true"/
+  );
+
+  const idleCardHtml = renderSessionCard(
+    {
+      conversationId: 'sess-r53-idle',
+      title: '[R53][#95] Idle Worker',
+      isWorking: false,
+      resolvingMergeConflict: false,
+      progress: { percent: 100, status: 'COMPLETED', reason: 'Done' },
+      git: { branch: 'feat/r53', uncommittedFiles: 0 }
+    },
+    false,
+    { openOverflowMenuId: 'sess:sess-r53-idle' }
+  );
+  assert.match(
+    idleCardHtml,
+    /<button type="button" class="overflow-menu-item" role="menuitem" data-archive-session="sess-r53-idle"><span>Archive \/ Close session<\/span><\/button>/
+  );
+
+  // Verify app.js click guards & styles.css disabled / resolving banner rules
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appJs, /function isElementDisabled\(el\)/);
+  assert.match(appJs, /function isGitLockedForSession\(convId\)/);
+  assert.match(appJs, /querySelectorAll\('\[data-archive-session\]'\)[\s\S]*if \(isElementDisabled\(btn\)\) return;/);
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.overflow-menu-item:disabled,\s*\.overflow-menu-item\.is-disabled\s*\{/);
+  assert.match(stylesCss, /\.git-dropdown-resolving\s*\{/);
+
+  // 4. Failure Paths 1 & 2: strict input validation on isSessionResolvingMergeConflict & renderGitStatusChip options.isResolvingConflict
+  assert.throws(() => isSessionResolvingMergeConflict(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => isSessionResolvingMergeConflict(/** @type {any} */ (['bad'])), {
+    name: 'TypeError',
+    message: /CRITICAL: sess must be a non-null plain object\./
+  });
+  assert.throws(() => renderGitStatusChip({ conversationId: 'c1', git: { branch: 'main' } }, /** @type {any} */ ({ isResolvingConflict: 'yes' })), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.isResolvingConflict must be a boolean when provided\./
   });
 });

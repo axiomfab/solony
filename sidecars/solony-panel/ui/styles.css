@@ -876,10 +876,36 @@ body {
   color: #fecaca;
 }
 
-.card-archive-error-actions .archive-retry-btn:hover {
+.card-archive-error-actions .archive-retry-btn:hover:not(:disabled) {
   border-color: #f87171;
   background: rgba(239, 68, 68, 0.24);
   color: #fff;
+}
+
+.card-archive-error-actions .archive-retry-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  border-color: var(--border-subtle);
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text-muted);
+}
+
+.card-archive-error-actions.is-conflict-resolved .archive-retry-btn,
+.card-archive-error-actions .archive-retry-btn.is-ready {
+  border-color: rgba(34, 197, 94, 0.48);
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.card-archive-error-actions.is-conflict-resolved .archive-retry-btn:hover:not(:disabled),
+.card-archive-error-actions .archive-retry-btn.is-ready:hover:not(:disabled) {
+  border-color: var(--accent-green);
+  background: rgba(34, 197, 94, 0.26);
+  color: #f8fafc;
+}
+
+.card-narrative.is-resolving-conflict {
+  color: #fcd34d !important;
 }
 
 .card-narrative .narrative-file {
@@ -1021,16 +1047,24 @@ body {
   flex-shrink: 0;
 }
 
-.overflow-menu-item:hover {
+.overflow-menu-item:hover:not(:disabled):not(.is-disabled) {
   background: rgba(56, 189, 248, 0.14);
   color: var(--accent-blue);
+}
+
+.overflow-menu-item:disabled,
+.overflow-menu-item.is-disabled {
+  opacity: 0.45;
+  color: var(--text-muted);
+  background: transparent;
+  cursor: not-allowed;
 }
 
 .overflow-menu-item.is-danger {
   color: #fca5a5;
 }
 
-.overflow-menu-item.is-danger:hover {
+.overflow-menu-item.is-danger:hover:not(:disabled):not(.is-disabled) {
   background: rgba(239, 68, 68, 0.16);
   color: #f87171;
 }
@@ -1640,6 +1674,25 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   font-size: 11px;
   line-height: 1.35;
   word-break: break-word;
+}
+
+.git-dropdown-resolving {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.git-dropdown-resolving .git-loading-status-dot {
+  background: var(--accent-amber);
 }
 
 .git-commit-workflow {

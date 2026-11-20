@@ -57,7 +57,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -172,6 +172,12 @@
         const s = findSessionById(errConvId);
         if (!s || s.isWorking || s.archiveWrapUp) {
           archiveActionErrors.delete(errConvId);
+        }
+      }
+      for (const gitConvId of [...gitActionErrors.keys()]) {
+        const s = findSessionById(gitConvId);
+        if (s && typeof isSessionResolvingMergeConflict === 'function' && isSessionResolvingMergeConflict(s)) {
+          gitActionErrors.delete(gitConvId);
         }
       }
       scheduleArchivePollIfNeeded();
@@ -311,6 +317,12 @@
     };
     if (typeof syncMinimizedCardIdsFromState === 'function') {
       syncMinimizedCardIdsFromState(currentState, minimizedCardIds, pendingMinimizeIds);
+    }
+    for (const gitConvId of [...gitActionErrors.keys()]) {
+      const s = findSessionById(gitConvId);
+      if (s && typeof isSessionResolvingMergeConflict === 'function' && isSessionResolvingMergeConflict(s)) {
+        gitActionErrors.delete(gitConvId);
+      }
     }
     lastStateSignature = computeStateSignature(currentState);
     scheduleArchivePollIfNeeded();
@@ -628,8 +640,28 @@
       };
     });
 
+    function isElementDisabled(el) {
+      return Boolean(
+        !el ||
+        el.disabled ||
+        (typeof el.hasAttribute === 'function' && el.hasAttribute('disabled')) ||
+        (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('is-disabled'))
+      );
+    }
+
+    function isGitLockedForSession(convId) {
+      if (!convId || typeof isSessionResolvingMergeConflict !== 'function') return false;
+      const sess = findSessionById(convId);
+      return Boolean(sess && isSessionResolvingMergeConflict(sess));
+    }
+
     document.querySelectorAll('.overflow-menu-item').forEach((item) => {
-      item.addEventListener('click', () => {
+      item.addEventListener('click', (e) => {
+        if (isElementDisabled(item)) {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault();
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          return;
+        }
         openOverflowMenuId = null;
         if (typeof dismissOverflowMenus === 'function') {
           dismissOverflowMenus(document);
@@ -973,8 +1005,9 @@
     document.querySelectorAll('[data-commit-changes]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-commit-changes');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         const dropdown = typeof btn.closest === 'function' ? btn.closest('[data-git-dropdown]') : null;
         const msgInput = dropdown && typeof dropdown.querySelector === 'function'
@@ -1008,8 +1041,9 @@
     document.querySelectorAll('[data-push-branch]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-push-branch');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         const sess = findSessionById(convId);
         const pushBranchName = sess && sess.git && sess.git.branch && sess.git.branch !== 'HEAD' ? sess.git.branch : 'main';
@@ -1034,8 +1068,9 @@
     document.querySelectorAll('[data-merge-branch]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-merge-branch');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
@@ -1044,6 +1079,9 @@
         try {
           const nextState = await wsCtx.scopedApiCall('/api/git-merge', 'POST', { conversationId: convId });
           applyNextState(nextState);
+          if (nextState && nextState.autoTriggeredConflictResolution === true && window.sidecar && typeof window.sidecar.openConversation === 'function') {
+            window.sidecar.openConversation(convId);
+          }
         } catch (err) {
           console.error('Branch merge failed:', err);
           gitActionErrors.set(convId, parseApiGitError(err, 'Merge failed'));
@@ -1058,8 +1096,9 @@
     document.querySelectorAll('[data-merge-stash-root]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-merge-stash-root');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
@@ -1082,8 +1121,9 @@
     document.querySelectorAll('[data-merge-checkout-base]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-merge-checkout-base');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
@@ -1106,8 +1146,9 @@
     document.querySelectorAll('[data-cleanup-worktree]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-cleanup-worktree');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         openGitDropdownId = null;
         gitActionErrors.delete(convId);
@@ -1130,8 +1171,9 @@
     document.querySelectorAll('[data-resolve-conflict]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-resolve-conflict');
-        if (!convId || pendingGitIds.has(convId)) return;
+        if (!convId || pendingGitIds.has(convId) || isGitLockedForSession(convId)) return;
         const wsCtx = resolveCardWorkspaceContext(btn);
         const mode = btn.getAttribute('data-resolve-mode') === 'commit_dirty' ? 'commit_dirty' : 'resolve_conflict';
         const storedErr = gitActionErrors.get(convId);
@@ -1287,13 +1329,18 @@
     document.querySelectorAll('[data-archive-session]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
+        const isTerminate = typeof btn.hasAttribute === 'function' && btn.hasAttribute('data-terminate-session');
+        const convId = btn.getAttribute('data-archive-session');
+        const sess = findSessionById(convId);
+        if (!sess) return;
+        if (!isTerminate && (sess.isWorking || (typeof isSessionResolvingMergeConflict === 'function' && isSessionResolvingMergeConflict(sess)))) {
+          return;
+        }
         openOverflowMenuId = null;
         if (typeof dismissOverflowMenus === 'function') {
           dismissOverflowMenus(document);
         }
-        const convId = btn.getAttribute('data-archive-session');
-        const sess = findSessionById(convId);
-        if (!sess) return;
         openArchiveWrapUpModal(sess, btn);
       };
     });
@@ -1301,7 +1348,9 @@
     document.querySelectorAll('[data-retry-archive]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (isElementDisabled(btn)) return;
         const convId = btn.getAttribute('data-retry-archive');
+        if (!convId || isGitLockedForSession(convId)) return;
         const sess = findSessionById(convId);
         if (!sess) return;
         openArchiveWrapUpModal(sess, btn);

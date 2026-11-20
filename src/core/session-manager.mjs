@@ -251,9 +251,11 @@ export function writeScratchSession(canonicalRoot, payload) {
     if (isWorking) {
       existing.silencedUntil = null;
       existing.silencedAt = null;
-      if (existing.archiveWrapUp && existing.archiveWrapUp.active !== true) {
+      if (existing.archiveWrapUp && existing.archiveWrapUp.active !== true && existing.archiveWrapUp.status !== 'RESOLVING_CONFLICT') {
         existing.archiveWrapUp = null;
       }
+    } else if (existing.resolvingMergeConflict) {
+      existing.resolvingMergeConflict = false;
     }
     existing.summary = brainInfo.summary || existing.summary;
     existing.firstPrompt = brainInfo.firstPrompt || existing.firstPrompt;
@@ -854,6 +856,9 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
   if (patch.isMinimized !== undefined && typeof patch.isMinimized !== 'boolean') {
     throw new TypeError('CRITICAL: patch.isMinimized must be a boolean when provided.');
   }
+  if (patch.resolvingMergeConflict !== undefined && typeof patch.resolvingMergeConflict !== 'boolean') {
+    throw new TypeError('CRITICAL: patch.resolvingMergeConflict must be a boolean when provided.');
+  }
   const modelPatch = {};
   if (patch.model !== undefined) {
     const trimmedModel = typeof patch.model === 'string' ? patch.model.trim() : '';
@@ -864,9 +869,62 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     modelPatch.modelLabel = trimmedLabel || null;
   }
 
+  const wasResolvingConflict = Boolean(
+    existing.resolvingMergeConflict === true ||
+    (existing.resolvingMergeConflict && typeof existing.resolvingMergeConflict === 'object' && !Array.isArray(existing.resolvingMergeConflict) && existing.resolvingMergeConflict.active !== false)
+  );
+  const progressSignalsResolved = Boolean(
+    nextProgress &&
+    typeof nextProgress === 'object' &&
+    (nextProgress.status === 'COMPLETED' || /\bmerge\s+conflicts?\s+resolved\b/i.test(String(nextProgress.reason || '')))
+  );
+  const autoClearedConflict = Boolean(
+    patch.resolvingMergeConflict === undefined &&
+    wasResolvingConflict &&
+    (nextStatus === 'COMPLETED' || progressSignalsResolved)
+  );
+
+  const nowIso = new Date().toISOString();
+  const conflictPatch = {};
+  if (patch.resolvingMergeConflict !== undefined) {
+    conflictPatch.resolvingMergeConflict = patch.resolvingMergeConflict;
+    if (patch.resolvingMergeConflict === false && existing.mergeConflictResolution && typeof existing.mergeConflictResolution === 'object') {
+      conflictPatch.mergeConflictResolution = {
+        ...existing.mergeConflictResolution,
+        active: false,
+        resolvedAt: nowIso
+      };
+    }
+  } else if (autoClearedConflict) {
+    conflictPatch.resolvingMergeConflict = false;
+    if (existing.mergeConflictResolution && typeof existing.mergeConflictResolution === 'object') {
+      conflictPatch.mergeConflictResolution = {
+        ...existing.mergeConflictResolution,
+        active: false,
+        resolvedAt: nowIso
+      };
+    }
+  }
+
+  let wrapUpPatch = {};
+  if (patch.clearArchiveWrapUp === true) {
+    wrapUpPatch = { archiveWrapUp: null };
+  } else if ((patch.resolvingMergeConflict === false || autoClearedConflict) && existing.archiveWrapUp && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT') {
+    wrapUpPatch = {
+      archiveWrapUp: {
+        ...existing.archiveWrapUp,
+        active: false,
+        status: 'CONFLICT_RESOLVED',
+        error: null,
+        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+        updatedAt: nowIso
+      }
+    };
+  }
+
   const updated = {
     ...existing,
-    createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
+    createdAt: existing.createdAt || existing.updatedAt || nowIso,
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...issuePatch,
     ...roadmapPatch,
@@ -874,13 +932,267 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),
     ...(silencePatch ? { silencedUntil: silencePatch.silencedUntil, silencedAt: silencePatch.silencedAt } : {}),
-    ...(patch.clearArchiveWrapUp === true ? { archiveWrapUp: null } : {}),
+    ...conflictPatch,
+    ...wrapUpPatch,
     ...(patch.isMinimized !== undefined ? { isMinimized: patch.isMinimized } : {}),
     ...(typeof patch.position === 'number' ? { position: patch.position } : {}),
     ...(typeof patch.order === 'number' ? { order: patch.order } : {}),
-    updatedAt: new Date().toISOString()
+    updatedAt: nowIso
   };
 
+  writeJsonAtomic(sessionFile, updated);
+  return updated;
+}
+
+export const MERGE_CONFLICT_RESOLVING_MESSAGE = 'Merge conflict detected — worker is resolving it now…';
+export const MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE = 'Merge conflict resolved — ready to retry wrap-up.';
+const VALID_CONFLICT_RESOLUTION_SOURCES = new Set(['manual', 'auto_wrapup', 'auto_merge']);
+
+/**
+ * Evaluates whether a worker session is currently locked for active merge-conflict resolution.
+ * Accepts boolean `resolvingMergeConflict: true` (or `{ active: true }`) and treats explicit
+ * `isWorking: false` as unlocked.
+ * @param {object} session
+ * @returns {boolean}
+ */
+export function isSessionResolvingMergeConflict(session) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null plain object.');
+  }
+  const raw = session.resolvingMergeConflict;
+  const flagActive = raw === true || (Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw) && raw.active !== false);
+  if (!flagActive) return false;
+  return session.isWorking !== false;
+}
+
+/**
+ * Builds a deterministic signature for a branch + commit + baseBranch merge attempt so automatic
+ * conflict-resolution dispatch triggers at most once per commit without looping.
+ * @param {object} session
+ * @param {string} [baseBranch='main']
+ * @returns {string}
+ */
+export function buildMergeConflictAutoTriggerKey(session, baseBranch = 'main') {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null plain object.');
+  }
+  if (typeof baseBranch !== 'string' || !baseBranch.trim()) {
+    throw new TypeError('CRITICAL: baseBranch must be a non-empty string.');
+  }
+  const branch = (typeof session.git?.branch === 'string' && session.git.branch.trim())
+    ? session.git.branch.trim()
+    : 'feature';
+  const lastCommit = (typeof session.git?.lastCommit === 'string' && session.git.lastCommit.trim())
+    ? session.git.lastCommit.trim()
+    : 'uncommitted';
+  return `${branch}::${lastCommit}->${baseBranch.trim()}`;
+}
+
+/**
+ * Checks whether automatic merge-conflict resolution may be triggered for `session`.
+ * Returns `false` if the session is already actively resolving a conflict or has already
+ * auto-triggered on the exact same branch commit signature.
+ * @param {object} session
+ * @param {{ baseBranch?: string }} [options={}]
+ * @returns {boolean}
+ */
+export function canAutoTriggerMergeConflictResolution(session, options = {}) {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    throw new TypeError('CRITICAL: session must be a non-null plain object.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const baseBranch = (typeof options.baseBranch === 'string' && options.baseBranch.trim())
+    ? options.baseBranch.trim()
+    : 'main';
+  if (isSessionResolvingMergeConflict(session)) {
+    return false;
+  }
+  const key = buildMergeConflictAutoTriggerKey(session, baseBranch);
+  if (typeof session.mergeConflictAutoTriggerKey === 'string' && session.mergeConflictAutoTriggerKey === key) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Atomically marks a worker session as actively resolving a merge conflict, setting `isWorking: true`,
+ * transitioning stale `COMPLETED` / `WAITING_FOR_USER` status to `IN_PROGRESS`, recording the loop-guard
+ * signature, and clearing or transitioning any stale `archiveWrapUp` error banner.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{
+ *   source?: 'manual' | 'auto_wrapup' | 'auto_merge',
+ *   baseBranch?: string,
+ *   errorMessage?: string,
+ *   nowMs?: number
+ * }} [options={}]
+ * @returns {object}
+ */
+export function markSessionResolvingMergeConflict(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const source = options.source !== undefined ? options.source : 'manual';
+  if (!VALID_CONFLICT_RESOLUTION_SOURCES.has(source)) {
+    throw new TypeError(`CRITICAL: options.source must be one of: ${[...VALID_CONFLICT_RESOLUTION_SOURCES].join(', ')}.`);
+  }
+  const baseBranch = options.baseBranch !== undefined ? options.baseBranch : 'main';
+  if (typeof baseBranch !== 'string' || !baseBranch.trim()) {
+    throw new TypeError('CRITICAL: options.baseBranch must be a non-empty string.');
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+  const convId = conversationId.trim();
+  const sessionsDir = join(root, '.solony', 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const sessionFile = join(sessionsDir, `${convId}.json`);
+  const nowIso = new Date(nowMs).toISOString();
+
+  const existing = (existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null) || {
+    schemaVersion: '0.2.0',
+    conversationId: convId,
+    workspaceRoot: root,
+    tier: 'ATOMIC',
+    git: { branch: 'main', uncommittedFiles: 0 }
+  };
+  const autoTriggerKey = buildMergeConflictAutoTriggerKey(existing, baseBranch.trim());
+  const cleanErr = (typeof options.errorMessage === 'string' && options.errorMessage.trim())
+    ? options.errorMessage.replace(/^CRITICAL:\s*/i, '').trim()
+    : 'Merge conflict with main branch.';
+
+  const prevPercent = Math.max(0, Math.min(100, Number(existing.progress?.percent) || 0));
+  const nextProgress = {
+    ...(existing.progress && typeof existing.progress === 'object' ? existing.progress : { source: 'DERIVED' }),
+    percent: prevPercent,
+    status: 'IN_PROGRESS',
+    reason: MERGE_CONFLICT_RESOLVING_MESSAGE,
+    updatedAtMs: nowMs
+  };
+
+  let nextArchiveWrapUp = existing.archiveWrapUp ?? null;
+  if (nextArchiveWrapUp && typeof nextArchiveWrapUp === 'object' && !Array.isArray(nextArchiveWrapUp)) {
+    if (nextArchiveWrapUp.failedStepId === 'merge' || nextArchiveWrapUp.currentStepId === 'merge' || nextArchiveWrapUp.status === 'RESOLVING_CONFLICT') {
+      nextArchiveWrapUp = {
+        ...nextArchiveWrapUp,
+        active: false,
+        status: 'RESOLVING_CONFLICT',
+        failedStepId: 'merge',
+        error: null,
+        conflictError: cleanErr,
+        errorCode: 'MERGE_CONFLICT',
+        message: MERGE_CONFLICT_RESOLVING_MESSAGE,
+        updatedAt: nowIso
+      };
+    } else if (nextArchiveWrapUp.active !== true) {
+      nextArchiveWrapUp = null;
+    }
+  }
+
+  const updated = {
+    ...existing,
+    conversationId: convId,
+    workspaceRoot: existing.workspaceRoot || root,
+    createdAt: existing.createdAt || existing.updatedAt || nowIso,
+    resolvingMergeConflict: true,
+    mergeConflictAutoTriggerKey: autoTriggerKey,
+    mergeConflictResolution: {
+      active: true,
+      source,
+      baseBranch: baseBranch.trim(),
+      errorMessage: cleanErr,
+      startedAt: nowIso,
+      startedAtMs: nowMs
+    },
+    archiveWrapUp: nextArchiveWrapUp,
+    isWorking: true,
+    status: 'IN_PROGRESS',
+    progress: nextProgress,
+    silencedUntil: null,
+    silencedAt: null,
+    lastEvent: source === 'manual' ? 'Merge Conflict Resolution Requested' : 'Auto Merge Conflict Resolution Requested',
+    updatedAt: nowIso
+  };
+  writeJsonAtomic(sessionFile, updated);
+  return updated;
+}
+
+/**
+ * Clears the `resolvingMergeConflict` lock on `.solony/sessions/<conversationId>.json` once the
+ * worker completes conflict resolution, unlocking UI Git actions and transitioning any paused
+ * `RESOLVING_CONFLICT` wrap-up state to `CONFLICT_RESOLVED`.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {{ nowMs?: number }} [options={}]
+ * @returns {object|null}
+ */
+export function clearSessionResolvingMergeConflict(canonicalRoot, conversationId, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: options.nowMs must be a positive finite number.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  const convId = conversationId.trim();
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  if (!existsSync(sessionFile)) {
+    return null;
+  }
+  const existing = readJsonSafe(sessionFile, null);
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+    return null;
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const nextWrapUp = (existing.archiveWrapUp && typeof existing.archiveWrapUp === 'object' && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT')
+    ? {
+        ...existing.archiveWrapUp,
+        active: false,
+        status: 'CONFLICT_RESOLVED',
+        error: null,
+        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+        updatedAt: nowIso
+      }
+    : existing.archiveWrapUp;
+
+  const updated = {
+    ...existing,
+    resolvingMergeConflict: false,
+    ...(existing.mergeConflictResolution && typeof existing.mergeConflictResolution === 'object'
+      ? {
+          mergeConflictResolution: {
+            ...existing.mergeConflictResolution,
+            active: false,
+            resolvedAt: nowIso
+          }
+        }
+      : {}),
+    ...(nextWrapUp !== existing.archiveWrapUp ? { archiveWrapUp: nextWrapUp } : {}),
+    updatedAt: nowIso
+  };
   writeJsonAtomic(sessionFile, updated);
   return updated;
 }
@@ -961,6 +1273,7 @@ export function archiveSession(canonicalRoot, conversationId, options = {}) {
     archived: true,
     archivedAt: nowIso,
     archiveWrapUp: null,
+    resolvingMergeConflict: false,
     isWorking: false,
     status: 'ARCHIVED',
     updatedAt: nowIso
