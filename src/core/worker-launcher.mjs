@@ -14,7 +14,7 @@ import {
 } from './git-resolver.mjs';
 import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
 import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
-import { extractInlineModelTag, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
+import { extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { normalizeSessionRoadmapIds } from './session-manager.mjs';
 
 export {
@@ -50,7 +50,7 @@ const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
 function cleanRawTitle(rawTitle, roadmapItemId = null, roadmapItemIds = []) {
-  let clean = extractInlineModelTag(rawTitle).cleanText
+  let clean = extractInlineWaveTag(extractInlineModelTag(rawTitle).cleanText).cleanText
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestones?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')

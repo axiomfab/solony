@@ -14,7 +14,8 @@ import {
   getWorkspaceRoadmap,
   linkRoadmapIssues,
   setRoadmapItemModel,
-  setRoadmapItemStatus
+  setRoadmapItemStatus,
+  setRoadmapItemWave
 } from '../core/roadmap-mutations.mjs';
 import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
 import {
@@ -134,11 +135,13 @@ export function executeToolCall(name, args, context = {}) {
       );
       return { session: summarizeSession(session) };
     }
-    case 'solony_get_roadmap':
-      return getWorkspaceRoadmap(
-        workspacePath,
-        args.status !== undefined ? { status: /** @type {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} */ (args.status) } : {}
-      );
+    case 'solony_get_roadmap': {
+      const rmOpts = {};
+      for (const k of ['status', 'wave', 'sortBy']) {
+        if (args[k] !== undefined) rmOpts[k] = args[k];
+      }
+      return getWorkspaceRoadmap(workspacePath, rmOpts);
+    }
     case 'solony_set_roadmap_status':
       return setRoadmapItemStatus(workspacePath, {
         id: /** @type {string} */ (args.id),
@@ -146,15 +149,20 @@ export function executeToolCall(name, args, context = {}) {
         ...(args.cascadeSubTasks !== undefined ? { cascadeSubTasks: /** @type {boolean} */ (args.cascadeSubTasks) } : {})
       });
     case 'solony_add_roadmap_item': {
-      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, recommendedModel?: string|null, targetDate?: string|null, timeframe?: string|null }} */ ({
+      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, wave?: string|number|null, recommendedModel?: string|null, targetDate?: string|null, timeframe?: string|null }} */ ({
         title: /** @type {string} */ (args.title)
       });
-      for (const k of ['id', 'parentId', 'status', 'issues', 'recommendedModel', 'targetDate', 'timeframe']) {
+      for (const k of ['id', 'parentId', 'status', 'issues', 'wave', 'recommendedModel', 'targetDate', 'timeframe']) {
         if (args[k] !== undefined) addParams[k] = args[k];
       }
       const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
       return addRoadmapItem(workspacePath, addParams, modelOpts);
     }
+    case 'solony_set_roadmap_wave':
+      return setRoadmapItemWave(workspacePath, {
+        id: /** @type {string} */ (args.id),
+        wave: /** @type {string|number|null} */ (args.wave)
+      });
     case 'solony_set_roadmap_model': {
       const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
       return setRoadmapItemModel(

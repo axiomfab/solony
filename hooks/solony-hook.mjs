@@ -375,7 +375,7 @@ export function processHookEvent(eventName, payload) {
 
     const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
     const roadmapLines = roadmapItems
-      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''}${r.recommendedModel ? `, Model: ${r.recommendedModel}` : ''})`)
+      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''}${r.wave ? `, Wave: ${r.wave}` : ''}${r.recommendedModel ? `, Model: ${r.recommendedModel}` : ''})`)
       .join('\n');
 
     const msg = [

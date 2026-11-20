@@ -5,10 +5,13 @@ import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { extractIssueReferences, linkIssueToMilestone, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCanonicalModelTags, discoverAvailableModels, resolveModelIdForTag } from './model-catalog.mjs';
 import {
+  WAVE_VALUE_REGEX,
   extractInlineModelTag,
+  extractInlineWaveTag,
   parseRoadmapMarkdown,
   resolveRoadmapFilePath,
   serializeRoadmapMarkdown,
+  sortRoadmapItemsByWave,
   statusToMark,
   updateRoadmapMarkdownInPlace
 } from './roadmap-markdown.mjs';
@@ -21,6 +24,9 @@ import {
 
 /** Allowed roadmap item statuses. */
 export const ROADMAP_STATUS_VALUES = Object.freeze(['PLANNED', 'IN_PROGRESS', 'SHIPPED']);
+
+/** Allowed roadmap sort modes in `getWorkspaceRoadmap`. */
+export const ROADMAP_SORT_VALUES = Object.freeze(['default', 'wave']);
 
 const ROADMAP_ID_REGEX = /^R\d+(?:\.\d+)*$/;
 const TOP_LEVEL_ID_REGEX = /^R\d+$/;
@@ -97,6 +103,7 @@ function formatRoadmapItems(parsedItems) {
         title: sub.title,
         status: sub.status,
         done: Boolean(sub.done),
+        wave: (typeof sub.wave === 'string' && sub.wave) ? sub.wave : null,
         recommendedModel: (typeof sub.recommendedModel === 'string' && sub.recommendedModel) ? sub.recommendedModel : null,
         issueNumbers: subIssueNumbers,
         issues: subIssueNumbers.map((n) => `#${n}`)
@@ -117,6 +124,7 @@ function formatRoadmapItems(parsedItems) {
       id: item.id,
       title: item.title,
       status: item.status,
+      wave: (typeof item.wave === 'string' && item.wave) ? item.wave : null,
       recommendedModel: (typeof item.recommendedModel === 'string' && item.recommendedModel) ? item.recommendedModel : null,
       targetDate: item.targetDate || null,
       timeframe: item.timeframe || null,
@@ -162,10 +170,10 @@ function resolveWorkspaceDisplayName(canonicalRoot, workspaceConfig) {
 }
 
 /**
- * Reads and structures the workspace roadmap (`ROADMAP.md`), optionally filtered by status.
+ * Reads and structures the workspace roadmap (`ROADMAP.md`), optionally filtered by status/wave or sorted by wave.
  * Never mutates disk on read.
  * @param {string} workspacePath
- * @param {{ status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED' }} [options={}]
+ * @param {{ status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', wave?: string|number, sortBy?: 'default'|'wave' }} [options={}]
  * @returns {{ canonicalRoot: string, roadmapFile: string, counts: { total: number, planned: number, inProgress: number, shipped: number }, items: Array<Record<string, unknown>> }}
  */
 export function getWorkspaceRoadmap(workspacePath, options = {}) {
@@ -174,6 +182,15 @@ export function getWorkspaceRoadmap(workspacePath, options = {}) {
     if (typeof opts.status !== 'string' || !ROADMAP_STATUS_VALUES.includes(opts.status)) {
       throw new TypeError(`CRITICAL: options.status must be one of ${ROADMAP_STATUS_VALUES.join(', ')}.`);
     }
+  }
+  if (opts.sortBy !== undefined) {
+    if (typeof opts.sortBy !== 'string' || !ROADMAP_SORT_VALUES.includes(opts.sortBy)) {
+      throw new TypeError(`CRITICAL: options.sortBy must be one of ${ROADMAP_SORT_VALUES.join(', ')}.`);
+    }
+  }
+  let filterWave = null;
+  if (opts.wave !== undefined) {
+    filterWave = validateWaveInput(opts.wave);
   }
 
   const { canonicalRoot, workspaceConfig, roadmapPath, roadmapDisplayPath } = resolveSolonyWorkspace(workspacePath);
@@ -194,7 +211,14 @@ export function getWorkspaceRoadmap(workspacePath, options = {}) {
     inProgress: allItems.filter((i) => i.status === 'IN_PROGRESS').length,
     shipped: allItems.filter((i) => i.status === 'SHIPPED').length
   };
-  const items = opts.status ? allItems.filter((i) => i.status === opts.status) : allItems;
+  let items = opts.status ? allItems.filter((i) => i.status === opts.status) : allItems;
+  if (filterWave !== null) {
+    const targetWaveLower = filterWave.toLowerCase();
+    items = items.filter((i) => typeof i.wave === 'string' && i.wave.toLowerCase() === targetWaveLower);
+  }
+  if (opts.sortBy === 'wave') {
+    items = sortRoadmapItemsByWave(items);
+  }
 
   return { canonicalRoot, roadmapFile: roadmapDisplayPath, counts, items };
 }
@@ -381,10 +405,56 @@ function stripUnquotedModelTokensFromLine(line) {
 }
 
 /**
+ * Validates a sortable wave identifier (e.g., `1`, `2`, `1a`, `2.1`, or `[wave:1a]`).
+ * @param {unknown} rawWave
+ * @returns {string}
+ */
+function validateWaveInput(rawWave) {
+  if (typeof rawWave === 'number') {
+    if (!Number.isFinite(rawWave) || rawWave < 0) {
+      throw new TypeError('CRITICAL: wave must be a non-negative finite number or non-empty sortable identifier string.');
+    }
+    const numStr = String(rawWave);
+    if (!WAVE_VALUE_REGEX.test(numStr)) {
+      throw new Error(`CRITICAL: Invalid wave '${rawWave}'. Expected sortable identifier matching ${WAVE_VALUE_REGEX}.`);
+    }
+    return numStr;
+  }
+  if (typeof rawWave !== 'string' || !rawWave.trim() || /[\r\n]/.test(rawWave)) {
+    throw new TypeError('CRITICAL: wave must be a non-empty single-line string or non-negative finite number.');
+  }
+  let candidate = rawWave.trim();
+  const wrapperMatch = candidate.match(/^\[\s*wave:\s*([^\]]*?)\s*\]$/i);
+  if (wrapperMatch) {
+    candidate = wrapperMatch[1].trim();
+  }
+  if (!candidate || !WAVE_VALUE_REGEX.test(candidate)) {
+    throw new Error(`CRITICAL: Invalid wave '${rawWave}'. Expected sortable identifier such as "1", "2", "1a", or "2.1".`);
+  }
+  return candidate;
+}
+
+function stripUnquotedWaveTokensFromLine(line) {
+  const indentMatch = line.match(/^([ \t]*)/);
+  const indent = indentMatch ? indentMatch[1] : '';
+  const body = line.slice(indent.length);
+  const stripped = body.replace(
+    /(`[^`]*`)|(\[\s*wave:[^\]]*\])/gi,
+    (_full, codeSpan) => (codeSpan !== undefined ? codeSpan : '')
+  );
+  const normalizedBody = stripped
+    .split(/(`[^`]*`)/g)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('')
+    .trimEnd();
+  return `${indent}${normalizedBody}`;
+}
+
+/**
  * Adds a new top-level milestone (`R#`) or nested subtask (`R#.#`) to `.solony/ROADMAP.md`
  * without disturbing surrounding markdown prose or existing entries.
  * @param {string} workspacePath
- * @param {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, targetDate?: string|null, timeframe?: string|null, recommendedModel?: string|null, model?: string|null }} params
+ * @param {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, wave?: string|number|null, targetDate?: string|null, timeframe?: string|null, recommendedModel?: string|null, model?: string|null }} params
  * @param {{ availableModels?: Array<{ id: string, label?: string }> }} [options={}]
  * @returns {{ canonicalRoot: string, roadmapFile: string, item: Record<string, unknown>, parent?: Record<string, unknown>, items: Array<Record<string, unknown>> }}
  */
@@ -411,6 +481,11 @@ export function addRoadmapItem(workspacePath, params, options = {}) {
   let validatedExplicitModel = null;
   if (rawExplicitModel !== undefined && rawExplicitModel !== null) {
     validatedExplicitModel = validateRecommendedModelInput(rawExplicitModel, opts.availableModels);
+  }
+
+  let validatedExplicitWave = null;
+  if (input.wave !== undefined && input.wave !== null) {
+    validatedExplicitWave = validateWaveInput(input.wave);
   }
 
   const resolvedStatus = input.status === undefined ? 'PLANNED' : input.status;
@@ -499,24 +574,30 @@ export function addRoadmapItem(workspacePath, params, options = {}) {
     .trim()
     .replace(new RegExp(`^(?:\\*\\*\\[${escapedId}\\]\\*\\*|\\[${escapedId}\\])\\s*`, 'i'), '')
     .trim();
-  const inlineExtracted = extractInlineModelTag(rawStrippedIdTitle);
-  const nonBacktickRemainder = inlineExtracted.cleanText.replace(/`[^`]*`/g, '');
+  const inlineModelExtracted = extractInlineModelTag(rawStrippedIdTitle);
+  const inlineWaveExtracted = extractInlineWaveTag(inlineModelExtracted.cleanText);
+  const nonBacktickRemainder = inlineWaveExtracted.cleanText.replace(/`[^`]*`/g, '');
   if (/\[\s*model:/i.test(nonBacktickRemainder)) {
     throw new TypeError(`CRITICAL: Malformed inline [model:...] tag in title '${input.title}'.`);
   }
-  const cleanTitle = inlineExtracted.cleanText;
+  if (/\[\s*wave:/i.test(nonBacktickRemainder)) {
+    throw new TypeError(`CRITICAL: Malformed inline [wave:...] tag in title '${input.title}'.`);
+  }
+  const cleanTitle = inlineWaveExtracted.cleanText;
   if (!cleanTitle) {
     throw new TypeError('CRITICAL: title must contain descriptive text beyond the milestone id.');
   }
 
   let finalModelTag = validatedExplicitModel ? validatedExplicitModel.tag : null;
-  if (!finalModelTag && inlineExtracted.recommendedModel) {
-    finalModelTag = validateRecommendedModelInput(inlineExtracted.recommendedModel, opts.availableModels).tag;
+  if (!finalModelTag && inlineModelExtracted.recommendedModel) {
+    finalModelTag = validateRecommendedModelInput(inlineModelExtracted.recommendedModel, opts.availableModels).tag;
   }
+  const finalWave = validatedExplicitWave || (inlineWaveExtracted.wave ? validateWaveInput(inlineWaveExtracted.wave) : null);
 
   const titleRefs = new Set(extractIssueReferences(cleanTitle));
   const extraTags = issueNumbers.filter((n) => !titleRefs.has(n)).map((n) => `[#${n}]`).join(' ');
   const titleWithIssues = extraTags ? `${cleanTitle} ${extraTags}` : cleanTitle;
+  const waveSuffix = finalWave ? ` [wave:${finalWave}]` : '';
   const modelSuffix = finalModelTag ? ` [model:${finalModelTag}]` : '';
   const mark = statusToMark(resolvedStatus);
 
@@ -524,7 +605,7 @@ export function addRoadmapItem(workspacePath, params, options = {}) {
   if (!parent) {
     const metaParts = [targetDate, timeframe].filter(Boolean);
     const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-    const newLine = `- [${mark}] **[${resolvedId}]** ${titleWithIssues}${modelSuffix}${metaSuffix}`;
+    const newLine = `- [${mark}] **[${resolvedId}]** ${titleWithIssues}${waveSuffix}${modelSuffix}${metaSuffix}`;
     if (!hasFile || !raw.trim()) {
       const wsName = resolveWorkspaceDisplayName(canonicalRoot, workspaceConfig);
       const header = [
@@ -554,7 +635,7 @@ export function addRoadmapItem(workspacePath, params, options = {}) {
       indent = '';
     }
 
-    const subLine = `${indent}- [${mark}] **[${resolvedId}]** ${titleWithIssues}${modelSuffix}`;
+    const subLine = `${indent}- [${mark}] **[${resolvedId}]** ${titleWithIssues}${waveSuffix}${modelSuffix}`;
     lines.splice(insertAfterIdx + 1, 0, subLine);
 
     if (typeof parent.lineIndex === 'number' && /^[-*+]\s*\[[ xXvV/-]\]/.test(lines[parent.lineIndex] || '')) {
@@ -666,6 +747,79 @@ export function setRoadmapItemModel(workspacePath, params, options = {}) {
     item,
     ...(parent ? { parent } : {}),
     resolvedModelId: validatedModel ? validatedModel.resolvedModelId : null,
+    items
+  };
+}
+
+/**
+ * Sets, updates, or clears (`null`) the inline `[wave:<N>]` execution wave tag on an existing
+ * roadmap milestone (`R#`) or subtask (`R#.#`) in `.solony/ROADMAP.md`.
+ * @param {string} workspacePath
+ * @param {{ id: string, wave: string|number|null }} params
+ * @returns {{ canonicalRoot: string, roadmapFile: string, item: Record<string, unknown>, parent?: Record<string, unknown>, items: Array<Record<string, unknown>> }}
+ */
+export function setRoadmapItemWave(workspacePath, params) {
+  const input = requirePlainObject(params, 'params');
+  if (typeof input.id !== 'string' || !ROADMAP_ID_REGEX.test(input.id.trim())) {
+    throw new TypeError(`CRITICAL: id must match 'R<n>' or 'R<n>.<m>', received '${input.id}'.`);
+  }
+  if (input.wave === undefined) {
+    throw new TypeError('CRITICAL: wave (string, number, or null) is required.');
+  }
+
+  const validatedWave = input.wave === null ? null : validateWaveInput(input.wave);
+  const targetId = input.id.trim();
+  const { canonicalRoot, roadmapPath, roadmapDisplayPath } = resolveSolonyWorkspace(workspacePath);
+  if (!existsSync(roadmapPath)) {
+    throw new Error(`CRITICAL: Roadmap file not found at '${roadmapPath}'.`);
+  }
+
+  const raw = readFileSync(roadmapPath, 'utf8').replace(/\0/g, '');
+  const parsed = parseRoadmapMarkdown(raw);
+  const lines = raw.split(/\r?\n/);
+
+  let targetLineIndex = -1;
+  for (const milestone of parsed) {
+    if (milestone.id === targetId) {
+      targetLineIndex = milestone.lineIndex;
+      break;
+    }
+    const sub = (milestone.subTasks || []).find((st) => st.id === targetId);
+    if (sub) {
+      targetLineIndex = sub.lineIndex;
+      break;
+    }
+  }
+  if (targetLineIndex < 0 || targetLineIndex >= lines.length) {
+    throw new Error(`CRITICAL: Roadmap item '${targetId}' not found in '${roadmapDisplayPath}'.`);
+  }
+
+  const strippedLine = stripUnquotedWaveTokensFromLine(lines[targetLineIndex]);
+  if (validatedWave === null) {
+    lines[targetLineIndex] = strippedLine;
+  } else {
+    const tailMatch = strippedLine.match(/((?:\s*\[\s*model:[^\]]*\])?(?:\s*\*?\([^)]+\)\*?)?\s*)$/i);
+    if (tailMatch && tailMatch[1] && tailMatch[1].trim() && typeof tailMatch.index === 'number') {
+      const beforeTail = strippedLine.slice(0, tailMatch.index).trimEnd();
+      lines[targetLineIndex] = `${beforeTail} [wave:${validatedWave}]${tailMatch[1]}`;
+    } else {
+      lines[targetLineIndex] = `${strippedLine} [wave:${validatedWave}]`;
+    }
+  }
+
+  const updatedRaw = lines.join('\n');
+  writeFileAtomic(roadmapPath, updatedRaw);
+  const items = formatRoadmapItems(parseRoadmapMarkdown(updatedRaw));
+  const { item, parent } = findFormattedItem(items, targetId);
+  if (!item) {
+    throw new Error(`CRITICAL: Roadmap item '${targetId}' missing after wave update.`);
+  }
+
+  return {
+    canonicalRoot,
+    roadmapFile: roadmapDisplayPath,
+    item,
+    ...(parent ? { parent } : {}),
     items
   };
 }

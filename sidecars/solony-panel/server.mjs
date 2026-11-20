@@ -437,7 +437,9 @@ app.api('/api/roadmap', (data) => {
     status: data.status || 'PLANNED',
     targetDate: data.targetDate || null,
     timeframe: data.timeframe || null,
-    horizon: data.horizon || 'NOW'
+    horizon: data.horizon || 'NOW',
+    ...(data.wave !== undefined ? { wave: data.wave } : {}),
+    ...(data.recommendedModel !== undefined ? { recommendedModel: data.recommendedModel } : {})
   });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');

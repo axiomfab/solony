@@ -30,6 +30,11 @@ export function cleanSubTaskTitle(rawLine) {
 }
 
 /**
+ * Allowed syntax for inline `[wave:<N>]` identifiers (e.g., `1`, `2`, `10`, `1a`, `2.1`).
+ */
+export const WAVE_VALUE_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
+/**
  * Extracts an inline `[model:<tag>]` recommendation token from a roadmap line while
  * ignoring backtick-quoted inline code spans (e.g. `` `[model:...]` ``).
  *
@@ -57,6 +62,140 @@ export function extractInlineModelTag(rawText) {
     .join('')
     .trim();
   return { cleanText, recommendedModel };
+}
+
+/**
+ * Extracts an inline `[wave:<N>]` tag from a roadmap line while ignoring
+ * backtick-quoted inline code spans (e.g. `` `[wave:N]` ``).
+ *
+ * @param {string} rawText
+ * @returns {{ cleanText: string, wave: string|null }}
+ */
+export function extractInlineWaveTag(rawText) {
+  if (typeof rawText !== 'string') {
+    throw new TypeError('CRITICAL: rawText must be a string.');
+  }
+  let wave = null;
+  const stripped = rawText.replace(
+    /(`[^`]*`)|(\[\s*wave:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+    (_full, codeSpan, _waveToken, tag) => {
+      if (codeSpan !== undefined) {
+        return codeSpan;
+      }
+      wave = tag.trim();
+      return '';
+    }
+  );
+  const cleanText = stripped
+    .split(/(`[^`]*`)/g)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('')
+    .trim();
+  return { cleanText, wave };
+}
+
+function extractInlineRoadmapTags(rawText) {
+  const modelPass = extractInlineModelTag(rawText);
+  const wavePass = extractInlineWaveTag(modelPass.cleanText);
+  return {
+    cleanText: wavePass.cleanText,
+    recommendedModel: modelPass.recommendedModel,
+    wave: wavePass.wave
+  };
+}
+
+function normalizeWaveForCompare(rawWave, paramName) {
+  if (rawWave === null || rawWave === undefined) {
+    return null;
+  }
+  if (typeof rawWave === 'number') {
+    if (!Number.isFinite(rawWave)) {
+      throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+    }
+    return String(rawWave);
+  }
+  if (typeof rawWave !== 'string') {
+    throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+  }
+  const trimmed = rawWave.trim();
+  return trimmed ? trimmed : null;
+}
+
+function tokenizeWaveSegment(seg) {
+  const parts = [];
+  const re = /(\d+)|([^\d]+)/g;
+  let m;
+  while ((m = re.exec(seg)) !== null) {
+    if (m[1] !== undefined) {
+      parts.push({ isNum: true, num: Number.parseInt(m[1], 10) });
+    } else {
+      parts.push({ isNum: false, str: m[2].toLowerCase() });
+    }
+  }
+  return parts;
+}
+
+/**
+ * Natural comparator for roadmap `wave` values (`1 < 1a < 1b < 2 < 2.1 < 2.10 < 10`),
+ * ordering waved items before un-waved (`null` / `undefined` / `''`) items.
+ *
+ * @param {string|number|null|undefined} waveA
+ * @param {string|number|null|undefined} waveB
+ * @returns {number} Negative if `waveA < waveB`, positive if `waveA > waveB`, `0` if equal.
+ */
+export function compareWaveValues(waveA, waveB) {
+  const normA = normalizeWaveForCompare(waveA, 'waveA');
+  const normB = normalizeWaveForCompare(waveB, 'waveB');
+  if (normA === null && normB === null) return 0;
+  if (normA === null) return 1;
+  if (normB === null) return -1;
+
+  const segsA = normA.split(/[._-]+/).filter(Boolean).map(tokenizeWaveSegment);
+  const segsB = normB.split(/[._-]+/).filter(Boolean).map(tokenizeWaveSegment);
+  const maxSegs = Math.max(segsA.length, segsB.length);
+
+  for (let s = 0; s < maxSegs; s += 1) {
+    if (s >= segsA.length) return -1;
+    if (s >= segsB.length) return 1;
+    const chunksA = segsA[s];
+    const chunksB = segsB[s];
+    const maxChunks = Math.max(chunksA.length, chunksB.length);
+    for (let c = 0; c < maxChunks; c += 1) {
+      if (c >= chunksA.length) return -1;
+      if (c >= chunksB.length) return 1;
+      const ca = chunksA[c];
+      const cb = chunksB[c];
+      if (ca.isNum && cb.isNum) {
+        if (ca.num !== cb.num) return ca.num - cb.num;
+      } else if (ca.isNum !== cb.isNum) {
+        return ca.isNum ? -1 : 1;
+      } else if (ca.str !== cb.str) {
+        return ca.str < cb.str ? -1 : 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Returns a new shallow-copied array of roadmap items sorted naturally by `wave`
+ * (`1 < 1a < 1b < 2 < 2.1 < 10`, with un-waved items ordered cleanly at the end),
+ * preserving relative original order on ties.
+ *
+ * @param {Array<object>} items
+ * @returns {Array<object>}
+ */
+export function sortRoadmapItemsByWave(items) {
+  if (!Array.isArray(items)) {
+    throw new TypeError('CRITICAL: items must be an Array.');
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    const entry = items[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError(`CRITICAL: items[${i}] must be a non-null plain object.`);
+    }
+  }
+  return [...items].sort((a, b) => compareWaveValues(a.wave, b.wave));
 }
 
 /**
@@ -92,9 +231,10 @@ export function parseRoadmapMarkdown(markdown) {
     const headingMatch = line.match(/^#{2,6}\s+(?:(?:Milestone|Phase|Sprint|Epic)\s+)?(?:\[?(R?\d+[A-Za-z0-9._-]*)\]?[.:)-]\s+|\[(R?\d+[A-Za-z0-9._-]*)\]\s*)(.+)$/i);
     if (headingMatch && !/^\s*[-*+]/.test(line)) {
       const rawNum = (headingMatch[1] || headingMatch[2] || '').trim().toUpperCase();
-      const extractedHeadingModel = extractInlineModelTag(headingMatch[3].trim());
-      let rawTitle = extractedHeadingModel.cleanText;
-      const recommendedModel = extractedHeadingModel.recommendedModel;
+      const extractedHeadingTags = extractInlineRoadmapTags(headingMatch[3].trim());
+      let rawTitle = extractedHeadingTags.cleanText;
+      const recommendedModel = extractedHeadingTags.recommendedModel;
+      const wave = extractedHeadingTags.wave;
       let targetDate = null;
       let timeframe = null;
 
@@ -123,6 +263,7 @@ export function parseRoadmapMarkdown(markdown) {
         id,
         title: rawTitle,
         status: 'PLANNED',
+        wave,
         recommendedModel,
         targetDate,
         timeframe,
@@ -146,9 +287,10 @@ export function parseRoadmapMarkdown(markdown) {
 
         // If explicit ID is a top-level milestone (e.g. `R3`, `M3` without `.`) distinct from current, start new milestone
         if (extractedId && !extractedId.includes('.') && !extractedId.toLowerCase().startsWith(current.id.toLowerCase())) {
-          const extractedTopModel = extractInlineModelTag(explicitIdMatch[4].trim());
-          let body = extractedTopModel.cleanText;
-          const recommendedModel = extractedTopModel.recommendedModel;
+          const extractedTopTags = extractInlineRoadmapTags(explicitIdMatch[4].trim());
+          let body = extractedTopTags.cleanText;
+          const recommendedModel = extractedTopTags.recommendedModel;
+          const wave = extractedTopTags.wave;
           let targetDate = null;
           let timeframe = null;
           const metaMatch = body.match(/\s*\*?\(([^)]+)\)\*?\s*$/);
@@ -170,6 +312,7 @@ export function parseRoadmapMarkdown(markdown) {
             id: extractedId,
             title: body.replace(/^\*\*|\*\*$/g, '').trim(),
             status: markToStatus(mark),
+            wave,
             recommendedModel,
             targetDate,
             timeframe,
@@ -185,7 +328,7 @@ export function parseRoadmapMarkdown(markdown) {
         const subIdx = current.subTasks.length + 1;
         let subId = extractedId || `${current.id}.${subIdx}`;
         const rawSubBody = explicitIdMatch ? explicitIdMatch[4].trim() : rawBody;
-        const { cleanText: cleanBody, recommendedModel } = extractInlineModelTag(rawSubBody);
+        const { cleanText: cleanBody, recommendedModel, wave } = extractInlineRoadmapTags(rawSubBody);
 
         const { title, description } = cleanSubTaskTitle(cleanBody);
         const status = markToStatus(mark);
@@ -196,6 +339,7 @@ export function parseRoadmapMarkdown(markdown) {
           description,
           status,
           done: status === 'SHIPPED',
+          wave,
           recommendedModel,
           lineIndex: lineIdx
         });
@@ -217,7 +361,7 @@ export function parseRoadmapMarkdown(markdown) {
         rawBody = explicitIdMatch[4].trim();
       }
 
-      const { cleanText: cleanSubBody, recommendedModel } = extractInlineModelTag(rawBody);
+      const { cleanText: cleanSubBody, recommendedModel, wave } = extractInlineRoadmapTags(rawBody);
       const { title, description } = cleanSubTaskTitle(cleanSubBody);
       const status = markToStatus(mark);
       current.subTasks.push({
@@ -227,6 +371,7 @@ export function parseRoadmapMarkdown(markdown) {
         description,
         status,
         done: status === 'SHIPPED',
+        wave,
         recommendedModel,
         lineIndex: lineIdx
       });
@@ -238,9 +383,10 @@ export function parseRoadmapMarkdown(markdown) {
     if (topMatch && mode !== 'HEADINGS') {
       mode = 'CHECKBOXES';
       const mark = topMatch[2];
-      const extractedCheckboxModel = extractInlineModelTag(topMatch[3].trim());
-      let body = extractedCheckboxModel.cleanText;
-      const recommendedModel = extractedCheckboxModel.recommendedModel;
+      const extractedCheckboxTags = extractInlineRoadmapTags(topMatch[3].trim());
+      let body = extractedCheckboxTags.cleanText;
+      const recommendedModel = extractedCheckboxTags.recommendedModel;
+      const wave = extractedCheckboxTags.wave;
       let targetDate = null;
       let timeframe = null;
 
@@ -271,6 +417,7 @@ export function parseRoadmapMarkdown(markdown) {
         id,
         title: body.replace(/^\*\*|\*\*$/g, '').trim(),
         status: markToStatus(mark),
+        wave,
         recommendedModel,
         targetDate,
         timeframe,
@@ -330,25 +477,31 @@ export function serializeRoadmapMarkdown(items, workspaceName) {
 
   const lines = items.map((item) => {
     const mark = statusToMark(item.status);
-    const parsedTitleModel = extractInlineModelTag(String(item.title || ''));
+    const parsedTitleTags = extractInlineRoadmapTags(String(item.title || ''));
+    const explicitWave = item.wave !== undefined && item.wave !== null ? String(item.wave).trim() : '';
+    const effectiveWave = explicitWave || parsedTitleTags.wave;
+    const waveSuffix = effectiveWave ? ` [wave:${effectiveWave}]` : '';
     const effectiveModel = (typeof item.recommendedModel === 'string' && item.recommendedModel.trim())
       ? item.recommendedModel.trim().toLowerCase()
-      : parsedTitleModel.recommendedModel;
+      : parsedTitleTags.recommendedModel;
     const modelSuffix = effectiveModel ? ` [model:${effectiveModel}]` : '';
     const metaParts = [item.targetDate, item.timeframe].filter(Boolean);
     const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-    const mainLine = `- [${mark}] **[${item.id}]** ${parsedTitleModel.cleanText}${modelSuffix}${metaSuffix}`;
+    const mainLine = `- [${mark}] **[${item.id}]** ${parsedTitleTags.cleanText}${waveSuffix}${modelSuffix}${metaSuffix}`;
     const subLines = Array.isArray(item.subTasks)
       ? item.subTasks.map((st) => {
           const stMark = st.done ? 'x' : statusToMark(st.status);
           const idPrefix = st.id ? `**[${st.id}]** ` : '';
           const rawSubText = `${st.title || ''}${st.description ? `: ${st.description}` : ''}`;
-          const parsedSubModel = extractInlineModelTag(rawSubText);
+          const parsedSubTags = extractInlineRoadmapTags(rawSubText);
+          const explicitSubWave = st.wave !== undefined && st.wave !== null ? String(st.wave).trim() : '';
+          const effectiveSubWave = explicitSubWave || parsedSubTags.wave;
+          const stWaveSuffix = effectiveSubWave ? ` [wave:${effectiveSubWave}]` : '';
           const effectiveSubModel = (typeof st.recommendedModel === 'string' && st.recommendedModel.trim())
             ? st.recommendedModel.trim().toLowerCase()
-            : parsedSubModel.recommendedModel;
+            : parsedSubTags.recommendedModel;
           const stModelSuffix = effectiveSubModel ? ` [model:${effectiveSubModel}]` : '';
-          return `  - [${stMark}] ${idPrefix}${parsedSubModel.cleanText}${stModelSuffix}`;
+          return `  - [${stMark}] ${idPrefix}${parsedSubTags.cleanText}${stWaveSuffix}${stModelSuffix}`;
         })
       : [];
     return [mainLine, ...subLines].join('\n');

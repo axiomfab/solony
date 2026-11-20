@@ -44,9 +44,10 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 
 | Tool | Extra arguments | Effect |
 |---|---|---|
-| `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`) | Read structured `R#` / `R#.#` items, `recommendedModel`, counts, and linked `#N` issues. |
+| `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`), `wave?`, `sortBy?` (`default`/`wave`) | Read structured `R#` / `R#.#` items, `wave`, `recommendedModel`, counts, and linked `#N` issues. |
 | `solony_set_roadmap_status` | `id` (`"R25"`/`"R25.1"`), `status`, `cascadeSubTasks?` | Update checkbox status in `.solony/ROADMAP.md` with parent rollup. |
-| `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `recommendedModel?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely (including optional `[model:<tag>]`). |
+| `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `wave?`, `recommendedModel?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely (including optional `[wave:<N>]` and `[model:<tag>]`). |
+| `solony_set_roadmap_wave` | `id` (`"R51"`/`"R51.1"`), `wave` (`1`/`"1a"`/`"2.1"`/`null`) | Set, update, or clear the inline `[wave:<N>]` execution wave on an item. |
 | `solony_set_roadmap_model` | `id` (`"R40"`/`"R40.1"`), `recommendedModel` (`"carbon"`/`null`) | Set, update, or clear the inline `[model:<tag>]` recommendation on an item. |
 | `solony_link_roadmap_issue` | `id`, `issues`, `action?` (`add`/`remove`) | Add or remove `[#N]` issue tags on a milestone or subtask. |
 | `solony_get_available_models` | `refresh?` (`boolean`), `workspacePath?` | List discovered Antigravity models, `activeModelId`, and canonical `[model:<tag>]` aliases. |

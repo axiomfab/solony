@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
-import { extractInlineModelTag, markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
+import { extractInlineModelTag, extractInlineWaveTag, markToStatus, parseRoadmapMarkdown, serializeRoadmapMarkdown, statusToMark } from './roadmap-parser.mjs';
 
 /**
  * Resolves the physical path to the workspace's roadmap Markdown file.
@@ -106,13 +106,17 @@ export function updateRoadmapMarkdownInPlace(filePath, item, workspaceName) {
 
   // 3. Target not found in file: append non-destructively without wiping custom markdown
   const parsedTitleModel = extractInlineModelTag(String(item.title || targetId));
+  const parsedTitleWave = extractInlineWaveTag(parsedTitleModel.cleanText);
+  const explicitWave = item.wave !== undefined && item.wave !== null ? String(item.wave).trim() : '';
+  const effectiveWave = explicitWave || parsedTitleWave.wave;
+  const waveSuffix = effectiveWave ? ` [wave:${effectiveWave}]` : '';
   const effectiveModel = (typeof item.recommendedModel === 'string' && item.recommendedModel.trim())
     ? item.recommendedModel.trim().toLowerCase()
     : parsedTitleModel.recommendedModel;
   const modelSuffix = effectiveModel ? ` [model:${effectiveModel}]` : '';
   const metaParts = [item.targetDate, item.timeframe].filter(Boolean);
   const metaSuffix = metaParts.length > 0 ? ` *(${metaParts.join(' | ')})*` : '';
-  const newLine = `- [${newMark}] **[${targetId}]** ${parsedTitleModel.cleanText}${modelSuffix}${metaSuffix}`;
+  const newLine = `- [${newMark}] **[${targetId}]** ${parsedTitleWave.cleanText}${waveSuffix}${modelSuffix}${metaSuffix}`;
   const prefix = raw.length > 0 && !raw.endsWith('\n') ? '\n' : '';
   const updatedRaw = `${raw}${prefix}${newLine}\n`;
   writeFileAtomic(filePath, updatedRaw);
@@ -196,7 +200,9 @@ export function upsertRoadmapItem(canonicalRoot, item) {
     status: item.status.trim(),
     targetDate: item.targetDate ? String(item.targetDate).trim() : null,
     timeframe: item.timeframe ? String(item.timeframe).trim() : null,
-    horizon: item.horizon ? String(item.horizon).trim() : 'NOW'
+    horizon: item.horizon ? String(item.horizon).trim() : 'NOW',
+    ...(item.wave !== undefined && item.wave !== null && String(item.wave).trim() ? { wave: String(item.wave).trim() } : {}),
+    ...(item.recommendedModel && String(item.recommendedModel).trim() ? { recommendedModel: String(item.recommendedModel).trim() } : {})
   };
 
   const { path: roadmapMdPath } = resolveRoadmapFilePath(root, workspace);
