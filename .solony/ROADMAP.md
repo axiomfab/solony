@@ -86,3 +86,4 @@
 - [x] **[R51]** Support Sortable `[wave:N]` Tag on Roadmap Milestones Across Parser, MCP, and UI [#91] [model:carbon]
 - [x] **[R52]** Instruct Workers to Report Domain-Agnostic `solony_set_progress` Checkpoints Every ~10–20% [#92] [model:hydrogen]
 - [ ] **[R53]** Lock Git Actions and Show Active Status While Worker Resolves Merge Conflict, with Explicit Completion Signal [#93] [model:carbon]
+- [x] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96]
