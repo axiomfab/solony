@@ -6673,3 +6673,95 @@ test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual 
     message: /CRITICAL: params\.defaultPath must be a string when provided\./
   });
 });
+
+test('R62 (#105) layoutCardGrid ResizeObserver auto-relayout on card height change & disconnectCardGridObserver - Happy Path & Failure Paths', () => {
+  const { layoutCardGrid, disconnectCardGridObserver } = globalThis.SolonyMasonry;
+
+  const observerInstances = [];
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = new Set();
+      this.disconnected = false;
+      observerInstances.push(this);
+    }
+    observe(el) { this.observed.add(el); }
+    unobserve(el) { this.observed.delete(el); }
+    disconnect() { this.disconnected = true; this.observed.clear(); }
+    trigger(entries) { this.cb(entries, this); }
+  }
+
+  const makeMockCard = (id, height) => ({
+    style: { left: '', top: '', width: '' },
+    offsetHeight: height,
+    getAttribute: (name) => (name === 'data-session-id' ? id : null)
+  });
+
+  // 2-column grid with 3 cards: c1 (col 0, h=100), c2 (col 1, h=140), c3 (col 0, top=120, h=100)
+  const c1 = makeMockCard('s1', 100);
+  const c2 = makeMockCard('s2', 140);
+  const c3 = makeMockCard('s3', 100);
+  const gridClasses = new Set(['card-grid']);
+  const mockGrid = {
+    isConnected: true,
+    clientWidth: 900,
+    style: { height: '' },
+    children: [c1, c2, c3],
+    classList: {
+      add: (cls) => gridClasses.add(cls),
+      remove: (cls) => gridClasses.delete(cls),
+      contains: (cls) => gridClasses.has(cls)
+    }
+  };
+
+  let allowRelayout = true;
+  layoutCardGrid(mockGrid, {
+    ResizeObserver: MockResizeObserver,
+    shouldRelayout: () => allowRelayout
+  });
+
+  assert.equal(observerInstances.length, 1);
+  const obs = observerInstances[0];
+  assert.equal(obs.observed.has(mockGrid), true);
+  assert.equal(obs.observed.has(c1), true);
+  assert.equal(obs.observed.has(c2), true);
+  assert.equal(obs.observed.has(c3), true);
+  // Initial c3 top = paddingTop(8) + c1(100) + gap(12) = 120px; grid height = 8+8+1+1+(100+12+100)=230px
+  assert.equal(c3.style.top, '120px');
+  assert.equal(mockGrid.style.height, '230px');
+
+  // Happy Path 1: c1 height grows dynamically (e.g. error/action buttons shown) -> ResizeObserver immediately relayouts
+  c1.offsetHeight = 220;
+  obs.trigger([{ target: c1, contentRect: { height: 220 } }]);
+  // c3 should immediately move down so there is zero overlap with c1 (or re-pack to col 1 at top=160px)
+  // Col 0 height=220, Col 1 height=140 -> greedy moves c3 to col 1 (savings = (220+12+100) - (140+12+100) = 80px >= 36px)
+  assert.equal(c3.style.top, '160px');
+  assert.equal(mockGrid.style.height, '270px'); // 18 + max(220, 140+12+100=252) = 270px
+
+  // Happy Path 2: grid height-only ResizeObserver event (without clientWidth change) does not relayout
+  const prevC3Top = c3.style.top;
+  obs.trigger([{ target: mockGrid, contentRect: { width: 900, height: 270 } }]);
+  assert.equal(c3.style.top, prevC3Top);
+
+  // Happy Path 3: shouldRelayout returning false (e.g., during drag) skips relayout
+  allowRelayout = false;
+  c2.offsetHeight = 300;
+  obs.trigger([{ target: c2, contentRect: { height: 300 } }]);
+  assert.equal(mockGrid.style.height, '270px');
+  allowRelayout = true;
+
+  // Happy Path 4: disconnectCardGridObserver cleans up observer
+  assert.equal(disconnectCardGridObserver(mockGrid), true);
+  assert.equal(obs.disconnected, true);
+  assert.equal(disconnectCardGridObserver(mockGrid), false);
+
+  // Failure Path 1 & 2: strict input validation on disconnectCardGridObserver and opts.shouldRelayout
+  assert.throws(() => disconnectCardGridObserver(null), {
+    name: 'TypeError',
+    message: /CRITICAL: gridEl must be a valid DOM element\./
+  });
+  assert.throws(() => layoutCardGrid(mockGrid, { shouldRelayout: 'invalid' }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.shouldRelayout must be a function when provided\./
+  });
+});

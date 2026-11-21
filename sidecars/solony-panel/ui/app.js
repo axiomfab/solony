@@ -66,7 +66,10 @@
 
   function applyMasonryLayout(opts = {}) {
     if (isDragging || typeof layoutAllCardGrids !== 'function') return;
-    layoutAllCardGrids(document, opts);
+    layoutAllCardGrids(document, {
+      shouldRelayout: () => !isDragging,
+      ...opts
+    });
   }
 
   function scheduleMasonryLayout(opts = {}) {
