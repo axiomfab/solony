@@ -3136,10 +3136,10 @@ test('R10.1 (#33) DOM & CSS Popover Layering: elevates open popover hosts, preve
   assert.equal(hostWithGitOpen.classList.contains('has-open-popover'), true);
 
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.72;/);
-  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.program-ws-section\.is-idle:not\(\.has-open-popover\):not\(:has\(\.is-open\)\)\s*\{\s*opacity:\s*0\.78;/);
-  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*65;/s);
+  assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.git-chip-wrap\.is-open\)\):not\(:has\(\.overflow-menu-wrap\.is-open\)\):not\(:has\(\.card-menu-wrap\.is-open\)\)\s*\{\s*opacity:\s*0\.72;/);
+  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\),\s*\.project-card:has\(\.overflow-menu-wrap\.is-open\),\s*\.project-card:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*70;/s);
+  assert.match(css, /\.program-ws-section\.is-idle:not\(\.has-open-popover\):not\(:has\(\.git-chip-wrap\.is-open\)\):not\(:has\(\.overflow-menu-wrap\.is-open\)\):not\(:has\(\.card-menu-wrap\.is-open\)\)\s*\{\s*opacity:\s*0\.78;/);
+  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\),\s*\.program-ws-section:has\(\.overflow-menu-wrap\.is-open\),\s*\.program-ws-section:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*75;/s);
   assert.match(css, /\.overflow-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*70;/s);
   assert.match(css, /\.silence-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*72;/s);
   assert.match(css, /\.git-chip-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*75;/s);
@@ -6672,4 +6672,21 @@ test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual 
     name: 'TypeError',
     message: /CRITICAL: params\.defaultPath must be a string when provided\./
   });
+});
+
+test('R61 (#104) Open popover worker cards and workspace sections stack above hovered/focused adjacent cards without matching .chip-issue-row.is-open', () => {
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  // Open popover cards (standard & masonry) elevate to z-index: 70, strictly above hover/focus-within (z-index: 60)
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*z-index:\s*60;/s);
+  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*z-index:\s*70;/s);
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*60;/s);
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card\.has-open-popover,\s*\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*absolute;\s*z-index:\s*70;/s);
+
+  // Open popover workspace sections elevate to z-index: 75, strictly above hover/focus-within (z-index: 65)
+  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
+  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*relative;\s*z-index:\s*75;/s);
+
+  // Never use broad :has(.is-open) which falsely matches .chip-issue-row.is-open inside closed issue popovers
+  assert.doesNotMatch(css, /:has\(\.is-open\)/);
 });

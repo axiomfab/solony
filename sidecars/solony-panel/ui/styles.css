@@ -512,15 +512,8 @@ body {
   border-color: rgba(74, 222, 128, 0.98);
 }
 
-.project-card.is-stale:not(.is-working):not(.has-open-popover):not(:has(.is-open)) {
+.project-card.is-stale:not(.is-working):not(.has-open-popover):not(:has(.git-chip-wrap.is-open)):not(:has(.overflow-menu-wrap.is-open)):not(:has(.card-menu-wrap.is-open)) {
   opacity: 0.72;
-}
-
-.project-card.has-open-popover,
-.project-card:has(.is-open) {
-  opacity: 1;
-  position: relative;
-  z-index: 60;
 }
 
 .project-card:has(.git-chip-wrap:hover),
@@ -533,8 +526,15 @@ body {
   z-index: 60;
 }
 
-.card-grid.is-masonry > .project-card.has-open-popover,
-.card-grid.is-masonry > .project-card:has(.is-open),
+.project-card.has-open-popover,
+.project-card:has(.git-chip-wrap.is-open),
+.project-card:has(.overflow-menu-wrap.is-open),
+.project-card:has(.card-menu-wrap.is-open) {
+  opacity: 1;
+  position: relative;
+  z-index: 70;
+}
+
 .card-grid.is-masonry > .project-card:has(.git-chip-wrap:hover),
 .card-grid.is-masonry > .project-card:has(.git-chip-wrap:focus-within),
 .card-grid.is-masonry > .project-card:has(.overflow-menu-wrap:hover),
@@ -542,6 +542,14 @@ body {
 .card-grid.is-masonry > .project-card:has(.card-menu-wrap:hover) {
   position: absolute;
   z-index: 60;
+}
+
+.card-grid.is-masonry > .project-card.has-open-popover,
+.card-grid.is-masonry > .project-card:has(.git-chip-wrap.is-open),
+.card-grid.is-masonry > .project-card:has(.overflow-menu-wrap.is-open),
+.card-grid.is-masonry > .project-card:has(.card-menu-wrap.is-open) {
+  position: absolute;
+  z-index: 70;
 }
 
 .project-card.is-archiving {
@@ -2441,13 +2449,15 @@ body.is-program-mode .program-portfolio-bar {
   padding-bottom: 14px;
 }
 
-.program-ws-section.is-idle:not(.has-open-popover):not(:has(.is-open)) {
+.program-ws-section.is-idle:not(.has-open-popover):not(:has(.git-chip-wrap.is-open)):not(:has(.overflow-menu-wrap.is-open)):not(:has(.card-menu-wrap.is-open)) {
   opacity: 0.78;
 }
 
 .program-ws-section.is-idle:hover,
 .program-ws-section.has-open-popover,
-.program-ws-section:has(.is-open),
+.program-ws-section:has(.git-chip-wrap.is-open),
+.program-ws-section:has(.overflow-menu-wrap.is-open),
+.program-ws-section:has(.card-menu-wrap.is-open),
 .program-ws-section:has(.git-chip-wrap:hover),
 .program-ws-section:has(.git-chip-wrap:focus-within),
 .program-ws-section:has(.overflow-menu-wrap:hover),
@@ -2456,12 +2466,6 @@ body.is-program-mode .program-portfolio-bar {
   opacity: 1 !important;
 }
 
-.program-ws-section.has-open-popover,
-.program-ws-section:has(.is-open) {
-  position: relative;
-  z-index: 65;
-}
-
 .program-ws-section:has(.git-chip-wrap:hover),
 .program-ws-section:has(.git-chip-wrap:focus-within),
 .program-ws-section:has(.overflow-menu-wrap:hover),
@@ -2469,6 +2473,14 @@ body.is-program-mode .program-portfolio-bar {
 .program-ws-section:has(.card-menu-wrap:hover) {
   position: relative;
   z-index: 65;
+}
+
+.program-ws-section.has-open-popover,
+.program-ws-section:has(.git-chip-wrap.is-open),
+.program-ws-section:has(.overflow-menu-wrap.is-open),
+.program-ws-section:has(.card-menu-wrap.is-open) {
+  position: relative;
+  z-index: 75;
 }
 
 .program-ws-header {
