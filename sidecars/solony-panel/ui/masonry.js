@@ -7,8 +7,10 @@
   const DEFAULT_GAP_PX = 12;
   const DEFAULT_MIN_SAVINGS_PX = 36;
   const DEFAULT_PADDING_PX = 8;
+  const RESIZE_EPSILON_PX = 0.5;
 
   const gridPlacementCache = new WeakMap();
+  const gridObserverCache = new WeakMap();
 
   /**
    * Computes the responsive column count `k` for a `.card-grid` content width.
@@ -184,6 +186,158 @@
     card.style.width = '';
   }
 
+  function measureCardHeight(card, resizeEntry = null) {
+    const rectHeight = typeof card.getBoundingClientRect === 'function' ? card.getBoundingClientRect().height : 0;
+    const offsetH = (typeof card.offsetHeight === 'number' && card.offsetHeight > 0) ? card.offsetHeight : 0;
+    let height = offsetH > 0 ? offsetH : rectHeight;
+    if (height <= 0 && resizeEntry) {
+      if (Array.isArray(resizeEntry.borderBoxSize) && resizeEntry.borderBoxSize[0] && typeof resizeEntry.borderBoxSize[0].blockSize === 'number') {
+        height = resizeEntry.borderBoxSize[0].blockSize;
+      } else if (resizeEntry.contentRect && typeof resizeEntry.contentRect.height === 'number') {
+        height = resizeEntry.contentRect.height;
+      }
+    }
+    return Number.isFinite(height) && height >= 0 ? height : 0;
+  }
+
+  /**
+   * Disconnects and removes any active ResizeObserver bound to `gridEl`.
+   * @param {HTMLElement} gridEl
+   * @returns {boolean} True if an observer was disconnected
+   */
+  function disconnectCardGridObserver(gridEl) {
+    if (!gridEl || typeof gridEl !== 'object') {
+      throw new TypeError('CRITICAL: gridEl must be a valid DOM element.');
+    }
+    const existing = gridObserverCache.get(gridEl);
+    if (!existing) return false;
+    if (existing.observer && typeof existing.observer.disconnect === 'function') {
+      existing.observer.disconnect();
+    }
+    existing.observedCards.clear();
+    existing.lastCardHeights.clear();
+    gridObserverCache.delete(gridEl);
+    return true;
+  }
+
+  function resolveResizeObserverCtor(opts) {
+    if (opts && opts.ResizeObserver !== undefined) {
+      return typeof opts.ResizeObserver === 'function' ? opts.ResizeObserver : null;
+    }
+    if (typeof root.ResizeObserver === 'function') return root.ResizeObserver;
+    if (typeof ResizeObserver === 'function') return ResizeObserver;
+    return null;
+  }
+
+  function syncGridResizeObserver(gridEl, cards, clientWidth, items, opts) {
+    if (opts.observe === false) {
+      disconnectCardGridObserver(gridEl);
+      return;
+    }
+    const ResizeObserverCtor = resolveResizeObserverCtor(opts);
+    if (typeof ResizeObserverCtor !== 'function') {
+      return;
+    }
+
+    let obsState = gridObserverCache.get(gridEl);
+    if (!obsState || obsState.Ctor !== ResizeObserverCtor) {
+      disconnectCardGridObserver(gridEl);
+      const created = {
+        Ctor: ResizeObserverCtor,
+        observer: null,
+        observingGrid: false,
+        observedCards: new Set(),
+        lastCardHeights: new Map(),
+        lastClientWidth: clientWidth,
+        isLayingOut: false,
+        opts: null
+      };
+      created.observer = new ResizeObserverCtor((entries) => {
+        const current = gridObserverCache.get(gridEl);
+        if (!current || current.isLayingOut) return;
+        if (gridEl.isConnected === false) {
+          disconnectCardGridObserver(gridEl);
+          return;
+        }
+        if (gridEl.classList && typeof gridEl.classList.contains === 'function' && !gridEl.classList.contains('is-masonry')) {
+          return;
+        }
+        if (current.opts && typeof current.opts.shouldRelayout === 'function' && !current.opts.shouldRelayout(gridEl)) {
+          return;
+        }
+
+        let needsRelayout = false;
+        const entryList = Array.isArray(entries) ? entries : [];
+        for (let i = 0; i < entryList.length; i += 1) {
+          const entry = entryList[i];
+          const target = entry && entry.target;
+          if (!target) continue;
+          if (target === gridEl) {
+            const nextWidth = typeof gridEl.clientWidth === 'number' ? gridEl.clientWidth : 0;
+            if (nextWidth > 0 && Math.abs(nextWidth - current.lastClientWidth) >= RESIZE_EPSILON_PX) {
+              needsRelayout = true;
+              break;
+            }
+          } else if (current.lastCardHeights.has(target)) {
+            const prevHeight = current.lastCardHeights.get(target);
+            const nextHeight = measureCardHeight(target, entry);
+            if (Math.abs(nextHeight - prevHeight) >= RESIZE_EPSILON_PX) {
+              needsRelayout = true;
+              break;
+            }
+          }
+        }
+
+        if (needsRelayout) {
+          layoutCardGrid(gridEl, current.opts || {});
+        }
+      });
+      gridObserverCache.set(gridEl, created);
+      obsState = created;
+    }
+
+    obsState.lastClientWidth = clientWidth;
+    const savedOpts = { ...opts };
+    delete savedOpts.forceRecolumnize;
+    obsState.opts = savedOpts;
+
+    obsState.lastCardHeights.clear();
+    const nextCardSet = new Set();
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      nextCardSet.add(card);
+      obsState.lastCardHeights.set(card, items[i].height);
+    }
+
+    if (obsState.observer && typeof obsState.observer.observe === 'function') {
+      if (!obsState.observingGrid) {
+        obsState.observer.observe(gridEl);
+        obsState.observingGrid = true;
+      }
+      if (typeof obsState.observer.unobserve === 'function') {
+        for (const prevCard of obsState.observedCards) {
+          if (!nextCardSet.has(prevCard)) {
+            obsState.observer.unobserve(prevCard);
+            obsState.observedCards.delete(prevCard);
+          }
+        }
+      } else {
+        for (const prevCard of obsState.observedCards) {
+          if (!nextCardSet.has(prevCard)) {
+            obsState.observedCards.delete(prevCard);
+          }
+        }
+      }
+      for (let i = 0; i < cards.length; i += 1) {
+        const card = cards[i];
+        if (!obsState.observedCards.has(card)) {
+          obsState.observer.observe(card);
+          obsState.observedCards.add(card);
+        }
+      }
+    }
+  }
+
   function getCardItemId(card, idx) {
     if (card && typeof card.getAttribute === 'function') {
       const id = card.getAttribute('data-session-id') || card.getAttribute('data-id');
@@ -238,92 +392,104 @@
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       throw new TypeError('CRITICAL: opts must be a plain object when provided.');
     }
-
-    const clientWidth = typeof gridEl.clientWidth === 'number' ? gridEl.clientWidth : 0;
-    if (clientWidth <= 0) {
-      return null;
+    if (opts.shouldRelayout !== undefined && typeof opts.shouldRelayout !== 'function') {
+      throw new TypeError('CRITICAL: opts.shouldRelayout must be a function when provided.');
     }
 
-    const cards = Array.from(gridEl.children || []).filter((el) => el && el.style);
-    const metrics = readBoxMetrics(gridEl);
-    const gap = opts.gap !== undefined ? opts.gap : metrics.gap;
-    const contentWidth = Math.max(0, clientWidth - metrics.paddingLeft - metrics.paddingRight);
-    const minColWidth = opts.minColWidth !== undefined ? opts.minColWidth : DEFAULT_MIN_COL_WIDTH_PX;
-    const columnCount = computeColumnCount(contentWidth, {
-      minColWidth,
-      gap
-    });
-    const maxColWidth = opts.maxColWidth !== undefined
-      ? opts.maxColWidth
-      : Math.round(minColWidth * DEFAULT_MAX_COL_WIDTH_FACTOR * 100) / 100;
-    if (typeof maxColWidth !== 'number' || !Number.isFinite(maxColWidth) || maxColWidth <= 0) {
-      throw new TypeError('CRITICAL: opts.maxColWidth must be a positive finite number.');
-    }
-    if (maxColWidth < minColWidth) {
-      throw new RangeError('CRITICAL: opts.maxColWidth must be >= minColWidth.');
+    const activeObserverState = gridObserverCache.get(gridEl);
+    if (activeObserverState) {
+      activeObserverState.isLayingOut = true;
     }
 
-    if (columnCount <= 1 || cards.length === 0) {
-      if (gridEl.classList && typeof gridEl.classList.remove === 'function') {
-        gridEl.classList.remove('is-masonry');
+    try {
+      const clientWidth = typeof gridEl.clientWidth === 'number' ? gridEl.clientWidth : 0;
+      if (clientWidth <= 0) {
+        return null;
       }
-      gridEl.style.height = '';
+
+      const cards = Array.from(gridEl.children || []).filter((el) => el && el.style);
+      const metrics = readBoxMetrics(gridEl);
+      const gap = opts.gap !== undefined ? opts.gap : metrics.gap;
+      const contentWidth = Math.max(0, clientWidth - metrics.paddingLeft - metrics.paddingRight);
+      const minColWidth = opts.minColWidth !== undefined ? opts.minColWidth : DEFAULT_MIN_COL_WIDTH_PX;
+      const columnCount = computeColumnCount(contentWidth, {
+        minColWidth,
+        gap
+      });
+      const maxColWidth = opts.maxColWidth !== undefined
+        ? opts.maxColWidth
+        : Math.round(minColWidth * DEFAULT_MAX_COL_WIDTH_FACTOR * 100) / 100;
+      if (typeof maxColWidth !== 'number' || !Number.isFinite(maxColWidth) || maxColWidth <= 0) {
+        throw new TypeError('CRITICAL: opts.maxColWidth must be a positive finite number.');
+      }
+      if (maxColWidth < minColWidth) {
+        throw new RangeError('CRITICAL: opts.maxColWidth must be >= minColWidth.');
+      }
+
+      if (columnCount <= 1 || cards.length === 0) {
+        if (gridEl.classList && typeof gridEl.classList.remove === 'function') {
+          gridEl.classList.remove('is-masonry');
+        }
+        gridEl.style.height = '';
+        for (let i = 0; i < cards.length; i += 1) {
+          clearCardMasonryStyles(cards[i]);
+        }
+        gridPlacementCache.delete(gridEl);
+        disconnectCardGridObserver(gridEl);
+        return {
+          placements: [],
+          columnById: {},
+          orderIds: cards.map((c, idx) => getCardItemId(c, idx)),
+          columnCount,
+          totalHeight: 0,
+          recolumnized: false
+        };
+      }
+
+      const rawColWidth = (contentWidth - gap * (columnCount - 1)) / columnCount;
+      const colWidth = Math.min(rawColWidth, maxColWidth);
+      if (gridEl.classList && typeof gridEl.classList.add === 'function') {
+        gridEl.classList.add('is-masonry');
+      }
+
+      // Apply target column width before measuring heights so text wrapping matches final layout.
       for (let i = 0; i < cards.length; i += 1) {
-        clearCardMasonryStyles(cards[i]);
+        cards[i].style.width = `${colWidth}px`;
       }
-      gridPlacementCache.delete(gridEl);
-      return {
-        placements: [],
-        columnById: {},
-        orderIds: cards.map((c, idx) => getCardItemId(c, idx)),
-        columnCount,
-        totalHeight: 0,
-        recolumnized: false
-      };
-    }
 
-    const rawColWidth = (contentWidth - gap * (columnCount - 1)) / columnCount;
-    const colWidth = Math.min(rawColWidth, maxColWidth);
-    if (gridEl.classList && typeof gridEl.classList.add === 'function') {
-      gridEl.classList.add('is-masonry');
-    }
-
-    // Apply target column width before measuring heights so text wrapping matches final layout.
-    for (let i = 0; i < cards.length; i += 1) {
-      cards[i].style.width = `${colWidth}px`;
-    }
-
-    const items = cards.map((card, idx) => {
-      const rectHeight = typeof card.getBoundingClientRect === 'function' ? card.getBoundingClientRect().height : 0;
-      const height = (typeof card.offsetHeight === 'number' && card.offsetHeight > 0) ? card.offsetHeight : rectHeight;
-      return {
+      const items = cards.map((card, idx) => ({
         id: getCardItemId(card, idx),
-        height: Number.isFinite(height) && height >= 0 ? height : 0
-      };
-    });
+        height: measureCardHeight(card)
+      }));
 
-    const prevPlacement = opts.forceRecolumnize ? null : (gridPlacementCache.get(gridEl) || null);
-    const result = computeGreedyMasonry(items, columnCount, gap, {
-      prevPlacement,
-      minSavingsPx: opts.minSavingsPx
-    });
+      const prevPlacement = opts.forceRecolumnize ? null : (gridPlacementCache.get(gridEl) || null);
+      const result = computeGreedyMasonry(items, columnCount, gap, {
+        prevPlacement,
+        minSavingsPx: opts.minSavingsPx
+      });
 
-    for (let i = 0; i < result.placements.length; i += 1) {
-      const placement = result.placements[i];
-      const card = cards[i];
-      card.style.left = `${metrics.paddingLeft + placement.col * (colWidth + gap)}px`;
-      card.style.top = `${metrics.paddingTop + placement.top}px`;
+      for (let i = 0; i < result.placements.length; i += 1) {
+        const placement = result.placements[i];
+        const card = cards[i];
+        card.style.left = `${metrics.paddingLeft + placement.col * (colWidth + gap)}px`;
+        card.style.top = `${metrics.paddingTop + placement.top}px`;
+      }
+
+      const outerHeight = metrics.paddingTop + metrics.paddingBottom + metrics.borderTop + metrics.borderBottom + result.totalHeight;
+      gridEl.style.height = `${outerHeight}px`;
+      gridPlacementCache.set(gridEl, {
+        columnCount: result.columnCount,
+        orderIds: result.orderIds,
+        columnById: result.columnById
+      });
+      syncGridResizeObserver(gridEl, cards, clientWidth, items, opts);
+
+      return result;
+    } finally {
+      if (activeObserverState) {
+        activeObserverState.isLayingOut = false;
+      }
     }
-
-    const outerHeight = metrics.paddingTop + metrics.paddingBottom + metrics.borderTop + metrics.borderBottom + result.totalHeight;
-    gridEl.style.height = `${outerHeight}px`;
-    gridPlacementCache.set(gridEl, {
-      columnCount: result.columnCount,
-      orderIds: result.orderIds,
-      columnById: result.columnById
-    });
-
-    return result;
   }
 
   /**
@@ -354,6 +520,7 @@
     computeColumnCount,
     computeGreedyMasonry,
     layoutCardGrid,
-    layoutAllCardGrids
+    layoutAllCardGrids,
+    disconnectCardGridObserver
   };
 })();
