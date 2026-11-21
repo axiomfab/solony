@@ -102,3 +102,4 @@
 - [x] **[R60]** Render Wave 1 / Wave 2 as Plain, Non-Collapsible Subsections Inside Open / In Progress [#103] [wave:2] [model:hydrogen]
 - [ ] **[R61]** Fix Worker Card Open Popover Z-Index Occlusion by Adjacent Cards [#104] [wave:3] [model:hydrogen]
 - [x] **[R62]** Immediately Relayout Masonry Grid on Worker Card Height Changes to Prevent Transient Overlap [#105] [wave:3] [model:hydrogen]
+- [x] **[R64]** Remove Item Count in Parentheses After Wave Headers in Roadmap View [#107]
