@@ -248,12 +248,10 @@ body {
   overflow: hidden;
 }
 
-.roadmap-list:empty::after {
-  content: attr(data-empty-hint);
+.roadmap-empty-text {
   color: var(--text-muted);
   font-size: 12px;
-  padding: 16px 12px;
-  text-align: center;
+  padding: 6px 4px;
 }
 
 .roadmap-group {

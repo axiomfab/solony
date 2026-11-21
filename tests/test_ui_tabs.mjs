@@ -2858,8 +2858,9 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   );
   assert.match(roadmapPanel, /<h4 class="section-title">Roadmap \(0\)<\/h4>/);
   assert.doesNotMatch(roadmapPanel, /Click a milestone to expand sub-items/);
-  assert.match(roadmapPanel, /data-empty-hint="No open or in-progress milestones"/);
-  assert.match(roadmapPanel, /data-empty-hint="No completed milestones"/);
+  assert.match(roadmapPanel, /<div id="roadmap-list-open" class="roadmap-empty-text">No open or in-progress milestones<\/div>/);
+  assert.match(roadmapPanel, /<div id="roadmap-list-completed" class="roadmap-empty-text hidden">No completed milestones<\/div>/);
+  assert.doesNotMatch(roadmapPanel, /class="roadmap-list/);
 });
 
 test('classifyGitErrorForUi - Happy Path & Failure Paths', () => {
@@ -6414,5 +6415,67 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
   })), {
     name: 'TypeError',
     message: /CRITICAL: sectionState\.waveSections must be a non-null plain object when provided\./
+  });
+});
+
+test('R57 (#98, #101) - 3-state roadmap checkbox cycling (milestones & sub-tasks) and plain-text empty state', () => {
+  const { getNextRoadmapStatus } = globalThis.SolonyChipPopovers;
+
+  // Happy Path 1: Parent milestone and sub-task rows expose PLANNED, IN_PROGRESS, and SHIPPED states
+  const milestone = {
+    id: 'R57',
+    title: 'Fix Roadmap Tab 3-State Checkbox Cycling',
+    status: 'IN_PROGRESS',
+    subTasks: [
+      { id: 'R57.1', title: 'Subtask Planned', status: 'PLANNED', done: false },
+      { id: 'R57.2', title: 'Subtask In Progress', status: 'IN_PROGRESS', done: false },
+      { id: 'R57.3', title: 'Subtask Shipped', status: 'SHIPPED', done: true }
+    ]
+  };
+  const html = renderRoadmapRow(milestone, true, new Set());
+  assert.match(html, /data-toggle-roadmap="R57" data-current-status="IN_PROGRESS" title="Status: In Progress — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>•<\/button>/);
+  assert.match(html, /data-toggle-roadmap="R57\.1" data-current-status="PLANNED" title="Status: Planned — click to cycle \(Planned → In Progress → Shipped\)"[^>]*><\/button>/);
+  assert.match(html, /data-toggle-roadmap="R57\.2" data-current-status="IN_PROGRESS" title="Status: In Progress — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>•<\/button>/);
+  assert.match(html, /data-toggle-roadmap="R57\.3" data-current-status="SHIPPED" title="Status: Shipped — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>✓<\/button>/);
+
+  // Verify 3-state cycling transitions for both milestones and sub-tasks
+  assert.equal(getNextRoadmapStatus('PLANNED'), 'IN_PROGRESS');
+  assert.equal(getNextRoadmapStatus('IN_PROGRESS'), 'SHIPPED');
+  assert.equal(getNextRoadmapStatus('SHIPPED'), 'PLANNED');
+
+  // Verify app.js wires [data-toggle-roadmap] through getNextRoadmapStatus and /api/roadmap-status
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appJs, /\[data-toggle-roadmap\][\s\S]*?getNextRoadmapStatus[\s\S]*?\/api\/roadmap-status/);
+
+  // Happy Path 2: Empty roadmap section renders plain muted text without bordered .roadmap-list card
+  const emptySectionHtml = renderRoadmapSection({
+    sectionKey: 'open',
+    title: 'Open / In Progress',
+    items: [],
+    isExpanded: true,
+    expandedMilestones: new Set(),
+    emptyHint: 'No open or in-progress milestones'
+  });
+  assert.match(emptySectionHtml, /<div id="roadmap-list-open" class="roadmap-empty-text">No open or in-progress milestones<\/div>/);
+  assert.doesNotMatch(emptySectionHtml, /class="roadmap-list/);
+
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /\.roadmap-empty-text\s*\{[^}]*color:\s*var\(--text-muted\)/);
+
+  // Failure Path 1 & 2: Invalid inputs throw CRITICAL TypeError
+  assert.throws(() => renderRoadmapRow(/** @type {any} */ (null), false, new Set()), {
+    name: 'TypeError',
+    message: /CRITICAL: r must be a non-null plain object\./
+  });
+  assert.throws(() => renderRoadmapSection({
+    sectionKey: '',
+    title: 'Open / In Progress',
+    items: [],
+    isExpanded: true,
+    expandedMilestones: new Set(),
+    emptyHint: 'No open or in-progress milestones'
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.sectionKey must be a non-empty string\./
   });
 });
