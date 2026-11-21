@@ -251,7 +251,12 @@ export function writeScratchSession(canonicalRoot, payload) {
     if (isWorking) {
       existing.silencedUntil = null;
       existing.silencedAt = null;
-      if (existing.archiveWrapUp && existing.archiveWrapUp.active !== true && existing.archiveWrapUp.status !== 'RESOLVING_CONFLICT') {
+      if (
+        existing.archiveWrapUp &&
+        existing.archiveWrapUp.active !== true &&
+        existing.archiveWrapUp.status !== 'RESOLVING_CONFLICT' &&
+        existing.archiveWrapUp.autoResumePending !== true
+      ) {
         existing.archiveWrapUp = null;
       }
     } else if (existing.resolvingMergeConflict) {
@@ -873,15 +878,14 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     existing.resolvingMergeConflict === true ||
     (existing.resolvingMergeConflict && typeof existing.resolvingMergeConflict === 'object' && !Array.isArray(existing.resolvingMergeConflict) && existing.resolvingMergeConflict.active !== false)
   );
-  const progressSignalsResolved = Boolean(
-    nextProgress &&
-    typeof nextProgress === 'object' &&
-    (nextProgress.status === 'COMPLETED' || /\bmerge\s+conflicts?\s+resolved\b/i.test(String(nextProgress.reason || '')))
-  );
+  const conflictStartedMs = Number(existing.mergeConflictResolution?.startedAtMs) || 0;
+  const progressSignalsResolved = isMergeConflictResolutionCompleted(nextProgress, {
+    startedAtMs: conflictStartedMs
+  });
   const autoClearedConflict = Boolean(
     patch.resolvingMergeConflict === undefined &&
     wasResolvingConflict &&
-    (nextStatus === 'COMPLETED' || progressSignalsResolved)
+    progressSignalsResolved
   );
 
   const nowIso = new Date().toISOString();
@@ -892,6 +896,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
       conflictPatch.mergeConflictResolution = {
         ...existing.mergeConflictResolution,
         active: false,
+        completed: progressSignalsResolved,
         resolvedAt: nowIso
       };
     }
@@ -901,6 +906,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
       conflictPatch.mergeConflictResolution = {
         ...existing.mergeConflictResolution,
         active: false,
+        completed: true,
         resolvedAt: nowIso
       };
     }
@@ -911,14 +917,7 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     wrapUpPatch = { archiveWrapUp: null };
   } else if ((patch.resolvingMergeConflict === false || autoClearedConflict) && existing.archiveWrapUp && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT') {
     wrapUpPatch = {
-      archiveWrapUp: {
-        ...existing.archiveWrapUp,
-        active: false,
-        status: 'CONFLICT_RESOLVED',
-        error: null,
-        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
-        updatedAt: nowIso
-      }
+      archiveWrapUp: buildPostConflictWrapUpState(existing.archiveWrapUp, progressSignalsResolved, nowIso)
     };
   }
 
@@ -945,8 +944,108 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
 }
 
 export const MERGE_CONFLICT_RESOLVING_MESSAGE = 'Merge conflict detected — worker is resolving it now…';
-export const MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE = 'Merge conflict resolved — ready to retry wrap-up.';
+export const MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE = 'Merge conflict resolved — resuming wrap-up…';
+export const MERGE_CONFLICT_RESOLUTION_INCOMPLETE_ERROR =
+  'Automatic merge conflict resolution did not complete — review worker session and retry wrap-up.';
 const VALID_CONFLICT_RESOLUTION_SOURCES = new Set(['manual', 'auto_wrapup', 'auto_merge']);
+
+/**
+ * Checks whether a session progress payload carries the explicit, unambiguous merge-conflict
+ * resolution completion signal (`percent: 100`, `status: 'COMPLETED'`, and reason mentioning
+ * `Merge conflict resolved`, recorded on or after `startedAtMs` when timestamps exist).
+ * @param {object|null|undefined} progress
+ * @param {{ startedAtMs?: number }} [options={}]
+ * @returns {boolean}
+ */
+export function isMergeConflictResolutionCompleted(progress, options = {}) {
+  if (progress !== undefined && progress !== null && (typeof progress !== 'object' || Array.isArray(progress))) {
+    throw new TypeError('CRITICAL: progress must be a plain object, null, or undefined.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (
+    options.startedAtMs !== undefined &&
+    (typeof options.startedAtMs !== 'number' || !Number.isFinite(options.startedAtMs) || options.startedAtMs < 0)
+  ) {
+    throw new TypeError('CRITICAL: options.startedAtMs must be a non-negative finite number when provided.');
+  }
+  if (!progress) return false;
+  if (Number(progress.percent) !== 100 || progress.status !== 'COMPLETED') {
+    return false;
+  }
+  if (!/\bmerge\s+conflicts?\s+resolved\b/i.test(String(progress.reason || ''))) {
+    return false;
+  }
+  const startedAtMs = Number(options.startedAtMs) || 0;
+  const updatedAtMs = Number(progress.updatedAtMs) || 0;
+  if (startedAtMs > 0 && updatedAtMs > 0 && updatedAtMs < startedAtMs) {
+    return false;
+  }
+  return true;
+}
+
+function formatIncompleteConflictWrapUpMessage(wrap, cleanErr) {
+  const completedList = Array.isArray(wrap?.completedSteps)
+    ? wrap.completedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+  const stepIdx = Number(wrap?.currentStepIndex);
+  const total = Number(wrap?.totalSteps);
+  const rawStepLabel = typeof wrap?.currentLabel === 'string'
+    ? wrap.currentLabel.replace(/…+$/, '').replace(/\.+$/, '').trim()
+    : '';
+  const hasFraction = Number.isInteger(stepIdx) && stepIdx > 0 && Number.isInteger(total) && total > 0;
+  const stepScope = hasFraction && rawStepLabel
+    ? ` (${stepIdx}/${total} — ${rawStepLabel})`
+    : (rawStepLabel ? ` (${rawStepLabel})` : (hasFraction ? ` (${stepIdx}/${total})` : ''));
+  const doneSuffix = completedList.length > 0 ? ` • Completed: ${completedList.join(', ')}` : '';
+  return `⚠️ Wrap-up failed${stepScope}: ${cleanErr}${doneSuffix}`;
+}
+
+/**
+ * Builds the post-conflict `archiveWrapUp` state: marks `CONFLICT_RESOLVED` with
+ * `autoResumePending: true` when the worker emitted the explicit completion signal, or `FAILED`
+ * when the worker stopped without completing conflict resolution.
+ * @param {object} existingWrapUp
+ * @param {boolean} completed
+ * @param {string} nowIso
+ * @returns {object}
+ */
+export function buildPostConflictWrapUpState(existingWrapUp, completed, nowIso) {
+  if (!existingWrapUp || typeof existingWrapUp !== 'object' || Array.isArray(existingWrapUp)) {
+    throw new TypeError('CRITICAL: existingWrapUp must be a non-null plain object.');
+  }
+  if (typeof completed !== 'boolean') {
+    throw new TypeError('CRITICAL: completed must be a boolean.');
+  }
+  if (typeof nowIso !== 'string' || !nowIso.trim()) {
+    throw new TypeError('CRITICAL: nowIso must be a non-empty string.');
+  }
+  if (completed) {
+    return {
+      ...existingWrapUp,
+      active: false,
+      status: 'CONFLICT_RESOLVED',
+      autoResumePending: true,
+      error: null,
+      message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+      updatedAt: nowIso
+    };
+  }
+  const cleanErr = (typeof existingWrapUp.conflictError === 'string' && existingWrapUp.conflictError.trim())
+    ? existingWrapUp.conflictError.replace(/^CRITICAL:\s*/i, '').trim()
+    : MERGE_CONFLICT_RESOLUTION_INCOMPLETE_ERROR;
+  return {
+    ...existingWrapUp,
+    active: false,
+    status: 'FAILED',
+    autoResumePending: false,
+    error: cleanErr,
+    errorCode: existingWrapUp.errorCode || 'MERGE_CONFLICT',
+    message: formatIncompleteConflictWrapUpMessage(existingWrapUp, cleanErr),
+    updatedAt: nowIso
+  };
+}
 
 /**
  * Evaluates whether a worker session is currently locked for active merge-conflict resolution.
@@ -1133,11 +1232,12 @@ export function markSessionResolvingMergeConflict(canonicalRoot, conversationId,
 
 /**
  * Clears the `resolvingMergeConflict` lock on `.solony/sessions/<conversationId>.json` once the
- * worker completes conflict resolution, unlocking UI Git actions and transitioning any paused
- * `RESOLVING_CONFLICT` wrap-up state to `CONFLICT_RESOLVED`.
+ * worker finishes conflict resolution, unlocking UI Git actions and transitioning any paused
+ * `RESOLVING_CONFLICT` wrap-up state to `CONFLICT_RESOLVED` (`autoResumePending: true`) when
+ * completed cleanly or `FAILED` otherwise.
  * @param {string} canonicalRoot
  * @param {string} conversationId
- * @param {{ nowMs?: number }} [options={}]
+ * @param {{ nowMs?: number, completed?: boolean }} [options={}]
  * @returns {object|null}
  */
 export function clearSessionResolvingMergeConflict(canonicalRoot, conversationId, options = {}) {
@@ -1149,6 +1249,9 @@ export function clearSessionResolvingMergeConflict(canonicalRoot, conversationId
   }
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.completed !== undefined && typeof options.completed !== 'boolean') {
+    throw new TypeError('CRITICAL: options.completed must be a boolean when provided.');
   }
   const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
   if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
@@ -1166,16 +1269,13 @@ export function clearSessionResolvingMergeConflict(canonicalRoot, conversationId
     return null;
   }
 
+  const startedAtMs = Number(existing.mergeConflictResolution?.startedAtMs) || 0;
+  const completed = options.completed !== undefined
+    ? options.completed
+    : isMergeConflictResolutionCompleted(existing.progress, { startedAtMs });
   const nowIso = new Date(nowMs).toISOString();
   const nextWrapUp = (existing.archiveWrapUp && typeof existing.archiveWrapUp === 'object' && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT')
-    ? {
-        ...existing.archiveWrapUp,
-        active: false,
-        status: 'CONFLICT_RESOLVED',
-        error: null,
-        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
-        updatedAt: nowIso
-      }
+    ? buildPostConflictWrapUpState(existing.archiveWrapUp, completed, nowIso)
     : existing.archiveWrapUp;
 
   const updated = {
@@ -1186,6 +1286,7 @@ export function clearSessionResolvingMergeConflict(canonicalRoot, conversationId
           mergeConflictResolution: {
             ...existing.mergeConflictResolution,
             active: false,
+            completed,
             resolvedAt: nowIso
           }
         }

@@ -480,7 +480,8 @@ export const MERGE_CONFLICT_RESOLVED_MARKER = 'Merge conflict resolved';
 /**
  * Builds an actionable prompt instructing a worker session to merge the base branch into its
  * feature branch, resolve all merge conflicts, run the test suite, commit the merge resolution,
- * and report explicit completion (`solony_set_progress` 100% / `COMPLETED`) so UI Git actions unlock.
+ * and emit an explicit, unambiguous completion signal (`solony_set_progress` 100% / `COMPLETED`)
+ * so Solony unlocks Git actions and automatically resumes any paused Archive & Wrap-Up pipeline.
  * @param {object} sessionData Session metadata record
  * @param {string} errorMessage Merge error/conflict message
  * @param {{ baseBranch?: string, canonicalRoot?: string }} [options={}]
@@ -546,8 +547,8 @@ export function buildConflictResolutionPrompt(sessionData, errorMessage, options
     `1. Run \`git merge ${baseBranch}\` in ${worktreePath ? `'${worktreePath}'` : 'your branch checkout'} to bring the latest '${baseBranch}' commits into '${branchName}'.`,
     `2. Inspect and resolve all merge conflicts so both the upstream '${baseBranch}' changes and your '${branchName}' changes are preserved cleanly.`,
     `3. Run \`npm test\` to verify all unit tests pass after the merge resolution.`,
-    `4. Stage and commit the merge resolution on '${branchName}'. Do NOT merge into '${baseBranch}' directly — leave final merging to the user via the Solony UI.`,
-    `5. Explicitly signal completion so the Solony UI unlocks Git actions: call \`solony_set_progress\`${mcpArgsClause} (or output \`[Solony Progress: 100% | COMPLETED — ${completionReason}]\` at the end of your response).`
+    `4. Stage and commit the merge resolution on '${branchName}' and confirm \`git status --porcelain\` is completely clean. Do NOT merge into '${baseBranch}' directly — Solony handles merging into '${baseBranch}'.`,
+    `5. ONLY after \`npm test\` passes and the merge commit on '${branchName}' is clean, emit this exact completion signal so Solony unlocks Git actions and automatically resumes any paused Archive & Wrap-Up pipeline: call \`solony_set_progress\`${mcpArgsClause} (or output \`[Solony Progress: 100% | COMPLETED — ${completionReason}]\` at the end of your response). If conflicts cannot be resolved cleanly or tests fail, report \`status="BLOCKED"\` or \`status="WAITING_FOR_USER"\` instead so wrap-up does not auto-resume.`
   ].join('\n');
 }
 

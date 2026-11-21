@@ -39,10 +39,18 @@ import {
   elevateSession,
   archiveSession,
   setSessionProgress,
+  isMergeConflictResolutionCompleted,
+  buildPostConflictWrapUpState,
+  clearSessionResolvingMergeConflict,
+  isArchiveOwnerProcessRunning,
+  watchConflictResolutionForResume,
+  resumeResolvedArchiveWrapUpJobs,
   MERGE_CONFLICT_RESOLVING_MESSAGE,
   MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
+  MERGE_CONFLICT_RESOLUTION_INCOMPLETE_ERROR,
   getWorkspaceBoardState
 } from '../src/core/solony-core.mjs';
+import { processHookEvent } from '../hooks/solony-hook.mjs';
 
 test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of enabled wrap-up steps starting with ship_milestone and ending in archive', () => {
   assert.deepEqual(ARCHIVE_WRAP_UP_STEP_IDS, [
@@ -1788,6 +1796,426 @@ test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Ha
     );
   } finally {
     for (const cid of ['conv-r53-wrap-conflict', 'conv-r53-dirty-root']) {
+      const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${cid}.pbtxt`);
+      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+    }
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('R63 (#106) isMergeConflictResolutionCompleted, buildPostConflictWrapUpState & isArchiveOwnerProcessRunning - Happy Path & Failure Paths', () => {
+  // 1. isMergeConflictResolutionCompleted requires 100% + COMPLETED + explicit Merge conflict resolved marker + non-stale timestamp
+  assert.equal(isMergeConflictResolutionCompleted(null), false);
+  assert.equal(isMergeConflictResolutionCompleted(undefined), false);
+  assert.equal(
+    isMergeConflictResolutionCompleted(
+      {
+        percent: 100,
+        status: 'COMPLETED',
+        reason: 'Merge conflict resolved with main, tests passing, and branch committed.',
+        updatedAtMs: 5_000
+      },
+      { startedAtMs: 2_000 }
+    ),
+    true
+  );
+  assert.equal(
+    isMergeConflictResolutionCompleted({
+      percent: 50,
+      status: 'IN_PROGRESS',
+      reason: 'Merge conflict resolved in README.md, running test suite now.'
+    }),
+    false,
+    'intermediate IN_PROGRESS update mentioning merge conflict resolved must not trigger resume'
+  );
+  assert.equal(
+    isMergeConflictResolutionCompleted({
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Finished initial feature implementation.'
+    }),
+    false,
+    'generic COMPLETED reason without merge conflict resolved marker must return false'
+  );
+  assert.equal(
+    isMergeConflictResolutionCompleted(
+      {
+        percent: 100,
+        status: 'COMPLETED',
+        reason: 'Merge conflicts resolved cleanly.',
+        updatedAtMs: 1_000
+      },
+      { startedAtMs: 2_000 }
+    ),
+    false,
+    'pre-conflict timestamp earlier than startedAtMs must return false'
+  );
+
+  // Failure paths on isMergeConflictResolutionCompleted
+  for (const badProgress of ['done', 100, ['bad']]) {
+    assert.throws(() => isMergeConflictResolutionCompleted(badProgress), {
+      name: 'TypeError',
+      message: /CRITICAL: progress must be a plain object, null, or undefined\./
+    });
+  }
+  assert.throws(() => isMergeConflictResolutionCompleted({}, null), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a non-null plain object\./
+  });
+  assert.throws(() => isMergeConflictResolutionCompleted({}, { startedAtMs: -5 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.startedAtMs must be a non-negative finite number when provided\./
+  });
+
+  // 2. buildPostConflictWrapUpState: completed -> CONFLICT_RESOLVED + autoResumePending, incomplete -> FAILED
+  const baseWrap = {
+    jobId: 'wrap-r63-1',
+    currentStepIndex: 3,
+    totalSteps: 7,
+    completedSteps: ['Shipped R63', 'Committed changes'],
+    currentLabel: 'Merging branch into main…',
+    conflictError: 'Merge conflict in README.md',
+    errorCode: 'MERGE_CONFLICT',
+    requestOptions: { mergeWorktree: true, pruneWorktree: true }
+  };
+  const readyWrap = buildPostConflictWrapUpState(baseWrap, true, '2026-11-21T22:00:00.000Z');
+  assert.equal(readyWrap.status, 'CONFLICT_RESOLVED');
+  assert.equal(readyWrap.autoResumePending, true);
+  assert.equal(readyWrap.error, null);
+  assert.equal(readyWrap.message, MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE);
+
+  const failedWrap = buildPostConflictWrapUpState(baseWrap, false, '2026-11-21T22:00:00.000Z');
+  assert.equal(failedWrap.status, 'FAILED');
+  assert.equal(failedWrap.autoResumePending, false);
+  assert.equal(failedWrap.error, 'Merge conflict in README.md');
+  assert.match(failedWrap.message, /⚠️ Wrap-up failed \(3\/7 — Merging branch into main\): Merge conflict in README\.md/);
+
+  const fallbackFailedWrap = buildPostConflictWrapUpState(
+    { currentStepIndex: 1, totalSteps: 2, currentLabel: 'Merging branch into main…' },
+    false,
+    '2026-11-21T22:00:00.000Z'
+  );
+  assert.equal(fallbackFailedWrap.error, MERGE_CONFLICT_RESOLUTION_INCOMPLETE_ERROR);
+
+  // Failure paths on buildPostConflictWrapUpState
+  assert.throws(() => buildPostConflictWrapUpState(null, true, '2026-11-21T22:00:00.000Z'), {
+    name: 'TypeError',
+    message: /CRITICAL: existingWrapUp must be a non-null plain object\./
+  });
+  assert.throws(() => buildPostConflictWrapUpState(baseWrap, 'yes', '2026-11-21T22:00:00.000Z'), {
+    name: 'TypeError',
+    message: /CRITICAL: completed must be a boolean\./
+  });
+  assert.throws(() => buildPostConflictWrapUpState(baseWrap, true, ''), {
+    name: 'TypeError',
+    message: /CRITICAL: nowIso must be a non-empty string\./
+  });
+
+  // 3. isArchiveOwnerProcessRunning
+  assert.equal(isArchiveOwnerProcessRunning(process.pid), true);
+  assert.equal(isArchiveOwnerProcessRunning(null), false);
+  assert.equal(isArchiveOwnerProcessRunning(undefined), false);
+  assert.equal(isArchiveOwnerProcessRunning(99999999), false);
+  assert.throws(() => isArchiveOwnerProcessRunning('1234'), {
+    name: 'TypeError',
+    message: /CRITICAL: pid must be a finite number, null, or undefined\./
+  });
+  assert.throws(() => isArchiveOwnerProcessRunning(Number.NaN), {
+    name: 'TypeError',
+    message: /CRITICAL: pid must be a finite number, null, or undefined\./
+  });
+});
+
+test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: resumes from merge step without re-committing clean worktree, merges, prunes, pushes to origin, closes issue, and archives worker', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r63-e2e-'));
+  const annotDir = path.join(tmpBase, 'annotations');
+  clearArchiveWrapUpJobs();
+  try {
+    const { originDir, repoDir, gitOpts } = createGitRepoWithBareOrigin(
+      path.join(tmpBase, 'ws'),
+      'R63',
+      '- [ ] **[R63]** Automatically Resume Archive Wrap-Up Pipeline After MERGE_CONFLICT [#106]'
+    );
+    const wtInfo = ensureRoadmapWorktree(repoDir, 'R63', 'Auto Resume Wrap-Up After Conflict');
+    execFileSync('git', ['-C', wtInfo.worktreePath, 'config', 'user.email', 'test@solony.local'], gitOpts);
+    execFileSync('git', ['-C', wtInfo.worktreePath, 'config', 'user.name', 'Solony Test'], gitOpts);
+
+    // Worker modifies README.md (uncommitted initially so commitChanges: true runs on Step 2!)
+    fs.writeFileSync(path.join(wtInfo.worktreePath, 'README.md'), '# Worker Feature Content\n', 'utf8');
+    // Meanwhile main advances with a conflicting edit to README.md
+    fs.writeFileSync(path.join(repoDir, 'README.md'), '# Upstream Main Content\n', 'utf8');
+    execFileSync('git', ['-C', repoDir, 'add', 'README.md'], gitOpts);
+    execFileSync('git', ['-C', repoDir, 'commit', '-m', 'feat(main): upstream conflicting edit'], gitOpts);
+
+    const convId = 'conv-r63-e2e';
+    elevateSession(repoDir, convId, {
+      title: '[R63][#106] Auto Resume Archive Wrap-Up',
+      roadmapItemId: 'R63',
+      issue: '#106'
+    });
+    const sessionFile = path.join(repoDir, '.solony', 'sessions', `${convId}.json`);
+    const seeded = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        ...seeded,
+        isLinkedWorktree: true,
+        worktreePath: wtInfo.worktreePath,
+        git: { ...wtInfo.git, uncommittedFiles: 1, isMerged: false }
+      }, null, 2),
+      'utf8'
+    );
+
+    const dispatchedPrompts = [];
+    const closedIssues = [];
+
+    // 1. Start full 7-step wrap-up job with background conflict watcher enabled (25ms interval)
+    const initialJob = startArchiveWrapUpJob(
+      repoDir,
+      {
+        conversationId: convId,
+        shipMilestone: true,
+        milestoneId: 'R63',
+        commitChanges: true,
+        commitMessage: 'feat(r63): pre-merge commit with shipped roadmap',
+        mergeWorktree: true,
+        pruneWorktree: true,
+        pushRemote: true,
+        closeIssue: true,
+        issueNumbers: [106],
+        issueComment: 'Automatically resumed and shipped R63'
+      },
+      {
+        watchConflictResolution: true,
+        watchIntervalMs: 25,
+        sendMessageAsyncFn: async (opts) => {
+          dispatchedPrompts.push(opts);
+          return { response: { delivered: true } };
+        },
+        closeIssueFn: async (_root, { issueNumber, comment }) => {
+          closedIssues.push({ issueNumber, comment });
+          return { number: issueNumber, state: 'CLOSED' };
+        },
+        archiveFn: async (root, cid) => archiveSession(root, cid, { annotationsDir: annotDir })
+      }
+    );
+
+    const firstOutcome = await initialJob.completionPromise;
+    assert.equal(firstOutcome.ok, false);
+    assert.equal(firstOutcome.status, 'RESOLVING_CONFLICT');
+    assert.equal(firstOutcome.autoTriggeredConflictResolution, true);
+    assert.equal(dispatchedPrompts.length, 1);
+    assert.match(dispatchedPrompts[0].message, /automatically resumes any paused Archive & Wrap-Up pipeline/);
+    assert.deepEqual(firstOutcome.archiveWrapUp.completedSteps, ['Shipped R63', 'Committed changes']);
+    assert.equal(firstOutcome.archiveWrapUp.failedStepId, 'merge');
+
+    // 2. Intermediate 50% IN_PROGRESS update (even mentioning "Merge conflict resolved") must NOT unlock or auto-resume
+    setSessionProgress(repoDir, convId, {
+      percent: 50,
+      status: 'IN_PROGRESS',
+      reason: 'Merge conflict resolved in README.md, running npm test now.'
+    });
+    const midTurnResume = resumeResolvedArchiveWrapUpJobs(repoDir);
+    assert.equal(midTurnResume.resumedCount, 0);
+    assert.equal(JSON.parse(fs.readFileSync(sessionFile, 'utf8')).resolvingMergeConflict, true);
+
+    // 3. Worker resolves conflict in worktree (`git merge main`), commits cleanly, emits 100% COMPLETED signal, and Stop hook finishes turn
+    let mergeThrewConflict = false;
+    try {
+      execFileSync('git', ['-C', wtInfo.worktreePath, 'merge', 'main'], gitOpts);
+    } catch {
+      mergeThrewConflict = true;
+    }
+    assert.equal(mergeThrewConflict, true);
+    fs.writeFileSync(
+      path.join(wtInfo.worktreePath, 'README.md'),
+      '# Upstream Main Content\n# Worker Feature Content\n',
+      'utf8'
+    );
+    execFileSync('git', ['-C', wtInfo.worktreePath, 'add', 'README.md'], gitOpts);
+    execFileSync('git', ['-C', wtInfo.worktreePath, 'commit', '-m', 'Merge branch main into feat/r63'], gitOpts);
+
+    setSessionProgress(repoDir, convId, {
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Merge conflict resolved with main, tests passing, and branch committed.'
+    });
+    // Before Stop hook runs, session is still isWorking: true -> does not race with active LLM turn
+    assert.equal(resumeResolvedArchiveWrapUpJobs(repoDir).resumedCount, 0);
+
+    // Stop hook marks turn finished (isWorking: false) while preserving autoResumePending: true
+    processHookEvent('Stop', {
+      conversationId: convId,
+      workspacePaths: [wtInfo.worktreePath]
+    });
+    const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(afterStop.isWorking, false);
+    assert.equal(afterStop.archiveWrapUp.status, 'CONFLICT_RESOLVED');
+    assert.equal(afterStop.archiveWrapUp.autoResumePending, true);
+
+    // 4. Background watcher automatically resumes from merge step and completes prune -> push -> close_issue -> archive!
+    const deadlineMs = Date.now() + 8_000;
+    while (Date.now() < deadlineMs) {
+      const curr = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+      if (curr.archived === true) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const finalSession = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(finalSession.archived, true);
+    assert.equal(finalSession.status, 'ARCHIVED');
+    assert.equal(finalSession.archiveWrapUp, null);
+    assert.equal(fs.existsSync(wtInfo.worktreePath), false, 'Linked worktree should be pruned after auto-resumed merge');
+    assert.deepEqual(closedIssues, [{ issueNumber: 106, comment: 'Automatically resumed and shipped R63' }]);
+
+    const remoteReadme = execFileSync('git', ['-C', originDir, 'show', 'main:README.md'], gitOpts);
+    assert.match(remoteReadme, /# Upstream Main Content/);
+    assert.match(remoteReadme, /# Worker Feature Content/);
+    const remoteRoadmap = execFileSync('git', ['-C', originDir, 'show', 'main:.solony/ROADMAP.md'], gitOpts);
+    assert.match(remoteRoadmap, /- \[x\] \*\*\[R63\]\*\*/);
+    const unpushed = execFileSync('git', ['-C', repoDir, 'rev-list', '--count', 'origin/main..main'], gitOpts).trim();
+    assert.equal(unpushed, '0');
+
+    const finalBoard = getWorkspaceBoardState(repoDir);
+    assert.equal(finalBoard.atomicProjects.length, 0);
+    assert.deepEqual(finalBoard.archiveJobs, {});
+  } finally {
+    const strayPbtxt = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', 'conv-r63-e2e.pbtxt');
+    if (fs.existsSync(strayPbtxt)) fs.rmSync(strayPbtxt, { force: true });
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('R63 (#106) Non-Completion Guard, Stop-Hook Archive Race Guard & Input Validation Failure Paths', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r63-guards-'));
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-r63-guards', name: 'R63 Guards', description: '' });
+    const convId = 'conv-r63-blocked';
+    elevateSession(tmpDir, convId, { title: '[R63] Blocked Worker', roadmapItemId: 'R63', issue: '#106' });
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    const baseSess = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        ...baseSess,
+        isWorking: true,
+        resolvingMergeConflict: true,
+        mergeConflictResolution: { active: true, source: 'auto_wrapup', baseBranch: 'main', startedAtMs: 5_000 },
+        archiveWrapUp: {
+          jobId: 'wrap-blocked-1',
+          active: false,
+          status: 'RESOLVING_CONFLICT',
+          failedStepId: 'merge',
+          currentStepIndex: 1,
+          totalSteps: 3,
+          completedSteps: [],
+          currentLabel: 'Merging branch into main…',
+          conflictError: 'Merge conflict in src/core/server.mjs',
+          errorCode: 'MERGE_CONFLICT',
+          requestOptions: { mergeWorktree: true, pruneWorktree: true }
+        }
+      }, null, 2),
+      'utf8'
+    );
+
+    // 1. Worker stops with BLOCKED status (without explicit completion signal) -> transitions to FAILED, NEVER auto-resumes
+    setSessionProgress(
+      tmpDir,
+      convId,
+      { percent: 80, status: 'BLOCKED', reason: 'Unit tests failed after merging main.' },
+      { nowMs: 10_000 }
+    );
+    const afterBlockedProgress = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    fs.writeFileSync(sessionFile, JSON.stringify({ ...afterBlockedProgress, isWorking: false }, null, 2), 'utf8');
+
+    let mergeCalled = false;
+    const resumeRes = resumeResolvedArchiveWrapUpJobs(tmpDir, {
+      mergeFn: async () => { mergeCalled = true; }
+    });
+    assert.equal(resumeRes.resumedCount, 0);
+    assert.equal(mergeCalled, false);
+    const healedOnDisk = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.equal(healedOnDisk.resolvingMergeConflict, false);
+    assert.equal(healedOnDisk.archiveWrapUp.status, 'FAILED');
+    assert.equal(healedOnDisk.archiveWrapUp.autoResumePending, false);
+    assert.match(healedOnDisk.archiveWrapUp.message, /⚠️ Wrap-up failed.*Merge conflict in src\/core\/server\.mjs/);
+
+    // 2. Stop hook never clobbers an already-archived session on disk
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@solony.local'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Solony Test'], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Guard\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
+
+    const archivedConv = 'conv-r63-already-archived';
+    const annotDir = path.join(tmpDir, 'annotations');
+    elevateSession(tmpDir, archivedConv, { title: '[R63] Archived Guard', roadmapItemId: 'R63' });
+    archiveSession(tmpDir, archivedConv, { annotationsDir: annotDir });
+    processHookEvent('Stop', { conversationId: archivedConv, workspacePaths: [tmpDir] });
+    const postHookArchived = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', `${archivedConv}.json`), 'utf8')
+    );
+    assert.equal(postHookArchived.archived, true);
+    assert.equal(postHookArchived.status, 'ARCHIVED');
+
+    // 3. Strict input validation failure paths (2+ per exported unit)
+    assert.throws(() => resumeResolvedArchiveWrapUpJobs(''), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    assert.throws(() => resumeResolvedArchiveWrapUpJobs(path.join(tmpDir, 'missing-root')), {
+      name: 'Error',
+      message: /CRITICAL: canonicalRoot does not exist/
+    });
+    assert.throws(() => resumeResolvedArchiveWrapUpJobs(tmpDir, null), {
+      name: 'TypeError',
+      message: /CRITICAL: deps must be a non-null plain object\./
+    });
+    assert.throws(() => resumeResolvedArchiveWrapUpJobs(tmpDir, { conversationId: '   ' }), {
+      name: 'TypeError',
+      message: /CRITICAL: deps\.conversationId must be a non-empty string when provided\./
+    });
+    assert.throws(() => resumeResolvedArchiveWrapUpJobs(tmpDir, { nowMs: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: deps\.nowMs must be a positive finite number when provided\./
+    });
+
+    assert.throws(() => watchConflictResolutionForResume('', convId), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    assert.throws(() => watchConflictResolutionForResume(tmpDir, ''), {
+      name: 'TypeError',
+      message: /CRITICAL: conversationId must be a non-empty string\./
+    });
+    assert.throws(() => watchConflictResolutionForResume(tmpDir, convId, { watchIntervalMs: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: deps\.watchIntervalMs must be a positive finite number when provided\./
+    });
+
+    assert.throws(() => clearSessionResolvingMergeConflict(tmpDir, convId, { completed: 'yes' }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.completed must be a boolean when provided\./
+    });
+
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(tmpDir, { conversationId: convId }, { resumeFromStepId: 'not_a_step' }),
+      { name: 'TypeError', message: /CRITICAL: deps\.resumeFromStepId must be one of:/ }
+    );
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(tmpDir, { conversationId: convId }, { initialCompletedSteps: [42] }),
+      { name: 'TypeError', message: /CRITICAL: deps\.initialCompletedSteps must be an Array of strings when provided\./ }
+    );
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(tmpDir, { conversationId: convId }, { watchConflictResolution: 'nope' }),
+      { name: 'TypeError', message: /CRITICAL: deps\.watchConflictResolution must be a boolean when provided\./ }
+    );
+  } finally {
+    for (const cid of ['conv-r63-blocked', 'conv-r63-already-archived']) {
       const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${cid}.pbtxt`);
       if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     }

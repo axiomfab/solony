@@ -17,6 +17,7 @@ const {
   isSessionStale,
   isSessionResolvingMergeConflict,
   MERGE_CONFLICT_RESOLVING_TEXT,
+  MERGE_CONFLICT_RESOLVED_RESUMING_TEXT,
   GIT_RESOLVING_LOCK_TOOLTIP,
   ARCHIVE_ACTIVE_WORKER_TOOLTIP,
   isNarrativeStalled,
@@ -6763,5 +6764,94 @@ test('R62 (#105) layoutCardGrid ResizeObserver auto-relayout on card height chan
   assert.throws(() => layoutCardGrid(mockGrid, { shouldRelayout: 'invalid' }), {
     name: 'TypeError',
     message: /CRITICAL: opts\.shouldRelayout must be a function when provided\./
+  });
+});
+
+test('R63 (#106) Auto-Resuming Conflict-Resolved Wrap-Up UI & Sidecar Server Wiring - Happy Path & Failure Paths', () => {
+  assert.equal(MERGE_CONFLICT_RESOLVED_RESUMING_TEXT, 'Merge conflict resolved — resuming wrap-up…');
+
+  const autoResumingSess = {
+    conversationId: 'sess-r63-resuming',
+    title: '[R63][#106] Auto Resume Wrap-Up',
+    roadmapItemId: 'R63',
+    issue: '#106',
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/r63',
+    isWorking: false,
+    resolvingMergeConflict: false,
+    status: 'COMPLETED',
+    progress: {
+      percent: 100,
+      status: 'COMPLETED',
+      reason: 'Merge conflict resolved with main, tests passing, and branch committed.'
+    },
+    archiveWrapUp: {
+      active: false,
+      status: 'CONFLICT_RESOLVED',
+      autoResumePending: true,
+      failedStepId: 'merge',
+      error: null,
+      message: MERGE_CONFLICT_RESOLVED_RESUMING_TEXT
+    },
+    git: {
+      branch: 'feat/r63',
+      uncommittedFiles: 0,
+      aheadCount: 2,
+      isMerged: false
+    }
+  };
+
+  const cardHtml = renderSessionCard(autoResumingSess, false, { openOverflowMenuId: 'sess:sess-r63-resuming' });
+  // Shows active archiving spinner with resuming message instead of stuck Retry wrap-up / Dismiss buttons
+  assert.match(cardHtml, /class="card-narrative is-archiving-progress"/);
+  assert.match(cardHtml, /archive-progress-spinner/);
+  assert.match(cardHtml, /Merge conflict resolved — resuming wrap-up…/);
+  assert.doesNotMatch(cardHtml, /data-retry-archive="sess-r63-resuming"/);
+  assert.doesNotMatch(cardHtml, /data-dismiss-archive-error="sess-r63-resuming"/);
+  // Overflow Archive / Close session menu item remains disabled while auto-resuming
+  assert.match(
+    cardHtml,
+    /class="overflow-menu-item is-disabled" role="menuitem" data-archive-session="sess-r63-resuming" disabled aria-disabled="true"/
+  );
+
+  // hasActiveArchiveWrapUpInState returns true for autoResumePending: true across WORKSPACE & PROGRAM modes
+  assert.equal(
+    hasActiveArchiveWrapUpInState({
+      mode: 'WORKSPACE',
+      atomicProjects: [autoResumingSess],
+      archiveJobs: {}
+    }),
+    true
+  );
+  assert.equal(
+    hasActiveArchiveWrapUpInState({
+      mode: 'PROGRAM',
+      workspaces: [{ reachable: true, board: { atomicProjects: [], archiveJobs: { 'c-1': autoResumingSess.archiveWrapUp } } }]
+    }),
+    true
+  );
+  assert.equal(
+    hasActiveArchiveWrapUpInState({
+      mode: 'WORKSPACE',
+      atomicProjects: [{ ...autoResumingSess, archiveWrapUp: { ...autoResumingSess.archiveWrapUp, autoResumePending: false } }],
+      archiveJobs: {}
+    }),
+    false
+  );
+
+  // Verify sidecars/solony-panel/server.mjs wires resumeResolvedArchiveWrapUpJobs into /api/state & startup recovery
+  const serverSrc = fs.readFileSync(path.resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  assert.match(serverSrc, /resumeResolvedArchiveWrapUpJobs/);
+  assert.match(serverSrc, /watchConflictResolutionForResume/);
+  assert.match(serverSrc, /resumeProgramArchiveWrapUps\(modeInfo\.canonicalRoot\)/);
+
+  // Failure Paths 1 & 2 on resolveArchiveProgressNarrative
+  assert.throws(() => resolveArchiveProgressNarrative(null), {
+    name: 'TypeError',
+    message: /CRITICAL:/
+  });
+  assert.throws(() => hasActiveArchiveWrapUpInState(42), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a plain object, null, or undefined\./
   });
 });

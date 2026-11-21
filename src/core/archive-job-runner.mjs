@@ -1,14 +1,24 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
 import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssueAsync } from './github-issues.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
-import { MERGE_CONFLICT_RESOLVING_MESSAGE, archiveSession } from './session-manager.mjs';
+import { isRoadmapItemShipped, readRoadmapItemInDir } from './roadmap-markdown.mjs';
+import {
+  MERGE_CONFLICT_RESOLVING_MESSAGE,
+  archiveSession,
+  clearSessionResolvingMergeConflict,
+  extractSessionSummaryFromBrain,
+  isMergeConflictResolutionCompleted,
+  resolveEffectiveSessionProgress
+} from './session-manager.mjs';
 import { upsertRoadmapItem } from './roadmap-updater.mjs';
 import {
+  ARCHIVE_WRAP_UP_STEP_IDS,
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,
   collectIssueNumbersForClose,
@@ -27,10 +37,14 @@ import {
 export { sanitizeArchiveWrapUpOptions };
 
 export const DEFAULT_ARCHIVE_JOB_STALE_MS = 120_000;
+export const DEFAULT_CONFLICT_WATCH_INTERVAL_MS = 1_000;
+const MAX_CONFLICT_WATCH_DURATION_MS = 60 * 60_000;
 export const ORPHANED_ARCHIVE_JOB_ERROR_MESSAGE =
   'Wrap-up interrupted (sidecar restarted or timed out) — click Retry or Archive';
 
+const VALID_RESUME_STEP_IDS = new Set(ARCHIVE_WRAP_UP_STEP_IDS);
 const archiveJobs = new Map();
+const conflictResolutionWatchers = new Map();
 let jobSequence = 0;
 
 const OPTIONAL_DEP_FUNCTIONS = [
@@ -47,6 +61,14 @@ const OPTIONAL_DEP_FUNCTIONS = [
   'yieldFn',
   'scheduleFn'
 ];
+
+function cancelConflictResolutionWatcher(key) {
+  const existing = conflictResolutionWatchers.get(key);
+  if (existing) {
+    clearInterval(existing.timer);
+    conflictResolutionWatchers.delete(key);
+  }
+}
 
 function assertValidRoot(canonicalRoot) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
@@ -82,6 +104,25 @@ function assertValidDeps(deps) {
   }
   if (deps.autoResolveConflict !== undefined && typeof deps.autoResolveConflict !== 'boolean') {
     throw new TypeError('CRITICAL: deps.autoResolveConflict must be a boolean when provided.');
+  }
+  if (deps.resumeFromStepId !== undefined && deps.resumeFromStepId !== null) {
+    if (typeof deps.resumeFromStepId !== 'string' || !VALID_RESUME_STEP_IDS.has(deps.resumeFromStepId.trim())) {
+      throw new TypeError(`CRITICAL: deps.resumeFromStepId must be one of: ${ARCHIVE_WRAP_UP_STEP_IDS.join(', ')}.`);
+    }
+  }
+  if (deps.initialCompletedSteps !== undefined) {
+    if (!Array.isArray(deps.initialCompletedSteps) || deps.initialCompletedSteps.some((s) => typeof s !== 'string')) {
+      throw new TypeError('CRITICAL: deps.initialCompletedSteps must be an Array of strings when provided.');
+    }
+  }
+  if (deps.watchConflictResolution !== undefined && typeof deps.watchConflictResolution !== 'boolean') {
+    throw new TypeError('CRITICAL: deps.watchConflictResolution must be a boolean when provided.');
+  }
+  if (deps.watchIntervalMs !== undefined && (typeof deps.watchIntervalMs !== 'number' || !Number.isFinite(deps.watchIntervalMs) || deps.watchIntervalMs <= 0)) {
+    throw new TypeError('CRITICAL: deps.watchIntervalMs must be a positive finite number when provided.');
+  }
+  if (deps.resumedDetached !== undefined && typeof deps.resumedDetached !== 'boolean') {
+    throw new TypeError('CRITICAL: deps.resumedDetached must be a boolean when provided.');
   }
 }
 
@@ -166,14 +207,41 @@ function buildRequestOptions(cleanData) {
   };
 }
 
+function resolvePlanSlice(plan, resumeFromStepId, initialCompletedSteps) {
+  const cleanResumeId = (typeof resumeFromStepId === 'string' && resumeFromStepId.trim())
+    ? resumeFromStepId.trim()
+    : '';
+  const startIdx = cleanResumeId ? plan.findIndex((s) => s.id === cleanResumeId) : 0;
+  const hasProvidedCompleted = Array.isArray(initialCompletedSteps);
+  const cleanProvidedCompleted = hasProvidedCompleted
+    ? initialCompletedSteps.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim())
+    : [];
+  if (startIdx > 0) {
+    return {
+      startIdx,
+      stepsToRun: plan.slice(startIdx),
+      seededCompletedSteps: hasProvidedCompleted
+        ? cleanProvidedCompleted
+        : plan.slice(0, startIdx).map((s) => s.doneLabel)
+    };
+  }
+  return {
+    startIdx: 0,
+    stepsToRun: plan,
+    seededCompletedSteps: cleanProvidedCompleted
+  };
+}
+
 function serializeJob(entry) {
   if (!entry || typeof entry !== 'object') return null;
   return {
     jobId: entry.jobId,
     ...(typeof entry.ownerPid === 'number' ? { ownerPid: entry.ownerPid } : {}),
+    ...(entry.resumedDetached === true ? { resumedDetached: true } : {}),
     conversationId: entry.conversationId,
     active: Boolean(entry.active),
     status: entry.status,
+    ...(entry.autoResumePending !== undefined ? { autoResumePending: Boolean(entry.autoResumePending) } : {}),
     currentStepId: entry.currentStepId ?? null,
     failedStepId: entry.failedStepId ?? null,
     currentStepIndex: entry.currentStepIndex,
@@ -280,6 +348,9 @@ async function runShipMilestoneStepAsync(
     { ...cleanData, milestoneId: targetMilestoneId },
     existingSession
   );
+  if (isRoadmapItemShipped(readRoadmapItemInDir(shipTarget.targetDir, targetMilestoneId))) {
+    return;
+  }
   await upsertRoadmapFn(shipTarget.targetDir, shipTarget.roadmapItem);
   if (!shipTarget.shouldAutoCommit || !existsSync(join(shipTarget.targetDir, '.git'))) {
     return;
@@ -359,13 +430,18 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
   const targetMilestoneId = resolveTargetMilestoneId(cleanData, existingSession);
   const plan = buildArchiveWrapUpPlan(cleanData, existingSession);
+  const { startIdx, stepsToRun, seededCompletedSteps } = resolvePlanSlice(
+    plan,
+    deps.resumeFromStepId,
+    deps.initialCompletedSteps
+  );
   const requestOptions = buildRequestOptions(cleanData);
   const jobId = typeof deps.jobId === 'string' && deps.jobId.trim()
     ? deps.jobId.trim()
     : `wrapup-${convId}-${Date.now()}-${++jobSequence}`;
   const startedAt = deps.startedAt || new Date().toISOString();
   const shouldPersistProgress = () => existsSync(sessionFile) || existsSync(join(root, '.solony', 'sessions'));
-  const completedSteps = [];
+  const completedSteps = [...seededCompletedSteps];
 
   const key = `${root}::${convId}`;
   let trackedEntry = archiveJobs.get(key);
@@ -374,6 +450,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
     trackedEntry = {
       jobId,
       ownerPid,
+      ...(deps.resumedDetached === true ? { resumedDetached: true } : {}),
       active: true,
       status: 'RUNNING',
       canonicalRoot: root,
@@ -403,6 +480,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
     const withMsg = {
       jobId,
       ownerPid,
+      ...(deps.resumedDetached === true ? { resumedDetached: true } : {}),
       ...progressState,
       requestOptions,
       message: formatArchiveWrapUpProgressMessage(progressState),
@@ -419,7 +497,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   };
 
   try {
-    for (const stepMeta of plan) {
+    for (const stepMeta of stepsToRun) {
       if (isAborted()) throw makeAbortedError();
       emitAndPersist({
         active: true,
@@ -454,6 +532,28 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
         } else if (stepMeta.id === 'commit') {
           await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
+          if (startIdx > 0 && cleanData.shipMilestone && targetMilestoneId) {
+            const resumeShipTarget = resolveArchiveShipMilestoneTarget(
+              root,
+              convId,
+              { ...cleanData, commitChanges: false, milestoneId: targetMilestoneId },
+              existingSession
+            );
+            const currentRm = readRoadmapItemInDir(resumeShipTarget.targetDir, targetMilestoneId);
+            if (currentRm && !isRoadmapItemShipped(currentRm)) {
+              await runShipMilestoneStepAsync(
+                root,
+                convId,
+                { ...cleanData, commitChanges: false },
+                existingSession,
+                targetMilestoneId,
+                upsertRoadmapFn,
+                execRunner,
+                stepExecOpts,
+                hasCustomExec
+              );
+            }
+          }
           await mergeFn(root, convId);
           invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'prune') {
@@ -559,7 +659,15 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   }
 }
 
-function isProcessRunning(pid) {
+/**
+ * Checks whether an archive job owner OS process is currently alive.
+ * @param {number|null|undefined} pid
+ * @returns {boolean}
+ */
+export function isArchiveOwnerProcessRunning(pid) {
+  if (pid !== undefined && pid !== null && (typeof pid !== 'number' || !Number.isFinite(pid))) {
+    throw new TypeError('CRITICAL: pid must be a finite number, null, or undefined.');
+  }
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -621,7 +729,7 @@ export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
   }
 
   const startupRecovery = Boolean(options.startupRecovery);
-  const isPidAliveFn = options.isPidAliveFn || isProcessRunning;
+  const isPidAliveFn = options.isPidAliveFn || isArchiveOwnerProcessRunning;
   const nowIso = new Date(nowMs).toISOString();
   const recovered = [];
   const recoveredIds = new Set();
@@ -666,7 +774,19 @@ export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
       const tsMs = Date.parse(wrap.updatedAt || wrap.startedAt || sess.updatedAt || '');
       const isStaleOnDisk = Number.isFinite(tsMs) && (nowMs - tsMs) > staleThresholdMs;
       const hasOwnerPid = typeof wrap.ownerPid === 'number' && Number.isInteger(wrap.ownerPid) && wrap.ownerPid > 0;
-      const isForeignLivePid = hasOwnerPid && wrap.ownerPid !== process.pid && !startupRecovery && Boolean(isPidAliveFn(wrap.ownerPid));
+      const isFreshDetachedRunner = Boolean(
+        wrap.resumedDetached === true &&
+        hasOwnerPid &&
+        wrap.ownerPid !== process.pid &&
+        !isStaleOnDisk &&
+        Boolean(isPidAliveFn(wrap.ownerPid))
+      );
+      const isForeignLivePid = isFreshDetachedRunner || Boolean(
+        hasOwnerPid &&
+        wrap.ownerPid !== process.pid &&
+        !startupRecovery &&
+        Boolean(isPidAliveFn(wrap.ownerPid))
+      );
 
       let reason = null;
       let errorCode = null;
@@ -676,7 +796,7 @@ export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
       } else if (isRunningStatus && !isForeignLivePid) {
         reason = 'ORPHANED_PROCESS';
         errorCode = 'ARCHIVE_WRAP_UP_ORPHANED';
-      } else if (startupRecovery && isActiveFlag) {
+      } else if (startupRecovery && isActiveFlag && !isFreshDetachedRunner) {
         reason = 'ORPHANED_PROCESS';
         errorCode = 'ARCHIVE_WRAP_UP_ORPHANED';
       }
@@ -697,6 +817,232 @@ export function recoverOrphanedArchiveWrapUpJobs(canonicalRoot, options = {}) {
   return { recoveredCount: recovered.length, recovered };
 }
 
+function pickRetainedResumeDeps(deps) {
+  const retained = {};
+  for (const key of OPTIONAL_DEP_FUNCTIONS) {
+    if (key === 'onStepProgress' || key === 'scheduleFn') continue;
+    if (typeof deps[key] === 'function') {
+      retained[key] = deps[key];
+    }
+  }
+  if (deps.subprocessTimeoutMs !== undefined) {
+    retained.subprocessTimeoutMs = deps.subprocessTimeoutMs;
+  }
+  if (deps.watchIntervalMs !== undefined) {
+    retained.watchIntervalMs = deps.watchIntervalMs;
+  }
+  if (deps.resumedDetached === true) {
+    retained.resumedDetached = true;
+  }
+  return retained;
+}
+
+/**
+ * Registers an unref'd background watcher for a session paused in `RESOLVING_CONFLICT` (or
+ * `CONFLICT_RESOLVED` with `autoResumePending: true`) so the archive wrap-up pipeline resumes
+ * automatically as soon as the worker finishes conflict resolution, even if the UI panel is closed.
+ * @param {string} canonicalRoot
+ * @param {string} conversationId
+ * @param {object} [deps={}]
+ * @returns {{ watching: boolean, conversationId: string }}
+ */
+export function watchConflictResolutionForResume(canonicalRoot, conversationId, deps = {}) {
+  const root = assertValidRoot(canonicalRoot);
+  if (typeof conversationId !== 'string' || !conversationId.trim()) {
+    throw new TypeError('CRITICAL: conversationId must be a non-empty string.');
+  }
+  assertValidDeps(deps);
+
+  const convId = conversationId.trim();
+  const key = `${root}::${convId}`;
+  cancelConflictResolutionWatcher(key);
+
+  const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
+  const intervalMs = deps.watchIntervalMs !== undefined
+    ? Math.max(10, Math.floor(deps.watchIntervalMs))
+    : DEFAULT_CONFLICT_WATCH_INTERVAL_MS;
+  const retainedDeps = pickRetainedResumeDeps(deps);
+  const startedWatchMs = Date.now();
+  let tickInFlight = false;
+
+  const timer = setInterval(() => {
+    if (tickInFlight) return;
+    tickInFlight = true;
+    try {
+      if (!existsSync(sessionFile) || (Date.now() - startedWatchMs) > MAX_CONFLICT_WATCH_DURATION_MS) {
+        cancelConflictResolutionWatcher(key);
+        return;
+      }
+      const sess = readJsonSafe(sessionFile, null);
+      if (!sess || typeof sess !== 'object' || Array.isArray(sess) || sess.archived === true) {
+        cancelConflictResolutionWatcher(key);
+        return;
+      }
+      const wrap = sess.archiveWrapUp;
+      const stillWaitingForResolve = Boolean(
+        wrap &&
+        typeof wrap === 'object' &&
+        !Array.isArray(wrap) &&
+        (wrap.status === 'RESOLVING_CONFLICT' || (wrap.status === 'CONFLICT_RESOLVED' && wrap.autoResumePending === true))
+      );
+      if (!stillWaitingForResolve) {
+        cancelConflictResolutionWatcher(key);
+        return;
+      }
+      const outcome = resumeResolvedArchiveWrapUpJobs(root, {
+        ...retainedDeps,
+        conversationId: convId
+      });
+      if (outcome.resumedCount > 0) {
+        cancelConflictResolutionWatcher(key);
+      }
+    } catch {
+      cancelConflictResolutionWatcher(key);
+    } finally {
+      tickInFlight = false;
+    }
+  }, intervalMs);
+
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  conflictResolutionWatchers.set(key, { timer, canonicalRoot: root, conversationId: convId });
+  return { watching: true, conversationId: convId };
+}
+
+/**
+ * Scans a workspace for sessions whose conflict-resolution turn has finished with the explicit
+ * completion signal (`status: 'CONFLICT_RESOLVED'`, `autoResumePending: true`) and automatically
+ * resumes their saved archive wrap-up pipeline from the failed `merge` step.
+ * @param {string} canonicalRoot
+ * @param {object} [deps={}]
+ * @returns {{ resumedCount: number, resumed: Array<{ conversationId: string, job: object, alreadyRunning: boolean, completionPromise: Promise<object> }> }}
+ */
+export function resumeResolvedArchiveWrapUpJobs(canonicalRoot, deps = {}) {
+  const root = assertValidRoot(canonicalRoot);
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+    throw new TypeError('CRITICAL: deps must be a non-null plain object.');
+  }
+  const { conversationId: filterConvId, nowMs: explicitNowMs, ...restDeps } = deps;
+  if (filterConvId !== undefined && (typeof filterConvId !== 'string' || !filterConvId.trim())) {
+    throw new TypeError('CRITICAL: deps.conversationId must be a non-empty string when provided.');
+  }
+  const nowMs = explicitNowMs !== undefined ? explicitNowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs) || nowMs <= 0) {
+    throw new TypeError('CRITICAL: deps.nowMs must be a positive finite number when provided.');
+  }
+  assertValidDeps(restDeps);
+
+  const sessionsDir = join(root, '.solony', 'sessions');
+  if (!existsSync(sessionsDir)) {
+    return { resumedCount: 0, resumed: [] };
+  }
+
+  const candidateFiles = filterConvId
+    ? [`${filterConvId.trim()}.json`]
+    : readdirSync(sessionsDir).filter((f) => f.endsWith('.json') && !f.startsWith('.') && !f.endsWith('.tmp'));
+
+  const resumed = [];
+  for (const file of candidateFiles) {
+    const fullPath = join(sessionsDir, file);
+    if (!existsSync(fullPath)) continue;
+    const sess = readJsonSafe(fullPath, null);
+    if (!sess || typeof sess !== 'object' || Array.isArray(sess) || sess.archived === true) continue;
+    const convId = typeof sess.conversationId === 'string' ? sess.conversationId.trim() : '';
+    if (!convId) continue;
+
+    const key = `${root}::${convId}`;
+    const activeMemJob = archiveJobs.get(key);
+    if (activeMemJob && activeMemJob.active === true) continue;
+
+    let wrap = sess.archiveWrapUp;
+    if (!wrap || typeof wrap !== 'object' || Array.isArray(wrap)) continue;
+    const isResolving = wrap.status === 'RESOLVING_CONFLICT';
+    const isReadyToResume = wrap.status === 'CONFLICT_RESOLVED' && wrap.autoResumePending === true;
+    if (!isResolving && !isReadyToResume) continue;
+
+    const brainInfo = extractSessionSummaryFromBrain(convId, sess.artifactDirectoryPath || null, null, null);
+    const sessUpdatedAtMs = sess.updatedAt ? Date.parse(sess.updatedAt) : 0;
+    const wrapUpdatedAtMs = wrap.updatedAt ? Date.parse(wrap.updatedAt) : 0;
+    const isPostResolveIdleFallback = Boolean(
+      isReadyToResume &&
+      !brainInfo.isWorking &&
+      Number.isFinite(wrapUpdatedAtMs) &&
+      wrapUpdatedAtMs > 0 &&
+      (nowMs - wrapUpdatedAtMs >= 15_000)
+    );
+    const hookWorkingRecent = Boolean(
+      sess.isWorking &&
+      !isPostResolveIdleFallback &&
+      Number.isFinite(sessUpdatedAtMs) &&
+      sessUpdatedAtMs > 0 &&
+      (nowMs - sessUpdatedAtMs < 180_000)
+    );
+    const isStillWorking = Boolean(brainInfo.isWorking || hookWorkingRecent);
+    if (isStillWorking) {
+      if (restDeps.watchConflictResolution !== false && !conflictResolutionWatchers.has(key)) {
+        watchConflictResolutionForResume(root, convId, restDeps);
+      }
+      continue;
+    }
+
+    if (isResolving) {
+      const { progress: resolvedProgress } = resolveEffectiveSessionProgress({
+        storedProgress: sess.progress || null,
+        storedStatus: sess.status || null,
+        storedUpdatedAtMs: Number.isFinite(sessUpdatedAtMs) ? sessUpdatedAtMs : 0,
+        brainProgress: brainInfo.derivedProgress || null,
+        lastUserInputMs: brainInfo.lastUserInputMs || sess.lastUserInputMs || 0,
+        isWorking: false,
+        brainIsWaitingForUser: Boolean(brainInfo.isWaitingForUser)
+      });
+      const startedAtMs = Number(sess.mergeConflictResolution?.startedAtMs) || 0;
+      const completed = isMergeConflictResolutionCompleted(resolvedProgress, { startedAtMs });
+      const healed = clearSessionResolvingMergeConflict(root, convId, { completed, nowMs });
+      wrap = healed?.archiveWrapUp || null;
+    }
+
+    if (
+      !wrap ||
+      wrap.status !== 'CONFLICT_RESOLVED' ||
+      wrap.autoResumePending !== true ||
+      !wrap.requestOptions ||
+      typeof wrap.requestOptions !== 'object' ||
+      Array.isArray(wrap.requestOptions)
+    ) {
+      cancelConflictResolutionWatcher(key);
+      continue;
+    }
+
+    const resumeStepId = (typeof wrap.failedStepId === 'string' && VALID_RESUME_STEP_IDS.has(wrap.failedStepId.trim()))
+      ? wrap.failedStepId.trim()
+      : 'merge';
+    const { jobId: _dropJobId, startedAt: _dropStartedAt, ...forwardedDeps } = restDeps;
+    const launched = startArchiveWrapUpJob(
+      root,
+      {
+        ...wrap.requestOptions,
+        conversationId: convId
+      },
+      {
+        ...forwardedDeps,
+        resumeFromStepId: resumeStepId,
+        initialCompletedSteps: Array.isArray(wrap.completedSteps) ? [...wrap.completedSteps] : [],
+        autoResolveConflict: false,
+        watchConflictResolution: false
+      }
+    );
+    resumed.push({
+      conversationId: convId,
+      job: launched.job,
+      alreadyRunning: launched.alreadyRunning,
+      completionPromise: launched.completionPromise
+    });
+  }
+
+  return { resumedCount: resumed.length, resumed };
+}
+
 /**
  * Starts (or returns an already-running) server-side asynchronous archive wrap-up job.
  * Persists initial step progress immediately so `/api/state` exposes it right away.
@@ -713,6 +1059,7 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
 
   const convId = cleanData.conversationId;
   const key = `${root}::${convId}`;
+  cancelConflictResolutionWatcher(key);
   const existingJob = archiveJobs.get(key);
   if (existingJob && existingJob.active === true) {
     return {
@@ -725,6 +1072,12 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
   const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
   const plan = buildArchiveWrapUpPlan(cleanData, existingSession);
+  const { stepsToRun, seededCompletedSteps } = resolvePlanSlice(
+    plan,
+    deps.resumeFromStepId,
+    deps.initialCompletedSteps
+  );
+  const firstStep = stepsToRun[0] || plan[0];
   const requestOptions = buildRequestOptions(cleanData);
   const jobId = typeof deps.jobId === 'string' && deps.jobId.trim()
     ? deps.jobId.trim()
@@ -735,14 +1088,15 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
   const initialBase = {
     jobId,
     ownerPid,
+    ...(deps.resumedDetached === true ? { resumedDetached: true } : {}),
     active: true,
     status: 'RUNNING',
-    currentStepId: plan[0].id,
+    currentStepId: firstStep.id,
     failedStepId: null,
-    currentStepIndex: 1,
+    currentStepIndex: firstStep.index,
     totalSteps: plan.length,
-    completedSteps: [],
-    currentLabel: plan[0].activeLabel,
+    completedSteps: [...seededCompletedSteps],
+    currentLabel: firstStep.activeLabel,
     error: null,
     errorCode: null,
     requestOptions,
@@ -808,6 +1162,9 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
             serializedWrapUp = serializeJob(current);
             // Remove from in-memory map so cross-process Stop hook / MCP updates on disk surface immediately.
             archiveJobs.delete(key);
+            if (deps.watchConflictResolution !== false) {
+              watchConflictResolutionForResume(root, convId, deps);
+            }
           } else if (err && err.archiveWrapUp && typeof err.archiveWrapUp === 'object') {
             Object.assign(current, err.archiveWrapUp, { active: false, status: 'FAILED' });
           } else {
@@ -899,6 +1256,7 @@ export function dismissArchiveWrapUpJob(canonicalRoot, conversationId) {
   if (existing && existing.active === true) {
     throw new Error(`CRITICAL: Cannot dismiss archive wrap-up job for '${convId}' while it is actively running.`);
   }
+  cancelConflictResolutionWatcher(key);
   archiveJobs.delete(key);
 
   const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
@@ -910,9 +1268,32 @@ export function dismissArchiveWrapUpJob(canonicalRoot, conversationId) {
 }
 
 /**
- * Clears all in-memory archive wrap-up jobs (primarily for test isolation).
+ * Clears all in-memory archive wrap-up jobs and background conflict watchers (primarily for test isolation).
  * @returns {void}
  */
 export function clearArchiveWrapUpJobs() {
+  for (const key of [...conflictResolutionWatchers.keys()]) {
+    cancelConflictResolutionWatcher(key);
+  }
   archiveJobs.clear();
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain && process.argv[2] === '--resume') {
+  const cliRoot = process.argv[3] || '';
+  const cliConvId = process.argv[4] || '';
+  if (cliRoot && cliConvId) {
+    try {
+      const outcome = resumeResolvedArchiveWrapUpJobs(cliRoot, {
+        conversationId: cliConvId,
+        resumedDetached: true,
+        watchConflictResolution: false
+      });
+      Promise.all(outcome.resumed.map((r) => r.completionPromise)).finally(() => {
+        process.exit(0);
+      });
+    } catch {
+      process.exit(1);
+    }
+  }
 }
