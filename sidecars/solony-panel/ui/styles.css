@@ -419,7 +419,7 @@ body {
 
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 4in), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 4in), min(100%, 4.8in)));
   align-items: start;
   gap: 12px;
   min-height: 76px;

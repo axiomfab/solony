@@ -6416,3 +6416,58 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
     message: /CRITICAL: sectionState\.waveSections must be a non-null plain object when provided\./
   });
 });
+
+test('R58 (#99) Cap worker card width at minimum width + 20% across CSS Grid and Masonry - Happy Path & Failure Paths', () => {
+  const { DEFAULT_MIN_COL_WIDTH_PX, DEFAULT_MAX_COL_WIDTH_FACTOR, DEFAULT_MAX_COL_WIDTH_PX, layoutCardGrid } = globalThis.SolonyMasonry;
+  assert.equal(DEFAULT_MIN_COL_WIDTH_PX, 384);
+  assert.equal(DEFAULT_MAX_COL_WIDTH_FACTOR, 1.2);
+  assert.equal(DEFAULT_MAX_COL_WIDTH_PX, 460.8);
+
+  // CSS Grid caps track max width at min(100%, 4.8in) instead of stretching to 1fr
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(css, /\.card-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*4in\),\s*min\(100%,\s*4\.8in\)\)\);/s);
+
+  const makeMockCard = (id, height) => ({
+    style: { left: '', top: '', width: '' },
+    offsetHeight: height,
+    getAttribute: (name) => (name === 'data-session-id' ? id : null)
+  });
+
+  // Wide 2-column grid (clientWidth=1100 -> contentWidth=1084 -> rawColWidth=536px > 460.8px cap)
+  const c1 = makeMockCard('s1', 120);
+  const c2 = makeMockCard('s2', 140);
+  const gridClasses = new Set(['card-grid']);
+  const mockGrid = {
+    clientWidth: 1100,
+    style: { height: '' },
+    children: [c1, c2],
+    classList: {
+      add: (cls) => gridClasses.add(cls),
+      remove: (cls) => gridClasses.delete(cls),
+      contains: (cls) => gridClasses.has(cls)
+    }
+  };
+
+  const res = layoutCardGrid(mockGrid);
+  assert.equal(res.columnCount, 2);
+  assert.equal(gridClasses.has('is-masonry'), true);
+  assert.equal(c1.style.width, '460.8px');
+  assert.equal(c2.style.width, '460.8px');
+  assert.equal(c1.style.left, '8px');
+  assert.equal(c2.style.left, '480.8px');
+
+  // Custom minColWidth derives maxColWidth = minColWidth * 1.2 unless overridden
+  mockGrid.clientWidth = 850; // contentWidth=834, 2 cols -> rawColWidth=411px > 360px cap
+  layoutCardGrid(mockGrid, { minColWidth: 300 });
+  assert.equal(c1.style.width, '360px');
+
+  // Failure Path 1 & 2: invalid opts.maxColWidth and maxColWidth < minColWidth
+  assert.throws(() => layoutCardGrid(mockGrid, { maxColWidth: 0 }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.maxColWidth must be a positive finite number\./
+  });
+  assert.throws(() => layoutCardGrid(mockGrid, { minColWidth: 400, maxColWidth: 350 }), {
+    name: 'RangeError',
+    message: /CRITICAL: opts\.maxColWidth must be >= minColWidth\./
+  });
+});

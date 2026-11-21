@@ -1,7 +1,9 @@
 (function () {
   const root = typeof window !== 'undefined' ? window : globalThis;
 
-  const DEFAULT_MIN_COL_WIDTH_PX = 384; // 4in at 96dpi, matching .card-grid minmax(min(100%, 4in), 1fr)
+  const DEFAULT_MIN_COL_WIDTH_PX = 384; // 4in at 96dpi, matching .card-grid minmax(min(100%, 4in), min(100%, 4.8in))
+  const DEFAULT_MAX_COL_WIDTH_FACTOR = 1.2; // Cap worker card width at minimum width + 20% (4.8in = 460.8px)
+  const DEFAULT_MAX_COL_WIDTH_PX = Math.round(DEFAULT_MIN_COL_WIDTH_PX * DEFAULT_MAX_COL_WIDTH_FACTOR * 100) / 100;
   const DEFAULT_GAP_PX = 12;
   const DEFAULT_MIN_SAVINGS_PX = 36;
   const DEFAULT_PADDING_PX = 8;
@@ -246,10 +248,20 @@
     const metrics = readBoxMetrics(gridEl);
     const gap = opts.gap !== undefined ? opts.gap : metrics.gap;
     const contentWidth = Math.max(0, clientWidth - metrics.paddingLeft - metrics.paddingRight);
+    const minColWidth = opts.minColWidth !== undefined ? opts.minColWidth : DEFAULT_MIN_COL_WIDTH_PX;
     const columnCount = computeColumnCount(contentWidth, {
-      minColWidth: opts.minColWidth,
+      minColWidth,
       gap
     });
+    const maxColWidth = opts.maxColWidth !== undefined
+      ? opts.maxColWidth
+      : Math.round(minColWidth * DEFAULT_MAX_COL_WIDTH_FACTOR * 100) / 100;
+    if (typeof maxColWidth !== 'number' || !Number.isFinite(maxColWidth) || maxColWidth <= 0) {
+      throw new TypeError('CRITICAL: opts.maxColWidth must be a positive finite number.');
+    }
+    if (maxColWidth < minColWidth) {
+      throw new RangeError('CRITICAL: opts.maxColWidth must be >= minColWidth.');
+    }
 
     if (columnCount <= 1 || cards.length === 0) {
       if (gridEl.classList && typeof gridEl.classList.remove === 'function') {
@@ -270,7 +282,8 @@
       };
     }
 
-    const colWidth = (contentWidth - gap * (columnCount - 1)) / columnCount;
+    const rawColWidth = (contentWidth - gap * (columnCount - 1)) / columnCount;
+    const colWidth = Math.min(rawColWidth, maxColWidth);
     if (gridEl.classList && typeof gridEl.classList.add === 'function') {
       gridEl.classList.add('is-masonry');
     }
@@ -334,6 +347,8 @@
 
   root.SolonyMasonry = {
     DEFAULT_MIN_COL_WIDTH_PX,
+    DEFAULT_MAX_COL_WIDTH_FACTOR,
+    DEFAULT_MAX_COL_WIDTH_PX,
     DEFAULT_GAP_PX,
     DEFAULT_MIN_SAVINGS_PX,
     computeColumnCount,
