@@ -6380,11 +6380,12 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
   assert.doesNotMatch(wavedPanelHtml, /is-wave-group/);
   assert.doesNotMatch(wavedPanelHtml, /data-toggle-roadmap-section="wave-/);
   assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
-  assert.match(wavedPanelHtml, /Wave 1[\s\S]*?\(2\)/);
+  assert.match(wavedPanelHtml, /<span class="roadmap-subsection-title">Wave 1<\/span>/);
+  assert.doesNotMatch(wavedPanelHtml, /<div class="roadmap-subsection-header">(?:(?!<\/div>)[\s\S])*?(?:roadmap-section-count|\(\d+\))/);
   assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1a">/);
   assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-10">/);
   assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-unassigned">/);
-  assert.match(wavedPanelHtml, /Unassigned[\s\S]*?\(1\)/);
+  assert.match(wavedPanelHtml, /<span class="roadmap-subsection-title">Unassigned<\/span>/);
   assert.match(wavedPanelHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
   assert.match(wavedPanelHtml, /Completed[\s\S]*?\(1\)/);
 
@@ -6565,7 +6566,8 @@ test('R60 (#103) renderRoadmapWaveSubsection & nested subsections - Happy Path &
   assert.match(subHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
   assert.match(subHtml, /<div class="roadmap-subsection-header">/);
   assert.match(subHtml, /<span class="roadmap-subsection-title">Wave 1<\/span>/);
-  assert.match(subHtml, /<span class="roadmap-section-count">\(1\)<\/span>/);
+  assert.doesNotMatch(subHtml, /roadmap-section-count/);
+  assert.doesNotMatch(subHtml, /\(1\)/);
   assert.match(subHtml, /<div id="roadmap-list-wave-1" class="roadmap-list">/);
   assert.doesNotMatch(subHtml, /<button[^>]*roadmap-section-header/);
   assert.doesNotMatch(subHtml, /data-toggle-roadmap-section/);

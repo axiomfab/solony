@@ -3039,7 +3039,6 @@
       <div class="roadmap-subsection" data-roadmap-section="${safeKey}">
         <div class="roadmap-subsection-header">
           <span class="roadmap-subsection-title">${escapeHtml(group.title)}</span>
-          <span class="roadmap-section-count">(${group.items.length})</span>
         </div>
         <div id="${listId}" class="roadmap-list">${rowsHtml}</div>
       </div>
