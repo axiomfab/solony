@@ -92,3 +92,4 @@
 - [x] **[R54]** Replace Blinking Progress Bar with Animated AI Sparkle Icon and Smooth Bar Shimmer for Active Workers [#96] [model:hydrogen]
 - [x] **[R55]** Move Execution Mode Out of Git Section into AI Model & Instructions in Launch Worker Modal [#88] [model:hydrogen]
 - [x] **[R56]** Replace Inline Wave Chips with Separate Wave-Grouped Sections in Roadmap View [#97] [model:hydrogen]
+- [x] **[R57]** Fix Roadmap Tab 3-State Checkbox Cycling and Plain-Text Empty State [#98] [#101]
