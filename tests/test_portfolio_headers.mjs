@@ -101,8 +101,9 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
   assert.ok(headerEnd > 0, 'Expected workspace grid container');
   const headerSlice = activeHtml.slice(0, headerEnd);
 
-  // Header must omit milestone summary chip and boxed worker count pill
+  // Header must omit milestone summary chip, priority badge, and boxed worker count pill
   assert.doesNotMatch(headerSlice, /data-program-ws-milestone/);
+  assert.doesNotMatch(headerSlice, /<span class="badge">/);
   assert.doesNotMatch(headerSlice, /Singer-Songwriters/);
   assert.doesNotMatch(headerSlice, /\(\+8 more\)/);
   assert.doesNotMatch(headerSlice, /\batomic\b/i);
@@ -136,6 +137,7 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
     }
   });
   assert.doesNotMatch(idleHtml, /data-program-ws-milestone/);
+  assert.doesNotMatch(idleHtml, /<span class="badge">/);
   assert.doesNotMatch(idleHtml, /class="inline-pill/);
   assert.match(
     idleHtml,
@@ -152,6 +154,7 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
     board: null
   });
   assert.match(unreachableHtml, /⚠️ Unreachable/);
+  assert.doesNotMatch(unreachableHtml, /<span class="badge">/);
   assert.match(unreachableHtml, /data-program-ws-section="ws-missing"/);
 });
 

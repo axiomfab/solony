@@ -1965,17 +1965,6 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   margin-bottom: 10px;
 }
 
-.modal-edit-top-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 98px;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-
-.modal-edit-top-grid > * {
-  min-width: 0;
-}
-
 .modal-two-col-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
