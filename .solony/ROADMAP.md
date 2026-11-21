@@ -99,6 +99,6 @@
 - [x] **[R59]** Remove Unused Portfolio Priorities (`P0`/`P1`/`P2`) and Manual Progress Input in Edit Modal [#100] [#102] [wave:2] [model:hydrogen]
   - [ ] **[R59.1]** Remove unused Portfolio Priority badges and Enroll modal priority selector [#100]
   - [ ] **[R59.2]** Remove manual Progress (%) input from Edit Worker Details modal [#102]
-- [ ] **[R60]** Render Wave 1 / Wave 2 as Plain, Non-Collapsible Subsections Inside Open / In Progress [#103] [wave:2] [model:hydrogen]
+- [x] **[R60]** Render Wave 1 / Wave 2 as Plain, Non-Collapsible Subsections Inside Open / In Progress [#103] [wave:2] [model:hydrogen]
 - [ ] **[R61]** Fix Worker Card Open Popover Z-Index Occlusion by Adjacent Cards [#104] [wave:3] [model:hydrogen]
 - [ ] **[R62]** Immediately Relayout Masonry Grid on Worker Card Height Changes to Prevent Transient Overlap [#105] [wave:3] [model:hydrogen]
