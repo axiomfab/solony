@@ -75,6 +75,7 @@ const {
   resolveInitialRoadmapSectionState,
   persistRoadmapSectionState,
   groupOpenMilestonesByWave,
+  renderRoadmapWaveSubsection,
   renderRoadmapSection,
   classifyGitErrorForUi
 } = globalThis.SolonyCards;
@@ -6347,8 +6348,8 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
   assert.match(rowWithSubHtml, /Parent/);
   assert.match(rowWithSubHtml, /Child/);
 
-  // Happy Path 4: renderWorkspaceTabPanel renders wave-grouped sections + collapsed Completed when waves exist,
-  // and respects waveSections collapse state + persists via resolveInitialRoadmapSectionState/persistRoadmapSectionState
+  // Happy Path 4: renderWorkspaceTabPanel renders Open / In Progress as top-level collapsible section
+  // with wave-grouped plain non-collapsible subsections inside it + collapsed Completed section
   const wavedState = {
     workspace: {
       name: 'Solony',
@@ -6362,19 +6363,31 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
   const wavedPanelHtml = renderWorkspaceTabPanel(wavedState, {
     activeTab: 'roadmap',
     scratchExpanded: false,
-    roadmapSections: { openExpanded: true, completedExpanded: false, waveSections: { 'wave-1a': false } }
+    roadmapSections: { openExpanded: true, completedExpanded: false }
   });
-  assert.doesNotMatch(wavedPanelHtml, /data-roadmap-section="open"/);
+  assert.match(wavedPanelHtml, /<section class="roadmap-section" data-roadmap-section="open">/);
+  assert.match(wavedPanelHtml, /data-toggle-roadmap-section="open" aria-expanded="true"/);
+  assert.match(wavedPanelHtml, /Open \/ In Progress[\s\S]*?\(5\)/);
+  assert.match(wavedPanelHtml, /<div id="roadmap-list-open" class="roadmap-subsections">/);
   assert.doesNotMatch(wavedPanelHtml, /wave-pill/);
-  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-1">/);
+  assert.doesNotMatch(wavedPanelHtml, /is-wave-group/);
+  assert.doesNotMatch(wavedPanelHtml, /data-toggle-roadmap-section="wave-/);
+  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
   assert.match(wavedPanelHtml, /Wave 1[\s\S]*?\(2\)/);
-  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group is-collapsed" data-roadmap-section="wave-1a">/);
-  assert.match(wavedPanelHtml, /<div id="roadmap-list-wave-1a" class="roadmap-list hidden"/);
-  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-10">/);
-  assert.match(wavedPanelHtml, /<section class="roadmap-section is-wave-group" data-roadmap-section="wave-unassigned">/);
+  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1a">/);
+  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-10">/);
+  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-unassigned">/);
   assert.match(wavedPanelHtml, /Unassigned[\s\S]*?\(1\)/);
   assert.match(wavedPanelHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
   assert.match(wavedPanelHtml, /Completed[\s\S]*?\(1\)/);
+
+  const collapsedOpenWavedHtml = renderWorkspaceTabPanel(wavedState, {
+    activeTab: 'roadmap',
+    scratchExpanded: false,
+    roadmapSections: { openExpanded: false, completedExpanded: false }
+  });
+  assert.match(collapsedOpenWavedHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="open">/);
+  assert.match(collapsedOpenWavedHtml, /<div id="roadmap-list-open" class="roadmap-subsections hidden">/);
 
   const store = new Map();
   const mockStorage = {
@@ -6393,11 +6406,11 @@ test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Fa
   });
   assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), savedWaveSections);
 
-  // Verify styles.css and app.js support wave-grouped sections
+  // Verify styles.css and app.js support plain non-collapsible wave subsections inside Open / In Progress
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
-  assert.match(css, /\.roadmap-section\.is-wave-group\s+\.roadmap-section-header/);
-  assert.match(appJs, /sectionKey\.startsWith\('wave-'\)/);
+  assert.match(css, /\.roadmap-subsections\s*\{/);
+  assert.match(css, /\.roadmap-subsection-header\s*\{/);
+  assert.doesNotMatch(css, /\.roadmap-section\.is-wave-group/);
 
   // Failure Path 1 & 2: Invalid inputs throw CRITICAL TypeError
   assert.throws(() => groupOpenMilestonesByWave(/** @type {any} */ (null)), {
@@ -6532,5 +6545,45 @@ test('R58 (#99) Cap worker card width at minimum width + 20% across CSS Grid and
   assert.throws(() => layoutCardGrid(mockGrid, { minColWidth: 400, maxColWidth: 350 }), {
     name: 'RangeError',
     message: /CRITICAL: opts\.maxColWidth must be >= minColWidth\./
+  });
+});
+
+test('R60 (#103) renderRoadmapWaveSubsection & nested subsections - Happy Path & Failure Paths', () => {
+  // Happy Path: renders plain non-collapsible wave subsection without toggle button, chevron, or wave-group styling
+  const subHtml = renderRoadmapWaveSubsection({
+    sectionKey: 'wave-1',
+    title: 'Wave 1',
+    items: [{ id: 'R10', title: 'First Item', status: 'PLANNED', subTasks: [] }]
+  });
+  assert.match(subHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
+  assert.match(subHtml, /<div class="roadmap-subsection-header">/);
+  assert.match(subHtml, /<span class="roadmap-subsection-title">Wave 1<\/span>/);
+  assert.match(subHtml, /<span class="roadmap-section-count">\(1\)<\/span>/);
+  assert.match(subHtml, /<div id="roadmap-list-wave-1" class="roadmap-list">/);
+  assert.doesNotMatch(subHtml, /<button[^>]*roadmap-section-header/);
+  assert.doesNotMatch(subHtml, /data-toggle-roadmap-section/);
+  assert.doesNotMatch(subHtml, /roadmap-section-chevron/);
+  assert.doesNotMatch(subHtml, /is-wave-group/);
+
+  // Failure Path 1: invalid group object throws CRITICAL TypeError
+  assert.throws(() => renderRoadmapWaveSubsection(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: group must be a non-null plain object\./
+  });
+
+  // Failure Path 2: invalid group.items or opts.subsections throws CRITICAL TypeError
+  assert.throws(() => renderRoadmapWaveSubsection({ sectionKey: 'wave-1', title: 'Wave 1', items: /** @type {any} */ ('bad') }), {
+    name: 'TypeError',
+    message: /CRITICAL: group\.items must be an Array\./
+  });
+  assert.throws(() => renderRoadmapSection({
+    sectionKey: 'open',
+    title: 'Open / In Progress',
+    items: [],
+    subsections: /** @type {any} */ ('bad'),
+    isExpanded: true
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.subsections must be an Array when provided\./
   });
 });

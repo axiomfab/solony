@@ -3003,6 +3003,49 @@
     return { hasWaves: true, groups };
   }
 
+  /**
+   * Render a plain, non-collapsible wave subsection inside the Open / In Progress section.
+   *
+   * @param {{ sectionKey: string, title: string, items: Array<object> }} group
+   * @param {{ expandedMilestones?: Set<string>, pendingRoadmapIds?: Set<string>, availableModels?: Array<object> }} [opts]
+   * @returns {string}
+   */
+  function renderRoadmapWaveSubsection(group, opts = {}) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) {
+      throw new TypeError('CRITICAL: group must be a non-null plain object.');
+    }
+    if (typeof group.sectionKey !== 'string' || !group.sectionKey.trim()) {
+      throw new TypeError('CRITICAL: group.sectionKey must be a non-empty string.');
+    }
+    if (typeof group.title !== 'string' || !group.title.trim()) {
+      throw new TypeError('CRITICAL: group.title must be a non-empty string.');
+    }
+    if (!Array.isArray(group.items)) {
+      throw new TypeError('CRITICAL: group.items must be an Array.');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+
+    const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
+    const expandedSet = opts.expandedMilestones instanceof Set ? opts.expandedMilestones : new Set();
+    const rowsHtml = group.items
+      .map((r) => renderRoadmapRow(r, expandedSet.has(r.id), opts.pendingRoadmapIds, availableModels))
+      .join('');
+    const safeKey = escapeHtml(group.sectionKey.trim());
+    const listId = `roadmap-list-${safeKey}`;
+
+    return `
+      <div class="roadmap-subsection" data-roadmap-section="${safeKey}">
+        <div class="roadmap-subsection-header">
+          <span class="roadmap-subsection-title">${escapeHtml(group.title)}</span>
+          <span class="roadmap-section-count">(${group.items.length})</span>
+        </div>
+        <div id="${listId}" class="roadmap-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderRoadmapSection(opts) {
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       throw new TypeError('CRITICAL: opts must be a non-null plain object.');
@@ -3023,21 +3066,32 @@
     if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
       throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
     }
+    if (opts.subsections !== undefined && !Array.isArray(opts.subsections)) {
+      throw new TypeError('CRITICAL: opts.subsections must be an Array when provided.');
+    }
 
     const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
     const expandedSet = expandedMilestones instanceof Set ? expandedMilestones : new Set();
-    const rowsHtml = items.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds, availableModels)).join('');
     const listHiddenCls = isExpanded ? '' : ' hidden';
     const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
-    const waveGroupCls = opts.isWaveSection ? ' is-wave-group' : '';
     const safeKey = escapeHtml(sectionKey.trim());
     const listId = `roadmap-list-${safeKey}`;
-    const bodyHtml = items.length === 0
-      ? `<div id="${listId}" class="roadmap-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`
-      : `<div id="${listId}" class="roadmap-list${listHiddenCls}">${rowsHtml}</div>`;
+
+    let bodyHtml;
+    if (Array.isArray(opts.subsections) && opts.subsections.length > 0) {
+      const subsectionsHtml = opts.subsections
+        .map((grp) => renderRoadmapWaveSubsection(grp, { expandedMilestones: expandedSet, pendingRoadmapIds, availableModels }))
+        .join('');
+      bodyHtml = `<div id="${listId}" class="roadmap-subsections${listHiddenCls}">${subsectionsHtml}</div>`;
+    } else if (items.length === 0) {
+      bodyHtml = `<div id="${listId}" class="roadmap-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`;
+    } else {
+      const rowsHtml = items.map((r) => renderRoadmapRow(r, expandedSet.has(r.id), pendingRoadmapIds, availableModels)).join('');
+      bodyHtml = `<div id="${listId}" class="roadmap-list${listHiddenCls}">${rowsHtml}</div>`;
+    }
 
     return `
-      <section class="roadmap-section${waveGroupCls}${sectionCollapsedCls}" data-roadmap-section="${safeKey}">
+      <section class="roadmap-section${sectionCollapsedCls}" data-roadmap-section="${safeKey}">
         <button type="button" class="roadmap-section-header" data-toggle-roadmap-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
           <span class="roadmap-section-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
           <span class="roadmap-section-title">${escapeHtml(title)}</span>
@@ -3091,31 +3145,17 @@
       const openMilestones = orderedRoadmap.filter((r) => r && r.status !== 'SHIPPED');
       const completedMilestones = orderedRoadmap.filter((r) => r && r.status === 'SHIPPED');
       const waveGrouping = groupOpenMilestonesByWave(openMilestones);
-      const waveSectionsState = (roadmapSections.waveSections && typeof roadmapSections.waveSections === 'object')
-        ? roadmapSections.waveSections
-        : {};
-      const openSectionsHtml = waveGrouping.hasWaves
-        ? waveGrouping.groups.map((grp) => renderRoadmapSection({
-            sectionKey: grp.sectionKey,
-            title: grp.title,
-            items: grp.items,
-            isExpanded: typeof waveSectionsState[grp.sectionKey] === 'boolean' ? waveSectionsState[grp.sectionKey] : true,
-            isWaveSection: true,
-            expandedMilestones: expandedSet,
-            pendingRoadmapIds,
-            availableModels,
-            emptyHint: 'No milestones in this wave'
-          })).join('')
-        : renderRoadmapSection({
-            sectionKey: 'open',
-            title: 'Open / In Progress',
-            items: openMilestones,
-            isExpanded: openExpanded,
-            expandedMilestones: expandedSet,
-            pendingRoadmapIds,
-            availableModels,
-            emptyHint: 'No open or in-progress milestones'
-          });
+      const openSectionsHtml = renderRoadmapSection({
+        sectionKey: 'open',
+        title: 'Open / In Progress',
+        items: openMilestones,
+        subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
+        isExpanded: openExpanded,
+        expandedMilestones: expandedSet,
+        pendingRoadmapIds,
+        availableModels,
+        emptyHint: 'No open or in-progress milestones'
+      });
       const completedSectionHtml = renderRoadmapSection({
         sectionKey: 'completed',
         title: 'Completed',
@@ -3695,6 +3735,7 @@
     persistRoadmapSectionState,
     renderRoadmapSortSelect,
     groupOpenMilestonesByWave,
+    renderRoadmapWaveSubsection,
     renderRoadmapSection,
     compareWaveValues,
     sortRoadmapByWave

@@ -1387,15 +1387,6 @@
           roadmapSectionState = { ...roadmapSectionState, openExpanded: !roadmapSectionState.openExpanded };
         } else if (sectionKey === 'completed') {
           roadmapSectionState = { ...roadmapSectionState, completedExpanded: !roadmapSectionState.completedExpanded };
-        } else if (sectionKey && sectionKey.startsWith('wave-')) {
-          const prevWaves = (roadmapSectionState.waveSections && typeof roadmapSectionState.waveSections === 'object')
-            ? roadmapSectionState.waveSections
-            : {};
-          const currentExpanded = typeof prevWaves[sectionKey] === 'boolean' ? prevWaves[sectionKey] : true;
-          roadmapSectionState = {
-            ...roadmapSectionState,
-            waveSections: { ...prevWaves, [sectionKey]: !currentExpanded }
-          };
         } else {
           return;
         }
