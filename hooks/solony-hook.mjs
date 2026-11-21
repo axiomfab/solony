@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isArchiveOwnerProcessRunning } from '../src/core/archive-job-runner.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../src/core/fs-atomic.mjs';
 import {
   ensureRoadmapWorktree,
@@ -9,12 +11,13 @@ import {
   resolveCanonicalRootFast
 } from '../src/core/git-resolver.mjs';
 import {
-  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
   MERGE_CONFLICT_RESOLVING_MESSAGE,
+  buildPostConflictWrapUpState,
   detectSubagentFromBrain,
   evaluateAutoElevation,
   extractSessionSummaryFromBrain,
   harvestArtifactMetadata,
+  isMergeConflictResolutionCompleted,
   resolveEffectiveSessionProgress,
   writeScratchSession
 } from '../src/core/session-manager.mjs';
@@ -497,10 +500,18 @@ export function processHookEvent(eventName, payload) {
       existing.resolvingMergeConflict === true ||
       (existing.resolvingMergeConflict && typeof existing.resolvingMergeConflict === 'object' && !Array.isArray(existing.resolvingMergeConflict) && existing.resolvingMergeConflict.active !== false)
     );
+    const conflictStartedMs = Number(existing.mergeConflictResolution?.startedAtMs) || 0;
+    const conflictResolvedOnStop = isMergeConflictResolutionCompleted(stopProgress, {
+      startedAtMs: conflictStartedMs
+    }) || Boolean(
+      existing.archiveWrapUp &&
+      existing.archiveWrapUp.status === 'CONFLICT_RESOLVED' &&
+      existing.archiveWrapUp.autoResumePending === true
+    );
     const stopNowIso = new Date().toISOString();
     const shouldClearConflictOnStop = Boolean(
       wasResolvingConflict &&
-      (!stopIsWorking || stopProgress?.status === 'COMPLETED' || /\bmerge\s+conflicts?\s+resolved\b/i.test(String(stopProgress?.reason || '')))
+      (!stopIsWorking || conflictResolvedOnStop)
     );
     if (shouldClearConflictOnStop && stopProgress && stopProgress.reason === MERGE_CONFLICT_RESOLVING_MESSAGE) {
       stopProgress = {
@@ -509,14 +520,7 @@ export function processHookEvent(eventName, payload) {
       };
     }
     const stopArchiveWrapUp = (shouldClearConflictOnStop && existing.archiveWrapUp && existing.archiveWrapUp.status === 'RESOLVING_CONFLICT')
-      ? {
-          ...existing.archiveWrapUp,
-          active: false,
-          status: 'CONFLICT_RESOLVED',
-          error: null,
-          message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
-          updatedAt: stopNowIso
-        }
+      ? buildPostConflictWrapUpState(existing.archiveWrapUp, conflictResolvedOnStop, stopNowIso)
       : existing.archiveWrapUp;
 
     const candidate = {
@@ -539,6 +543,7 @@ export function processHookEvent(eventName, payload) {
             mergeConflictResolution: {
               ...existing.mergeConflictResolution,
               active: false,
+              completed: conflictResolvedOnStop,
               resolvedAt: stopNowIso
             }
           }
@@ -553,6 +558,11 @@ export function processHookEvent(eventName, payload) {
       ...(stopProgress ? { progress: stopProgress } : {}),
       ...(stopProgress?.status ? { status: stopProgress.status } : {})
     };
+
+    const latestOnDisk = readSessionFile(sessionFile);
+    if (latestOnDisk && (latestOnDisk.archived === true || latestOnDisk.status === 'ARCHIVED')) {
+      return {};
+    }
 
     const isAlreadyArchived = Boolean(existing.archived || initialBrainCheck.archived || existing.status === 'ARCHIVED');
     const evaluated = isAlreadyArchived
@@ -579,6 +589,7 @@ export function processHookEvent(eventName, payload) {
         }
       : {
           ...evaluated,
+          ...(latestOnDisk?.archiveWrapUp?.active === true ? { archiveWrapUp: latestOnDisk.archiveWrapUp } : {}),
           ...(isAlreadyArchived ? { archived: true, status: 'ARCHIVED' } : {}),
           isWorking: stopIsWorking,
           updatedAt: new Date().toISOString()
@@ -594,6 +605,35 @@ export function processHookEvent(eventName, payload) {
   }
 
   return {};
+}
+
+function maybeSpawnDetachedArchiveResumeOnStop(payload) {
+  try {
+    const wsPaths = Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : [];
+    const rawWs = typeof wsPaths[0] === 'string' ? wsPaths[0].trim() : '';
+    const convId = typeof payload?.conversationId === 'string' ? payload.conversationId.trim() : '';
+    if (!rawWs || !convId || !existsSync(rawWs)) return;
+    const { canonicalRoot } = resolveCanonicalRootFast(rawWs);
+    const sessionFile = join(canonicalRoot, '.solony', 'sessions', `${convId}.json`);
+    const sess = readSessionFile(sessionFile);
+    if (!sess || sess.archived === true || sess.isWorking === true) return;
+    const wrap = sess.archiveWrapUp;
+    if (!wrap || wrap.status !== 'CONFLICT_RESOLVED' || wrap.autoResumePending !== true) return;
+    if (isArchiveOwnerProcessRunning(wrap.ownerPid)) {
+      // Sidecar process is alive and owns in-memory resume via its watcher / /api/state poll.
+      return;
+    }
+    const runnerPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'core', 'archive-job-runner.mjs');
+    if (!existsSync(runnerPath)) return;
+    const child = spawn(process.execPath, [runnerPath, '--resume', canonicalRoot, convId], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    child.unref();
+  } catch {
+    // Non-fatal detached fallback error
+  }
 }
 
 // CLI execution handler when invoked by Antigravity hook runner
@@ -613,6 +653,9 @@ if (isMain) {
     try {
       const payload = rawStdin.trim() ? JSON.parse(rawStdin) : {};
       const out = processHookEvent(eventName, payload);
+      if (eventName.trim() === 'Stop') {
+        maybeSpawnDetachedArchiveResumeOnStop(payload);
+      }
       process.stdout.write(JSON.stringify(out) + '\n');
     } catch {
       process.stdout.write('{}\n');

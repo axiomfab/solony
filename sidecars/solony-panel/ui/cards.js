@@ -30,6 +30,7 @@
   const MINIMIZED_CARDS_STORAGE_KEY = 'solony.minimizedCardIds';
   const STALE_SESSION_THRESHOLD_MS = 60 * 60 * 1000;
   const MERGE_CONFLICT_RESOLVING_TEXT = 'Merge conflict detected — worker is resolving it now…';
+  const MERGE_CONFLICT_RESOLVED_RESUMING_TEXT = 'Merge conflict resolved — resuming wrap-up…';
   const GIT_RESOLVING_LOCK_TOOLTIP = 'Worker is resolving merge conflict with main…';
   const ARCHIVE_ACTIVE_WORKER_TOOLTIP = 'Cannot archive while worker is actively running';
 
@@ -1793,6 +1794,13 @@
       return { text: resolvingMsg, tooltipText: resolvingMsg, tone: 'resolving' };
     }
 
+    if (backendWrapUp && backendWrapUp.status === 'CONFLICT_RESOLVED' && backendWrapUp.autoResumePending === true) {
+      const resumingMsg = (typeof backendWrapUp.message === 'string' && backendWrapUp.message.trim())
+        ? backendWrapUp.message.trim()
+        : MERGE_CONFLICT_RESOLVED_RESUMING_TEXT;
+      return { text: resumingMsg, tooltipText: resumingMsg, tone: 'archiving' };
+    }
+
     if (backendWrapUp && (backendWrapUp.status === 'CONFLICT_RESOLVED' || (backendWrapUp.status === 'RESOLVING_CONFLICT' && sess.isWorking === false))) {
       return null;
     }
@@ -2803,7 +2811,12 @@
       : artifactList.length;
     const rawResolvingConflict = hasRawResolvingMergeConflictFlag(s);
     const isResolvingConflict = isSessionResolvingMergeConflict(s);
-    const isArchiveDisabled = Boolean(s.isWorking || rawResolvingConflict);
+    const isAutoResumingWrapUp = Boolean(
+      s.archiveWrapUp &&
+      s.archiveWrapUp.status === 'CONFLICT_RESOLVED' &&
+      s.archiveWrapUp.autoResumePending === true
+    );
+    const isArchiveDisabled = Boolean(s.isWorking || rawResolvingConflict || isBackendArchiving || isAutoResumingWrapUp);
     const progressPct = Math.max(0, Math.min(100, Number(s.progress?.percent) || 0));
     const checkpointStatus = resolveSessionCheckpointStatus(s);
     const progressTone = resolveSessionProgressTone(s);
@@ -2845,6 +2858,7 @@
     const progressBarTooltip = resolveProgressBarTooltip(s, { availableModels });
     const isConflictWrapUpPaused = Boolean(
       s.archiveWrapUp &&
+      !isAutoResumingWrapUp &&
       (s.archiveWrapUp.status === 'RESOLVING_CONFLICT' || s.archiveWrapUp.status === 'CONFLICT_RESOLVED')
     );
     let archiveErrorActionsHtml = '';
@@ -3625,9 +3639,13 @@
     if (typeof state !== 'object' || Array.isArray(state)) {
       throw new TypeError('CRITICAL: state must be a plain object, null, or undefined.');
     }
+    const isJobActiveOrAutoResuming = (job) => Boolean(
+      job &&
+      (job.active === true || (job.status === 'CONFLICT_RESOLVED' && job.autoResumePending === true))
+    );
     const hasActiveInJobsMap = (jobsMap) => {
       if (!jobsMap || typeof jobsMap !== 'object' || Array.isArray(jobsMap)) return false;
-      return Object.values(jobsMap).some((job) => Boolean(job && job.active === true));
+      return Object.values(jobsMap).some(isJobActiveOrAutoResuming);
     };
     if (hasActiveInJobsMap(state.archiveJobs)) return true;
 
@@ -3638,7 +3656,7 @@
         ...(Array.isArray(board.atomicProjects) ? board.atomicProjects : []),
         ...(Array.isArray(board.scratchSessions) ? board.scratchSessions : [])
       ];
-      return sessions.some((s) => Boolean(s && s.archiveWrapUp && s.archiveWrapUp.active === true));
+      return sessions.some((s) => isJobActiveOrAutoResuming(s && s.archiveWrapUp));
     };
 
     if (state.mode === 'PROGRAM') {
@@ -3655,6 +3673,7 @@
     GIT_WORKTREE_SVG,
     MILESTONE_SVG,
     MERGE_CONFLICT_RESOLVING_TEXT,
+    MERGE_CONFLICT_RESOLVED_RESUMING_TEXT,
     GIT_RESOLVING_LOCK_TOOLTIP,
     ARCHIVE_ACTIVE_WORKER_TOOLTIP,
     escapeHtml,

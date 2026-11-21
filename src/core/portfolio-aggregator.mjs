@@ -5,10 +5,11 @@ import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { isRoadmapItemShipped, loadWorkspaceRoadmap, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import {
-  MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
   MERGE_CONFLICT_RESOLVING_MESSAGE,
+  buildPostConflictWrapUpState,
   clearSessionResolvingMergeConflict,
   extractSessionSummaryFromBrain,
+  isMergeConflictResolutionCompleted,
   isSessionAlertSilenced,
   normalizeSessionRoadmapIds,
   resolveEffectiveSessionProgress
@@ -190,11 +191,10 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
   const storedResolvingRaw = sess.resolvingMergeConflict;
   const storedResolving = storedResolvingRaw === true
     || (Boolean(storedResolvingRaw) && typeof storedResolvingRaw === 'object' && !Array.isArray(storedResolvingRaw) && storedResolvingRaw.active !== false);
-  const conflictStartedMs = Number(sess.mergeConflictResolution?.startedAtMs) || sessUpdatedAtMs || 0;
-  const completedSinceConflictStart = Boolean(
-    (resolvedCheckpointStatus === 'COMPLETED' && Number(resolvedProgress?.updatedAtMs) > conflictStartedMs) ||
-    (/\bmerge\s+conflicts?\s+resolved\b/i.test(String(resolvedProgress?.reason || '')) && Number(resolvedProgress?.updatedAtMs) >= conflictStartedMs)
-  );
+  const conflictStartedMs = Number(sess.mergeConflictResolution?.startedAtMs) || 0;
+  const completedSinceConflictStart = isMergeConflictResolutionCompleted(resolvedProgress, {
+    startedAtMs: conflictStartedMs
+  });
   let effectiveResolvingMergeConflict = storedResolving;
   let finalProgress = resolvedProgress;
   if (storedResolving && (!isWorking || completedSinceConflictStart)) {
@@ -203,17 +203,18 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
       finalProgress = { ...finalProgress, reason: 'Merge conflict resolution turn completed.' };
     }
     if (archiveWrapUp && archiveWrapUp.status === 'RESOLVING_CONFLICT') {
-      archiveWrapUp = {
-        ...archiveWrapUp,
-        active: false,
-        status: 'CONFLICT_RESOLVED',
-        error: null,
-        message: MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE
-      };
+      archiveWrapUp = buildPostConflictWrapUpState(
+        archiveWrapUp,
+        completedSinceConflictStart,
+        new Date(nowMs).toISOString()
+      );
     }
     if (workspaceRoot && !isHiddenFromBoard) {
       try {
-        clearSessionResolvingMergeConflict(workspaceRoot, sess.conversationId, { nowMs });
+        clearSessionResolvingMergeConflict(workspaceRoot, sess.conversationId, {
+          nowMs,
+          completed: completedSinceConflictStart
+        });
       } catch {
         // Non-fatal read-time healing error
       }

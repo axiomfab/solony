@@ -25,8 +25,10 @@ import {
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
   recoverOrphanedArchiveWrapUpJobs,
+  resumeResolvedArchiveWrapUpJobs,
   runScopedGitBoardMutationAsync,
   startArchiveWrapUpJob,
+  watchConflictResolutionForResume,
   updateSessionInline,
   setSessionAlertSilence,
   upsertRoadmapItem,
@@ -49,7 +51,14 @@ import {
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
-export { executeArchiveWrapUpPipeline, startArchiveWrapUpJob, dismissArchiveWrapUpJob, recoverOrphanedArchiveWrapUpJobs };
+export {
+  executeArchiveWrapUpPipeline,
+  startArchiveWrapUpJob,
+  dismissArchiveWrapUpJob,
+  recoverOrphanedArchiveWrapUpJobs,
+  resumeResolvedArchiveWrapUpJobs,
+  watchConflictResolutionForResume
+};
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
@@ -101,10 +110,28 @@ app.api('/api/models', () => discoverAvailableModels(), 'GET');
  * @param {string} wsPath
  * @returns {object}
  */
+function resumeProgramArchiveWrapUps(programRoot) {
+  try {
+    const programFile = join(programRoot, '.solony', 'program.json');
+    const program = existsSync(programFile) ? readJsonSafe(programFile, null) : null;
+    const workspaces = Array.isArray(program?.workspaces) ? program.workspaces : [];
+    for (const entry of workspaces) {
+      const targetWs = entry && typeof entry.path === 'string' && entry.path.trim()
+        ? normalizePath(entry.path.trim())
+        : '';
+      if (!targetWs || !existsSync(join(targetWs, '.solony', 'workspace.json'))) continue;
+      resumeResolvedArchiveWrapUpJobs(targetWs);
+    }
+  } catch {
+    // Non-fatal auto-resume scan error during state read
+  }
+}
+
 function buildStateSnapshot(wsPath) {
   const modeInfo = detectWorkspaceMode(wsPath);
 
   if (modeInfo.mode === 'PROGRAM') {
+    resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
     const modelCatalog = getModelCatalogForState();
     const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background' });
     return {
@@ -115,6 +142,11 @@ function buildStateSnapshot(wsPath) {
     };
   }
   if (modeInfo.mode === 'WORKSPACE') {
+    try {
+      resumeResolvedArchiveWrapUpJobs(modeInfo.canonicalRoot);
+    } catch {
+      // Non-fatal auto-resume scan error during state read
+    }
     const modelCatalog = getModelCatalogForState();
     const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background' });
     return {
@@ -369,11 +401,14 @@ app.api('/api/resolve-merge-conflict', async (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   if (mode === 'resolve_conflict') {
-    await dispatchMergeConflictResolutionAsync(canonicalRoot, convId, {
+    const dispatchRes = await dispatchMergeConflictResolutionAsync(canonicalRoot, convId, {
       errorMessage: errMsg,
       source: 'manual',
       onlyIfAutoTriggerable: false
     });
+    if (dispatchRes?.session?.archiveWrapUp?.status === 'RESOLVING_CONFLICT') {
+      watchConflictResolutionForResume(canonicalRoot, convId);
+    }
     return getWorkspaceBoardState(canonicalRoot, { hydration: 'background' });
   }
   return runGitApiWithStructuredErrors(async () => {
@@ -635,6 +670,7 @@ function runStartupArchiveRecovery(workspacePath) {
     const modeInfo = detectWorkspaceMode(workspacePath);
     if (modeInfo.mode === 'WORKSPACE') {
       recoverOrphanedArchiveWrapUpJobs(modeInfo.canonicalRoot, { startupRecovery: true });
+      resumeResolvedArchiveWrapUpJobs(modeInfo.canonicalRoot);
       return;
     }
     if (modeInfo.mode === 'PROGRAM') {
@@ -647,6 +683,7 @@ function runStartupArchiveRecovery(workspacePath) {
           : '';
         if (!wsPath || !existsSync(join(wsPath, '.solony', 'workspace.json'))) continue;
         recoverOrphanedArchiveWrapUpJobs(wsPath, { startupRecovery: true });
+        resumeResolvedArchiveWrapUpJobs(wsPath);
       }
     }
   } catch {
