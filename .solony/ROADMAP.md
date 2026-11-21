@@ -96,7 +96,7 @@
   - [x] **[R57.1]** Cycle Roadmap tab checkboxes through `PLANNED` → `IN_PROGRESS` → `SHIPPED` [#98]
   - [x] **[R57.2]** Render 'No open or in-progress milestones' as plain muted text without a card border [#101]
 - [x] **[R58]** Cap Worker Card Width at Minimum Width + 20% Across Grid and Masonry Layouts [#99] [wave:1] [model:hydrogen]
-- [ ] **[R59]** Remove Unused Portfolio Priorities (`P0`/`P1`/`P2`) and Manual Progress Input in Edit Modal [#100] [#102] [wave:2] [model:hydrogen]
+- [x] **[R59]** Remove Unused Portfolio Priorities (`P0`/`P1`/`P2`) and Manual Progress Input in Edit Modal [#100] [#102] [wave:2] [model:hydrogen]
   - [ ] **[R59.1]** Remove unused Portfolio Priority badges and Enroll modal priority selector [#100]
   - [ ] **[R59.2]** Remove manual Progress (%) input from Edit Worker Details modal [#102]
 - [ ] **[R60]** Render Wave 1 / Wave 2 as Plain, Non-Collapsible Subsections Inside Open / In Progress [#103] [wave:2] [model:hydrogen]
