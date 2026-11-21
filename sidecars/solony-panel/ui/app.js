@@ -1420,8 +1420,9 @@
       btn.onclick = async (e) => {
         e.stopPropagation();
         const rmId = btn.getAttribute('data-toggle-roadmap');
-        const nextStatus = btn.getAttribute('data-current-status') === 'SHIPPED' ? 'PLANNED' : 'SHIPPED';
-        const nextState = await apiCall('/api/roadmap', 'POST', { id: rmId, title: rmId, status: nextStatus });
+        const currentStatus = btn.getAttribute('data-current-status') || 'PLANNED';
+        const nextStatus = window.SolonyChipPopovers.getNextRoadmapStatus(currentStatus);
+        const nextState = await apiCall('/api/roadmap-status', 'POST', { id: rmId, status: nextStatus });
         applyNextState(nextState);
         render();
       };

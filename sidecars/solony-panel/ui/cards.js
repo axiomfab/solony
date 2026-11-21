@@ -2672,6 +2672,11 @@
     return cleaned || extracted.cleanText || String(rawTitle || '').trim();
   }
 
+  function formatRoadmapCheckTitle(status) {
+    const label = status === 'SHIPPED' ? 'Shipped' : (status === 'IN_PROGRESS' ? 'In Progress' : 'Planned');
+    return `Status: ${label} — click to cycle (Planned → In Progress → Shipped)`;
+  }
+
   function renderRoadmapRow(r, isExpanded, pendingRoadmapIds, availableModels = []) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) {
       throw new TypeError('CRITICAL: r must be a non-null plain object.');
@@ -2682,8 +2687,9 @@
     const pendingSet = pendingRoadmapIds || new Set();
     const linkedCount = r.activeAtomicProjects?.length || 0;
     const pct = r.progress?.percent || 0;
-    const isShipped = r.status === 'SHIPPED';
-    const isInProgress = r.status === 'IN_PROGRESS' || pct > 0;
+    const parentStatus = r.status === 'SHIPPED' ? 'SHIPPED' : (r.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'PLANNED');
+    const isShipped = parentStatus === 'SHIPPED';
+    const isInProgress = parentStatus === 'IN_PROGRESS' || pct > 0;
     const checkSymbol = isShipped ? '✓' : (isInProgress ? '•' : '');
     const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
     const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
@@ -2696,10 +2702,12 @@
     const subHtml = (hasSub && isExpanded)
       ? `<div class="roadmap-sublist">
           ${r.subTasks.map((st) => {
-            const stDone = Boolean(st.done || st.progressPercent === 100);
+            const stDone = Boolean(st.status === 'SHIPPED' || st.done || st.progressPercent === 100);
             const stProg = st.progressPercent || 0;
-            const stSym = stDone ? '✓' : (stProg > 0 ? '•' : '');
-            const stCls = stDone ? 'checked' : (stProg > 0 ? 'in-progress' : '');
+            const stStatus = stDone ? 'SHIPPED' : (st.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'PLANNED');
+            const stInProgress = stStatus === 'IN_PROGRESS' || (!stDone && stProg > 0);
+            const stSym = stDone ? '✓' : (stInProgress ? '•' : '');
+            const stCls = stDone ? 'checked' : (stInProgress ? 'in-progress' : '');
             const isSubPending = pendingSet.has(st.id);
             const stRecommendedModel = resolveEffectiveItemRecommendedModel(st);
             const stModelIconHtml = renderRecommendedModelIcon(stRecommendedModel, availableModels);
@@ -2709,7 +2717,7 @@
             return `
               <div class="roadmap-subrow ${stDone ? 'is-shipped' : ''}">
                 <div class="roadmap-left">
-                  <button class="roadmap-check ${stCls}" data-toggle-roadmap="${escapeHtml(st.id)}" data-current-status="${stDone ? 'SHIPPED' : 'PLANNED'}" title="Toggle ${escapeHtml(st.id)}">${stSym}</button>
+                  <button class="roadmap-check ${stCls}" data-toggle-roadmap="${escapeHtml(st.id)}" data-current-status="${stStatus}" title="${escapeHtml(formatRoadmapCheckTitle(stStatus))}">${stSym}</button>
                   <span class="badge" style="opacity:0.85">${escapeHtml(st.id)}</span>
                   <span class="roadmap-title" title="${escapeHtml(stTooltip)}">${escapeHtml(stDisplayTitle)}</span>
                   ${renderIssuePills(st.linkedIssues)}
@@ -2733,7 +2741,7 @@
         <div class="roadmap-row ${isShipped ? 'is-shipped' : ''}" ${hasSub ? `data-expand-roadmap="${escapeHtml(r.id)}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
             ${hasSub ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
-            <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${escapeHtml(r.status)}" title="Toggle milestone status">${checkSymbol}</button>
+            <button class="roadmap-check ${checkClass}" data-toggle-roadmap="${escapeHtml(r.id)}" data-current-status="${parentStatus}" title="${escapeHtml(formatRoadmapCheckTitle(parentStatus))}">${checkSymbol}</button>
             <span class="badge">${escapeHtml(r.id)}</span>
             <span class="roadmap-title">${escapeHtml(parentDisplayTitle)}</span>
             ${renderIssuePills(r.linkedIssues)}
@@ -3024,6 +3032,9 @@
     const waveGroupCls = opts.isWaveSection ? ' is-wave-group' : '';
     const safeKey = escapeHtml(sectionKey.trim());
     const listId = `roadmap-list-${safeKey}`;
+    const bodyHtml = items.length === 0
+      ? `<div id="${listId}" class="roadmap-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`
+      : `<div id="${listId}" class="roadmap-list${listHiddenCls}">${rowsHtml}</div>`;
 
     return `
       <section class="roadmap-section${waveGroupCls}${sectionCollapsedCls}" data-roadmap-section="${safeKey}">
@@ -3032,7 +3043,7 @@
           <span class="roadmap-section-title">${escapeHtml(title)}</span>
           <span class="roadmap-section-count">(${items.length})</span>
         </button>
-        <div id="${listId}" class="roadmap-list${listHiddenCls}" data-empty-hint="${escapeHtml(emptyHint || '')}">${rowsHtml}</div>
+        ${bodyHtml}
       </section>
     `;
   }
