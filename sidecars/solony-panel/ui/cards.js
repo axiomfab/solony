@@ -3253,7 +3253,6 @@
     const wsId = String(wsEntry.workspaceId || wsEntry.board?.workspace?.workspaceId || 'unknown').trim() || 'unknown';
     const wsName = String(wsEntry.board?.workspace?.name || wsEntry.name || wsId).trim();
     const wsPath = String(wsEntry.path || wsEntry.board?.canonicalRoot || '').trim();
-    const priority = String(wsEntry.priority || 'P1').trim();
     const pathInfo = wsPath ? formatDisplayPath(wsPath) : { display: 'Unknown path', full: 'Unknown path' };
     const openOverflowMenuId = viewOpts.openOverflowMenuId || null;
     const isWsOverflowOpen = openOverflowMenuId === `ws:${wsId}`;
@@ -3275,7 +3274,6 @@
             <div class="program-ws-title-group">
               <div class="program-ws-title-row">
                 <span class="program-ws-drag-handle" data-program-ws-drag-handle="${escapeHtml(wsId)}" title="Drag to reorder workspace" aria-label="Drag to reorder workspace">⠿</span>
-                <span class="badge">${escapeHtml(priority)}</span>
                 <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
                 <span class="inline-pill pill-dirty" title="Workspace directory or .solony/workspace.json could not be accessed">⚠️ Unreachable</span>
                 <span class="program-ws-path" title="${escapeHtml(pathInfo.full)}"><code>${escapeHtml(pathInfo.display)}</code></span>
@@ -3336,8 +3334,6 @@
             <div class="program-ws-title-row">
               <span class="program-ws-drag-handle" data-program-ws-drag-handle="${escapeHtml(wsId)}" title="Drag to reorder workspace" aria-label="Drag to reorder workspace">⠿</span>
               <span class="program-ws-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
-
-              <span class="badge">${escapeHtml(priority)}</span>
               <h4 class="program-ws-name">${escapeHtml(wsName)}</h4>
               <span class="program-ws-count${isIdle ? ' is-idle' : ''}" data-program-ws-counts="${escapeHtml(wsId)}" title="${escapeHtml(workerCountTooltip)}">${escapeHtml(workerBadgeText)}</span>
               <span class="program-ws-path" title="${escapeHtml(pathInfo.full)}"><code>${escapeHtml(pathInfo.display)}</code></span>

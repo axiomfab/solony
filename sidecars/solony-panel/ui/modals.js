@@ -220,9 +220,6 @@
     ) {
       throw new TypeError('CRITICAL: title, issue, and roadmapOptionsHtml must be strings.');
     }
-    if (typeof params.progressPercent !== 'number' || Number.isNaN(params.progressPercent)) {
-      throw new TypeError('CRITICAL: progressPercent must be a valid number.');
-    }
     if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
       throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
     }
@@ -275,15 +272,9 @@
 
     return `
       ${errorHtml}
-      <div class="modal-edit-top-grid">
-        <div class="form-group" style="min-width:0;margin-bottom:0">
-          <label for="inp-ed-title">Worker Title</label>
-          <input id="inp-ed-title" value="${params.title}" placeholder="Worker session title" />
-        </div>
-        <div class="form-group" style="min-width:0;margin-bottom:0">
-          <label for="inp-ed-prog">Progress (%)</label>
-          <input id="inp-ed-prog" type="number" min="0" max="100" value="${params.progressPercent}" />
-        </div>
+      <div class="form-group modal-top-title-group">
+        <label for="inp-ed-title">Worker Title</label>
+        <input id="inp-ed-title" value="${params.title}" placeholder="Worker session title" />
       </div>
       <div class="modal-section section-roadmap">
         <div class="modal-section-header tone-roadmap">
@@ -811,7 +802,6 @@
           issues: prefillIssueList
         })
       : rawCurrentTitle;
-    const currentPct = sess.progress?.percent ?? 0;
     const prefillIssue = prefillIssueList.join(', ');
 
     const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(Array.isArray(roadmap) ? roadmap : []);
@@ -826,8 +816,7 @@
       issueCatalog,
       roadmapItemIds: initialRoadmapIds,
       issues: prefillIssueList,
-      issue: escFn(prefillIssue),
-      progressPercent: currentPct
+      issue: escFn(prefillIssue)
     });
 
     let rmPicker = null;
@@ -876,20 +865,13 @@
           }
           const issue = issues.length > 0 ? issues[0] : null;
 
-          const progEl = doc.getElementById('inp-ed-prog');
-          const rawPct = progEl ? Number(progEl.value) : currentPct;
-          const progress = (!Number.isNaN(rawPct) && rawPct !== currentPct)
-            ? { percent: Math.max(0, Math.min(100, Math.round(rawPct))), reason: sess.progress?.reason || '', source: 'USER_MANUAL', updatedAtMs: Date.now() }
-            : undefined;
-
           const nextState = await apiCall('/api/session-update', 'POST', {
             conversationId: convId,
             title,
             roadmapItemId,
             roadmapItemIds,
             issue,
-            issues,
-            ...(progress ? { progress } : {})
+            issues
           });
           closeModal(doc);
           onCompleted(nextState);
@@ -2020,15 +2002,9 @@
     if (params.defaultPath !== undefined && typeof params.defaultPath !== 'string') {
       throw new TypeError('CRITICAL: params.defaultPath must be a string when provided.');
     }
-    if (params.defaultPriority !== undefined && typeof params.defaultPriority !== 'string') {
-      throw new TypeError('CRITICAL: params.defaultPriority must be a string when provided.');
-    }
 
     const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const defaultPath = typeof params.defaultPath === 'string' ? params.defaultPath.trim() : '';
-    const priority = typeof params.defaultPriority === 'string' && params.defaultPriority.trim()
-      ? params.defaultPriority.trim()
-      : 'P1';
     const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim()
       ? params.errorMessage.trim()
       : '';
@@ -2042,14 +2018,6 @@
       <div class="form-group">
         <label>Workspace Directory Path</label>
         <input id="inp-prog-ws-path" value="${esc(defaultPath)}" placeholder="C:/Users/you/projects/my-workspace" />
-      </div>
-      <div class="form-group">
-        <label>Portfolio Priority</label>
-        <select id="inp-prog-ws-priority">
-          <option value="P0"${priority === 'P0' ? ' selected' : ''}>P0 — Critical</option>
-          <option value="P1"${priority === 'P1' ? ' selected' : ''}>P1 — High</option>
-          <option value="P2"${priority === 'P2' ? ' selected' : ''}>P2 — Standard</option>
-        </select>
       </div>
     `;
   }
@@ -2071,10 +2039,8 @@
 
     return openModal(doc, 'Add Solony Workspace', buildEnrollWorkspaceForm(ctx.defaults || {}), async () => {
       const pathEl = doc.getElementById('inp-prog-ws-path');
-      const prioEl = doc.getElementById('inp-prog-ws-priority');
       const errEl = doc.getElementById('enroll-ws-error');
       const rawPath = pathEl && typeof pathEl.value === 'string' ? pathEl.value.trim() : '';
-      const priority = prioEl && typeof prioEl.value === 'string' && prioEl.value.trim() ? prioEl.value.trim() : 'P1';
 
       if (!rawPath) {
         if (errEl) {
@@ -2085,7 +2051,7 @@
       }
 
       try {
-        const nextState = await apiCall('/api/program-enroll-workspace', 'POST', { path: rawPath, priority });
+        const nextState = await apiCall('/api/program-enroll-workspace', 'POST', { path: rawPath });
         closeModal(doc);
         onCompleted(nextState);
       } catch (err) {

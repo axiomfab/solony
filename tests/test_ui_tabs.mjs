@@ -364,7 +364,10 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms 
   assert.equal(afterClose, null);
   assert.equal(classes.has('hidden'), true);
 
-  assert.match(buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '', progressPercent: 50 }), /value="50"/);
+  const editFormHtml = buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '' });
+  assert.match(editFormHtml, /id="inp-ed-title"\s+value="Proj"/);
+  assert.doesNotMatch(editFormHtml, /inp-ed-prog/);
+  assert.doesNotMatch(editFormHtml, /Progress \(%\)/);
 
   const customModels = [
     { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
@@ -400,9 +403,13 @@ test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing
     name: 'TypeError',
     message: /CRITICAL: nextNum must be a positive integer\./
   });
-  assert.throws(() => buildEditSessionForm({ title: 'T', issue: '', roadmapOptionsHtml: '', progressPercent: Number.NaN }), {
+  assert.throws(() => buildEditSessionForm(null), {
     name: 'TypeError',
-    message: /CRITICAL: progressPercent must be a valid number\./
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => buildEditSessionForm({ title: 123, issue: '', roadmapOptionsHtml: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: title, issue, and roadmapOptionsHtml must be strings\./
   });
   assert.throws(() => buildLaunchWorkerForm(null), {
     name: 'TypeError',
@@ -1448,6 +1455,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /data-program-ws-drag-handle="solony-core"/);
   assert.match(panelHtml, /data-program-ws-drag-handle="missing-repo"/);
   assert.match(panelHtml, /Solony Core/);
+  assert.doesNotMatch(panelHtml, /<span class="badge">P[012]<\/span>/);
   assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
   assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers">2 workers<\/span>/);
   assert.doesNotMatch(panelHtml, /data-program-ws-milestone/);
@@ -1472,16 +1480,16 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.doesNotMatch(filteredHtml, /data-program-ws-section="idle-repo"/);
   assert.match(filteredHtml, /data-program-ws-section="solony-core"/);
 
-  const formHtml = buildEnrollWorkspaceForm({ defaultPath: 'C:/projects/new-ws', defaultPriority: 'P0' });
+  const formHtml = buildEnrollWorkspaceForm({ defaultPath: 'C:/projects/new-ws' });
   assert.match(formHtml, /id="inp-prog-ws-path" value="C:\/projects\/new-ws"/);
-  assert.match(formHtml, /<option value="P0" selected>P0 — Critical<\/option>/);
+  assert.doesNotMatch(formHtml, /inp-prog-ws-priority/);
+  assert.doesNotMatch(formHtml, /Portfolio Priority/);
 
   const elements = {
     'modal-title': { textContent: '' },
     'modal-body': { innerHTML: '' },
     'modal-overlay': { classList: { remove() {}, add() {} } },
     'inp-prog-ws-path': { value: 'C:/projects/new-ws' },
-    'inp-prog-ws-priority': { value: 'P0' },
     'enroll-ws-error': { textContent: '', classList: { remove() {}, add() {} } }
   };
   const mockDoc = {
@@ -1503,7 +1511,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.deepEqual(capturedReq, {
     url: '/api/program-enroll-workspace',
     method: 'POST',
-    body: { path: 'C:/projects/new-ws', priority: 'P0' }
+    body: { path: 'C:/projects/new-ws' }
   });
   assert.equal(completedState.mode, 'PROGRAM');
 });
@@ -3790,8 +3798,7 @@ test('promptEditSession (R13) - Happy Path & Failure Paths: prefills and parses 
     'modal-cancel': { disabled: false },
     'inp-ed-title': { value: 'Multi Issue Task' },
     'inp-ed-rm': { value: 'R13' },
-    'inp-ed-issue': issueInput,
-    'inp-ed-prog': { value: '60' }
+    'inp-ed-issue': issueInput
   };
 
   const fakeDoc = {
@@ -6532,5 +6539,84 @@ test('R58 (#99) Cap worker card width at minimum width + 20% across CSS Grid and
   assert.throws(() => layoutCardGrid(mockGrid, { minColWidth: 400, maxColWidth: 350 }), {
     name: 'RangeError',
     message: /CRITICAL: opts\.maxColWidth must be >= minColWidth\./
+  });
+});
+
+test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual Progress - Happy Path & Failure Paths', async () => {
+  // 1. Portfolio workspace headers omit P0/P1/P2 priority badges for reachable and unreachable workspaces
+  const reachableHtml = renderProgramWorkspaceSection({
+    workspaceId: 'ws-r59',
+    name: 'R59 Workspace',
+    path: 'C:/projects/r59',
+    priority: 'P0',
+    reachable: true,
+    board: {
+      canonicalRoot: 'C:/projects/r59',
+      workspace: { workspaceId: 'ws-r59', name: 'R59 Workspace', roadmap: [] },
+      atomicProjects: []
+    }
+  });
+  assert.doesNotMatch(reachableHtml, /<span class="badge">/);
+  assert.doesNotMatch(reachableHtml, /\bP0\b/);
+
+  const unreachableHtml = renderProgramWorkspaceSection({
+    workspaceId: 'ws-r59-missing',
+    name: 'Missing R59',
+    path: 'C:/projects/r59-missing',
+    priority: 'P2',
+    reachable: false,
+    board: null
+  });
+  assert.doesNotMatch(unreachableHtml, /<span class="badge">/);
+  assert.doesNotMatch(unreachableHtml, /\bP2\b/);
+
+  // 2. Enroll workspace modal omits priority selector and does not send priority in POST body
+  const enrollHtml = buildEnrollWorkspaceForm({ defaultPath: 'C:/projects/r59' });
+  assert.doesNotMatch(enrollHtml, /inp-prog-ws-priority/);
+  assert.doesNotMatch(enrollHtml, /Portfolio Priority/);
+
+  // 3. Edit Worker Details modal omits manual progress input and does not send progress in /api/session-update
+  const editHtml = buildEditSessionForm({
+    title: 'R59 Worker',
+    issue: '#102',
+    issues: ['#102'],
+    roadmapItemId: 'R59',
+    roadmap: [{ id: 'R59', title: 'Remove Unused Portfolio Priorities', status: 'IN_PROGRESS' }]
+  });
+  assert.match(editHtml, /class="form-group modal-top-title-group"/);
+  assert.doesNotMatch(editHtml, /inp-ed-prog/);
+  assert.doesNotMatch(editHtml, /Progress \(%\)/);
+  assert.doesNotMatch(editHtml, /modal-edit-top-grid/);
+
+  let editPayload = null;
+  const editElements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove() {}, add() {} } },
+    'inp-ed-title': { value: 'R59 Worker Updated' },
+    'inp-ed-rm': { value: 'R59' },
+    'inp-ed-issue': { value: '#102' }
+  };
+  const confirmEdit = promptEditSession({
+    doc: { getElementById: (id) => editElements[id] || null, querySelector: () => null },
+    sess: { conversationId: 'conv-r59', title: 'R59 Worker', roadmapItemId: 'R59', issues: ['#102'], progress: { percent: 45 } },
+    roadmap: [{ id: 'R59', title: 'Remove Unused Portfolio Priorities' }],
+    escapeHtml: (s) => String(s || ''),
+    buildRoadmapOptions: () => '<option value="R59" selected>R59</option>',
+    apiCall: async (_url, _method, body) => { editPayload = body; return { ok: true }; },
+    onCompleted: () => {}
+  });
+  await confirmEdit();
+  assert.equal(editPayload.title, 'R59 Worker Updated');
+  assert.equal('progress' in editPayload, false);
+
+  // Failure Path 1 & 2: strict input validation on buildEditSessionForm and buildEnrollWorkspaceForm
+  assert.throws(() => buildEditSessionForm(null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => buildEnrollWorkspaceForm({ defaultPath: 42 }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.defaultPath must be a string when provided\./
   });
 });
