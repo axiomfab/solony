@@ -14,7 +14,7 @@ import {
   normalizeSessionRoadmapIds,
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
-import { enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
+import { enrichIssuesWithSessions, enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -533,8 +533,9 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
-  const issues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
-  const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, issues, remoteInfo);
+  const rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
+  const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, rawIssues, remoteInfo);
+  const issues = enrichIssuesWithSessions(rawIssues, atomicProjects, enrichedRoadmap);
 
   return {
     mode: 'WORKSPACE',

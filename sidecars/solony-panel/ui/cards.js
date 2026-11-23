@@ -565,6 +565,165 @@
     `.trim();
   }
 
+  const ISSUES_SORT_STORAGE_KEY = 'solony.issuesSortMode';
+  const VALID_ISSUES_SORT_MODES = new Set(['default', 'wave']);
+  const DEFAULT_ISSUES_SORT_MODE = 'default';
+  const ISSUES_SECTIONS_STORAGE_KEY = 'solony.issuesSectionsState';
+
+  /**
+   * Resolves the initial Issues view sorting mode preference from localStorage,
+   * defaulting to `'default'`. Supports per-workspace scoping when `workspaceId` is provided.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function resolveInitialIssuesSortMode(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (!storage) return DEFAULT_ISSUES_SORT_MODE;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    if (trimmedWsId) {
+      const scopedVal = storage.getItem(`${ISSUES_SORT_STORAGE_KEY}:${trimmedWsId}`);
+      if (scopedVal && VALID_ISSUES_SORT_MODES.has(scopedVal)) return scopedVal;
+    }
+
+    const val = storage.getItem(ISSUES_SORT_STORAGE_KEY);
+    if (val && VALID_ISSUES_SORT_MODES.has(val)) return val;
+    return DEFAULT_ISSUES_SORT_MODE;
+  }
+
+  /**
+   * Persists the Issues view sorting mode preference into localStorage and returns the saved mode.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {string} sortMode
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function persistIssuesSortMode(storage, sortMode, workspaceId = null) {
+    if (typeof sortMode !== 'string' || !VALID_ISSUES_SORT_MODES.has(sortMode)) {
+      throw new TypeError(`CRITICAL: sortMode must be one of: ${Array.from(VALID_ISSUES_SORT_MODES).join(', ')}.`);
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (storage) {
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ISSUES_SORT_STORAGE_KEY}:${trimmedWsId}`, sortMode);
+      }
+      storage.setItem(ISSUES_SORT_STORAGE_KEY, sortMode);
+    }
+    return sortMode;
+  }
+
+  /**
+   * Resolves the initial Issues collapsible section states (`openExpanded: true`, `completedExpanded: false`)
+   * from localStorage.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ openExpanded: boolean, completedExpanded: boolean }}
+   */
+  function resolveInitialIssuesSectionState(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    const defaults = { openExpanded: true, completedExpanded: false };
+    if (!storage) return defaults;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const raw = (trimmedWsId ? storage.getItem(`${ISSUES_SECTIONS_STORAGE_KEY}:${trimmedWsId}`) : null)
+      || storage.getItem(ISSUES_SECTIONS_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw.trim()) return defaults;
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+      return {
+        openExpanded: typeof parsed.openExpanded === 'boolean' ? parsed.openExpanded : true,
+        completedExpanded: typeof parsed.completedExpanded === 'boolean' ? parsed.completedExpanded : false
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  /**
+   * Persists the Issues collapsible section states into localStorage and returns the saved state.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {{ openExpanded: boolean, completedExpanded: boolean }} sectionState
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ openExpanded: boolean, completedExpanded: boolean }}
+   */
+  function persistIssuesSectionState(storage, sectionState, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!sectionState || typeof sectionState !== 'object' || Array.isArray(sectionState)) {
+      throw new TypeError('CRITICAL: sectionState must be a non-null plain object.');
+    }
+    if (typeof sectionState.openExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: sectionState.openExpanded must be a boolean.');
+    }
+    if (typeof sectionState.completedExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: sectionState.completedExpanded must be a boolean.');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+
+    const normalized = {
+      openExpanded: sectionState.openExpanded,
+      completedExpanded: sectionState.completedExpanded
+    };
+    if (storage) {
+      const serialized = JSON.stringify(normalized);
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ISSUES_SECTIONS_STORAGE_KEY}:${trimmedWsId}`, serialized);
+      }
+      storage.setItem(ISSUES_SECTIONS_STORAGE_KEY, serialized);
+    }
+    return normalized;
+  }
+
+  /**
+   * Renders the Issues tab sort dropdown control (`Default Order` vs `Execution Wave`).
+   * @param {string} [currentSortMode='default']
+   * @returns {string}
+   */
+  function renderIssuesSortSelect(currentSortMode = DEFAULT_ISSUES_SORT_MODE) {
+    if (currentSortMode !== undefined && currentSortMode !== null && typeof currentSortMode !== 'string') {
+      throw new TypeError('CRITICAL: currentSortMode must be a string, null, or undefined.');
+    }
+    const selectedMode = (typeof currentSortMode === 'string' && VALID_ISSUES_SORT_MODES.has(currentSortMode))
+      ? currentSortMode
+      : DEFAULT_ISSUES_SORT_MODE;
+
+    const opt = (val, label) =>
+      `<option value="${val}"${selectedMode === val ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+
+    return `
+      <div class="sort-control-group">
+        ${SORT_SVG}
+        <select id="select-issues-sort" class="sort-select" aria-label="Sort GitHub issues">
+          ${opt('default', 'Default Order')}
+          ${opt('wave', 'Execution Wave')}
+        </select>
+      </div>
+    `.trim();
+  }
+
   function extractInlineRoadmapTagsUi(rawText) {
     if (typeof rawText !== 'string') {
       throw new TypeError('CRITICAL: rawText must be a string.');
@@ -2949,11 +3108,18 @@
   }
 
   function renderWorkspaceTabs(activeTab, counts) {
-    if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: activeTab must be "roadmap" or "workers".');
+    if (activeTab !== 'roadmap' && activeTab !== 'issues' && activeTab !== 'workers') {
+      throw new TypeError('CRITICAL: activeTab must be "roadmap", "issues", or "workers".');
+    }
     if (!counts || typeof counts !== 'object' || typeof counts.roadmapCount !== 'number' || typeof counts.workersCount !== 'number' || counts.roadmapCount < 0 || counts.workersCount < 0) {
       throw new TypeError('CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount.');
     }
+    if (counts.issuesCount !== undefined && (typeof counts.issuesCount !== 'number' || Number.isNaN(counts.issuesCount) || counts.issuesCount < 0)) {
+      throw new TypeError('CRITICAL: counts.issuesCount must be a non-negative number when provided.');
+    }
+    const issuesCount = typeof counts.issuesCount === 'number' ? counts.issuesCount : 0;
     const roadmapActive = activeTab === 'roadmap' ? ' active' : '';
+    const issuesActive = activeTab === 'issues' ? ' active' : '';
     const workersActive = activeTab === 'workers' ? ' active' : '';
     const workingIndicator = counts.hasActiveWorking ? LOADER_HTML : '';
 
@@ -2962,10 +3128,514 @@
         <button class="tab-btn${roadmapActive}" role="tab" aria-selected="${activeTab === 'roadmap'}" data-tab="roadmap">
           <span>Roadmap</span><span class="tab-count">${counts.roadmapCount}</span>
         </button>
+        <button class="tab-btn${issuesActive}" role="tab" aria-selected="${activeTab === 'issues'}" data-tab="issues">
+          <span>Issues</span><span class="tab-count">${issuesCount}</span>
+        </button>
         <button class="tab-btn${workersActive}" role="tab" aria-selected="${activeTab === 'workers'}" data-tab="workers">
           ${workingIndicator}<span>Workers</span><span class="tab-count">${counts.workersCount}</span>
         </button>
       </nav>
+    `;
+  }
+
+  const ISSUE_LABEL_MODEL_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
+  const ISSUE_LABEL_WAVE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+  const REDUNDANT_TYPE_LABELS = new Set(['bug', 'enhancement', 'feature', 'feat']);
+
+  function extractIssueLabelDirectivesUi(labels) {
+    if (!Array.isArray(labels)) {
+      return { recommendedModel: null, wave: null, displayLabels: [] };
+    }
+    let recommendedModel = null;
+    let wave = null;
+    const displayLabels = [];
+    for (const raw of labels) {
+      const name = typeof raw === 'string'
+        ? raw.trim()
+        : (raw && typeof raw.name === 'string' ? raw.name.trim() : '');
+      if (!name) continue;
+      const modelMatch = name.match(/^model:\s*(.+)$/i);
+      if (modelMatch) {
+        const candidate = modelMatch[1].trim().toLowerCase();
+        if (ISSUE_LABEL_MODEL_RE.test(candidate)) recommendedModel = candidate;
+        continue;
+      }
+      const waveMatch = name.match(/^wave:\s*(.+)$/i);
+      if (waveMatch) {
+        const candidate = waveMatch[1].trim();
+        if (ISSUE_LABEL_WAVE_RE.test(candidate)) wave = candidate;
+        continue;
+      }
+      if (/^(?:mode|exec):\s*.+$/i.test(name)) {
+        continue;
+      }
+      displayLabels.push(name.toLowerCase());
+    }
+    return { recommendedModel, wave, displayLabels };
+  }
+
+  /**
+   * Resolves the effective `[wave:...]` or `wave:<N>` label value on a GitHub issue.
+   * @param {object|null|undefined} issue
+   * @returns {string|null}
+   */
+  function resolveEffectiveIssueWave(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
+    if (issue.wave !== undefined && issue.wave !== null && ISSUE_LABEL_WAVE_RE.test(String(issue.wave).trim())) {
+      return String(issue.wave).trim();
+    }
+    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).wave;
+    if (fromLabels) return fromLabels;
+    if (typeof issue.title === 'string' && issue.title) {
+      return extractInlineRoadmapTagsUi(issue.title).wave;
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the effective `model:<tag>` GitHub label or inline `[model:<tag>]` tag on a GitHub issue.
+   * @param {object|null|undefined} issue
+   * @returns {string|null}
+   */
+  function resolveEffectiveIssueRecommendedModel(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
+    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).recommendedModel;
+    if (fromLabels) return fromLabels;
+    if (typeof issue.recommendedModel === 'string' && ISSUE_LABEL_MODEL_RE.test(issue.recommendedModel.trim().toLowerCase())) {
+      return issue.recommendedModel.trim().toLowerCase();
+    }
+    if (typeof issue.title === 'string' && issue.title) {
+      return extractInlineRoadmapTagsUi(issue.title).recommendedModel;
+    }
+    return null;
+  }
+
+  /**
+   * Sorts GitHub issues naturally by `wave` (`1 < 1a < 2 < 10`), placing un-waved open issues
+   * after waved open issues and `CLOSED` issues below open issues without mutating the input array.
+   * @param {Array<object>} issues
+   * @returns {Array<object>}
+   */
+  function sortIssuesByWave(issues) {
+    if (!Array.isArray(issues)) {
+      throw new TypeError('CRITICAL: issues must be an Array.');
+    }
+    for (let i = 0; i < issues.length; i += 1) {
+      const entry = issues[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
+      }
+    }
+    return [...issues].sort((a, b) => {
+      const aClosed = String(a.state || 'OPEN').toUpperCase() === 'CLOSED';
+      const bClosed = String(b.state || 'OPEN').toUpperCase() === 'CLOSED';
+      if (aClosed !== bClosed) return aClosed ? 1 : -1;
+      if (aClosed && bClosed) return 0;
+      return compareWaveValues(resolveEffectiveIssueWave(a), resolveEffectiveIssueWave(b));
+    });
+  }
+
+  /**
+   * Groups open/in-progress GitHub issues by their effective `wave:<N>` label / `[wave:<N>]` tag.
+   * Returns `{ hasWaves: false, groups: [] }` when no open issues carry a wave tag.
+   * @param {Array<object>} openIssues
+   * @returns {{ hasWaves: boolean, groups: Array<{ wave: string|null, sectionKey: string, title: string, items: Array<object> }> }}
+   */
+  function groupOpenIssuesByWave(openIssues) {
+    if (!Array.isArray(openIssues)) {
+      throw new TypeError('CRITICAL: openIssues must be an Array.');
+    }
+    const buckets = new Map();
+    let hasWaves = false;
+    for (let i = 0; i < openIssues.length; i += 1) {
+      const item = openIssues[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new TypeError(`CRITICAL: openIssues[${i}] must be a non-null plain object.`);
+      }
+      const wave = resolveEffectiveIssueWave(item);
+      if (wave) hasWaves = true;
+      const mapKey = wave || '__unassigned__';
+      if (!buckets.has(mapKey)) {
+        buckets.set(mapKey, { wave: wave || null, items: [] });
+      }
+      buckets.get(mapKey).items.push(item);
+    }
+    if (!hasWaves) {
+      return { hasWaves: false, groups: [] };
+    }
+    const sortedEntries = Array.from(buckets.values()).sort((a, b) => compareWaveValues(a.wave, b.wave));
+    const groups = sortedEntries.map((entry) => ({
+      wave: entry.wave,
+      sectionKey: entry.wave ? `wave-${entry.wave}` : 'wave-unassigned',
+      title: entry.wave ? `Wave ${entry.wave}` : 'Unassigned',
+      items: entry.items
+    }));
+    return { hasWaves: true, groups };
+  }
+
+  function renderIssueTypeAndLabels(issue) {
+    const pills = [];
+    const rawType = typeof issue.type === 'string' ? issue.type.trim().toLowerCase() : 'task';
+    if (rawType === 'bug') {
+      pills.push(`<span class="inline-pill issue-type-pill is-bug" title="Issue type: Bug">bug</span>`);
+    } else if (rawType === 'feature') {
+      pills.push(`<span class="inline-pill issue-type-pill is-feature" title="Issue type: Feature / Enhancement">feature</span>`);
+    }
+
+    const baseDisplay = Array.isArray(issue.displayLabels)
+      ? issue.displayLabels
+      : extractIssueLabelDirectivesUi(issue.labels).displayLabels;
+    const extraLabels = [];
+    const seen = new Set();
+    for (const lbl of baseDisplay) {
+      const clean = String(lbl || '').trim().toLowerCase();
+      if (!clean || seen.has(clean)) continue;
+      if ((rawType === 'bug' || rawType === 'feature') && REDUNDANT_TYPE_LABELS.has(clean)) continue;
+      seen.add(clean);
+      extraLabels.push(clean);
+    }
+    for (const lbl of extraLabels.slice(0, 3)) {
+      pills.push(`<span class="inline-pill issue-label-pill" title="GitHub label: ${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>`);
+    }
+    if (extraLabels.length > 3) {
+      pills.push(`<span class="inline-pill issue-label-pill" title="${escapeHtml(extraLabels.slice(3).join(', '))}">+${extraLabels.length - 3}</span>`);
+    }
+    return pills.join('');
+  }
+
+  function enrichIssueForUiIfNeeded(iss, atomicProjects = [], roadmap = [], depth = 0) {
+    if (!iss || typeof iss !== 'object' || Array.isArray(iss)) return iss;
+    const num = Number(iss.number);
+    const hasSubArray = Array.isArray(iss.subIssues) && iss.subIssues.length > 0;
+    const enrichedSubs = (depth < 8 && hasSubArray)
+      ? iss.subIssues.map((sub) => enrichIssueForUiIfNeeded(sub, atomicProjects, roadmap, depth + 1))
+      : [];
+
+    if (Array.isArray(iss.activeAtomicProjects) && (!hasSubArray || enrichedSubs === iss.subIssues)) {
+      return iss;
+    }
+
+    const matchesIssue = (proj) => {
+      if (!proj || typeof proj !== 'object' || !Number.isInteger(num) || num <= 0) return false;
+      const refs = resolveSessionIssues(proj);
+      return refs.some((r) => {
+        const m = String(r).match(/(?:^|\/issues\/|#|\bGH-|\bissue-)(\d+)\b/i);
+        return m ? parseInt(m[1], 10) === num : false;
+      });
+    };
+    const linkedAtomics = Array.isArray(iss.activeAtomicProjects)
+      ? iss.activeAtomicProjects
+      : (Array.isArray(atomicProjects) ? atomicProjects.filter(matchesIssue) : []);
+
+    const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
+    let pct = isClosed ? 100 : (Number(iss.progress?.percent) || 0);
+    let subIssuesSummary = iss.subIssuesSummary || null;
+    if (enrichedSubs.length > 0) {
+      const completed = enrichedSubs.filter((s) => String(s.state || 'OPEN').toUpperCase() === 'CLOSED' || Number(s.progress?.percent) === 100).length;
+      const total = enrichedSubs.length;
+      const sum = enrichedSubs.reduce((acc, s) => acc + (Number(s.progress?.percent) || 0), 0);
+      pct = isClosed ? 100 : Math.round(sum / total);
+      subIssuesSummary = { total, completed, percent: pct };
+    } else if (!isClosed && linkedAtomics.length > 0 && !iss.progress) {
+      pct = Math.round(linkedAtomics.reduce((acc, p) => acc + (Number(p.progress?.percent) || 0), 0) / linkedAtomics.length);
+    }
+
+    let linkedRoadmapIds = Array.isArray(iss.linkedRoadmapIds) ? iss.linkedRoadmapIds : null;
+    if (!linkedRoadmapIds && Array.isArray(roadmap) && Number.isInteger(num) && num > 0) {
+      const rmIds = [];
+      for (const r of roadmap) {
+        if (!r || typeof r !== 'object' || typeof r.id !== 'string') continue;
+        const hitParent = (Array.isArray(r.linkedIssues) && r.linkedIssues.some((li) => Number(li?.number) === num))
+          || new RegExp(`(?:^|[^\\w])(?:#|GH-|issue-)${num}\\b`, 'i').test(String(r.title || ''));
+        if (hitParent) rmIds.push(r.id);
+      }
+      linkedRoadmapIds = rmIds;
+    }
+
+    return {
+      ...iss,
+      subIssues: enrichedSubs,
+      subIssuesSummary,
+      activeAtomicProjects: linkedAtomics,
+      linkedCount: linkedAtomics.length,
+      isWorking: Boolean(iss.isWorking || linkedAtomics.some((a) => Boolean(a.isWorking)) || enrichedSubs.some((s) => Boolean(s.isWorking))),
+      linkedRoadmapIds: linkedRoadmapIds || [],
+      progress: iss.progress || { percent: pct, source: 'DERIVED' }
+    };
+  }
+
+  /**
+   * Renders a single GitHub Issue row (and optional nested `subIssues` rows) inside the Workspace `Issues` tab.
+   *
+   * @param {object} issue
+   * @param {{
+   *   isExpanded?: boolean,
+   *   expandedIssues?: Set<number|string>,
+   *   pendingIssueNumbers?: Set<number>|Map<number, number>,
+   *   pendingIssueStateNums?: Set<number>,
+   *   availableModels?: Array<object>,
+   *   repoWebUrl?: string|null,
+   *   isSubIssue?: boolean
+   * }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueRow(issue, opts = {}) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+      throw new TypeError('CRITICAL: issue must be a non-null plain object.');
+    }
+    const num = Number(issue.number);
+    if (!Number.isInteger(num) || num <= 0) {
+      throw new TypeError('CRITICAL: issue.number must be a positive integer.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
+
+    const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
+    const pendingLaunchSet = opts.pendingIssueNumbers || new Set();
+    const pendingStateSet = opts.pendingIssueStateNums instanceof Set ? opts.pendingIssueStateNums : new Set();
+    const expandedIssuesSet = opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set();
+    const isSubIssue = Boolean(opts.isSubIssue);
+
+    const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
+    const linkedAtomics = Array.isArray(issue.activeAtomicProjects) ? issue.activeAtomicProjects : [];
+    const linkedCount = linkedAtomics.length;
+    const isAnyWorking = Boolean(issue.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const pct = isClosed ? 100 : Math.max(0, Math.min(100, Number(issue.progress?.percent) || 0));
+    const isInProgress = !isClosed && (linkedCount > 0 || pct > 0 || isAnyWorking);
+
+    const checkSymbol = isClosed ? '✓' : (isInProgress ? '•' : '');
+    const checkClass = isClosed ? 'checked' : (isInProgress ? 'in-progress' : '');
+    const nextState = isClosed ? 'OPEN' : 'CLOSED';
+    const checkTitle = isClosed
+      ? `Closed — click to reopen #${num}`
+      : (isInProgress ? `In Progress (#${num}) — click to close` : `Open — click to close #${num}`);
+    const isTogglingState = pendingStateSet.has(num);
+
+    const rawTitle = typeof issue.title === 'string' && issue.title.trim() ? issue.title.trim() : `Issue #${num}`;
+    const displayTitle = extractInlineRoadmapTagsUi(rawTitle).cleanText || rawTitle;
+    const recommendedModel = resolveEffectiveIssueRecommendedModel(issue);
+    const modelIconHtml = renderRecommendedModelIcon(recommendedModel, availableModels);
+    const isLaunchPending = typeof pendingLaunchSet.has === 'function'
+      && (pendingLaunchSet.has(num) || pendingLaunchSet.has(`#${num}`));
+
+    const issueBadgeHtml = renderSessionIssueLink(`#${num}`, {
+      repoWebUrl: opts.repoWebUrl || null,
+      issues: [issue]
+    });
+    const typeAndLabelsHtml = renderIssueTypeAndLabels(issue);
+    const linkedRoadmapHtml = (Array.isArray(issue.linkedRoadmapIds) && issue.linkedRoadmapIds.length > 0)
+      ? issue.linkedRoadmapIds.slice(0, 2).map((rmId) => `<span class="badge issue-roadmap-badge" title="Linked to Roadmap Milestone ${escapeHtml(rmId)}">${escapeHtml(rmId)}</span>`).join('')
+      : '';
+
+    let workerIndicatorHtml = '';
+    if (linkedCount > 0) {
+      const workerTooltipLines = linkedAtomics.map((a) => {
+        const wTitle = String(a.title || a.conversationId || 'Worker').trim();
+        const wPct = Math.max(0, Math.min(100, Number(a.progress?.percent) || 0));
+        return `${wTitle} (${wPct}%${a.isWorking ? ', running' : ''})`;
+      });
+      const workerTooltip = `Active worker${linkedCount > 1 ? 's' : ''}: ${workerTooltipLines.join(' • ')}`;
+      const primaryConvId = linkedAtomics[0]?.conversationId || '';
+      const activeDotHtml = isAnyWorking ? LOADER_HTML : '';
+      workerIndicatorHtml = primaryConvId && linkedCount === 1
+        ? `<button type="button" class="issue-worker-badge${isAnyWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(primaryConvId)}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></button>`
+        : `<span class="roadmap-meta issue-worker-badge${isAnyWorking ? ' is-working' : ''}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></span>`;
+    }
+
+    const hasSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0;
+    const isExpanded = opts.isExpanded !== undefined
+      ? Boolean(opts.isExpanded)
+      : (expandedIssuesSet.has(num) || expandedIssuesSet.has(String(num)));
+    const showProgress = linkedCount > 0 || Boolean(issue.subIssuesSummary) || (pct > 0 && !isClosed);
+    const progressHtml = showProgress
+      ? `<div class="roadmap-progress-wrap" title="${pct}% complete">
+          <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="roadmap-pct">${pct}%</span>
+        </div>`
+      : '';
+    const subSummaryHtml = issue.subIssuesSummary
+      ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
+      : '';
+
+    const checkBtnHtml = isTogglingState
+      ? `<button type="button" class="roadmap-check is-loading" disabled title="Updating #${num}...">${LOADER_HTML}</button>`
+      : `<button type="button" class="roadmap-check ${checkClass}" data-toggle-issue-state="${num}" data-issue-next-state="${nextState}" aria-label="${escapeHtml(checkTitle)}" title="${escapeHtml(checkTitle)}">${checkSymbol}</button>`;
+
+    const launchBtnHtml = isLaunchPending
+      ? `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`
+      : `<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+
+    if (isSubIssue) {
+      const nestedHtml = (hasSubIssues && isExpanded)
+        ? `<div class="roadmap-sublist">${issue.subIssues.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true })).join('')}</div>`
+        : '';
+      return `
+        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}" data-issue-row-number="${num}">
+          <div class="roadmap-left">
+            ${hasSubIssues ? `<button type="button" class="icon-btn issue-expand-btn" data-expand-issue="${num}" aria-label="Toggle sub-issues for #${num}"><span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span></button>` : ''}
+            ${checkBtnHtml}
+            ${issueBadgeHtml}
+            <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
+            ${typeAndLabelsHtml}
+            ${linkedRoadmapHtml}
+          </div>
+          <div class="roadmap-right">
+            ${workerIndicatorHtml}
+            ${subSummaryHtml}
+            ${progressHtml}
+            ${modelIconHtml}
+            ${launchBtnHtml}
+          </div>
+        </div>
+        ${nestedHtml}
+      `;
+    }
+
+    const subIssuesHtml = (hasSubIssues && isExpanded)
+      ? `<div class="roadmap-sublist">${issue.subIssues.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true })).join('')}</div>`
+      : '';
+
+    return `
+      <div class="roadmap-group issue-group" data-issue-group="${num}">
+        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
+          <div class="roadmap-left">
+            ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
+            ${checkBtnHtml}
+            ${issueBadgeHtml}
+            <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
+            ${typeAndLabelsHtml}
+            ${linkedRoadmapHtml}
+          </div>
+          <div class="roadmap-right">
+            ${workerIndicatorHtml}
+            ${subSummaryHtml}
+            ${progressHtml}
+            ${modelIconHtml}
+            ${launchBtnHtml}
+          </div>
+        </div>
+        ${subIssuesHtml}
+      </div>
+    `;
+  }
+
+  /**
+   * Renders a plain, non-collapsible wave subsection inside the Issues Open / In Progress section.
+   *
+   * @param {{ sectionKey: string, title: string, items: Array<object> }} group
+   * @param {object} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuesWaveSubsection(group, opts = {}) {
+    if (!group || typeof group !== 'object' || Array.isArray(group)) {
+      throw new TypeError('CRITICAL: group must be a non-null plain object.');
+    }
+    if (typeof group.sectionKey !== 'string' || !group.sectionKey.trim()) {
+      throw new TypeError('CRITICAL: group.sectionKey must be a non-empty string.');
+    }
+    if (typeof group.title !== 'string' || !group.title.trim()) {
+      throw new TypeError('CRITICAL: group.title must be a non-empty string.');
+    }
+    if (!Array.isArray(group.items)) {
+      throw new TypeError('CRITICAL: group.items must be an Array.');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+
+    const safeKey = escapeHtml(group.sectionKey.trim());
+    const listId = `issues-list-${safeKey}`;
+    const rowsHtml = group.items.map((iss) => renderIssueRow(iss, opts)).join('');
+    return `
+      <div class="roadmap-subsection issues-subsection" data-issues-section="${safeKey}">
+        <div class="roadmap-subsection-header">
+          <span class="roadmap-subsection-title">${escapeHtml(group.title)}</span>
+        </div>
+        <div id="${listId}" class="roadmap-list issues-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
+  /**
+   * Renders a collapsible Issues section (`open` or `completed`) with a header count and `.issues-list`.
+   *
+   * @param {{
+   *   sectionKey: string,
+   *   title: string,
+   *   items: Array<object>,
+   *   subsections?: Array<object>,
+   *   isExpanded: boolean,
+   *   expandedIssues?: Set<number|string>,
+   *   pendingIssueNumbers?: Set<number>|Map<number, number>,
+   *   pendingIssueStateNums?: Set<number>,
+   *   availableModels?: Array<object>,
+   *   repoWebUrl?: string|null,
+   *   emptyHint?: string
+   * }} opts
+   * @returns {string}
+   */
+  function renderIssuesSection(opts) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const { sectionKey, title, items, isExpanded, emptyHint } = opts;
+    if (typeof sectionKey !== 'string' || !sectionKey.trim()) {
+      throw new TypeError('CRITICAL: opts.sectionKey must be a non-empty string.');
+    }
+    if (typeof title !== 'string' || !title.trim()) {
+      throw new TypeError('CRITICAL: opts.title must be a non-empty string.');
+    }
+    if (!Array.isArray(items)) {
+      throw new TypeError('CRITICAL: opts.items must be an Array.');
+    }
+    if (typeof isExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.isExpanded must be a boolean.');
+    }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
+    if (opts.subsections !== undefined && !Array.isArray(opts.subsections)) {
+      throw new TypeError('CRITICAL: opts.subsections must be an Array when provided.');
+    }
+
+    const rowOpts = {
+      expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
+      pendingIssueNumbers: opts.pendingIssueNumbers,
+      pendingIssueStateNums: opts.pendingIssueStateNums,
+      availableModels: Array.isArray(opts.availableModels) ? opts.availableModels : [],
+      repoWebUrl: opts.repoWebUrl || null
+    };
+    const listHiddenCls = isExpanded ? '' : ' hidden';
+    const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
+    const safeKey = escapeHtml(sectionKey.trim());
+    const listId = `issues-list-${safeKey}`;
+
+    let bodyHtml;
+    if (Array.isArray(opts.subsections) && opts.subsections.length > 0) {
+      const subsectionsHtml = opts.subsections
+        .map((grp) => renderIssuesWaveSubsection(grp, rowOpts))
+        .join('');
+      bodyHtml = `<div id="${listId}" class="roadmap-subsections issues-subsections${listHiddenCls}">${subsectionsHtml}</div>`;
+    } else if (items.length === 0) {
+      bodyHtml = `<div id="${listId}" class="roadmap-empty-text issues-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`;
+    } else {
+      const rowsHtml = items.map((iss) => renderIssueRow(iss, rowOpts)).join('');
+      bodyHtml = `<div id="${listId}" class="roadmap-list issues-list${listHiddenCls}">${rowsHtml}</div>`;
+    }
+
+    return `
+      <section class="roadmap-section issues-section${sectionCollapsedCls}" data-issues-section="${safeKey}">
+        <button type="button" class="roadmap-section-header" data-toggle-issues-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
+          <span class="roadmap-section-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
+          <span class="roadmap-section-title">${escapeHtml(title)}</span>
+          <span class="roadmap-section-count">(${items.length})</span>
+        </button>
+        ${bodyHtml}
+      </section>
     `;
   }
 
@@ -3121,7 +3791,9 @@
     }
     if (!viewOpts || typeof viewOpts !== 'object') throw new TypeError('CRITICAL: viewOpts must be a non-null object.');
     const { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors } = viewOpts;
-    if (activeTab !== 'roadmap' && activeTab !== 'workers') throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap" or "workers".');
+    if (activeTab !== 'roadmap' && activeTab !== 'issues' && activeTab !== 'workers') {
+      throw new TypeError('CRITICAL: viewOpts.activeTab must be "roadmap", "issues", or "workers".');
+    }
     if (typeof scratchExpanded !== 'boolean') throw new TypeError('CRITICAL: viewOpts.scratchExpanded must be a boolean.');
 
     const ws = state.workspace;
@@ -3194,6 +3866,106 @@
             </div>
             <div class="roadmap-sections">
               ${openSectionsHtml}
+              ${completedSectionHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (activeTab === 'issues') {
+      const issuesSortMode = (viewOpts.issuesSortMode !== undefined && viewOpts.issuesSortMode !== null)
+        ? viewOpts.issuesSortMode
+        : DEFAULT_ISSUES_SORT_MODE;
+      if (typeof issuesSortMode !== 'string' || !VALID_ISSUES_SORT_MODES.has(issuesSortMode)) {
+        throw new TypeError(`CRITICAL: viewOpts.issuesSortMode must be one of: ${Array.from(VALID_ISSUES_SORT_MODES).join(', ')}.`);
+      }
+      if (viewOpts.issuesSections !== undefined && viewOpts.issuesSections !== null) {
+        if (typeof viewOpts.issuesSections !== 'object' || Array.isArray(viewOpts.issuesSections)) {
+          throw new TypeError('CRITICAL: viewOpts.issuesSections must be a non-null plain object.');
+        }
+      }
+      const issuesSections = viewOpts.issuesSections || {};
+      const openExpanded = typeof issuesSections.openExpanded === 'boolean' ? issuesSections.openExpanded : true;
+      const completedExpanded = typeof issuesSections.completedExpanded === 'boolean' ? issuesSections.completedExpanded : false;
+
+      const rawIssues = Array.isArray(ws.issues) ? ws.issues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
+      const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
+      const allNumbersSet = new Set(rawIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
+      const topLevelIssues = rawIssues
+        .filter((i) => {
+          const parentNum = Number(i.parentIssueNumber);
+          return !(Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
+        })
+        .map((i) => enrichIssueForUiIfNeeded(i, rawAtomicsForIssues, roadmap));
+
+      const orderedIssues = issuesSortMode === 'wave'
+        ? sortIssuesByWave(topLevelIssues).map((iss) => {
+            if (Array.isArray(iss.subIssues) && iss.subIssues.some((sub) => sub && resolveEffectiveIssueWave(sub))) {
+              return { ...iss, subIssues: sortIssuesByWave(iss.subIssues) };
+            }
+            return iss;
+          })
+        : topLevelIssues;
+
+      const availableModels = Array.isArray(viewOpts.availableModels)
+        ? viewOpts.availableModels
+        : (Array.isArray(state.availableModels) ? state.availableModels : []);
+      const expandedIssues = viewOpts.expandedIssues instanceof Set ? viewOpts.expandedIssues : new Set();
+      const pendingIssueNumbers = viewOpts.pendingIssueNumbers;
+      const pendingIssueStateNums = viewOpts.pendingIssueStateNums instanceof Set ? viewOpts.pendingIssueStateNums : new Set();
+      const isRefreshingIssues = Boolean(viewOpts.isRefreshingIssues);
+      const repoWebUrl = typeof ws.repoWebUrl === 'string' && ws.repoWebUrl.trim() ? ws.repoWebUrl.trim().replace(/\/+$/, '') : '';
+      const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
+      const repoHintHtml = repoWebUrl
+        ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
+        : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`;
+
+      const openIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
+      const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
+      const waveGrouping = groupOpenIssuesByWave(openIssues);
+
+      const openSectionHtml = renderIssuesSection({
+        sectionKey: 'open',
+        title: 'Open / In Progress',
+        items: openIssues,
+        subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
+        isExpanded: openExpanded,
+        expandedIssues,
+        pendingIssueNumbers,
+        pendingIssueStateNums,
+        availableModels,
+        repoWebUrl,
+        emptyHint: 'No open or in-progress issues'
+      });
+      const completedSectionHtml = renderIssuesSection({
+        sectionKey: 'completed',
+        title: 'Completed / Closed',
+        items: closedIssues,
+        isExpanded: completedExpanded,
+        expandedIssues,
+        pendingIssueNumbers,
+        pendingIssueStateNums,
+        availableModels,
+        repoWebUrl,
+        emptyHint: 'No closed issues'
+      });
+
+      return `
+        <div id="tab-panel-issues" class="tab-panel" role="tabpanel">
+          <div>
+            <div class="section-header">
+              <div>
+                <h4 class="section-title">Issues (${topLevelIssues.length})</h4>
+                ${repoHintHtml}
+              </div>
+              <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
+                ${renderIssuesSortSelect(issuesSortMode)}
+                <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh GitHub issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
+              </div>
+            </div>
+            <div class="roadmap-sections issues-sections">
+              ${openSectionHtml}
               ${completedSectionHtml}
             </div>
           </div>
@@ -3751,6 +4523,20 @@
     groupOpenMilestonesByWave,
     renderRoadmapWaveSubsection,
     renderRoadmapSection,
+    VALID_ISSUES_SORT_MODES,
+    DEFAULT_ISSUES_SORT_MODE,
+    resolveInitialIssuesSortMode,
+    persistIssuesSortMode,
+    resolveInitialIssuesSectionState,
+    persistIssuesSectionState,
+    renderIssuesSortSelect,
+    resolveEffectiveIssueWave,
+    resolveEffectiveIssueRecommendedModel,
+    sortIssuesByWave,
+    groupOpenIssuesByWave,
+    renderIssueRow,
+    renderIssuesWaveSubsection,
+    renderIssuesSection,
     compareWaveValues,
     sortRoadmapByWave
   };

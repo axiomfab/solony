@@ -54,6 +54,7 @@ function cleanRawTitle(rawTitle, roadmapItemId = null, roadmapItemIds = []) {
   let clean = extractInlineWaveTag(extractInlineModelTag(rawTitle).cleanText).cleanText
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestones?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
     .replace(/^Atomic Project:?\s*/i, '')
     .trim();
@@ -345,11 +346,18 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   const modePrefix = plan.executionMode === 'plan'
     ? '/plan '
     : (plan.executionMode === 'goal' ? '/goal ' : (plan.executionMode === 'boost' ? '/boost ' : ''));
-  const corePrompt = plan.milestoneIds.length > 1
-    ? `Start an Atomic Project addressing Roadmap Milestones [${plan.milestoneIds.join('] [')}] ${plan.cleanPromptTitle}.`
-    : (plan.milestoneId
-        ? `Start an Atomic Project addressing Roadmap Milestone [${plan.milestoneId}] ${plan.cleanPromptTitle}.`
-        : `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`);
+  let corePrompt;
+  if (plan.milestoneIds.length > 1) {
+    corePrompt = `Start an Atomic Project addressing Roadmap Milestones [${plan.milestoneIds.join('] [')}] ${plan.cleanPromptTitle}.`;
+  } else if (plan.milestoneId) {
+    corePrompt = `Start an Atomic Project addressing Roadmap Milestone [${plan.milestoneId}] ${plan.cleanPromptTitle}.`;
+  } else if (plan.resolvedIssues.length > 1) {
+    corePrompt = `Start an Atomic Project addressing GitHub Issues [${plan.resolvedIssues.join('] [')}] ${plan.cleanPromptTitle}.`;
+  } else if (plan.resolvedIssue) {
+    corePrompt = `Start an Atomic Project addressing GitHub Issue [${plan.resolvedIssue}] ${plan.cleanPromptTitle}.`;
+  } else {
+    corePrompt = `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`;
+  }
 
   const promptSections = [`${modePrefix}${corePrompt}`];
   if (plan.model !== 'default') promptSections.push(`[Execution Model Preference: ${plan.model}]`);
@@ -405,6 +413,12 @@ function* ensureCustomBranchWorktreeSteps(root, customBranch) {
   }
 }
 
+function resolveIsolatedWorktreeKey(plan) {
+  if (plan.milestoneId) return plan.milestoneId;
+  if (plan.resolvedIssue) return `issue-${plan.resolvedIssue.replace(/^#/, '')}`;
+  return 'worker';
+}
+
 /**
  * Validates worker launch options, provisions or reuses the target worktree synchronously, and
  * formats the standardized sidebar title and initial worker prompt.
@@ -417,7 +431,7 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
   let worktreeInfo;
 
   if (plan.branchStrategy === 'isolated_worktree') {
-    const wt = ensureRoadmapWorktree(plan.root, plan.milestoneId || 'worker', plan.cleanPromptTitle);
+    const wt = ensureRoadmapWorktree(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle);
     worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
   } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
     ensureGitExclude(plan.root);
@@ -462,7 +476,7 @@ export async function prepareWorkerLaunchAsync(canonicalRoot, options) {
   let worktreeInfo;
 
   if (plan.branchStrategy === 'isolated_worktree') {
-    const wt = await ensureRoadmapWorktreeAsync(plan.root, plan.milestoneId || 'worker', plan.cleanPromptTitle, { execFileFn: runner });
+    const wt = await ensureRoadmapWorktreeAsync(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle, { execFileFn: runner });
     worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
   } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
     worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.customBranch), runner);
