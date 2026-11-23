@@ -360,6 +360,15 @@ body {
   opacity: 0.55;
 }
 
+@keyframes solony-sparkle-opacity-blink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
 .roadmap-model-icon {
   display: inline-flex;
   align-items: center;
@@ -367,6 +376,15 @@ body {
   color: #93c5fd;
   flex-shrink: 0;
   cursor: help;
+}
+
+.roadmap-model-icon.is-default {
+  color: rgba(148, 163, 184, 0.72);
+}
+
+.roadmap-model-icon.is-working {
+  color: #34d399;
+  animation: solony-sparkle-opacity-blink 1.8s ease-in-out infinite;
 }
 
 .roadmap-model-icon .meta-icon {
@@ -1243,6 +1261,43 @@ body {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.icon-btn-spacer {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.icon-btn.issue-progress-ring-btn.is-static {
+  cursor: default;
+}
+
+.icon-btn.issue-progress-ring-btn.is-static:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.icon-btn .issue-progress-ring {
+  width: 18px;
+  height: 18px;
+  display: block;
+  stroke: none;
+}
+
+.issue-progress-ring-track {
+  stroke: rgba(148, 163, 184, 0.25);
+}
+
+.issue-progress-ring-fill {
+  stroke: #22c55e;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.3s ease, stroke 0.2s ease;
+}
+
+.issue-progress-ring.is-working .issue-progress-ring-fill {
+  stroke: #34d399;
 }
 
 .inline-controls-row {
