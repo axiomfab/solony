@@ -4,12 +4,17 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude } from './git-resolver.mjs';
 import {
+  ISSUE_BUNDLE_SLUG_RE,
+  ISSUE_WAVE_INT_RE,
   categorizeIssue,
   clearGitHubIssuesCache,
   fetchGitHubIssues,
   getRepoRemoteInfo,
-  normalizeSessionIssues
+  normalizeSessionIssues,
+  sortIssuesByWave,
+  summarizeIssueBundles
 } from './github-issues.mjs';
+import { WAVE_VALUE_REGEX } from './roadmap-parser.mjs';
 import {
   buildCanonicalModelTags,
   discoverAvailableModels,
@@ -28,6 +33,9 @@ export const ISSUE_FILTER_STATES = Object.freeze(['OPEN', 'CLOSED', 'ALL']);
 
 /** Allowed issue category filter values for `listWorkspaceIssues`. */
 export const ISSUE_TYPES = Object.freeze(['bug', 'feature', 'task']);
+
+/** Allowed issue sort modes for `listWorkspaceIssues`. */
+export const ISSUE_SORT_VALUES = Object.freeze(['default', 'wave']);
 
 /**
  * Validates that `obj` is a non-null plain object.
@@ -90,10 +98,11 @@ function persistIssuesSnapshot(canonicalRoot, issues) {
 
 /**
  * Lists GitHub issues for the workspace via Solony's GitHub integration, optionally filtering
- * by state (`OPEN` | `CLOSED` | `ALL`) and/or type (`bug` | `feature` | `task`).
+ * by state (`OPEN` | `CLOSED` | `ALL`), type (`bug` | `feature` | `task`), `wave`, or `bundle`,
+ * and optionally sorting naturally by execution wave (`sortBy: "wave"`).
  * @param {string} workspacePath
- * @param {{ state?: 'OPEN'|'CLOSED'|'ALL', type?: 'bug'|'feature'|'task', forceRefresh?: boolean, execFn?: Function }} [options={}]
- * @returns {{ canonicalRoot: string, counts: { total: number, open: number, closed: number, bugs: number, features: number, tasks: number }, issues: Array<Record<string, unknown>> }}
+ * @param {{ state?: 'OPEN'|'CLOSED'|'ALL', type?: 'bug'|'feature'|'task', wave?: number|string, bundle?: string, sortBy?: 'default'|'wave', forceRefresh?: boolean, execFn?: Function }} [options={}]
+ * @returns {{ canonicalRoot: string, counts: { total: number, open: number, closed: number, bugs: number, features: number, tasks: number }, bundles: Array<Record<string, unknown>>, issues: Array<Record<string, unknown>> }}
  */
 export function listWorkspaceIssues(workspacePath, options = {}) {
   const opts = requirePlainObject(options, 'options');
@@ -119,6 +128,44 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
       throw new TypeError(`CRITICAL: options.type must be one of ${ISSUE_TYPES.join(', ')}.`);
     }
     filterType = candidate;
+  }
+
+  let filterWave = null;
+  if (opts.wave !== undefined) {
+    if (typeof opts.wave === 'number') {
+      if (!Number.isInteger(opts.wave) || opts.wave <= 0) {
+        throw new TypeError('CRITICAL: options.wave must be a positive integer or valid wave string when provided.');
+      }
+      filterWave = String(opts.wave);
+    } else if (typeof opts.wave === 'string') {
+      let candidate = opts.wave.trim();
+      const bracketMatch = candidate.match(/^\[\s*wave:\s*([^\]]*?)\s*\]$/i);
+      if (bracketMatch) candidate = bracketMatch[1].trim();
+      else if (/^wave:\s*/i.test(candidate)) candidate = candidate.replace(/^wave:\s*/i, '').trim();
+      if (!candidate || !WAVE_VALUE_REGEX.test(candidate)) {
+        throw new TypeError(`CRITICAL: options.wave '${opts.wave}' has invalid wave syntax.`);
+      }
+      filterWave = candidate;
+    } else {
+      throw new TypeError('CRITICAL: options.wave must be a positive integer or valid wave string when provided.');
+    }
+  }
+
+  let filterBundle = null;
+  if (opts.bundle !== undefined) {
+    filterBundle = validateIssueBundle(opts.bundle).bundle;
+  }
+
+  let sortBy = 'default';
+  if (opts.sortBy !== undefined) {
+    if (typeof opts.sortBy !== 'string') {
+      throw new TypeError(`CRITICAL: options.sortBy must be one of ${ISSUE_SORT_VALUES.join(', ')}.`);
+    }
+    const candidate = opts.sortBy.trim().toLowerCase();
+    if (!ISSUE_SORT_VALUES.includes(candidate)) {
+      throw new TypeError(`CRITICAL: options.sortBy must be one of ${ISSUE_SORT_VALUES.join(', ')}.`);
+    }
+    sortBy = /** @type {'default'|'wave'} */ (candidate);
   }
 
   if (opts.forceRefresh !== undefined && typeof opts.forceRefresh !== 'boolean') {
@@ -153,11 +200,23 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
   if (filterType) {
     filtered = filtered.filter((i) => i.type === filterType);
   }
+  if (filterWave) {
+    filtered = filtered.filter((i) => String(i.wave || '') === filterWave);
+  }
+  if (filterBundle) {
+    filtered = filtered.filter((i) => i.bundle === filterBundle);
+  }
+  if (sortBy === 'wave') {
+    filtered = sortIssuesByWave(filtered);
+  }
 
-  return { canonicalRoot, counts, issues: filtered };
+  const bundles = summarizeIssueBundles(filtered);
+  return { canonicalRoot, counts, bundles, issues: filtered };
 }
 
 const ISSUE_MODEL_LABEL_COLOR = '5319e7';
+const ISSUE_WAVE_LABEL_COLOR = '0e8a16';
+const ISSUE_BUNDLE_LABEL_COLOR = 'fbca04';
 const ISSUE_MODEL_TAG_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
 
 /**
@@ -230,6 +289,64 @@ export function validateIssueModelTag(rawTag, availableModels) {
 }
 
 /**
+ * Validates and normalizes an execution `wave:<INTEGER>` value (`1`, `2`, `"wave:3"`, `"[wave:4]"`).
+ * @param {unknown} rawWave
+ * @returns {{ wave: string, waveNumber: number, labelName: string }}
+ */
+export function validateIssueWave(rawWave) {
+  let clean = '';
+  if (typeof rawWave === 'number') {
+    if (!Number.isInteger(rawWave) || rawWave <= 0) {
+      throw new TypeError(`CRITICAL: wave must be a positive integer (e.g. 1, 2), received ${rawWave}.`);
+    }
+    clean = String(rawWave);
+  } else if (typeof rawWave === 'string') {
+    if (!rawWave.trim() || /[\r\n]/.test(rawWave)) {
+      throw new TypeError('CRITICAL: wave must be a positive integer or single-line "wave:<INTEGER>" string.');
+    }
+    let candidate = rawWave.trim();
+    const bracketMatch = candidate.match(/^\[\s*wave:\s*([^\]]*?)\s*\]$/i);
+    if (bracketMatch) candidate = bracketMatch[1].trim();
+    else if (/^wave:\s*/i.test(candidate)) candidate = candidate.replace(/^wave:\s*/i, '').trim();
+    if (!ISSUE_WAVE_INT_RE.test(candidate)) {
+      throw new TypeError(`CRITICAL: wave '${rawWave}' must be a positive integer (wave:<INTEGER>, e.g. 1, 2).`);
+    }
+    clean = candidate;
+  } else {
+    throw new TypeError('CRITICAL: wave must be a positive integer or "wave:<INTEGER>" string.');
+  }
+  const waveNumber = Number.parseInt(clean, 10);
+  return {
+    wave: clean,
+    waveNumber,
+    labelName: `wave:${clean}`
+  };
+}
+
+/**
+ * Validates and normalizes an issue `bundle:<slug>` identifier (`"when-ui"`, `"bundle:when-ui"`, `"[bundle:when-ui]"`).
+ * @param {unknown} rawBundle
+ * @returns {{ bundle: string, labelName: string }}
+ */
+export function validateIssueBundle(rawBundle) {
+  if (typeof rawBundle !== 'string' || !rawBundle.trim() || /[\r\n]/.test(rawBundle)) {
+    throw new TypeError('CRITICAL: bundle must be a non-empty single-line string.');
+  }
+  let candidate = rawBundle.trim();
+  const bracketMatch = candidate.match(/^\[\s*bundle:\s*([^\]]*?)\s*\]$/i);
+  if (bracketMatch) candidate = bracketMatch[1].trim();
+  else if (/^bundle:\s*/i.test(candidate)) candidate = candidate.replace(/^bundle:\s*/i, '').trim();
+  const cleanBundle = candidate.toLowerCase();
+  if (!cleanBundle || !ISSUE_BUNDLE_SLUG_RE.test(cleanBundle)) {
+    throw new TypeError(`CRITICAL: bundle '${rawBundle}' has invalid slug syntax. Expected lowercase alphanumeric slug (e.g. 'when-ui').`);
+  }
+  return {
+    bundle: cleanBundle,
+    labelName: `bundle:${cleanBundle}`
+  };
+}
+
+/**
  * Normalizes a label list (`string | string[] | null | undefined`) into unique trimmed label names.
  * @param {unknown} rawLabels
  * @param {string} fieldName
@@ -262,16 +379,14 @@ function normalizeLabelList(rawLabels, fieldName) {
  * @param {Function} exec
  * @returns {void}
  */
-function ensureGitHubModelLabel(canonicalRoot, labelName, resolvedModelId, exec) {
-  const tag = labelName.replace(/^model:/i, '');
-  const description = `Solony execution model recommendation: ${tag} (${resolvedModelId})`;
+function ensureGitHubLabelExists(canonicalRoot, labelName, color, description, exec) {
   try {
     runGhCommand(exec, canonicalRoot, [
       'label',
       'create',
       labelName,
       '--color',
-      ISSUE_MODEL_LABEL_COLOR,
+      color,
       '--description',
       description
     ]);
@@ -282,6 +397,20 @@ function ensureGitHubModelLabel(canonicalRoot, labelName, resolvedModelId, exec)
     }
     throw new Error(`CRITICAL: Failed to ensure GitHub label '${labelName}': ${detail}`);
   }
+}
+
+function ensureGitHubModelLabel(canonicalRoot, labelName, resolvedModelId, exec) {
+  const tag = labelName.replace(/^model:/i, '');
+  const description = `Solony execution model recommendation: ${tag} (${resolvedModelId})`;
+  ensureGitHubLabelExists(canonicalRoot, labelName, ISSUE_MODEL_LABEL_COLOR, description, exec);
+}
+
+function ensureGitHubWaveLabel(canonicalRoot, labelName, waveValue, exec) {
+  ensureGitHubLabelExists(canonicalRoot, labelName, ISSUE_WAVE_LABEL_COLOR, `Solony execution wave ${waveValue}`, exec);
+}
+
+function ensureGitHubBundleLabel(canonicalRoot, labelName, bundleSlug, exec) {
+  ensureGitHubLabelExists(canonicalRoot, labelName, ISSUE_BUNDLE_LABEL_COLOR, `Solony issue bundle: ${bundleSlug}`, exec);
 }
 
 /**
@@ -387,10 +516,11 @@ function mutateWorkspaceIssueState(workspacePath, params, targetState) {
 
 /**
  * Creates a new GitHub issue via `gh issue create`, always validating and attaching a `model:<tag>`
- * label (auto-creating the label in GitHub if missing) and refreshing `.solony/issues.json`.
+ * label (plus optional `wave:<INTEGER>` and `bundle:<slug>` labels, auto-creating missing labels
+ * in GitHub) and refreshing `.solony/issues.json`.
  * @param {string} workspacePath
- * @param {{ title: string, body?: string|null, modelTag: string, labels?: string|string[]|null, availableModels?: Array<{ id: string, label?: string }>, execFn?: Function }} params
- * @returns {{ canonicalRoot: string, issuesFile: string, issue: Record<string, unknown>, modelLabel: string, resolvedModelId: string }}
+ * @param {{ title: string, body?: string|null, modelTag: string, wave?: number|string|null, bundle?: string|null, labels?: string|string[]|null, availableModels?: Array<{ id: string, label?: string }>, execFn?: Function }} params
+ * @returns {{ canonicalRoot: string, issuesFile: string, issue: Record<string, unknown>, modelLabel: string, resolvedModelId: string, waveLabel?: string, bundleLabel?: string }}
  */
 export function createWorkspaceIssue(workspacePath, params) {
   const input = requirePlainObject(params, 'params');
@@ -409,15 +539,31 @@ export function createWorkspaceIssue(workspacePath, params) {
   }
 
   const { labelName, resolvedModelId } = validateIssueModelTag(input.modelTag, input.availableModels);
+  const waveInfo = (input.wave !== undefined && input.wave !== null) ? validateIssueWave(input.wave) : null;
+  const bundleInfo = (input.bundle !== undefined && input.bundle !== null) ? validateIssueBundle(input.bundle) : null;
+
   const extraLabels = normalizeLabelList(input.labels, 'params.labels')
-    .filter((l) => !/^model:/i.test(l));
-  const allLabels = [...extraLabels, labelName];
+    .filter((l) => !/^model:/i.test(l))
+    .filter((l) => !(waveInfo && /^wave:/i.test(l)))
+    .filter((l) => !(bundleInfo && /^bundle:/i.test(l)));
+  const allLabels = [
+    ...extraLabels,
+    labelName,
+    ...(waveInfo ? [waveInfo.labelName] : []),
+    ...(bundleInfo ? [bundleInfo.labelName] : [])
+  ];
   const body = typeof input.body === 'string' ? input.body : '';
 
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
 
   ensureGitHubModelLabel(canonicalRoot, labelName, resolvedModelId, exec);
+  if (waveInfo) {
+    ensureGitHubWaveLabel(canonicalRoot, waveInfo.labelName, waveInfo.wave, exec);
+  }
+  if (bundleInfo) {
+    ensureGitHubBundleLabel(canonicalRoot, bundleInfo.labelName, bundleInfo.bundle, exec);
+  }
 
   const ghArgs = ['issue', 'create', '--title', title, '--body', body];
   for (const lbl of allLabels) {
@@ -457,7 +603,9 @@ export function createWorkspaceIssue(workspacePath, params) {
     issuesFile: '.solony/issues.json',
     issue: createdIssue,
     modelLabel: labelName,
-    resolvedModelId
+    resolvedModelId,
+    ...(waveInfo ? { waveLabel: waveInfo.labelName } : {}),
+    ...(bundleInfo ? { bundleLabel: bundleInfo.labelName } : {})
   };
 }
 
@@ -497,12 +645,12 @@ function readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec) {
 }
 
 /**
- * Updates an existing GitHub issue via `gh issue edit`, validating any new `modelTag`,
- * auto-creating the `model:<tag>` label if missing, and swapping out old `model:*` labels
- * so at most one `model:*` label remains on the issue.
+ * Updates an existing GitHub issue via `gh issue edit`, validating any new `modelTag`, `wave`, or `bundle`,
+ * auto-creating missing directive labels in GitHub, and swapping/clearing old `model:*`, `wave:*`, and `bundle:*`
+ * labels so at most one of each remains on the issue.
  * @param {string} workspacePath
- * @param {{ issueNumber: number|string, title?: string|null, body?: string|null, modelTag?: string|null, addLabels?: string|string[]|null, removeLabels?: string|string[]|null, availableModels?: Array<{ id: string, label?: string }>, execFn?: Function }} params
- * @returns {{ canonicalRoot: string, issuesFile: string, issue: Record<string, unknown>, modelLabel: string|null, removedModelLabels: string[] }}
+ * @param {{ issueNumber: number|string, title?: string|null, body?: string|null, modelTag?: string|null, wave?: number|string|null, bundle?: string|null, addLabels?: string|string[]|null, removeLabels?: string|string[]|null, availableModels?: Array<{ id: string, label?: string }>, execFn?: Function }} params
+ * @returns {{ canonicalRoot: string, issuesFile: string, issue: Record<string, unknown>, modelLabel: string|null, removedModelLabels: string[], waveLabel: string|null, removedWaveLabels: string[], bundleLabel: string|null, removedBundleLabels: string[] }}
  */
 export function updateWorkspaceIssue(workspacePath, params) {
   const input = requirePlainObject(params, 'params');
@@ -526,21 +674,31 @@ export function updateWorkspaceIssue(workspacePath, params) {
   const hasTitle = typeof input.title === 'string' && input.title.trim().length > 0;
   const hasBody = typeof input.body === 'string';
   const hasModelTag = input.modelTag !== undefined && input.modelTag !== null;
+  const hasWaveField = input.wave !== undefined;
+  const hasBundleField = input.bundle !== undefined;
   const extraAddLabels = normalizeLabelList(input.addLabels, 'params.addLabels');
   const extraRemoveLabels = normalizeLabelList(input.removeLabels, 'params.removeLabels');
 
   if (extraAddLabels.some((l) => /^model:/i.test(l))) {
     throw new TypeError('CRITICAL: Use params.modelTag instead of params.addLabels to set or change model:* labels.');
   }
+  if (extraAddLabels.some((l) => /^wave:/i.test(l))) {
+    throw new TypeError('CRITICAL: Use params.wave instead of params.addLabels to set or change wave:* labels.');
+  }
+  if (extraAddLabels.some((l) => /^bundle:/i.test(l))) {
+    throw new TypeError('CRITICAL: Use params.bundle instead of params.addLabels to set or change bundle:* labels.');
+  }
 
-  if (!hasTitle && !hasBody && !hasModelTag && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
-    throw new TypeError('CRITICAL: At least one field (title, body, modelTag, addLabels, removeLabels) must be provided.');
+  if (!hasTitle && !hasBody && !hasModelTag && !hasWaveField && !hasBundleField && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
+    throw new TypeError('CRITICAL: At least one field (title, body, modelTag, wave, bundle, addLabels, removeLabels) must be provided.');
   }
 
   let targetModelInfo = null;
   if (hasModelTag) {
     targetModelInfo = validateIssueModelTag(input.modelTag, input.availableModels);
   }
+  const targetWaveInfo = (hasWaveField && input.wave !== null) ? validateIssueWave(input.wave) : null;
+  const targetBundleInfo = (hasBundleField && input.bundle !== null) ? validateIssueBundle(input.bundle) : null;
 
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
@@ -548,6 +706,10 @@ export function updateWorkspaceIssue(workspacePath, params) {
 
   /** @type {string[]} */
   const removedModelLabels = [];
+  /** @type {string[]} */
+  const removedWaveLabels = [];
+  /** @type {string[]} */
+  const removedBundleLabels = [];
   const addSet = new Set(extraAddLabels);
   const removeSet = new Set(extraRemoveLabels);
 
@@ -564,6 +726,46 @@ export function updateWorkspaceIssue(workspacePath, params) {
     );
     if (!alreadyHasTarget) {
       addSet.add(targetModelInfo.labelName);
+    }
+  }
+
+  if (hasWaveField) {
+    if (targetWaveInfo) {
+      ensureGitHubWaveLabel(canonicalRoot, targetWaveInfo.labelName, targetWaveInfo.wave, exec);
+    }
+    for (const existingLabel of currentSnapshot.labels) {
+      if (/^wave:/i.test(existingLabel) && (!targetWaveInfo || existingLabel.toLowerCase() !== targetWaveInfo.labelName.toLowerCase())) {
+        removedWaveLabels.push(existingLabel);
+        removeSet.add(existingLabel);
+      }
+    }
+    if (targetWaveInfo) {
+      const alreadyHasWave = currentSnapshot.labels.some(
+        (l) => l.toLowerCase() === targetWaveInfo.labelName.toLowerCase()
+      );
+      if (!alreadyHasWave) {
+        addSet.add(targetWaveInfo.labelName);
+      }
+    }
+  }
+
+  if (hasBundleField) {
+    if (targetBundleInfo) {
+      ensureGitHubBundleLabel(canonicalRoot, targetBundleInfo.labelName, targetBundleInfo.bundle, exec);
+    }
+    for (const existingLabel of currentSnapshot.labels) {
+      if (/^bundle:/i.test(existingLabel) && (!targetBundleInfo || existingLabel.toLowerCase() !== targetBundleInfo.labelName.toLowerCase())) {
+        removedBundleLabels.push(existingLabel);
+        removeSet.add(existingLabel);
+      }
+    }
+    if (targetBundleInfo) {
+      const alreadyHasBundle = currentSnapshot.labels.some(
+        (l) => l.toLowerCase() === targetBundleInfo.labelName.toLowerCase()
+      );
+      if (!alreadyHasBundle) {
+        addSet.add(targetBundleInfo.labelName);
+      }
     }
   }
 
@@ -607,7 +809,15 @@ export function updateWorkspaceIssue(workspacePath, params) {
     modelLabel: targetModelInfo
       ? targetModelInfo.labelName
       : (typeof updatedIssue.recommendedModel === 'string' && updatedIssue.recommendedModel ? `model:${updatedIssue.recommendedModel}` : null),
-    removedModelLabels
+    removedModelLabels,
+    waveLabel: targetWaveInfo
+      ? targetWaveInfo.labelName
+      : (typeof updatedIssue.wave === 'string' && updatedIssue.wave ? `wave:${updatedIssue.wave}` : null),
+    removedWaveLabels,
+    bundleLabel: targetBundleInfo
+      ? targetBundleInfo.labelName
+      : (typeof updatedIssue.bundle === 'string' && updatedIssue.bundle ? `bundle:${updatedIssue.bundle}` : null),
+    removedBundleLabels
   };
 }
 

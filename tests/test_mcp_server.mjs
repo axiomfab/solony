@@ -668,3 +668,72 @@ test('solony-mcp-server.mjs - Happy Path: runs as a stdio process and lists tool
   });
   assert.equal(JSON.parse(out).result.tools.length, TOOLS.length);
 });
+
+test('executeToolCall solony_create_issue, solony_update_issue & solony_list_issues (#114) - Happy Path & Failure Paths for wave and bundle', () => {
+  const ws = makeWorkspace();
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  try {
+    let remoteIssues = [];
+    const execFn = (_cmd, args) => {
+      if (args[0] === 'label' && args[1] === 'create') return '';
+      if (args[0] === 'issue' && args[1] === 'create') {
+        remoteIssues = [
+          { number: 201, title: 'Bundled wave issue', state: 'OPEN', labels: [{ name: 'model:carbon' }, { name: 'wave:1' }, { name: 'bundle:when-ui' }] }
+        ];
+        return 'https://github.com/o/r/issues/201\n';
+      }
+      if (args[0] === 'issue' && args[1] === 'view') {
+        return JSON.stringify(remoteIssues[0]);
+      }
+      if (args[0] === 'issue' && args[1] === 'edit') {
+        remoteIssues = [
+          { number: 201, title: 'Bundled wave issue', state: 'OPEN', labels: [{ name: 'model:carbon' }, { name: 'wave:2' }] }
+        ];
+        return '';
+      }
+      if (args[0] === 'issue' && args[1] === 'list') {
+        return JSON.stringify(remoteIssues);
+      }
+      return '';
+    };
+
+    const created = executeToolCall(
+      'solony_create_issue',
+      { workspacePath: ws.root, title: 'Bundled wave issue', modelTag: 'carbon', wave: 1, bundle: 'when-ui' },
+      { ...ws.ctx, availableModels: models, execFn }
+    );
+    assert.equal(created.waveLabel, 'wave:1');
+    assert.equal(created.bundleLabel, 'bundle:when-ui');
+
+    const listed = executeToolCall(
+      'solony_list_issues',
+      { workspacePath: ws.root, state: 'OPEN', wave: 1, bundle: 'when-ui', sortBy: 'wave' },
+      { ...ws.ctx, execFn }
+    );
+    assert.equal(/** @type {Array<Record<string, unknown>>} */ (listed.issues).length, 1);
+    assert.equal(/** @type {Array<Record<string, unknown>>} */ (listed.bundles)[0].bundle, 'when-ui');
+
+    const updated = executeToolCall(
+      'solony_update_issue',
+      { workspacePath: ws.root, issueNumber: 201, wave: 2, bundle: null },
+      { ...ws.ctx, availableModels: models, execFn }
+    );
+    assert.equal(updated.waveLabel, 'wave:2');
+    assert.deepEqual(updated.removedWaveLabels, ['wave:1']);
+    assert.deepEqual(updated.removedBundleLabels, ['bundle:when-ui']);
+
+    assert.throws(
+      () => executeToolCall('solony_create_issue', { workspacePath: ws.root, title: 'Bad wave', modelTag: 'carbon', wave: -1 }, { ...ws.ctx, availableModels: models, execFn }),
+      /CRITICAL: wave must be a positive integer/
+    );
+    assert.throws(
+      () => executeToolCall('solony_update_issue', { workspacePath: ws.root, issueNumber: 201, bundle: 'bad slug!' }, { ...ws.ctx, availableModels: models, execFn }),
+      /CRITICAL: bundle 'bad slug!' has invalid slug syntax/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});

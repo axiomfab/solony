@@ -37,6 +37,7 @@
   let hydrationPollTimer = null;
   const expandedMilestones = new Set();
   const expandedIssues = new Set();
+  const expandedBundles = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
     ? window.SolonyCards.resolveInitialWorkspaceCollapseState(storageRef)
     : { collapsedWorkspaceIds: new Set(), expandedIdleWorkspaceIds: new Set() };
@@ -571,7 +572,7 @@
     const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, expandedBundles, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1588,6 +1589,87 @@
         if (expandedIssues.has(rawNum)) expandedIssues.delete(rawNum);
         else expandedIssues.add(rawNum);
         render();
+      };
+    });
+
+    document.querySelectorAll('[data-expand-bundle]').forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button:not([data-expand-bundle]), a')) return;
+        const rawBundle = (el.getAttribute('data-expand-bundle') || '').trim().toLowerCase();
+        if (!rawBundle) return;
+        if (expandedBundles.has(rawBundle)) expandedBundles.delete(rawBundle);
+        else expandedBundles.add(rawBundle);
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-new-sess-bundle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const bundleSlug = (btn.getAttribute('data-new-sess-bundle') || '').trim().toLowerCase();
+        const rawNumsCsv = btn.getAttribute('data-bundle-issues') || '';
+        const bundleNums = rawNumsCsv
+          .split(',')
+          .map((s) => parseInt(s.trim(), 10))
+          .filter((n) => Number.isInteger(n) && n > 0);
+        if (!bundleSlug || bundleNums.length === 0) return;
+        const bundleTitle = btn.getAttribute('data-bundle-title') || `Bundle ${bundleSlug}`;
+        let launchedIssueNums = [...bundleNums];
+        activeModalAction = promptLaunchWorkerSession({
+          doc: document,
+          roadmap,
+          issues: currentState.workspace?.issues || [],
+          loadIssues: () => fetchFreshIssuesForWorkspace(null),
+          availableModels,
+          activeModelId,
+          preselectedMilestoneId: '',
+          preselectedIssues: bundleNums.map((n) => `#${n}`),
+          preselectedBundle: bundleSlug,
+          preselectedTitle: bundleTitle,
+          escapeHtml,
+          buildRoadmapOptions,
+          apiCall,
+          onLaunchStart: (_selectedRmId, selectedIssues) => {
+            const parsedNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            launchedIssueNums = parsedNums.length > 0 ? parsedNums : [...bundleNums];
+            for (const n of launchedIssueNums) {
+              pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+            }
+            render();
+          },
+          onCompleted: () => {
+            activeModalAction = null;
+            setTimeout(() => refresh(true), 1200);
+            const cleanupNums = [...launchedIssueNums];
+            setTimeout(() => {
+              let removed = false;
+              for (const n of cleanupNums) {
+                if (pendingIssueNumbers.has(n)) {
+                  pendingIssueNumbers.delete(n);
+                  removed = true;
+                }
+              }
+              if (removed) render();
+            }, 15000);
+          },
+          onError: (err, _selectedRmId, selectedIssues) => {
+            const parsedNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            let removed = false;
+            for (const n of targetNums) {
+              if (pendingIssueNumbers.has(n)) {
+                pendingIssueNumbers.delete(n);
+                removed = true;
+              }
+            }
+            if (removed) render();
+            console.error('Worker launch from issue bundle failed:', err);
+          }
+        });
       };
     });
 

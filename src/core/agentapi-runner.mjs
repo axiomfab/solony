@@ -301,6 +301,7 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
     roadmapItemIds: preseededRoadmapIds,
     issue: prep.launchConfig?.issue || null,
     issues: preseededIssues,
+    ...(prep.launchConfig?.bundle ? { bundle: prep.launchConfig.bundle } : {}),
     ...(prep.launchConfig?.issuesExplicit === true && preseededIssues.length === 0 ? { issuesExplicit: true } : {}),
     workspaceRoot: root,
     worktreePath: wtPath,
@@ -769,6 +770,9 @@ export function buildLaunchRequestSignature(canonicalRoot, data) {
   const explicitScalar = (typeof data.issue === 'string' && data.issue.trim()) ? normalizeSessionIssues(data.issue) : [];
   const issues = normalizeSessionIssues([...explicitArray, ...explicitScalar]);
   const issuesExplicit = Boolean(data.issuesExplicit);
+  const bundle = (typeof data.bundle === 'string' && data.bundle.trim())
+    ? data.bundle.trim().toLowerCase().replace(/^bundle:\s*/i, '').trim()
+    : null;
 
   return JSON.stringify({
     canonicalRoot: root,
@@ -781,7 +785,8 @@ export function buildLaunchRequestSignature(canonicalRoot, data) {
     customBranch,
     customInstructions,
     issues,
-    issuesExplicit
+    issuesExplicit,
+    ...(bundle ? { bundle } : {})
   });
 }
 

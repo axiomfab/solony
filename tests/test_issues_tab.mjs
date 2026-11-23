@@ -16,13 +16,18 @@ import {
   clearGitHubIssuesCache,
   enrichIssuesWithSessions,
   evaluateAutoElevation,
+  extractInlineBundleTag,
   formatWorkerSessionTitle,
   getWorkspaceBoardState,
   initWorkspace,
   parseIssueWorkerLabels,
   prepareWorkerLaunch,
   prepareWorkerLaunchAsync,
+  rankIssueModelComplexity,
   resolveModelIdForTag,
+  sortIssuesByWave as coreSortIssuesByWave,
+  stripLauncherMetadataTags,
+  summarizeIssueBundles,
   waitForHydrationIdle
 } from '../src/core/solony-core.mjs';
 
@@ -35,9 +40,12 @@ const {
   renderIssuesSortSelect,
   resolveEffectiveIssueWave,
   resolveEffectiveIssueRecommendedModel,
+  resolveEffectiveIssueBundle,
   sortIssuesByWave,
+  groupOpenIssuesIntoBundles,
   groupOpenIssuesByWave,
   renderIssueRow,
+  renderIssueBundleRow,
   renderIssuesWaveSubsection,
   renderIssuesSection,
   renderWorkspaceTabs,
@@ -195,20 +203,23 @@ function createModalDomHarness() {
 // 1. Structured GitHub Label Parsing & Hierarchical Sub-Issues (`github-issues.mjs`)
 // ===========================================================================
 
-test('parseIssueWorkerLabels (R66 / #108) - Happy Path: extracts model:*, wave:*, and mode:* labels cleanly', () => {
+test('parseIssueWorkerLabels (R66 / #108, #114) - Happy Path: extracts model:*, wave:*, mode:*, and bundle:* labels cleanly', () => {
   const parsed = parseIssueWorkerLabels([
     { name: 'Enhancement' },
     'model:gemini_neon_medium',
     'wave:2a',
     'mode:plan',
+    'bundle:When-UI',
     { name: 'UI-Polish' },
     'model:...',
-    'wave:invalid wave!'
+    'wave:invalid wave!',
+    'bundle:invalid slug!'
   ]);
   assert.deepEqual(parsed, {
     recommendedModel: 'gemini_neon_medium',
     wave: '2a',
     executionMode: 'plan',
+    bundle: 'when-ui',
     displayLabels: ['enhancement', 'ui-polish']
   });
 
@@ -217,6 +228,7 @@ test('parseIssueWorkerLabels (R66 / #108) - Happy Path: extracts model:*, wave:*
     recommendedModel: 'carbon',
     wave: null,
     executionMode: 'boost',
+    bundle: null,
     displayLabels: ['bug']
   });
 });
@@ -755,4 +767,232 @@ test('Issues tab Refresh & worker launch URL wiring (#112) - Happy Path: apiCall
   assert.doesNotMatch(appSource, /fetchFn\(path \+ query, opts\)/, 'apiCall must not concatenate path + query directly');
   assert.match(appSource, /latestStateRequestSeq/, 'refresh() must guard against out-of-order state responses');
   assert.match(appSource, /refreshIssuesBtn\.onclick = async[\s\S]*workspacePath=\$\{encodeURIComponent\(targetWsPath\)\}[\s\S]*applyFreshIssuesToState\(currentState, null, freshIssues\)/);
+});
+
+// ===========================================================================
+// 5. Issue Waves (`wave:<INTEGER>`) & Issue Bundling (`bundle:<slug>`) (#114)
+// ===========================================================================
+
+test('extractInlineBundleTag, rankIssueModelComplexity, coreSortIssuesByWave & summarizeIssueBundles (#114) - Happy Path', () => {
+  const extracted = extractInlineBundleTag('Polish filter bar [bundle:when-ui] `[bundle:keep-code]`');
+  assert.deepEqual(extracted, {
+    cleanText: 'Polish filter bar `[bundle:keep-code]`',
+    bundle: 'when-ui'
+  });
+
+  assert.ok(rankIssueModelComplexity('carbon') > rankIssueModelComplexity('neon'));
+  assert.ok(rankIssueModelComplexity('neon') > rankIssueModelComplexity('hydrogen'));
+  assert.ok(rankIssueModelComplexity('hydrogen-high') > rankIssueModelComplexity('hydrogen-low'));
+  assert.equal(rankIssueModelComplexity(null), 0);
+
+  const rawIssues = [
+    { number: 130, title: 'Unwaved issue', state: 'OPEN', labels: ['model:hydrogen'] },
+    { number: 121, title: 'When parser', state: 'OPEN', labels: ['wave:2', 'bundle:when-ui', 'model:hydrogen'] },
+    { number: 122, title: 'When UI dropdown', state: 'OPEN', labels: ['wave:1', 'bundle:when-ui', 'model:carbon', 'mode:plan'] },
+    { number: 120, title: 'Already closed member', state: 'CLOSED', labels: ['wave:1', 'bundle:when-ui', 'model:hydrogen'] }
+  ];
+  const sorted = coreSortIssuesByWave(rawIssues);
+  assert.deepEqual(sorted.map((i) => i.number), [122, 121, 130, 120]);
+
+  const summaries = summarizeIssueBundles(rawIssues);
+  assert.equal(summaries.length, 1);
+  assert.deepEqual(summaries[0], {
+    bundle: 'when-ui',
+    wave: '1',
+    recommendedModel: 'carbon',
+    executionMode: 'plan',
+    openIssueNumbers: [121, 122],
+    closedIssueNumbers: [120],
+    issueNumbers: [120, 121, 122],
+    total: 3,
+    completed: 1
+  });
+});
+
+test('extractInlineBundleTag, rankIssueModelComplexity, coreSortIssuesByWave & summarizeIssueBundles (#114) - Failure Paths', () => {
+  assert.throws(() => extractInlineBundleTag(/** @type {any} */ (null)), /CRITICAL: rawText must be a string/);
+  assert.throws(() => extractInlineBundleTag(/** @type {any} */ (42)), /CRITICAL: rawText must be a string/);
+
+  assert.throws(() => rankIssueModelComplexity(/** @type {any} */ (123)), /CRITICAL: modelTag must be a string/);
+  assert.throws(() => rankIssueModelComplexity(/** @type {any} */ ({})), /CRITICAL: modelTag must be a string/);
+
+  assert.throws(() => coreSortIssuesByWave(/** @type {any} */ (null)), /CRITICAL: issues must be an Array/);
+  assert.throws(() => coreSortIssuesByWave([/** @type {any} */ ('bad')]), /CRITICAL: issues\[0\] must be a non-null plain object/);
+
+  assert.throws(() => summarizeIssueBundles(/** @type {any} */ ('bad')), /CRITICAL: issues must be an Array/);
+  assert.throws(() => summarizeIssueBundles([/** @type {any} */ (null)]), /CRITICAL: issues\[0\] must be a non-null plain object/);
+});
+
+test('prepareWorkerLaunch bundle worktree & prompt context (#114) - Happy Path & Failure Paths', () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-114-bundle-launch-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
+    mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
+    writeFileSync(
+      join(tmpRepo, '.solony', 'issues.json'),
+      JSON.stringify([
+        { number: 121, title: 'Fix when-clause parser', state: 'OPEN', labels: ['bundle:when-ui', 'wave:1', 'model:hydrogen'] },
+        { number: 122, title: 'Add when-clause dropdown', state: 'OPEN', labels: ['bundle:when-ui', 'wave:1', 'model:carbon'] }
+      ]),
+      'utf8'
+    );
+
+    const bundleLaunch = prepareWorkerLaunch(tmpRepo, {
+      issues: ['#121', '#122'],
+      title: 'Bundle When UI (#121, #122)',
+      model: 'gemini-4-carbon-medium',
+      branchStrategy: 'isolated_worktree'
+    });
+    assert.equal(bundleLaunch.launchConfig.bundle, 'when-ui');
+    assert.deepEqual(bundleLaunch.launchConfig.issues, ['#121', '#122']);
+    assert.match(bundleLaunch.worktree.branchName, /^feat\/bundle-when-ui-/);
+    assert.match(bundleLaunch.prompt, /^Start an Atomic Project addressing GitHub Issues \[#121\] \[#122\]/);
+    assert.match(bundleLaunch.prompt, /\[Bundled Issues Context: bundle:when-ui — #121 \(Fix when-clause parser\); #122 \(Add when-clause dropdown\)/);
+    assert.equal(stripLauncherMetadataTags(bundleLaunch.prompt.split('\n').slice(0, 2).join(' ')), 'Start an Atomic Project addressing GitHub Issues [#121] [#122] Bundle When UI (#121, #122).');
+
+    // Failure Path 1 & 2: invalid options.bundle type or invalid slug
+    assert.throws(
+      () => prepareWorkerLaunch(tmpRepo, { title: 'Bad bundle', bundle: /** @type {any} */ (123) }),
+      /CRITICAL: options\.bundle must be a string or null/
+    );
+    assert.throws(
+      () => prepareWorkerLaunch(tmpRepo, { title: 'Bad bundle', bundle: 'invalid bundle!' }),
+      /CRITICAL: options\.bundle 'invalid bundle!' has invalid syntax/
+    );
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & Failure Paths', async () => {
+  const mockIssues = [
+    {
+      number: 121,
+      title: 'Fix when-clause parser',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'bundle:when-ui', 'wave:2', 'model:hydrogen']
+    },
+    {
+      number: 122,
+      title: 'Add when-clause dropdown',
+      state: 'OPEN',
+      type: 'feature',
+      labels: ['enhancement', 'bundle:when-ui', 'wave:1', 'model:carbon']
+    },
+    {
+      number: 120,
+      title: 'Shipped when-clause token',
+      state: 'CLOSED',
+      type: 'task',
+      labels: ['bundle:when-ui']
+    },
+    {
+      number: 125,
+      title: 'Standalone wave 2 issue',
+      state: 'OPEN',
+      type: 'feature',
+      labels: ['enhancement', 'wave:2', 'model:hydrogen']
+    }
+  ];
+
+  assert.equal(resolveEffectiveIssueBundle(mockIssues[0]), 'when-ui');
+  assert.equal(resolveEffectiveIssueBundle(null), null);
+
+  const grouped = groupOpenIssuesIntoBundles(mockIssues.filter((i) => i.state === 'OPEN'), mockIssues);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].isBundleGroup, true);
+  assert.equal(grouped[0].bundle, 'when-ui');
+  assert.equal(grouped[0].wave, '1'); // earliest wave across open members (#122 has wave:1)
+  assert.equal(grouped[0].recommendedModel, 'carbon'); // highest-complexity model (#122 has model:carbon)
+  assert.deepEqual(grouped[0].openIssueNumbers, [121, 122]);
+  assert.equal(grouped[0].completedCount, 1);
+  assert.equal(grouped[0].totalCount, 3);
+
+  const mockState = {
+    availableModels: DEFAULT_AGY_MODELS,
+    workspace: {
+      name: 'Solony',
+      repoWebUrl: 'https://github.com/lukasiewycz/solony',
+      roadmap: [],
+      issues: mockIssues
+    },
+    atomicProjects: [],
+    scratchSessions: []
+  };
+
+  // Collapsed bundle row in Wave 1 with `+` launch button next to bundle name
+  const collapsedHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesSortMode: 'wave',
+    expandedBundles: new Set(),
+    issuesSections: { openExpanded: true, completedExpanded: true }
+  });
+  assert.match(collapsedHtml, /Issues \(4\)/);
+  assert.match(collapsedHtml, /<span class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(3\)<\/span>/);
+  assert.match(collapsedHtml, /data-issue-bundle-group="when-ui"/);
+  assert.match(collapsedHtml, /bundle:when-ui/);
+  assert.match(collapsedHtml, /1\/3/);
+  assert.match(collapsedHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
+  assert.match(collapsedHtml, /data-new-sess-bundle="when-ui"[^>]*data-bundle-issues="121,122"/);
+  assert.doesNotMatch(collapsedHtml, /class="roadmap-sublist issue-bundle-sublist"/);
+
+  // Expanded bundle row reveals nested #121 and #122 subrows
+  const expandedHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesSortMode: 'wave',
+    expandedBundles: new Set(['when-ui']),
+    issuesSections: { openExpanded: true, completedExpanded: false }
+  });
+  assert.match(expandedHtml, /class="roadmap-sublist issue-bundle-sublist"/);
+  assert.match(expandedHtml, /data-issue-row-number="121"/);
+  assert.match(expandedHtml, /data-issue-row-number="122"/);
+
+  // Clicking `+` on the bundle opens Launch Worker modal preselected with ['#121', '#122'], Carbon model, and bundle: 'when-ui'
+  const doc = createModalDomHarness();
+  let capturedPayload = null;
+  const confirmFn = promptLaunchWorkerSession({
+    doc,
+    roadmap: [],
+    issues: mockIssues,
+    availableModels: DEFAULT_AGY_MODELS,
+    activeModelId: 'gemini-4-hydrogen-medium',
+    preselectedMilestoneId: '',
+    preselectedIssues: ['#121', '#122'],
+    preselectedBundle: 'when-ui',
+    preselectedTitle: 'Bundle When UI (#121, #122)',
+    apiCall: async (_path, _method, body) => {
+      capturedPayload = body;
+      return {
+        launchId: 'launch-bundle-114',
+        prompt: 'Start an Atomic Project addressing GitHub Issues [#121] [#122] Bundle When UI (#121, #122).',
+        formattedTitle: '[#121][#122] Bundle When UI (#121, #122)'
+      };
+    },
+    startConversation: async () => ({ conversationId: 'conv-bundle-114' }),
+    onCompleted: () => {}
+  });
+  assert.equal(doc.getElementById('inp-lw-model').value, 'gemini-4-carbon-medium');
+  assert.equal(doc.getElementById('lw-model-badge').textContent, '⊙ From #122');
+  await confirmFn();
+  assert.deepEqual(capturedPayload.issues, ['#121', '#122']);
+  assert.equal(capturedPayload.bundle, 'when-ui');
+  assert.equal(capturedPayload.model, 'gemini-4-carbon-medium');
+
+  // Failure Paths for new UI bundle functions
+  assert.throws(() => groupOpenIssuesIntoBundles(/** @type {any} */ (null)), /CRITICAL: openIssues must be an Array/);
+  assert.throws(() => groupOpenIssuesIntoBundles([/** @type {any} */ ('bad')]), /CRITICAL: openIssues\[0\] must be a non-null plain object/);
+  assert.throws(() => groupOpenIssuesIntoBundles([], /** @type {any} */ ('bad')), /CRITICAL: allIssues must be an Array/);
+  assert.throws(() => renderIssueBundleRow(/** @type {any} */ (null)), /CRITICAL: bundleGroup must be a non-null plain object/);
+  assert.throws(() => renderIssueBundleRow({ bundle: '', items: [{}] }), /CRITICAL: bundleGroup\.bundle must be a non-empty string/);
+  assert.throws(() => renderIssueBundleRow({ bundle: 'when-ui', items: [] }), /CRITICAL: bundleGroup\.items must be a non-empty Array/);
+  assert.throws(
+    () => promptLaunchWorkerSession({ doc, roadmap: [], issues: [], preselectedBundle: /** @type {any} */ (99), apiCall: async () => ({}) }),
+    /CRITICAL: ctx\.preselectedBundle must be a string or null/
+  );
 });

@@ -10,13 +10,16 @@ import {
 } from '../src/core/github-issues.mjs';
 import {
   ISSUE_FILTER_STATES,
+  ISSUE_SORT_VALUES,
   ISSUE_TYPES,
   closeWorkspaceIssue,
   createWorkspaceIssue,
   listWorkspaceIssues,
   reopenWorkspaceIssue,
   updateWorkspaceIssue,
-  validateIssueModelTag
+  validateIssueBundle,
+  validateIssueModelTag,
+  validateIssueWave
 } from '../src/core/issue-mutations.mjs';
 
 /**
@@ -409,6 +412,125 @@ test('updateWorkspaceIssue - Failure Path 1 & 2: rejects empty patch, model:* in
         }
       }),
       /CRITICAL: Failed to update GitHub issue #56: not found/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// #114: validateIssueWave & validateIssueBundle + wave/bundle create, update, and list
+test('validateIssueWave & validateIssueBundle (#114) - Happy Path & Failure Paths', () => {
+  assert.deepEqual(validateIssueWave(1), { wave: '1', waveNumber: 1, labelName: 'wave:1' });
+  assert.deepEqual(validateIssueWave('wave:12'), { wave: '12', waveNumber: 12, labelName: 'wave:12' });
+  assert.deepEqual(validateIssueWave('[wave:3]'), { wave: '3', waveNumber: 3, labelName: 'wave:3' });
+
+  assert.throws(() => validateIssueWave(0), /CRITICAL: wave must be a positive integer/);
+  assert.throws(() => validateIssueWave('wave:1a'), /CRITICAL: wave 'wave:1a' must be a positive integer/);
+  assert.throws(() => validateIssueWave(/** @type {any} */ (true)), /CRITICAL: wave must be a positive integer/);
+
+  assert.deepEqual(validateIssueBundle('When-UI'), { bundle: 'when-ui', labelName: 'bundle:when-ui' });
+  assert.deepEqual(validateIssueBundle('bundle:cards_v2'), { bundle: 'cards_v2', labelName: 'bundle:cards_v2' });
+  assert.deepEqual(validateIssueBundle('[bundle:nav.bar]'), { bundle: 'nav.bar', labelName: 'bundle:nav.bar' });
+
+  assert.throws(() => validateIssueBundle(''), /CRITICAL: bundle must be a non-empty single-line string/);
+  assert.throws(() => validateIssueBundle('invalid slug!'), /CRITICAL: bundle 'invalid slug!' has invalid slug syntax/);
+});
+
+test('createWorkspaceIssue, updateWorkspaceIssue & listWorkspaceIssues (#114) - Happy Path & Failure Paths for wave:<INTEGER> and bundle:<slug>', () => {
+  const ws = makeIssueWorkspace();
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  try {
+    assert.deepEqual(ISSUE_SORT_VALUES, ['default', 'wave']);
+    /** @type {Array<string[]>} */
+    const calls = [];
+    let liveIssues = [
+      { number: 121, title: 'Parser part', state: 'OPEN', labels: [{ name: 'wave:2' }, { name: 'bundle:when-ui' }, { name: 'model:hydrogen' }], url: 'https://github.com/o/r/issues/121' }
+    ];
+    const execFn = (_cmd, args) => {
+      calls.push(args);
+      if (args[0] === 'label' && args[1] === 'create') return '';
+      if (args[0] === 'issue' && args[1] === 'create') {
+        liveIssues.push({
+          number: 122,
+          title: 'UI dropdown part',
+          state: 'OPEN',
+          labels: [{ name: 'enhancement' }, { name: 'model:carbon' }, { name: 'wave:1' }, { name: 'bundle:when-ui' }],
+          url: 'https://github.com/o/r/issues/122'
+        });
+        return 'https://github.com/o/r/issues/122\n';
+      }
+      if (args[0] === 'issue' && args[1] === 'view') {
+        return JSON.stringify(liveIssues[0]);
+      }
+      if (args[0] === 'issue' && args[1] === 'edit') {
+        liveIssues[0] = {
+          number: 121,
+          title: 'Parser part',
+          state: 'OPEN',
+          labels: [{ name: 'wave:1' }, { name: 'model:hydrogen' }],
+          url: 'https://github.com/o/r/issues/121'
+        };
+        return '';
+      }
+      if (args[0] === 'issue' && args[1] === 'list') {
+        return JSON.stringify(liveIssues);
+      }
+      return '';
+    };
+
+    const created = createWorkspaceIssue(ws.root, {
+      title: 'UI dropdown part',
+      modelTag: 'carbon',
+      wave: 1,
+      bundle: 'When-UI',
+      labels: ['enhancement', 'wave:9', 'bundle:other'],
+      availableModels: models,
+      execFn
+    });
+    assert.equal(created.waveLabel, 'wave:1');
+    assert.equal(created.bundleLabel, 'bundle:when-ui');
+    assert.equal(created.issue.wave, '1');
+    assert.equal(created.issue.bundle, 'when-ui');
+
+    // Verify listWorkspaceIssues sorts by wave, filters by wave/bundle, and returns bundle summary
+    const listed = listWorkspaceIssues(ws.root, { state: 'OPEN', sortBy: 'wave', execFn });
+    assert.deepEqual(listed.issues.map((i) => i.number), [122, 121]);
+    assert.equal(listed.bundles.length, 1);
+    assert.equal(listed.bundles[0].bundle, 'when-ui');
+    assert.equal(listed.bundles[0].wave, '1');
+    assert.equal(listed.bundles[0].recommendedModel, 'carbon');
+
+    const wave1Only = listWorkspaceIssues(ws.root, { wave: 1, execFn });
+    assert.deepEqual(wave1Only.issues.map((i) => i.number), [122]);
+    const bundleOnly = listWorkspaceIssues(ws.root, { bundle: 'bundle:when-ui', execFn });
+    assert.deepEqual(bundleOnly.issues.map((i) => i.number), [121, 122]);
+
+    // Swap wave:2 -> wave:1 on #121, then clear bundle via null
+    const updated = updateWorkspaceIssue(ws.root, {
+      issueNumber: 121,
+      wave: 1,
+      bundle: null,
+      availableModels: models,
+      execFn
+    });
+    assert.equal(updated.waveLabel, 'wave:1');
+    assert.deepEqual(updated.removedWaveLabels, ['wave:2']);
+    assert.equal(updated.bundleLabel, null);
+    assert.deepEqual(updated.removedBundleLabels, ['bundle:when-ui']);
+
+    // Failure Paths: invalid wave/bundle/sortBy filters and wave:*/bundle:* in addLabels
+    assert.throws(() => listWorkspaceIssues(ws.root, { wave: 0, execFn }), /CRITICAL: options\.wave/);
+    assert.throws(() => listWorkspaceIssues(ws.root, { sortBy: /** @type {any} */ ('priority'), execFn }), /CRITICAL: options\.sortBy/);
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 121, addLabels: ['wave:3'], availableModels: models }),
+      /CRITICAL: Use params\.wave instead of params\.addLabels/
+    );
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 121, addLabels: ['bundle:ui'], availableModels: models }),
+      /CRITICAL: Use params\.bundle instead of params\.addLabels/
     );
   } finally {
     ws.cleanup();

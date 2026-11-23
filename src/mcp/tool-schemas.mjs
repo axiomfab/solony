@@ -224,13 +224,16 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_list_issues',
-    description: 'List GitHub issues for the workspace from Solony GitHub integration, optionally filtered by state or category.',
+    description: 'List GitHub issues and bundle summaries for the workspace from Solony GitHub integration, optionally filtered by state, category, wave, or bundle, and optionally sorted by execution wave.',
     inputSchema: {
       type: 'object',
       properties: {
         ...WORKSPACE_PROPERTY,
         state: { type: 'string', enum: ['OPEN', 'CLOSED', 'ALL'], description: 'Filter by issue state (default ALL).' },
         type: { type: 'string', enum: ['bug', 'feature', 'task'], description: 'Filter by categorized issue type.' },
+        wave: { type: ['integer', 'string'], description: 'Optional execution wave filter (e.g. 1, 2, "1", or "wave:1").' },
+        bundle: { type: 'string', description: 'Optional issue bundle slug filter (e.g. "when-ui" or "bundle:when-ui").' },
+        sortBy: { type: 'string', enum: ['default', 'wave'], description: 'Optional sort order ("wave" sorts open issues naturally by wave:<N> with un-waved open issues after waved ones).' },
         forceRefresh: { type: 'boolean', description: 'When true, bypasses the in-memory cache, queries gh, and updates .solony/issues.json.' }
       },
       required: ['workspacePath'],
@@ -239,7 +242,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_create_issue',
-    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (auto-creating the label if missing) and immediately refresh .solony/issues.json.',
+    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (plus optional wave:<INTEGER> and bundle:<slug> labels, auto-creating missing labels in GitHub) and immediately refresh .solony/issues.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -250,10 +253,18 @@ export const TOOLS = Object.freeze([
           type: 'string',
           description: 'Required execution model tag (e.g. "hydrogen", "neon", "carbon", "model:hydrogen", or exact model id) matching task complexity.'
         },
+        wave: {
+          type: ['integer', 'string', 'null'],
+          description: 'Optional execution wave positive integer (e.g. 1, 2, or "wave:1"); attaches and auto-creates a wave:<INTEGER> GitHub label.'
+        },
+        bundle: {
+          type: ['string', 'null'],
+          description: 'Optional issue bundle slug (e.g. "when-ui" or "bundle:when-ui") to group related issues for a single worker; attaches and auto-creates a bundle:<slug> GitHub label.'
+        },
         labels: {
           type: ['string', 'array', 'null'],
           items: { type: 'string' },
-          description: 'Optional additional non-model labels (e.g. ["enhancement"] or "bug, ui").'
+          description: 'Optional additional non-directive labels (e.g. ["enhancement"] or "bug, ui").'
         }
       },
       required: ['workspacePath', 'title', 'modelTag'],
@@ -262,7 +273,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_issue',
-    description: 'Update an existing GitHub issue via gh (title, body, labels, and/or modelTag). When modelTag is provided, validates it, auto-creates the model:<tag> label if missing, and swaps out any old model:* labels so at most one remains.',
+    description: 'Update an existing GitHub issue via gh (title, body, labels, modelTag, wave, and/or bundle). Validates modelTag/wave/bundle, auto-creates missing labels in GitHub, and swaps or clears (null) old model:*, wave:*, and bundle:* labels so at most one of each remains.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -274,10 +285,18 @@ export const TOOLS = Object.freeze([
           type: ['string', 'null'],
           description: 'Updated execution model tag (e.g. "hydrogen", "neon", "carbon", or exact model id) when scope/complexity changes.'
         },
+        wave: {
+          type: ['integer', 'string', 'null'],
+          description: 'Execution wave positive integer (e.g. 1, 2, or "wave:1") to set/swap wave:<INTEGER>, or null to remove wave:* labels.'
+        },
+        bundle: {
+          type: ['string', 'null'],
+          description: 'Issue bundle slug (e.g. "when-ui" or "bundle:when-ui") to set/swap bundle:<slug>, or null to unbundle (remove bundle:* labels).'
+        },
         addLabels: {
           type: ['string', 'array', 'null'],
           items: { type: 'string' },
-          description: 'Optional non-model labels to add.'
+          description: 'Optional non-directive labels to add.'
         },
         removeLabels: {
           type: ['string', 'array', 'null'],

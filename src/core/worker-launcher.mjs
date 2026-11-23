@@ -13,7 +13,7 @@ import {
   normalizePath
 } from './git-resolver.mjs';
 import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
-import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
+import { ISSUE_BUNDLE_SLUG_RE, categorizeIssue, extractInlineBundleTag, extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
 import { extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { normalizeSessionRoadmapIds } from './session-manager.mjs';
 
@@ -51,7 +51,7 @@ const MODEL_ID_REGEX = /^[a-zA-Z0-9._/@-]+$/;
 const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 'custom_branch']);
 
 function cleanRawTitle(rawTitle, roadmapItemId = null, roadmapItemIds = []) {
-  let clean = extractInlineWaveTag(extractInlineModelTag(rawTitle).cleanText).cleanText
+  let clean = extractInlineBundleTag(extractInlineWaveTag(extractInlineModelTag(rawTitle).cleanText).cleanText).cleanText
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestones?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing Roadmap Milestone\s*(\[[^\]]+\])?\s*/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+/i, '')
@@ -305,6 +305,58 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     : (issuesExplicit ? [] : (milestoneIssues.length > 0 ? milestoneIssues : titleIssueRefs));
   const resolvedIssue = resolvedIssues.length > 0 ? resolvedIssues[0] : null;
 
+  let explicitBundle = null;
+  if (options.bundle !== undefined && options.bundle !== null) {
+    if (typeof options.bundle !== 'string') {
+      throw new TypeError('CRITICAL: options.bundle must be a string or null when provided.');
+    }
+    const cleanBundle = options.bundle.trim().toLowerCase().replace(/^bundle:\s*/i, '').trim();
+    if (cleanBundle) {
+      if (!ISSUE_BUNDLE_SLUG_RE.test(cleanBundle)) {
+        throw new TypeError(`CRITICAL: options.bundle '${options.bundle}' has invalid syntax.`);
+      }
+      explicitBundle = cleanBundle;
+    }
+  }
+
+  let inferredBundle = null;
+  const bundledIssueSummaries = [];
+  if (resolvedIssues.length > 1) {
+    const issuesFile = join(root, '.solony', 'issues.json');
+    const localIssues = existsSync(issuesFile) ? readJsonSafe(issuesFile, null) : null;
+    if (Array.isArray(localIssues)) {
+      const byNum = new Map();
+      const indexIssue = (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+        try {
+          const cat = categorizeIssue(raw);
+          byNum.set(cat.number, cat);
+          for (const sub of cat.subIssues || []) byNum.set(sub.number, sub);
+        } catch { /* ignore malformed cached issue */ }
+      };
+      for (const raw of localIssues) indexIssue(raw);
+
+      const matchedBundles = new Set();
+      let allMatchedHaveBundle = true;
+      for (const ref of resolvedIssues) {
+        const num = Number.parseInt(ref.slice(1), 10);
+        const hit = byNum.get(num);
+        if (hit && hit.title && hit.title !== `#${num}`) {
+          bundledIssueSummaries.push({ ref, title: hit.title.replace(/[\r\n\]]+/g, ' ').trim() });
+        }
+        if (hit && hit.bundle) {
+          matchedBundles.add(hit.bundle);
+        } else {
+          allMatchedHaveBundle = false;
+        }
+      }
+      if (allMatchedHaveBundle && matchedBundles.size === 1) {
+        inferredBundle = [...matchedBundles][0];
+      }
+    }
+  }
+  const bundle = explicitBundle || inferredBundle;
+
   let customBranch = null;
   if (branchStrategy === 'custom_branch') {
     if (typeof options.customBranch !== 'string' || !options.customBranch.trim()) {
@@ -335,6 +387,8 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     issuesExplicit,
     resolvedIssue,
     resolvedIssues,
+    bundle,
+    bundledIssueSummaries,
     customBranch,
     formattedTitle,
     cleanPromptTitle,
@@ -360,6 +414,11 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   }
 
   const promptSections = [`${modePrefix}${corePrompt}`];
+  if (plan.resolvedIssues.length > 1 && Array.isArray(plan.bundledIssueSummaries) && plan.bundledIssueSummaries.length > 0) {
+    const bundlePrefix = plan.bundle ? `bundle:${plan.bundle} — ` : '';
+    const itemList = plan.bundledIssueSummaries.map((s) => `${s.ref} (${s.title})`).join('; ');
+    promptSections.push(`[Bundled Issues Context: ${bundlePrefix}${itemList} — resolve all bundled issues cohesively in this single branch]`);
+  }
   if (plan.model !== 'default') promptSections.push(`[Execution Model Preference: ${plan.model}]`);
   if (worktreeInfo.isLinkedWorktree) {
     promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into main to the user via the Solony UI]`);
@@ -377,6 +436,7 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
       milestoneId: plan.milestoneId,
       roadmapItemIds: plan.milestoneIds,
       ...(plan.issuesExplicit ? { issuesExplicit: true } : {}),
+      ...(plan.bundle ? { bundle: plan.bundle } : {}),
       issue: plan.resolvedIssue,
       issues: plan.resolvedIssues,
       executionMode: plan.executionMode,
@@ -415,6 +475,7 @@ function* ensureCustomBranchWorktreeSteps(root, customBranch) {
 
 function resolveIsolatedWorktreeKey(plan) {
   if (plan.milestoneId) return plan.milestoneId;
+  if (plan.bundle) return `bundle-${plan.bundle}`;
   if (plan.resolvedIssue) return `issue-${plan.resolvedIssue.replace(/^#/, '')}`;
   return 'worker';
 }

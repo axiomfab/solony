@@ -544,9 +544,32 @@
     return details ? details.modelId : null;
   }
 
+  function rankModalModelComplexity(modelTagOrId) {
+    if (typeof modelTagOrId !== 'string' || !modelTagOrId.trim()) return 0;
+    const clean = modelTagOrId.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
+    if (!clean || clean === 'default') return 0;
+    let effortBonus = 2;
+    const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
+    if (effortMatch) {
+      const eff = effortMatch[1];
+      effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
+    }
+    let familyRank = 25;
+    if (clean.includes('orchestrator')) familyRank = 75;
+    else if (clean.includes('opus')) familyRank = 65;
+    else if (clean.includes('carbon')) familyRank = 60;
+    else if (clean.includes('argon')) familyRank = 50;
+    else if (clean.includes('sonnet')) familyRank = 45;
+    else if (clean.includes('neon')) familyRank = 35;
+    else if (clean.includes('gpt-oss')) familyRank = 30;
+    else if (clean.includes('hydrogen')) familyRank = 20;
+    else if (clean.includes('flash')) familyRank = 10;
+    return familyRank + effortBonus;
+  }
+
   /**
-   * Resolves the first matching `recommendedModel` details (from GitHub `model:<tag>` label or
-   * inline `[model:<tag>]` tag) across selected GitHub issue references (`#108`, `108`).
+   * Resolves the highest-complexity matching `recommendedModel` details (from GitHub `model:<tag>` label
+   * or inline `[model:<tag>]` tag) across selected GitHub issue references (`#108`, `108`).
    *
    * @param {Array<object>} issuesOrCatalog
    * @param {Array<string|number>} issueRefs
@@ -580,6 +603,8 @@
       }
     }
 
+    let bestDetails = null;
+    let bestRank = -1;
     for (const rawRef of issueRefs) {
       const num = typeof rawRef === 'number'
         ? rawRef
@@ -591,24 +616,28 @@
       if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
       const resolved = resolveModelIdForTag(recTag, effectiveModels);
       if (resolved) {
-        const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
-        const modelLabel = resolved === 'default'
-          ? 'Workspace Default'
-          : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
-              ? matchedModel.label.trim()
-              : resolved);
-        const issueId = `#${num}`;
-        return {
-          sourceKind: 'issue',
-          issueId,
-          milestoneId: issueId,
-          tag: recTag.toLowerCase(),
-          modelId: resolved,
-          modelLabel
-        };
+        const rank = rankModalModelComplexity(resolved);
+        if (rank > bestRank) {
+          bestRank = rank;
+          const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
+          const modelLabel = resolved === 'default'
+            ? 'Workspace Default'
+            : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
+                ? matchedModel.label.trim()
+                : resolved);
+          const issueId = `#${num}`;
+          bestDetails = {
+            sourceKind: 'issue',
+            issueId,
+            milestoneId: issueId,
+            tag: recTag.toLowerCase(),
+            modelId: resolved,
+            modelLabel
+          };
+        }
       }
     }
-    return null;
+    return bestDetails;
   }
 
   /**
@@ -1094,6 +1123,7 @@
       preselectedMilestoneId,
       preselectedMilestoneIds,
       preselectedIssues,
+      preselectedBundle,
       preselectedTitle,
       escapeHtml,
       buildRoadmapOptions,
@@ -1130,6 +1160,12 @@
     const initialIssues = preselectedIssues !== undefined
       ? chipPicker.normalizePickerValues('issues', preselectedIssues)
       : chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, initialRoadmapIds);
+    if (preselectedBundle !== undefined && preselectedBundle !== null && typeof preselectedBundle !== 'string') {
+      throw new TypeError('CRITICAL: ctx.preselectedBundle must be a string or null when provided.');
+    }
+    const cleanPreselectedBundle = (typeof preselectedBundle === 'string' && preselectedBundle.trim())
+      ? preselectedBundle.trim().toLowerCase().replace(/^bundle:\s*/i, '').trim()
+      : null;
 
     const effectiveModels = (Array.isArray(availableModels) && availableModels.length > 0)
       ? availableModels
@@ -1162,6 +1198,7 @@
     let attemptCount = 0;
     let cachedLaunch = null;
     let userEditedIssues = preselectedIssues !== undefined;
+    let userMutatedIssuesAfterOpen = false;
     let userEditedModel = false;
     let userEditedMode = false;
     let latestRoadmapIds = initialRoadmapIds;
@@ -1169,11 +1206,29 @@
     let lwRmPicker = null;
     let lwIssuePicker = null;
 
+    const resolveEffectiveBundleForSelection = (selectedRefs) => {
+      if (!Array.isArray(selectedRefs) || selectedRefs.length === 0) return null;
+      if (!userMutatedIssuesAfterOpen && cleanPreselectedBundle) {
+        return cleanPreselectedBundle;
+      }
+      if (selectedRefs.length < 2) return null;
+      const byNum = new Map(issueCatalog.map((c) => [Number(c.number), c]));
+      const slugs = new Set();
+      for (const ref of selectedRefs) {
+        const num = parseInt(String(ref || '').replace(/\D+/g, ''), 10);
+        const hit = byNum.get(num);
+        if (!hit || !hit.bundle) return null;
+        slugs.add(hit.bundle);
+      }
+      return slugs.size === 1 ? [...slugs][0] : null;
+    };
+
     const buildClientLaunchSignature = (fields) => JSON.stringify({
       milestoneId: fields.milestoneId || null,
       roadmapItemIds: fields.roadmapItemIds || [],
       issues: fields.issues || [],
       issuesExplicit: Boolean(fields.issuesExplicit),
+      ...(fields.bundle ? { bundle: fields.bundle } : {}),
       title: fields.title,
       executionMode: fields.executionMode,
       model: fields.model,
@@ -1230,9 +1285,11 @@
 
       if (pendingIssueTyped) {
         userEditedIssues = true;
+        userMutatedIssuesAfterOpen = true;
       }
 
       const milestoneId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
+      const effectiveBundle = milestoneId ? null : resolveEffectiveBundleForSelection(selectedIssues);
       const rawTitle = doc.getElementById('inp-lw-title').value.trim();
       const executionMode = doc.getElementById('inp-lw-mode').value;
       const model = doc.getElementById('inp-lw-model').value;
@@ -1246,7 +1303,9 @@
 
       const fallbackTitle = milestoneId
         ? `Milestone ${milestoneId} Execution`
-        : (selectedIssues.length > 0 ? `Issue ${selectedIssues[0]} Execution` : 'New Worker Initiative');
+        : (effectiveBundle
+            ? `Bundle ${effectiveBundle} (${selectedIssues.join(', ')})`
+            : (selectedIssues.length > 0 ? `Issue ${selectedIssues[0]} Execution` : 'New Worker Initiative'));
       const title = rawTitle || fallbackTitle;
       const issuesExplicit = Boolean(userEditedIssues && selectedIssues.length === 0);
 
@@ -1260,6 +1319,7 @@
         roadmapItemIds,
         issues: selectedIssues,
         issuesExplicit,
+        bundle: effectiveBundle,
         title,
         executionMode,
         model,
@@ -1283,6 +1343,7 @@
           ...(roadmapItemIds.length > 1 ? { roadmapItemIds } : {}),
           ...(selectedIssues.length > 0 || userEditedIssues ? { issues: selectedIssues } : {}),
           ...(issuesExplicit ? { issuesExplicit: true } : {}),
+          ...(effectiveBundle ? { bundle: effectiveBundle } : {}),
           title,
           executionMode,
           model,
@@ -1430,6 +1491,7 @@
       catalog: issueCatalog,
       onChange: (nextIssueRefs, meta) => {
         userEditedIssues = true;
+        userMutatedIssuesAfterOpen = true;
         latestIssueRefs = nextIssueRefs;
         if (!userEditedModel) {
           const currentModelSelect = doc.getElementById('inp-lw-model');

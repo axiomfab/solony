@@ -194,7 +194,7 @@ export function executeToolCall(name, args, context = {}) {
       });
     case 'solony_list_issues': {
       const listOpts = {};
-      for (const k of ['state', 'type', 'forceRefresh']) {
+      for (const k of ['state', 'type', 'wave', 'bundle', 'sortBy', 'forceRefresh']) {
         if (args[k] !== undefined) listOpts[k] = args[k];
       }
       if (context.execFn) listOpts.execFn = context.execFn;
@@ -205,6 +205,8 @@ export function executeToolCall(name, args, context = {}) {
         title: /** @type {string} */ (args.title),
         modelTag: /** @type {string} */ (args.modelTag),
         ...(args.body !== undefined ? { body: /** @type {string|null} */ (args.body) } : {}),
+        ...(args.wave !== undefined ? { wave: /** @type {number|string|null} */ (args.wave) } : {}),
+        ...(args.bundle !== undefined ? { bundle: /** @type {string|null} */ (args.bundle) } : {}),
         ...(args.labels !== undefined ? { labels: /** @type {string|string[]|null} */ (args.labels) } : {}),
         ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
         ...(context.execFn ? { execFn: context.execFn } : {})
@@ -217,6 +219,8 @@ export function executeToolCall(name, args, context = {}) {
         ...(args.title !== undefined ? { title: /** @type {string|null} */ (args.title) } : {}),
         ...(args.body !== undefined ? { body: /** @type {string|null} */ (args.body) } : {}),
         ...(args.modelTag !== undefined ? { modelTag: /** @type {string|null} */ (args.modelTag) } : {}),
+        ...(args.wave !== undefined ? { wave: /** @type {number|string|null} */ (args.wave) } : {}),
+        ...(args.bundle !== undefined ? { bundle: /** @type {string|null} */ (args.bundle) } : {}),
         ...(args.addLabels !== undefined ? { addLabels: /** @type {string|string[]|null} */ (args.addLabels) } : {}),
         ...(args.removeLabels !== undefined ? { removeLabels: /** @type {string|string[]|null} */ (args.removeLabels) } : {}),
         ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
