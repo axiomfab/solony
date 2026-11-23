@@ -75,6 +75,7 @@ export function normalizeCheckpointStatus(rawStatus, percent) {
 const KNOWN_LAUNCHER_BRACKET_PREFIXES = [
   'execution model preference',
   'worktree isolation',
+  'bundled issues context',
   'solony',
   'sessionstart',
   'preinvocation'
@@ -82,7 +83,7 @@ const KNOWN_LAUNCHER_BRACKET_PREFIXES = [
 
 /**
  * Strips internal Solony and launcher scaffolding tags (`[Execution Model Preference: ...]`,
- * `[Worktree Isolation: ...]`, `[Solony ...]`, `[SessionStart ...]`, `[PreInvocation ...]`),
+ * `[Worktree Isolation: ...]`, `[Bundled Issues Context: ...]`, `[Solony ...]`, `[SessionStart ...]`, `[PreInvocation ...]`),
  * orphaned worktree commit/merge clauses, and trailing truncated/unclosed metadata prefixes.
  * @param {string} rawText
  * @returns {string}
@@ -92,7 +93,7 @@ export function stripLauncherMetadataTags(rawText) {
     throw new TypeError('CRITICAL: rawText must be a string.');
   }
   let clean = rawText.replace(
-    /\[(?:Execution Model Preference|Worktree Isolation|Solony|SessionStart|PreInvocation)[^\]]*\]/gi,
+    /\[(?:Execution Model Preference|Worktree Isolation|Bundled Issues Context|Solony|SessionStart|PreInvocation)[^\]]*\]/gi,
     ' '
   );
   clean = clean.replace(

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, ensureGitExclude } from './git-resolver.mjs';
-import { WAVE_VALUE_REGEX, extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown } from './roadmap-parser.mjs';
+import { WAVE_VALUE_REGEX, compareWaveValues, extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 
 const CACHE_TTL_MS = 60_000;
@@ -368,6 +368,7 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
           cat.recommendedModel = cat.recommendedModel || existing.recommendedModel || null;
           cat.wave = cat.wave || existing.wave || null;
           cat.executionMode = cat.executionMode || existing.executionMode || null;
+          cat.bundle = cat.bundle || existing.bundle || null;
         }
       }
       if (!cat.parentIssueNumber && existing && Number.isInteger(existing.parentIssueNumber)) {
@@ -598,15 +599,80 @@ export function normalizeSessionIssues(input) {
 }
 
 const ISSUE_MODEL_TAG_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
+export const ISSUE_BUNDLE_SLUG_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+export const ISSUE_WAVE_INT_RE = /^[1-9]\d*$/;
 const ISSUE_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
 const MAX_SUBISSUE_DEPTH = 8;
 
 /**
- * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`)
+ * Extracts an inline `[bundle:<slug>]` tag from an issue title while ignoring backtick-quoted spans.
+ * @param {string} rawText
+ * @returns {{ cleanText: string, bundle: string|null }}
+ */
+export function extractInlineBundleTag(rawText) {
+  if (typeof rawText !== 'string') {
+    throw new TypeError('CRITICAL: rawText must be a string.');
+  }
+  let bundle = null;
+  const stripped = rawText.replace(
+    /(`[^`]*`)|(\[\s*bundle:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+    (_full, codeSpan, _bundleToken, slug) => {
+      if (codeSpan !== undefined) {
+        return codeSpan;
+      }
+      bundle = slug.trim().toLowerCase();
+      return '';
+    }
+  );
+  const cleanText = stripped
+    .split(/(`[^`]*`)/g)
+    .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('')
+    .trim();
+  return { cleanText, bundle };
+}
+
+/**
+ * Computes a numeric complexity rank for a `model:<tag>` shorthand or full model ID so bundled
+ * issues automatically preselect the highest-capability model recommended across their members.
+ * @param {string|null|undefined} modelTag
+ * @returns {number}
+ */
+export function rankIssueModelComplexity(modelTag) {
+  if (modelTag === null || modelTag === undefined) return 0;
+  if (typeof modelTag !== 'string') {
+    throw new TypeError('CRITICAL: modelTag must be a string, null, or undefined.');
+  }
+  const clean = modelTag.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
+  if (!clean || clean === 'default') return 0;
+
+  let effortBonus = 2; // default medium
+  const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
+  if (effortMatch) {
+    const eff = effortMatch[1];
+    effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
+  }
+
+  let familyRank = 25;
+  if (clean.includes('orchestrator')) familyRank = 75;
+  else if (clean.includes('opus')) familyRank = 65;
+  else if (clean.includes('carbon')) familyRank = 60;
+  else if (clean.includes('argon')) familyRank = 50;
+  else if (clean.includes('sonnet')) familyRank = 45;
+  else if (clean.includes('neon')) familyRank = 35;
+  else if (clean.includes('gpt-oss')) familyRank = 30;
+  else if (clean.includes('hydrogen')) familyRank = 20;
+  else if (clean.includes('flash')) familyRank = 10;
+
+  return familyRank + effortBonus;
+}
+
+/**
+ * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`, `bundle:<slug>`)
  * from a GitHub issue's `labels` array and separates non-directive `displayLabels`.
  *
  * @param {Array<string|{ name?: string }>} labels
- * @returns {{ recommendedModel: string|null, wave: string|null, executionMode: 'standard'|'plan'|'goal'|'boost'|null, displayLabels: string[] }}
+ * @returns {{ recommendedModel: string|null, wave: string|null, executionMode: 'standard'|'plan'|'goal'|'boost'|null, bundle: string|null, displayLabels: string[] }}
  */
 export function parseIssueWorkerLabels(labels) {
   if (!Array.isArray(labels)) {
@@ -615,6 +681,7 @@ export function parseIssueWorkerLabels(labels) {
   let recommendedModel = null;
   let wave = null;
   let executionMode = null;
+  let bundle = null;
   const displayLabels = [];
 
   for (let i = 0; i < labels.length; i += 1) {
@@ -647,6 +714,15 @@ export function parseIssueWorkerLabels(labels) {
       continue;
     }
 
+    const bundleMatch = rawName.match(/^bundle:\s*(.+)$/i);
+    if (bundleMatch) {
+      const candidate = bundleMatch[1].trim().toLowerCase();
+      if (ISSUE_BUNDLE_SLUG_RE.test(candidate)) {
+        bundle = candidate;
+      }
+      continue;
+    }
+
     const modeMatch = rawName.match(/^(?:mode|exec):\s*(.+)$/i);
     if (modeMatch) {
       const candidate = modeMatch[1].trim().toLowerCase().replace(/^\//, '');
@@ -663,6 +739,7 @@ export function parseIssueWorkerLabels(labels) {
     recommendedModel,
     wave,
     executionMode,
+    bundle,
     displayLabels
   };
 }
@@ -706,6 +783,7 @@ function categorizeIssueAtDepth(issue, depth) {
   const parsedLabels = parseIssueWorkerLabels(labelNames);
   const inlineModel = extractInlineModelTag(title);
   const inlineWave = extractInlineWaveTag(inlineModel.cleanText);
+  const inlineBundle = extractInlineBundleTag(inlineWave.cleanText);
 
   const explicitModel = (typeof issue.recommendedModel === 'string' && ISSUE_MODEL_TAG_RE.test(issue.recommendedModel.trim().toLowerCase()))
     ? issue.recommendedModel.trim().toLowerCase()
@@ -716,12 +794,16 @@ function categorizeIssueAtDepth(issue, depth) {
   const explicitMode = (typeof issue.executionMode === 'string' && ISSUE_EXECUTION_MODES.has(issue.executionMode.trim().toLowerCase()))
     ? issue.executionMode.trim().toLowerCase()
     : null;
+  const explicitBundle = (typeof issue.bundle === 'string' && ISSUE_BUNDLE_SLUG_RE.test(issue.bundle.trim().toLowerCase()))
+    ? issue.bundle.trim().toLowerCase()
+    : null;
 
   const recommendedModel = parsedLabels.recommendedModel || explicitModel || inlineModel.recommendedModel || null;
   const wave = parsedLabels.wave || explicitWave || inlineWave.wave || null;
   const executionMode = parsedLabels.executionMode || explicitMode || null;
+  const bundle = parsedLabels.bundle || explicitBundle || inlineBundle.bundle || null;
 
-  const titleLower = inlineWave.cleanText.toLowerCase();
+  const titleLower = inlineBundle.cleanText.toLowerCase();
   const hasBugLabel = parsedLabels.displayLabels.some((l) => /bug|defect|regression|error|crash|fix/.test(l));
   const hasFeatLabel = parsedLabels.displayLabels.some((l) => /enhancement|feature|feat|request/.test(l));
   const hasBugTitle = /\[bug\]|\bfix\b|\bbug\b|\berror\b|\bcrash\b/.test(titleLower);
@@ -778,6 +860,7 @@ function categorizeIssueAtDepth(issue, depth) {
     recommendedModel,
     wave,
     executionMode,
+    bundle,
     parentIssueNumber,
     subIssues,
     subIssuesSummary
@@ -786,6 +869,110 @@ function categorizeIssueAtDepth(issue, depth) {
 
 export function categorizeIssue(issue) {
   return categorizeIssueAtDepth(issue, 0);
+}
+
+/**
+ * Returns a new shallow-copied array of GitHub issues sorted naturally by execution `wave`
+ * (`1 < 1a < 2 < 10`, with un-waved open issues after waved open issues and `CLOSED` issues last).
+ *
+ * @param {Array<object>} issues
+ * @returns {Array<object>}
+ */
+export function sortIssuesByWave(issues) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  for (let i = 0; i < issues.length; i += 1) {
+    const entry = issues[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
+    }
+  }
+  return [...issues].sort((a, b) => {
+    const aClosed = String(a.state || 'OPEN').toUpperCase() === 'CLOSED';
+    const bClosed = String(b.state || 'OPEN').toUpperCase() === 'CLOSED';
+    if (aClosed !== bClosed) return aClosed ? 1 : -1;
+    if (aClosed && bClosed) return 0;
+    const waveA = a.wave !== undefined ? a.wave : categorizeIssue(a).wave;
+    const waveB = b.wave !== undefined ? b.wave : categorizeIssue(b).wave;
+    return compareWaveValues(waveA, waveB);
+  });
+}
+
+/**
+ * Aggregates workspace GitHub issues carrying `bundle:<slug>` labels into wave-ordered bundle summaries
+ * with effective wave (earliest wave across open members) and highest-complexity recommended model.
+ *
+ * @param {Array<object>} issues
+ * @returns {Array<{ bundle: string, wave: string|null, recommendedModel: string|null, executionMode: string|null, openIssueNumbers: number[], closedIssueNumbers: number[], issueNumbers: number[], total: number, completed: number }>}
+ */
+export function summarizeIssueBundles(issues) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  const buckets = new Map();
+  for (let i = 0; i < issues.length; i += 1) {
+    const raw = issues[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
+    }
+    const iss = raw.bundle !== undefined ? raw : categorizeIssue(raw);
+    const slug = typeof iss.bundle === 'string' && iss.bundle.trim() ? iss.bundle.trim().toLowerCase() : null;
+    if (!slug) continue;
+    if (!buckets.has(slug)) {
+      buckets.set(slug, []);
+    }
+    buckets.get(slug).push(iss);
+  }
+
+  const summaries = [];
+  for (const [bundle, members] of buckets.entries()) {
+    const sortedMembers = [...members].sort((a, b) => a.number - b.number);
+    const openMembers = sortedMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() !== 'CLOSED');
+    const closedMembers = sortedMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED');
+    const activePool = openMembers.length > 0 ? openMembers : sortedMembers;
+
+    let effectiveWave = null;
+    for (const m of activePool) {
+      if (m.wave && (effectiveWave === null || compareWaveValues(m.wave, effectiveWave) < 0)) {
+        effectiveWave = String(m.wave);
+      }
+    }
+
+    let bestModel = null;
+    let bestModelRank = 0;
+    for (const m of activePool) {
+      if (typeof m.recommendedModel === 'string' && m.recommendedModel.trim()) {
+        const rank = rankIssueModelComplexity(m.recommendedModel);
+        if (rank > bestModelRank) {
+          bestModelRank = rank;
+          bestModel = m.recommendedModel.trim().toLowerCase();
+        }
+      }
+    }
+
+    const modeMember = activePool.find((m) => typeof m.executionMode === 'string' && m.executionMode.trim());
+    summaries.push({
+      bundle,
+      wave: effectiveWave,
+      recommendedModel: bestModel,
+      executionMode: modeMember ? modeMember.executionMode : null,
+      openIssueNumbers: openMembers.map((m) => m.number),
+      closedIssueNumbers: closedMembers.map((m) => m.number),
+      issueNumbers: sortedMembers.map((m) => m.number),
+      total: sortedMembers.length,
+      completed: closedMembers.length
+    });
+  }
+
+  return summaries.sort((a, b) => {
+    const aAllClosed = a.openIssueNumbers.length === 0;
+    const bAllClosed = b.openIssueNumbers.length === 0;
+    if (aAllClosed !== bAllClosed) return aAllClosed ? 1 : -1;
+    const waveCmp = compareWaveValues(a.wave, b.wave);
+    if (waveCmp !== 0) return waveCmp;
+    return a.bundle.localeCompare(b.bundle);
+  });
 }
 
 export function fetchGitHubIssues(canonicalRoot, options = {}) {

@@ -2959,3 +2959,36 @@ button.issue-worker-badge.is-working:hover {
   padding: 0;
 }
 
+/* #114: Issue Bundling (bundle:<slug>) */
+.issue-bundle-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  color: #fcd34d;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.issue-bundle-pill.is-closed {
+  opacity: 0.65;
+}
+
+.issue-bundle-row {
+  border-color: rgba(251, 191, 36, 0.2);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.issue-bundle-row:hover {
+  border-color: rgba(251, 191, 36, 0.38);
+  background: rgba(251, 191, 36, 0.05);
+}
+
+.issue-bundle-status {
+  cursor: default;
+  pointer-events: none;
+}
+
+

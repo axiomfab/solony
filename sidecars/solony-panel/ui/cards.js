@@ -730,6 +730,7 @@
     }
     let wave = null;
     let recommendedModel = null;
+    let bundle = null;
     const withoutModel = rawText.replace(
       /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
       (_full, codeSpan, _tok, tag) => {
@@ -746,12 +747,20 @@
         return '';
       }
     );
-    const cleanText = withoutWave
+    const withoutBundle = withoutWave.replace(
+      /(`[^`]*`)|(\[\s*bundle:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _tok, slug) => {
+        if (codeSpan !== undefined) return codeSpan;
+        bundle = slug.trim().toLowerCase();
+        return '';
+      }
+    );
+    const cleanText = withoutBundle
       .split(/(`[^`]*`)/g)
       .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
       .join('')
       .trim();
-    return { cleanText, wave, recommendedModel };
+    return { cleanText, wave, recommendedModel, bundle };
   }
 
   function normalizeWaveValueUi(rawWave, paramName) {
@@ -3140,14 +3149,16 @@
 
   const ISSUE_LABEL_MODEL_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
   const ISSUE_LABEL_WAVE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+  const ISSUE_LABEL_BUNDLE_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
   const REDUNDANT_TYPE_LABELS = new Set(['bug', 'enhancement', 'feature', 'feat']);
 
   function extractIssueLabelDirectivesUi(labels) {
     if (!Array.isArray(labels)) {
-      return { recommendedModel: null, wave: null, displayLabels: [] };
+      return { recommendedModel: null, wave: null, bundle: null, displayLabels: [] };
     }
     let recommendedModel = null;
     let wave = null;
+    let bundle = null;
     const displayLabels = [];
     for (const raw of labels) {
       const name = typeof raw === 'string'
@@ -3166,12 +3177,197 @@
         if (ISSUE_LABEL_WAVE_RE.test(candidate)) wave = candidate;
         continue;
       }
+      const bundleMatch = name.match(/^bundle:\s*(.+)$/i);
+      if (bundleMatch) {
+        const candidate = bundleMatch[1].trim().toLowerCase();
+        if (ISSUE_LABEL_BUNDLE_RE.test(candidate)) bundle = candidate;
+        continue;
+      }
       if (/^(?:mode|exec):\s*.+$/i.test(name)) {
         continue;
       }
       displayLabels.push(name.toLowerCase());
     }
-    return { recommendedModel, wave, displayLabels };
+    return { recommendedModel, wave, bundle, displayLabels };
+  }
+
+  /**
+   * Resolves the effective `bundle:<slug>` label or inline `[bundle:<slug>]` tag on a GitHub issue.
+   * @param {object|null|undefined} issue
+   * @returns {string|null}
+   */
+  function resolveEffectiveIssueBundle(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
+    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).bundle;
+    if (fromLabels) return fromLabels;
+    if (typeof issue.bundle === 'string' && ISSUE_LABEL_BUNDLE_RE.test(issue.bundle.trim().toLowerCase())) {
+      return issue.bundle.trim().toLowerCase();
+    }
+    if (typeof issue.title === 'string' && issue.title) {
+      return extractInlineRoadmapTagsUi(issue.title).bundle;
+    }
+    return null;
+  }
+
+  function rankModelComplexityUi(modelTag) {
+    if (typeof modelTag !== 'string' || !modelTag.trim()) return 0;
+    const clean = modelTag.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
+    if (!clean || clean === 'default') return 0;
+    let effortBonus = 2;
+    const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
+    if (effortMatch) {
+      const eff = effortMatch[1];
+      effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
+    }
+    let familyRank = 25;
+    if (clean.includes('orchestrator')) familyRank = 75;
+    else if (clean.includes('opus')) familyRank = 65;
+    else if (clean.includes('carbon')) familyRank = 60;
+    else if (clean.includes('argon')) familyRank = 50;
+    else if (clean.includes('sonnet')) familyRank = 45;
+    else if (clean.includes('neon')) familyRank = 35;
+    else if (clean.includes('gpt-oss')) familyRank = 30;
+    else if (clean.includes('hydrogen')) familyRank = 20;
+    else if (clean.includes('flash')) familyRank = 10;
+    return familyRank + effortBonus;
+  }
+
+  function formatBundleDisplayTitle(bundleSlug) {
+    return String(bundleSlug || '')
+      .trim()
+      .split(/[._-]+/)
+      .filter(Boolean)
+      .map((word) => (word.length <= 3 && /^(?:ui|api|cli|mcp|css|dom|git|pr|id|db|os|ux)$/i.test(word)
+        ? word.toUpperCase()
+        : `${word.charAt(0).toUpperCase()}${word.slice(1)}`))
+      .join(' ') || String(bundleSlug || '').trim();
+  }
+
+  function formatBundleLaunchTitle(bundleSlug, openMembers) {
+    const humanName = formatBundleDisplayTitle(bundleSlug);
+    const ordered = [...openMembers].sort((a, b) => (Number(a?.number) || 0) - (Number(b?.number) || 0));
+    const firstRaw = ordered[0] && typeof ordered[0].title === 'string'
+      ? extractInlineRoadmapTagsUi(ordered[0].title).cleanText
+      : '';
+    if (ordered.length === 1 && firstRaw) {
+      return firstRaw;
+    }
+    const refs = ordered.map((m) => `#${m.number}`).join(', ');
+    return `Bundle ${humanName} (${refs})`;
+  }
+
+  /**
+   * Groups open top-level GitHub issues sharing a `bundle:<slug>` label into collapsible
+   * bundle group entries while leaving unbundled open issues in place.
+   *
+   * @param {Array<object>} openIssues
+   * @param {Array<object>} [allIssues=openIssues]
+   * @returns {Array<object>}
+   */
+  function groupOpenIssuesIntoBundles(openIssues, allIssues = openIssues) {
+    if (!Array.isArray(openIssues)) {
+      throw new TypeError('CRITICAL: openIssues must be an Array.');
+    }
+    if (!Array.isArray(allIssues)) {
+      throw new TypeError('CRITICAL: allIssues must be an Array when provided.');
+    }
+    const openByBundle = new Map();
+    for (let i = 0; i < openIssues.length; i += 1) {
+      const iss = openIssues[i];
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) {
+        throw new TypeError(`CRITICAL: openIssues[${i}] must be a non-null plain object.`);
+      }
+      const slug = resolveEffectiveIssueBundle(iss);
+      if (!slug) continue;
+      if (!openByBundle.has(slug)) openByBundle.set(slug, []);
+      openByBundle.get(slug).push(iss);
+    }
+    if (openByBundle.size === 0) {
+      return [...openIssues];
+    }
+
+    const allByBundle = new Map();
+    for (const iss of allIssues) {
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) continue;
+      const slug = resolveEffectiveIssueBundle(iss);
+      if (!slug || !openByBundle.has(slug)) continue;
+      if (!allByBundle.has(slug)) allByBundle.set(slug, []);
+      allByBundle.get(slug).push(iss);
+    }
+
+    const emittedBundles = new Set();
+    const out = [];
+    for (const iss of openIssues) {
+      const slug = resolveEffectiveIssueBundle(iss);
+      if (!slug) {
+        out.push(iss);
+        continue;
+      }
+      if (emittedBundles.has(slug)) continue;
+      emittedBundles.add(slug);
+
+      const openMembers = openByBundle.get(slug) || [iss];
+      const allMembers = allByBundle.get(slug) || openMembers;
+
+      let effectiveWave = null;
+      let bestModel = null;
+      let bestModelRank = 0;
+      const workerMap = new Map();
+      let isAnyWorking = false;
+
+      for (const m of openMembers) {
+        const w = resolveEffectiveIssueWave(m);
+        if (w && (effectiveWave === null || compareWaveValues(w, effectiveWave) < 0)) {
+          effectiveWave = w;
+        }
+        const recModel = resolveEffectiveIssueRecommendedModel(m);
+        if (recModel) {
+          const rank = rankModelComplexityUi(recModel);
+          if (rank > bestModelRank) {
+            bestModelRank = rank;
+            bestModel = recModel;
+          }
+        }
+        if (m.isWorking) isAnyWorking = true;
+        for (const ap of Array.isArray(m.activeAtomicProjects) ? m.activeAtomicProjects : []) {
+          if (ap && ap.conversationId && !workerMap.has(ap.conversationId)) {
+            workerMap.set(ap.conversationId, ap);
+            if (ap.isWorking) isAnyWorking = true;
+          }
+        }
+      }
+
+      const completedCount = allMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED').length;
+      const totalCount = allMembers.length;
+      const pctSum = allMembers.reduce((sum, m) => {
+        const closed = String(m.state || 'OPEN').toUpperCase() === 'CLOSED';
+        return sum + (closed ? 100 : Math.max(0, Math.min(100, Number(m.progress?.percent) || 0)));
+      }, 0);
+      const derivedPct = totalCount > 0 ? Math.round(pctSum / totalCount) : 0;
+
+      out.push({
+        isBundleGroup: true,
+        bundle: slug,
+        title: formatBundleDisplayTitle(slug),
+        launchTitle: formatBundleLaunchTitle(slug, openMembers),
+        state: 'OPEN',
+        wave: effectiveWave,
+        recommendedModel: bestModel,
+        items: openMembers,
+        allItems: allMembers,
+        openIssueNumbers: openMembers
+          .map((m) => Number(m.number))
+          .filter((n) => Number.isInteger(n) && n > 0)
+          .sort((a, b) => a - b),
+        completedCount,
+        totalCount,
+        activeAtomicProjects: [...workerMap.values()],
+        linkedCount: workerMap.size,
+        isWorking: isAnyWorking,
+        progress: { percent: derivedPct, source: 'DERIVED' }
+      });
+    }
+    return out;
   }
 
   /**
@@ -3273,13 +3469,21 @@
     return { hasWaves: true, groups };
   }
 
-  function renderIssueTypeAndLabels(issue) {
+  function renderIssueTypeAndLabels(issue, options = {}) {
     const pills = [];
     const rawType = typeof issue.type === 'string' ? issue.type.trim().toLowerCase() : 'task';
     if (rawType === 'bug') {
       pills.push(`<span class="inline-pill issue-type-pill is-bug" title="Issue type: Bug">bug</span>`);
     } else if (rawType === 'feature') {
       pills.push(`<span class="inline-pill issue-type-pill is-feature" title="Issue type: Feature / Enhancement">feature</span>`);
+    }
+
+    if (!options.hideBundlePill) {
+      const bundleSlug = resolveEffectiveIssueBundle(issue);
+      if (bundleSlug) {
+        const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
+        pills.push(`<span class="inline-pill issue-bundle-pill${isClosed ? ' is-closed' : ''}" title="Issue bundle: bundle:${escapeHtml(bundleSlug)}">bundle:${escapeHtml(bundleSlug)}</span>`);
+      }
     }
 
     const baseDisplay = Array.isArray(issue.displayLabels)
@@ -3290,6 +3494,7 @@
     for (const lbl of baseDisplay) {
       const clean = String(lbl || '').trim().toLowerCase();
       if (!clean || seen.has(clean)) continue;
+      if (/^(?:model|wave|bundle|mode|exec):/i.test(clean)) continue;
       if ((rawType === 'bug' || rawType === 'feature') && REDUNDANT_TYPE_LABELS.has(clean)) continue;
       seen.add(clean);
       extraLabels.push(clean);
@@ -3426,7 +3631,7 @@
       repoWebUrl: opts.repoWebUrl || null,
       issues: [issue]
     });
-    const typeAndLabelsHtml = renderIssueTypeAndLabels(issue);
+    const typeAndLabelsHtml = renderIssueTypeAndLabels(issue, { hideBundlePill: Boolean(opts.insideBundle) });
     const linkedRoadmapHtml = (Array.isArray(issue.linkedRoadmapIds) && issue.linkedRoadmapIds.length > 0)
       ? issue.linkedRoadmapIds.slice(0, 2).map((rmId) => `<span class="badge issue-roadmap-badge" title="Linked to Roadmap Milestone ${escapeHtml(rmId)}">${escapeHtml(rmId)}</span>`).join('')
       : '';
@@ -3524,6 +3729,139 @@
   }
 
   /**
+   * Renders a collapsible Issue Bundle container row (`bundle:<slug>`) with member issue links,
+   * rollup progress, recommended AI model icon, and a `+` button to launch a single worker
+   * addressing all open issues in the bundle together.
+   *
+   * @param {object} bundleGroup
+   * @param {object} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueBundleRow(bundleGroup, opts = {}) {
+    if (!bundleGroup || typeof bundleGroup !== 'object' || Array.isArray(bundleGroup)) {
+      throw new TypeError('CRITICAL: bundleGroup must be a non-null plain object.');
+    }
+    if (typeof bundleGroup.bundle !== 'string' || !bundleGroup.bundle.trim()) {
+      throw new TypeError('CRITICAL: bundleGroup.bundle must be a non-empty string.');
+    }
+    if (!Array.isArray(bundleGroup.items) || bundleGroup.items.length === 0) {
+      throw new TypeError('CRITICAL: bundleGroup.items must be a non-empty Array.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
+
+    const slug = bundleGroup.bundle.trim().toLowerCase();
+    const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
+    const expandedBundlesSet = opts.expandedBundles instanceof Set ? opts.expandedBundles : new Set();
+    const pendingLaunchSet = opts.pendingIssueNumbers || new Set();
+    const isExpanded = opts.isExpanded !== undefined ? Boolean(opts.isExpanded) : expandedBundlesSet.has(slug);
+
+    const openMembers = bundleGroup.items;
+    const allMembers = Array.isArray(bundleGroup.allItems) && bundleGroup.allItems.length > 0 ? bundleGroup.allItems : openMembers;
+    const openNums = Array.isArray(bundleGroup.openIssueNumbers) && bundleGroup.openIssueNumbers.length > 0
+      ? bundleGroup.openIssueNumbers
+      : openMembers.map((m) => Number(m.number)).filter((n) => Number.isInteger(n) && n > 0);
+    const openRefsLabel = openNums.map((n) => `#${n}`).join(', ');
+    const openNumsCsv = openNums.join(',');
+
+    const linkedAtomics = Array.isArray(bundleGroup.activeAtomicProjects) ? bundleGroup.activeAtomicProjects : [];
+    const linkedCount = linkedAtomics.length;
+    const isAnyWorking = Boolean(bundleGroup.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const completedCount = typeof bundleGroup.completedCount === 'number'
+      ? bundleGroup.completedCount
+      : allMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED').length;
+    const totalCount = typeof bundleGroup.totalCount === 'number' ? bundleGroup.totalCount : allMembers.length;
+    const pct = Math.max(0, Math.min(100, Number(bundleGroup.progress?.percent) || 0));
+    const isInProgress = linkedCount > 0 || completedCount > 0 || pct > 0 || isAnyWorking;
+
+    const displayTitle = typeof bundleGroup.title === 'string' && bundleGroup.title.trim()
+      ? bundleGroup.title.trim()
+      : formatBundleDisplayTitle(slug);
+    const launchTitle = typeof bundleGroup.launchTitle === 'string' && bundleGroup.launchTitle.trim()
+      ? bundleGroup.launchTitle.trim()
+      : formatBundleLaunchTitle(slug, openMembers);
+    const memberSummaryLines = openMembers.map((m) => {
+      const cleanT = extractInlineRoadmapTagsUi(String(m.title || '')).cleanText || `Issue #${m.number}`;
+      return `#${m.number}: ${cleanT}`;
+    });
+    const bundleTooltip = `Issue bundle:${slug} (${openMembers.length} open) — ${memberSummaryLines.join(' • ')}`;
+
+    const memberLinksHtml = openMembers.slice(0, 6).map((m) => renderSessionIssueLink(`#${m.number}`, {
+      repoWebUrl: opts.repoWebUrl || null,
+      issues: allMembers
+    })).join('');
+    const overflowCount = openMembers.length > 6 ? `<span class="inline-pill issue-label-pill">+${openMembers.length - 6}</span>` : '';
+
+    let workerIndicatorHtml = '';
+    if (linkedCount > 0) {
+      const workerTooltipLines = linkedAtomics.map((a) => {
+        const wTitle = String(a.title || a.conversationId || 'Worker').trim();
+        const wPct = Math.max(0, Math.min(100, Number(a.progress?.percent) || 0));
+        return `${wTitle} (${wPct}%${a.isWorking ? ', running' : ''})`;
+      });
+      const workerTooltip = `Active worker${linkedCount > 1 ? 's' : ''}: ${workerTooltipLines.join(' • ')}`;
+      const primaryConvId = linkedAtomics[0]?.conversationId || '';
+      const activeDotHtml = isAnyWorking ? LOADER_HTML : '';
+      workerIndicatorHtml = primaryConvId && linkedCount === 1
+        ? `<button type="button" class="issue-worker-badge${isAnyWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(primaryConvId)}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></button>`
+        : `<span class="roadmap-meta issue-worker-badge${isAnyWorking ? ' is-working' : ''}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></span>`;
+    }
+
+    const showProgress = linkedCount > 0 || completedCount > 0 || pct > 0;
+    const progressHtml = showProgress
+      ? `<div class="roadmap-progress-wrap" title="${pct}% complete">
+          <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="roadmap-pct">${pct}%</span>
+        </div>`
+      : '';
+    const countMetaHtml = `<span class="roadmap-meta" title="Completed issues in bundle:${escapeHtml(slug)}">${completedCount}/${totalCount}</span>`;
+    const modelIconHtml = renderRecommendedModelIcon(bundleGroup.recommendedModel || null, availableModels);
+
+    const isLaunchPending = typeof pendingLaunchSet.has === 'function'
+      && openNums.some((n) => pendingLaunchSet.has(n) || pendingLaunchSet.has(`#${n}`));
+    const launchBtnHtml = isLaunchPending
+      ? `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`
+      : `<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
+
+    const subRowsHtml = isExpanded
+      ? `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`
+      : '';
+
+    return `
+      <div class="roadmap-group issue-group issue-bundle-group" data-issue-bundle-group="${escapeHtml(slug)}">
+        <div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${escapeHtml(slug)}" data-expand-bundle="${escapeHtml(slug)}" style="cursor:pointer">
+          <div class="roadmap-left">
+            <span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>
+            <span class="roadmap-check issue-bundle-status ${isInProgress ? 'in-progress' : ''}" title="${escapeHtml(isInProgress ? `In Progress (bundle:${slug})` : `Open bundle:${slug} (${openMembers.length} issues)`)}" aria-hidden="true">${isInProgress ? '•' : ''}</span>
+            <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">bundle:${escapeHtml(slug)}</span>
+            <span class="roadmap-title" title="${escapeHtml(bundleTooltip)}">${escapeHtml(displayTitle)}</span>
+            ${memberLinksHtml}${overflowCount}
+          </div>
+          <div class="roadmap-right">
+            ${workerIndicatorHtml}
+            ${countMetaHtml}
+            ${progressHtml}
+            ${modelIconHtml}
+            ${launchBtnHtml}
+          </div>
+        </div>
+        ${subRowsHtml}
+      </div>
+    `;
+  }
+
+  function renderIssueListEntry(entry, opts) {
+    if (entry && typeof entry === 'object' && entry.isBundleGroup === true) {
+      return renderIssueBundleRow(entry, opts);
+    }
+    return renderIssueRow(entry, opts);
+  }
+
+  /**
    * Renders a plain, non-collapsible wave subsection inside the Issues Open / In Progress section.
    *
    * @param {{ sectionKey: string, title: string, items: Array<object> }} group
@@ -3549,7 +3887,7 @@
 
     const safeKey = escapeHtml(group.sectionKey.trim());
     const listId = `issues-list-${safeKey}`;
-    const rowsHtml = group.items.map((iss) => renderIssueRow(iss, opts)).join('');
+    const rowsHtml = group.items.map((iss) => renderIssueListEntry(iss, opts)).join('');
     return `
       <div class="roadmap-subsection issues-subsection" data-issues-section="${safeKey}">
         <div class="roadmap-subsection-header">
@@ -3604,11 +3942,15 @@
 
     const rowOpts = {
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
+      expandedBundles: opts.expandedBundles instanceof Set ? opts.expandedBundles : new Set(),
       pendingIssueNumbers: opts.pendingIssueNumbers,
       pendingIssueStateNums: opts.pendingIssueStateNums,
       availableModels: Array.isArray(opts.availableModels) ? opts.availableModels : [],
       repoWebUrl: opts.repoWebUrl || null
     };
+    const displayCount = typeof opts.totalCount === 'number' && Number.isInteger(opts.totalCount) && opts.totalCount >= 0
+      ? opts.totalCount
+      : items.length;
     const listHiddenCls = isExpanded ? '' : ' hidden';
     const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
     const safeKey = escapeHtml(sectionKey.trim());
@@ -3623,7 +3965,7 @@
     } else if (items.length === 0) {
       bodyHtml = `<div id="${listId}" class="roadmap-empty-text issues-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`;
     } else {
-      const rowsHtml = items.map((iss) => renderIssueRow(iss, rowOpts)).join('');
+      const rowsHtml = items.map((iss) => renderIssueListEntry(iss, rowOpts)).join('');
       bodyHtml = `<div id="${listId}" class="roadmap-list issues-list${listHiddenCls}">${rowsHtml}</div>`;
     }
 
@@ -3632,7 +3974,7 @@
         <button type="button" class="roadmap-section-header" data-toggle-issues-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
           <span class="roadmap-section-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
           <span class="roadmap-section-title">${escapeHtml(title)}</span>
-          <span class="roadmap-section-count">(${items.length})</span>
+          <span class="roadmap-section-count">(${displayCount})</span>
         </button>
         ${bodyHtml}
       </section>
@@ -3912,6 +4254,7 @@
         ? viewOpts.availableModels
         : (Array.isArray(state.availableModels) ? state.availableModels : []);
       const expandedIssues = viewOpts.expandedIssues instanceof Set ? viewOpts.expandedIssues : new Set();
+      const expandedBundles = viewOpts.expandedBundles instanceof Set ? viewOpts.expandedBundles : new Set();
       const pendingIssueNumbers = viewOpts.pendingIssueNumbers;
       const pendingIssueStateNums = viewOpts.pendingIssueStateNums instanceof Set ? viewOpts.pendingIssueStateNums : new Set();
       const isRefreshingIssues = Boolean(viewOpts.isRefreshingIssues);
@@ -3921,17 +4264,21 @@
         ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
         : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`;
 
-      const openIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
+      const rawOpenIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
       const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
-      const waveGrouping = groupOpenIssuesByWave(openIssues);
+      const bundledOpenEntries = groupOpenIssuesIntoBundles(rawOpenIssues, topLevelIssues);
+      const openEntries = issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries;
+      const waveGrouping = groupOpenIssuesByWave(openEntries);
 
       const openSectionHtml = renderIssuesSection({
         sectionKey: 'open',
         title: 'Open / In Progress',
-        items: openIssues,
+        items: openEntries,
+        totalCount: rawOpenIssues.length,
         subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
+        expandedBundles,
         pendingIssueNumbers,
         pendingIssueStateNums,
         availableModels,
@@ -4532,9 +4879,12 @@
     renderIssuesSortSelect,
     resolveEffectiveIssueWave,
     resolveEffectiveIssueRecommendedModel,
+    resolveEffectiveIssueBundle,
     sortIssuesByWave,
+    groupOpenIssuesIntoBundles,
     groupOpenIssuesByWave,
     renderIssueRow,
+    renderIssueBundleRow,
     renderIssuesWaveSubsection,
     renderIssuesSection,
     compareWaveValues,

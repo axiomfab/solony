@@ -111,7 +111,10 @@ export {
 export {
   ISSUE_FILTER_STATES,
   ISSUE_TYPES,
+  ISSUE_SORT_VALUES,
   validateIssueModelTag,
+  validateIssueWave,
+  validateIssueBundle,
   listWorkspaceIssues,
   createWorkspaceIssue,
   updateWorkspaceIssue,
@@ -197,14 +200,20 @@ export {
 } from './roadmap-markdown.mjs';
 
 export {
+  ISSUE_BUNDLE_SLUG_RE,
+  ISSUE_WAVE_INT_RE,
   parseGitHubRemote,
   getRepoRemoteInfo,
+  extractInlineBundleTag,
   extractIssueReferences,
   normalizeSessionIssues,
+  rankIssueModelComplexity,
   parseIssueWorkerLabels,
   parseGitHubIssuesPayload,
   assembleIssueHierarchy,
   categorizeIssue,
+  sortIssuesByWave,
+  summarizeIssueBundles,
   fetchGitHubIssues,
   hasCachedGitHubIssues,
   linkIssueToMilestone,

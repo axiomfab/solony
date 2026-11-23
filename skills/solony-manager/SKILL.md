@@ -54,17 +54,19 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 | `solony_set_roadmap_model` | `id` (`"R40"`/`"R40.1"`), `recommendedModel` (`"carbon"`/`null`) | Set, update, or clear the inline `[model:<tag>]` recommendation on an item. |
 | `solony_link_roadmap_issue` | `id`, `issues`, `action?` (`add`/`remove`) | Add or remove `[#N]` issue tags on a milestone or subtask. |
 | `solony_get_available_models` | `refresh?` (`boolean`), `workspacePath?` | List discovered Antigravity models, `activeModelId`, and canonical `[model:<tag>]` aliases. |
-| `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `forceRefresh?` | List workspace GitHub issues from Solony's issue cache/integration. |
-| `solony_create_issue` | `title`, `modelTag`, `body?`, `labels?` | Create a GitHub issue with a validated `model:<tag>` label (auto-creating if missing) and refresh `.solony/issues.json`. |
-| `solony_update_issue` | `issueNumber`, `title?`, `body?`, `modelTag?`, `addLabels?`, `removeLabels?` | Update a GitHub issue and swap outdated `model:*` labels when `modelTag` changes. |
+| `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `wave?`, `bundle?`, `sortBy?` (`default`/`wave`), `forceRefresh?` | List workspace GitHub issues and bundle summaries, optionally filtered/sorted by wave or bundle. |
+| `solony_create_issue` | `title`, `modelTag`, `body?`, `wave?` (`1`, `2`), `bundle?` (`"when-ui"`), `labels?` | Create a GitHub issue with validated `model:<tag>` (and optional `wave:<INTEGER>` / `bundle:<slug>`) labels, auto-creating missing labels and refreshing `.solony/issues.json`. |
+| `solony_update_issue` | `issueNumber`, `title?`, `body?`, `modelTag?`, `wave?` (`1`/`null`), `bundle?` (`"when-ui"`/`null`), `addLabels?`, `removeLabels?` | Update a GitHub issue and swap/clear outdated `model:*`, `wave:*`, and `bundle:*` labels atomically. |
 | `solony_close_issue` | `issueNumber`, `comment?` | Close a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
 | `solony_reopen_issue` | `issueNumber`, `comment?` | Reopen a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
 
-### Issue Creation & Model Labeling Rule
+### Issue Creation, Model Labeling, Waves & Bundling Rules
 
-Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** attach and maintain a single `model:<tag>` label indicating the best-fit execution model:
+Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** attach and maintain a single `model:<tag>` label indicating the best-fit execution model, and use `wave:<INTEGER>` / `bundle:<slug>` labels when sequencing or grouping work:
 1. **New Issues (`solony_create_issue`):** Assess task complexity/scope against `solony_get_available_models` (e.g. `hydrogen` for scoped single-surface fixes, `neon` for mid-tier multi-file logic/UI work, `carbon` for complex architecture/concurrency/pipelines) and pass `modelTag`. `solony_create_issue` validates the tag and auto-creates the `model:<tag>` label in GitHub if it does not exist yet.
 2. **Updated Issues (`solony_update_issue`):** Whenever you edit, expand, or narrow an existing issue's scope or subtasks, re-evaluate its `model:<tag>` label. If the complexity tier changed, pass the updated `modelTag` to `solony_update_issue` — it automatically removes any old `model:*` label and applies the new one so at most one `model:*` label remains per issue.
+3. **Execution Waves (`wave:<INTEGER>`):** Pass `wave` (`1`, `2`, ...) to `solony_create_issue` / `solony_update_issue` (or `null` to clear) to order independent vs. dependent issues into execution waves without needing `ROADMAP.md` milestones. Query `solony_list_issues` with `wave` or `sortBy: "wave"` when dispatching workers wave-by-wave.
+4. **Issue Bundling (`bundle:<slug>`):** When multiple peer issues touch overlapping files or belong in one cohesive worker pass, attach a shared `bundle:<slug>` label (e.g. `bundle: "when-ui"`) via `solony_create_issue` / `solony_update_issue` instead of creating synthetic umbrella issues (reserve GitHub sub-issues for multi-worker Epic decomposition). In the Solony `Issues` tab, open issues sharing `bundle:<slug>` group under one bundle row whose `+` button launches a single worker addressing and closing all bundled issues together.
 
 ### Linear + GitHub Two-Way Sync: Duplicate-Free Issue & Milestone Creation
 

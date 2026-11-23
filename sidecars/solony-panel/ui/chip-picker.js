@@ -167,10 +167,11 @@
 
   function extractInlineModelTag(rawText) {
     if (typeof rawText !== 'string') {
-      return { cleanText: '', recommendedModel: null, wave: null };
+      return { cleanText: '', recommendedModel: null, wave: null, bundle: null };
     }
     let recommendedModel = null;
     let wave = null;
+    let bundle = null;
     const strippedModel = rawText.replace(
       /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
       (_full, codeSpan, _modelToken, tag) => {
@@ -179,11 +180,19 @@
         return '';
       }
     );
-    const stripped = strippedModel.replace(
+    const strippedWave = strippedModel.replace(
       /(`[^`]*`)|(\[\s*wave:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
       (_full, codeSpan, _waveToken, tag) => {
         if (codeSpan !== undefined) return codeSpan;
         wave = tag.trim();
+        return '';
+      }
+    );
+    const stripped = strippedWave.replace(
+      /(`[^`]*`)|(\[\s*bundle:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
+      (_full, codeSpan, _bundleToken, slug) => {
+        if (codeSpan !== undefined) return codeSpan;
+        bundle = slug.trim().toLowerCase();
         return '';
       }
     );
@@ -192,7 +201,7 @@
       .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
       .join('')
       .trim();
-    return { cleanText, recommendedModel, wave };
+    return { cleanText, recommendedModel, wave, bundle };
   }
 
   /**
@@ -367,14 +376,16 @@
 
   const ISSUE_MODEL_TAG_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
   const ISSUE_WAVE_SYNTAX_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+  const ISSUE_BUNDLE_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
   const ISSUE_EXEC_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
 
   function extractIssueLabelsMeta(labels) {
     if (!Array.isArray(labels)) {
-      return { recommendedModel: null, wave: null, executionMode: null };
+      return { recommendedModel: null, wave: null, bundle: null, executionMode: null };
     }
     let recommendedModel = null;
     let wave = null;
+    let bundle = null;
     let executionMode = null;
     for (const entry of labels) {
       const name = typeof entry === 'string'
@@ -393,20 +404,26 @@
         if (ISSUE_WAVE_SYNTAX_RE.test(candidate)) wave = candidate;
         continue;
       }
+      const bundleMatch = name.match(/^bundle:\s*(.+)$/i);
+      if (bundleMatch) {
+        const candidate = bundleMatch[1].trim().toLowerCase();
+        if (ISSUE_BUNDLE_SYNTAX_RE.test(candidate)) bundle = candidate;
+        continue;
+      }
       const modeMatch = name.match(/^(?:mode|exec):\s*(.+)$/i);
       if (modeMatch) {
         const candidate = modeMatch[1].trim().toLowerCase().replace(/^\//, '');
         if (ISSUE_EXEC_MODES.has(candidate)) executionMode = candidate;
       }
     }
-    return { recommendedModel, wave, executionMode };
+    return { recommendedModel, wave, bundle, executionMode };
   }
 
   /**
    * Builds a normalized searchable catalog of workspace GitHub issues (including nested `subIssues`).
    *
    * @param {Array<object>} issues
-   * @returns {Array<{ id: string, number: number, label: string, title: string, state: 'OPEN'|'CLOSED', type: string, url: string, recommendedModel: string|null, wave: string|null, executionMode: string|null }>}
+   * @returns {Array<{ id: string, number: number, label: string, title: string, state: 'OPEN'|'CLOSED', type: string, url: string, recommendedModel: string|null, wave: string|null, bundle: string|null, executionMode: string|null }>}
    */
   function buildIssuePickerCatalog(issues) {
     if (!Array.isArray(issues)) {
@@ -430,6 +447,9 @@
       const explicitWave = (iss.wave !== undefined && iss.wave !== null && ISSUE_WAVE_SYNTAX_RE.test(String(iss.wave).trim()))
         ? String(iss.wave).trim()
         : null;
+      const explicitBundle = (typeof iss.bundle === 'string' && ISSUE_BUNDLE_SYNTAX_RE.test(iss.bundle.trim().toLowerCase()))
+        ? iss.bundle.trim().toLowerCase()
+        : null;
       const explicitMode = (typeof iss.executionMode === 'string' && ISSUE_EXEC_MODES.has(iss.executionMode.trim().toLowerCase()))
         ? iss.executionMode.trim().toLowerCase()
         : null;
@@ -445,6 +465,7 @@
         url,
         recommendedModel: parsedLabels.recommendedModel || explicitModel || parsedInline.recommendedModel || null,
         wave: parsedLabels.wave || explicitWave || parsedInline.wave || null,
+        bundle: parsedLabels.bundle || explicitBundle || parsedInline.bundle || null,
         executionMode: parsedLabels.executionMode || explicitMode || null
       });
       if (Array.isArray(iss.subIssues)) {
