@@ -3768,6 +3768,12 @@
     const circumference = 2 * Math.PI * radius;
     const dashOffset = ((1 - clampedPct / 100) * circumference).toFixed(2);
     const isWorking = Boolean(opts.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const isCompleted = !isWorking && (
+      Boolean(opts.isCompleted)
+      || clampedPct >= 100
+      || linkedAtomics.some((a) => String(a?.status || a?.progress?.status || '').toUpperCase() === 'COMPLETED')
+    );
+    const stateCls = isWorking ? ' is-working' : (isCompleted ? ' is-completed' : '');
     const convId = (typeof opts.conversationId === 'string' && opts.conversationId.trim())
       ? opts.conversationId.trim()
       : (typeof linkedAtomics[0]?.conversationId === 'string' ? linkedAtomics[0].conversationId.trim() : '');
@@ -3781,18 +3787,18 @@
       ? `View active worker in Workers tab (${clampedPct}%)`
       : `Active worker (${clampedPct}%)`;
 
-    const sparkleSpan = `<span class="active-worker-sparkle${isWorking ? ' is-working' : ''}" title="${escapeHtml(sparkleTooltip)}" aria-label="${escapeHtml(sparkleTooltip)}">${getAiModelSvg()}</span>`;
+    const sparkleSpan = `<span class="active-worker-sparkle${stateCls}" title="${escapeHtml(sparkleTooltip)}" aria-label="${escapeHtml(sparkleTooltip)}">${getAiModelSvg()}</span>`;
     const ringSvg = `
-      <svg class="issue-progress-ring${isWorking ? ' is-working' : ''}" viewBox="0 0 24 24" aria-hidden="true">
-        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5"></circle>
-        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
+      <svg class="issue-progress-ring${stateCls}" viewBox="0 0 24 24" aria-hidden="true">
+        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="3.5"></circle>
+        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="3.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
       </svg>`.trim();
     const ringSpan = `<span class="active-worker-ring" title="${escapeHtml(ringTooltip)}" aria-label="${escapeHtml(ringTooltip)}">${ringSvg}</span>`;
 
     if (convId) {
-      return `<button type="button" class="active-worker-btn${isWorking ? ' is-working' : ''}" data-focus-worker="${escapeHtml(convId)}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</button>`;
+      return `<button type="button" class="active-worker-btn${stateCls}" data-focus-worker="${escapeHtml(convId)}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</button>`;
     }
-    return `<span class="active-worker-btn is-static${isWorking ? ' is-working' : ''}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</span>`;
+    return `<span class="active-worker-btn is-static${stateCls}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</span>`;
   }
 
   /**
@@ -3818,16 +3824,18 @@
     const circumference = 2 * Math.PI * radius;
     const dashOffset = ((1 - clampedPct / 100) * circumference).toFixed(2);
     const isWorking = Boolean(opts.isWorking);
+    const isCompleted = !isWorking && (Boolean(opts.isCompleted) || clampedPct >= 100);
+    const stateCls = isWorking ? ' is-working' : (isCompleted ? ' is-completed' : '');
     const convId = typeof opts.conversationId === 'string' ? opts.conversationId.trim() : '';
     const ringSvg = `
-      <svg class="issue-progress-ring${isWorking ? ' is-working' : ''}" viewBox="0 0 24 24" aria-hidden="true">
-        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5"></circle>
-        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
+      <svg class="issue-progress-ring${stateCls}" viewBox="0 0 24 24" aria-hidden="true">
+        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="3.5"></circle>
+        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="3.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
       </svg>`.trim();
     if (convId) {
-      return `<button type="button" class="icon-btn issue-progress-ring-btn${isWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(convId)}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</button>`;
+      return `<button type="button" class="icon-btn issue-progress-ring-btn${stateCls}" data-open-chat="${escapeHtml(convId)}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</button>`;
     }
-    return `<span class="icon-btn issue-progress-ring-btn is-static${isWorking ? ' is-working' : ''}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</span>`;
+    return `<span class="icon-btn issue-progress-ring-btn is-static${stateCls}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</span>`;
   }
 
   /**
