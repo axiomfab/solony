@@ -43,6 +43,9 @@ const {
   resolveEffectiveIssueBundle,
   resolveEffectiveIssuePriority,
   renderIssuePriorityBadge,
+  renderIssuePriorityPicker,
+  buildIssueModelPickerOptions,
+  renderIssueModelPicker,
   sortIssuesByWave,
   groupOpenIssuesIntoBundles,
   groupOpenIssuesByWave,
@@ -1477,6 +1480,138 @@ test('Completed Issue AI Sparkle & Progress Ring (#125) - Failure Paths 1 & 2: s
     message: /CRITICAL: percent must be a finite number\./
   });
   assert.throws(() => renderIssueProgressRing(100, 'Completed', /** @type {any} */ ('bad-opts')), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+});
+
+// ===========================================================================
+// 10. Inline Priority & AI Model Pickers (#126, #127)
+// ===========================================================================
+
+test('Inline Priority Picker (#126) - Happy Path: Linear tooltips, muted P? unset pill, inline P0-P3 + Clear popover, and row wiring', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // 1. Linear tooltips on P0-P3 and P? unset pill
+  assert.match(renderIssuePriorityBadge('P0'), /title="Urgent"/);
+  assert.match(renderIssuePriorityBadge('P1'), /title="High"/);
+  assert.match(renderIssuePriorityBadge('P2'), /title="Medium"/);
+  assert.match(renderIssuePriorityBadge('P3'), /title="Low"/);
+
+  const unsetClosedHtml = renderIssuePriorityPicker(126, null, { isOpen: false });
+  assert.match(unsetClosedHtml, /class="inline-pill issue-priority-badge issue-priority-btn is-unset"/);
+  assert.match(unsetClosedHtml, /data-issue-priority-toggle="126"/);
+  assert.match(unsetClosedHtml, /title="No priority — click to set"/);
+  assert.match(unsetClosedHtml, />P\?<\/button>/);
+  assert.doesNotMatch(unsetClosedHtml, /data-issue-picker-menu/);
+
+  // 2. Open picker renders P0 (Urgent), P1 (High), P2 (Medium), P3 (Low), and Clear (No priority)
+  const p2OpenHtml = renderIssuePriorityPicker(126, 'P2', { isOpen: true });
+  assert.match(p2OpenHtml, /data-issue-picker-menu="priority:126"/);
+  assert.match(p2OpenHtml, /data-issue-priority-set="126" data-priority-value="P0"[^>]*>[\s\S]*?Urgent/);
+  assert.match(p2OpenHtml, /data-issue-priority-set="126" data-priority-value="P1"[^>]*>[\s\S]*?High/);
+  assert.match(p2OpenHtml, /class="issue-inline-picker-option is-selected"[^>]*data-issue-priority-set="126" data-priority-value="P2"[^>]*>[\s\S]*?Medium/);
+  assert.match(p2OpenHtml, /data-issue-priority-set="126" data-priority-value="P3"[^>]*>[\s\S]*?Low/);
+  assert.match(p2OpenHtml, /data-issue-priority-set="126" data-priority-value=""[^>]*>[\s\S]*?Clear \(No priority\)/);
+  assert.doesNotMatch(p2OpenHtml, /data-priority-value="P4"/, 'Picker exposes P0-P3 + Clear, not P4');
+
+  // 3. Issue row renders P? when unset and elevates row z-index with .has-open-picker when open
+  const unsetRowHtml = renderIssueRow({
+    number: 126,
+    title: 'Issue without priority',
+    state: 'OPEN',
+    labels: ['bug']
+  }, { availableModels: DEFAULT_AGY_MODELS, openIssuePickerKey: 'priority:126' });
+  assert.match(unsetRowHtml, /class="roadmap-row issue-row\s+has-open-picker"/);
+  assert.match(unsetRowHtml, /data-issue-priority-toggle="126"[^>]*>P\?<\/button>/);
+  assert.match(unsetRowHtml, /data-issue-picker-menu="priority:126"/);
+
+  // 4. Server, app.js, and styles.css wire POST /api/issue-update and fixed-width P? styling
+  const serverSrc = readFileSync(new URL('../sidecars/solony-panel/server.mjs', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(serverSrc, /app\.api\('\/api\/issue-update'/);
+  assert.match(serverSrc, /updateWorkspaceIssue\(canonicalRoot,\s*patch\)/);
+  assert.match(appSrc, /apiCall\('\/api\/issue-update',\s*'POST',\s*\{\s*issueNumber,\s*priority\s*\}\)/);
+  assert.match(css, /\.issue-priority-badge\.is-unset\s*\{/);
+  assert.match(css, /\.issue-inline-picker-menu\s*\{/);
+});
+
+test('Inline Priority Picker (#126) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => renderIssuePriorityPicker(0, 'P1'), {
+    name: 'TypeError',
+    message: /CRITICAL: issueNumber must be a positive integer\./
+  });
+  assert.throws(() => renderIssuePriorityPicker(126, 'P5'), {
+    name: 'TypeError',
+    message: /CRITICAL: priority 'P5' must be one of P0, P1, P2, P3, P4\./
+  });
+  assert.throws(() => renderIssuePriorityPicker(126, 'P2', /** @type {any} */ ('bad-opts')), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+});
+
+test('Inline AI Model Picker (#127) - Happy Path: clickable Spark AI icon on idle issues, canonical model options + Clear, active worker preserved', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // 1. buildIssueModelPickerOptions builds deduplicated canonical tags and marks selected model
+  const opts = buildIssueModelPickerOptions(DEFAULT_AGY_MODELS, 'carbon');
+  const tags = opts.map((o) => o.tag);
+  assert.ok(tags.includes('hydrogen') && tags.includes('carbon') && tags.includes('argon') && tags.includes('flash'));
+  assert.equal(new Set(tags).size, tags.length, 'Model picker tags must be deduplicated');
+  assert.equal(opts.find((o) => o.tag === 'carbon')?.isSelected, true);
+  assert.equal(opts.find((o) => o.tag === 'hydrogen')?.isSelected, false);
+
+  // 2. Idle issue with unset model renders clickable Spark AI button + inline menu when open
+  const idleRowHtml = renderIssueRow({
+    number: 127,
+    title: 'Idle issue with model picker',
+    state: 'OPEN',
+    labels: ['bug']
+  }, { availableModels: DEFAULT_AGY_MODELS, openIssuePickerKey: 'model:127' });
+  assert.match(idleRowHtml, /class="roadmap-row issue-row\s+has-open-picker"/);
+  assert.match(idleRowHtml, /class="issue-model-picker-btn" data-issue-model-toggle="127"/);
+  assert.match(idleRowHtml, /data-issue-picker-menu="model:127"/);
+  assert.match(idleRowHtml, /data-issue-model-set="127" data-model-tag="hydrogen"/);
+  assert.match(idleRowHtml, /data-issue-model-set="127" data-model-tag="carbon"/);
+  assert.match(idleRowHtml, /class="issue-inline-picker-option is-clear is-selected"[^>]*data-issue-model-set="127" data-model-tag=""[^>]*>[\s\S]*?Default \/ Clear/);
+
+  // 3. Active/in-progress issue keeps active-worker focus button instead of model picker
+  const activeRowHtml = renderIssueRow({
+    number: 127,
+    title: 'Active issue keeps worker focus button',
+    state: 'OPEN',
+    labels: ['model:carbon'],
+    isWorking: true,
+    progress: { percent: 45 },
+    activeAtomicProjects: [
+      { conversationId: 'conv-127', title: 'Worker #127', isWorking: true, progress: { percent: 45 } }
+    ]
+  }, { availableModels: DEFAULT_AGY_MODELS, openIssuePickerKey: 'model:127' });
+  assert.match(activeRowHtml, /class="active-worker-btn is-working" data-focus-worker="conv-127"/);
+  assert.doesNotMatch(activeRowHtml, /data-issue-model-toggle="127"/);
+  assert.doesNotMatch(activeRowHtml, /data-issue-picker-menu="model:127"/);
+
+  // 4. app.js wires model selection to POST /api/issue-update
+  const appSrc = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  assert.match(appSrc, /apiCall\('\/api\/issue-update',\s*'POST',\s*\{\s*issueNumber,\s*modelTag\s*\}\)/);
+});
+
+test('Inline AI Model Picker (#127) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => buildIssueModelPickerOptions(/** @type {any} */ ('not-array')), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+  assert.throws(() => buildIssueModelPickerOptions(DEFAULT_AGY_MODELS, /** @type {any} */ (42)), {
+    name: 'TypeError',
+    message: /CRITICAL: currentModelTag must be a string, null, or undefined\./
+  });
+  assert.throws(() => renderIssueModelPicker(-1, 'carbon', DEFAULT_AGY_MODELS), {
+    name: 'TypeError',
+    message: /CRITICAL: issueNumber must be a positive integer\./
+  });
+  assert.throws(() => renderIssueModelPicker(127, 'carbon', DEFAULT_AGY_MODELS, /** @type {any} */ (null)), {
     name: 'TypeError',
     message: /CRITICAL: opts must be a non-null plain object\./
   });

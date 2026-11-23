@@ -37,6 +37,7 @@ import {
   fetchGitHubIssues,
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync,
+  updateWorkspaceIssue,
   linkIssueToMilestone,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
@@ -557,6 +558,31 @@ app.api('/api/issue-state', async (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   await setGitHubIssueStateAsync(canonicalRoot, { issueNumber: data.issueNumber, state: data.state });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+// #126, #127: Inline issue priority & AI model picker updates.
+app.api('/api/issue-update', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: request body must be a JSON object.');
+  }
+  if (data.issueNumber === undefined || data.issueNumber === null || data.issueNumber === '') {
+    throw new TypeError('CRITICAL: issueNumber is required to update a GitHub issue.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const patch = {
+    issueNumber: data.issueNumber,
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.body !== undefined ? { body: data.body } : {}),
+    ...(data.modelTag !== undefined ? { modelTag: data.modelTag } : {}),
+    ...(data.wave !== undefined ? { wave: data.wave } : {}),
+    ...(data.bundle !== undefined ? { bundle: data.bundle } : {}),
+    ...(data.priority !== undefined ? { priority: data.priority } : {}),
+    ...(data.addLabels !== undefined ? { addLabels: data.addLabels } : {}),
+    ...(data.removeLabels !== undefined ? { removeLabels: data.removeLabels } : {})
+  };
+  updateWorkspaceIssue(canonicalRoot, patch);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

@@ -769,3 +769,62 @@ test('createWorkspaceIssue, updateWorkspaceIssue & listWorkspaceIssues priority 
     ws.cleanup();
   }
 });
+
+test('updateWorkspaceIssue (#127) - Happy Path & Failure Paths: clears model:* label when modelTag is null', () => {
+  const ws = makeIssueWorkspace();
+  fs.writeFileSync(ws.issuesFile, JSON.stringify([
+    { number: 127, title: 'Clear model label', state: 'OPEN', labels: ['bug', 'model:neon', 'P2'] }
+  ]), 'utf8');
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  try {
+    const calls = [];
+    const execFn = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === 'issue' && args[1] === 'view') {
+        return JSON.stringify({
+          number: 127,
+          title: 'Clear model label',
+          state: 'OPEN',
+          labels: [{ name: 'bug' }, { name: 'model:neon' }, { name: 'P2' }]
+        });
+      }
+      if (args[0] === 'issue' && args[1] === 'edit') return '';
+      if (args[0] === 'issue' && args[1] === 'list') {
+        return JSON.stringify([
+          { number: 127, title: 'Clear model label', state: 'OPEN', labels: [{ name: 'bug' }, { name: 'P2' }] }
+        ]);
+      }
+      throw new Error(`Unexpected gh invocation: ${args.join(' ')}`);
+    };
+
+    const cleared = updateWorkspaceIssue(ws.root, {
+      issueNumber: 127,
+      modelTag: null,
+      availableModels: models,
+      execFn
+    });
+    assert.equal(cleared.modelLabel, null);
+    assert.deepEqual(cleared.removedModelLabels, ['model:neon']);
+    assert.equal(cleared.issue.recommendedModel, null);
+    assert.ok(
+      calls.some((c) => c[1] === 'issue' && c[2] === 'edit' && c.includes('--remove-label') && c.includes('model:neon')),
+      'Expected gh issue edit --remove-label model:neon'
+    );
+
+    // Failure Path 1 & 2: invalid issueNumber and unknown modelTag throw
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 0, modelTag: null, execFn }),
+      /CRITICAL: Issue number must be a positive integer/
+    );
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 127, modelTag: 'unknown-model-xyz', availableModels: models, execFn }),
+      /CRITICAL: Unknown modelTag/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});
