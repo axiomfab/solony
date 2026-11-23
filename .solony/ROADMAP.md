@@ -105,3 +105,4 @@
 - [x] **[R63]** Automatically Resume Archive Wrap-Up Pipeline After Worker Resolves MERGE_CONFLICT [#106] [wave:3] [model:carbon]
 - [x] **[R64]** Remove Item Count in Parentheses After Wave Headers in Roadmap View [#107] [wave:3] [model:hydrogen]
 - [x] **[R65]** Improve Solony Plugin Logo [wave:3] [model:hydrogen]
+- [x] **[R66]** Add Issues Tab to Manage and Launch Workers Directly from GitHub Issues with Label-Based Model Preselection [#108]
