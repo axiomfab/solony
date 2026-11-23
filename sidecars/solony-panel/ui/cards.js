@@ -2869,11 +2869,14 @@
       throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
     }
     const pendingSet = pendingRoadmapIds || new Set();
-    const linkedCount = r.activeAtomicProjects?.length || 0;
+    const linkedAtomics = Array.isArray(r.activeAtomicProjects) ? r.activeAtomicProjects : [];
+    const linkedCount = linkedAtomics.length;
     const pct = r.progress?.percent || 0;
     const parentStatus = r.status === 'SHIPPED' ? 'SHIPPED' : (r.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'PLANNED');
     const isShipped = parentStatus === 'SHIPPED';
     const isInProgress = parentStatus === 'IN_PROGRESS' || pct > 0;
+    const isAnyWorking = Boolean(!isShipped && (r.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking))));
+    const hasActiveWorker = !isShipped && (linkedCount > 0 || isAnyWorking);
     const checkSymbol = isShipped ? '✓' : (isInProgress ? '•' : '');
     const checkClass = isShipped ? 'checked' : (isInProgress ? 'in-progress' : '');
     const hasSub = Array.isArray(r.subTasks) && r.subTasks.length > 0;
@@ -2883,6 +2886,20 @@
     const parentHasIssuePills = Array.isArray(r.linkedIssues) && r.linkedIssues.length > 0;
     const parentDisplayTitle = formatRoadmapRowTitle(r.title, parentHasIssuePills);
 
+    let parentActionHtml;
+    if (isParentPending) {
+      parentActionHtml = `${parentModelIconHtml}<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`;
+    } else if (hasActiveWorker) {
+      parentActionHtml = renderActiveWorkerButton(pct, linkedAtomics, {
+        conversationId: linkedAtomics[0]?.conversationId || '',
+        isWorking: isAnyWorking,
+        availableModels,
+        recommendedModel: parentRecommendedModel
+      });
+    } else {
+      parentActionHtml = `${parentModelIconHtml}<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(parentDisplayTitle)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`;
+    }
+
     const subHtml = (hasSub && isExpanded)
       ? `<div class="roadmap-sublist">
           ${r.subTasks.map((st) => {
@@ -2890,6 +2907,9 @@
             const stProg = st.progressPercent || 0;
             const stStatus = stDone ? 'SHIPPED' : (st.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'PLANNED');
             const stInProgress = stStatus === 'IN_PROGRESS' || (!stDone && stProg > 0);
+            const stLinkedAtomics = Array.isArray(st.activeAtomicProjects) ? st.activeAtomicProjects : [];
+            const stIsWorking = Boolean(!stDone && (st.isWorking || stLinkedAtomics.some((a) => Boolean(a && a.isWorking))));
+            const stHasActiveWorker = !stDone && (stLinkedAtomics.length > 0 || stIsWorking);
             const stSym = stDone ? '✓' : (stInProgress ? '•' : '');
             const stCls = stDone ? 'checked' : (stInProgress ? 'in-progress' : '');
             const isSubPending = pendingSet.has(st.id);
@@ -2898,6 +2918,19 @@
             const stHasIssuePills = Array.isArray(st.linkedIssues) && st.linkedIssues.length > 0;
             const stDisplayTitle = formatRoadmapRowTitle(st.title, stHasIssuePills);
             const stTooltip = st.description ? formatRoadmapRowTitle(st.description, stHasIssuePills) : stDisplayTitle;
+            let stActionHtml;
+            if (isSubPending) {
+              stActionHtml = `${stModelIconHtml}<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`;
+            } else if (stHasActiveWorker) {
+              stActionHtml = renderActiveWorkerButton(stProg, stLinkedAtomics, {
+                conversationId: stLinkedAtomics[0]?.conversationId || '',
+                isWorking: stIsWorking,
+                availableModels,
+                recommendedModel: stRecommendedModel
+              });
+            } else {
+              stActionHtml = `${stModelIconHtml}<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(stDisplayTitle)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`;
+            }
             return `
               <div class="roadmap-subrow ${stDone ? 'is-shipped' : ''}">
                 <div class="roadmap-left">
@@ -2908,11 +2941,7 @@
                 </div>
                 <div class="roadmap-right">
                   ${stProg > 0 && !stDone ? `<span class="roadmap-pct">${stProg}%</span>` : ''}
-                  ${stModelIconHtml}
-                  ${isSubPending
-                    ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
-                    : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(st.id)}" data-roadmap-title="${escapeHtml(stDisplayTitle)}" title="Start new session for ${escapeHtml(st.id)}">${PLUS_SVG}</button>`
-                  }
+                  ${stActionHtml}
                 </div>
               </div>
             `;
@@ -2939,11 +2968,7 @@
               <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
               <span class="roadmap-pct">${pct}%</span>
             </div>
-            ${parentModelIconHtml}
-            ${isParentPending
-              ? `<button class="icon-btn is-loading" disabled title="Creating project...">${LOADER_HTML}</button>`
-              : `<button class="icon-btn" data-new-sess-roadmap="${escapeHtml(r.id)}" data-roadmap-title="${escapeHtml(parentDisplayTitle)}" title="Start new session for ${escapeHtml(r.id)}">${PLUS_SVG}</button>`
-            }
+            ${parentActionHtml}
           </div>
         </div>
         ${subHtml}
@@ -3667,6 +3692,110 @@
   }
 
   /**
+   * Builds the hover tooltip for the Spark AI indicator inside a combined active-worker button,
+   * displaying the AI model used by the worker session and the worker session title.
+   * @param {Array<object>} linkedAtomics
+   * @param {{ availableModels?: Array<object>, recommendedModel?: string|null }} [opts={}]
+   * @returns {string}
+   */
+  function buildActiveWorkerSparkleTooltip(linkedAtomics, opts = {}) {
+    if (!Array.isArray(linkedAtomics)) {
+      throw new TypeError('CRITICAL: linkedAtomics must be an Array.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
+    const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
+    const fallbackRecTooltip = resolveRecommendedModelTooltip(opts.recommendedModel || null, availableModels);
+    const fallbackModelLabel = fallbackRecTooltip
+      ? fallbackRecTooltip.replace(/^Recommended model:\s*/i, '').trim()
+      : 'Default model';
+
+    const resolveWorkerModelLabel = (worker) => {
+      const explicitLabel = typeof worker?.modelLabel === 'string' ? worker.modelLabel.trim() : '';
+      if (explicitLabel) return explicitLabel;
+      const rawModel = typeof worker?.model === 'string' ? worker.model.trim() : '';
+      if (rawModel && rawModel.toLowerCase() !== 'default') {
+        return formatModelDisplayLabel(rawModel, availableModels) || rawModel;
+      }
+      return fallbackModelLabel;
+    };
+
+    if (linkedAtomics.length === 0) {
+      return `Model: ${fallbackModelLabel}\nActive worker`;
+    }
+    if (linkedAtomics.length === 1) {
+      const w = linkedAtomics[0];
+      const modelLabel = resolveWorkerModelLabel(w);
+      const wTitle = String(w?.title || w?.annotationTitle || w?.summary || w?.conversationId || 'Active worker').trim();
+      return `Model: ${modelLabel}\nSession: ${wTitle}`;
+    }
+    return linkedAtomics.map((w) => {
+      const modelLabel = resolveWorkerModelLabel(w);
+      const wTitle = String(w?.title || w?.annotationTitle || w?.summary || w?.conversationId || 'Worker').trim();
+      return `${wTitle} (${modelLabel})`;
+    }).join('\n');
+  }
+
+  /**
+   * Renders a unified clickable active-worker button combining the AI sparkle indicator
+   * (with model + session title hover tooltip) and the circular progress ring (with `%` hover tooltip).
+   * Clicking the button switches to the Workers tab and highlights the corresponding worker card.
+   * @param {number} percent
+   * @param {Array<object>} linkedAtomics
+   * @param {{ conversationId?: string, isWorking?: boolean, availableModels?: Array<object>, recommendedModel?: string|null }} [opts={}]
+   * @returns {string}
+   */
+  function renderActiveWorkerButton(percent, linkedAtomics, opts = {}) {
+    if (typeof percent !== 'number' || !Number.isFinite(percent)) {
+      throw new TypeError('CRITICAL: percent must be a finite number.');
+    }
+    if (!Array.isArray(linkedAtomics)) {
+      throw new TypeError('CRITICAL: linkedAtomics must be an Array.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
+      throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
+    }
+
+    const clampedPct = Math.max(0, Math.min(100, Math.round(percent)));
+    const radius = 9;
+    const circumference = 2 * Math.PI * radius;
+    const dashOffset = ((1 - clampedPct / 100) * circumference).toFixed(2);
+    const isWorking = Boolean(opts.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const convId = (typeof opts.conversationId === 'string' && opts.conversationId.trim())
+      ? opts.conversationId.trim()
+      : (typeof linkedAtomics[0]?.conversationId === 'string' ? linkedAtomics[0].conversationId.trim() : '');
+
+    const sparkleTooltip = buildActiveWorkerSparkleTooltip(linkedAtomics, {
+      availableModels: Array.isArray(opts.availableModels) ? opts.availableModels : [],
+      recommendedModel: opts.recommendedModel || null
+    });
+    const ringTooltip = `${clampedPct}%`;
+    const btnAriaLabel = convId
+      ? `View active worker in Workers tab (${clampedPct}%)`
+      : `Active worker (${clampedPct}%)`;
+
+    const sparkleSpan = `<span class="active-worker-sparkle${isWorking ? ' is-working' : ''}" title="${escapeHtml(sparkleTooltip)}" aria-label="${escapeHtml(sparkleTooltip)}">${getAiModelSvg()}</span>`;
+    const ringSvg = `
+      <svg class="issue-progress-ring${isWorking ? ' is-working' : ''}" viewBox="0 0 24 24" aria-hidden="true">
+        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5"></circle>
+        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
+      </svg>`.trim();
+    const ringSpan = `<span class="active-worker-ring" title="${escapeHtml(ringTooltip)}" aria-label="${escapeHtml(ringTooltip)}">${ringSvg}</span>`;
+
+    if (convId) {
+      return `<button type="button" class="active-worker-btn${isWorking ? ' is-working' : ''}" data-focus-worker="${escapeHtml(convId)}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</button>`;
+    }
+    return `<span class="active-worker-btn is-static${isWorking ? ' is-working' : ''}" aria-label="${escapeHtml(btnAriaLabel)}">${sparkleSpan}${ringSpan}</span>`;
+  }
+
+  /**
    * Renders a clean, numberless circular SVG progress ring replacing the `+` launch button
    * on active issues or issue bundles.
    * @param {number} percent
@@ -3786,19 +3915,20 @@
       ? `<button type="button" class="roadmap-check is-loading" disabled title="Updating #${num}...">${LOADER_HTML}</button>`
       : `<button type="button" class="roadmap-check ${checkClass}" data-toggle-issue-state="${num}" data-issue-next-state="${nextState}" aria-label="${escapeHtml(checkTitle)}" title="${escapeHtml(checkTitle)}">${checkSymbol}</button>`;
 
-    let launchBtnHtml;
+    let rightActionHtml;
     if (opts.insideBundle) {
-      launchBtnHtml = `<span class="icon-btn-spacer" aria-hidden="true"></span>`;
+      rightActionHtml = `${modelIconHtml}<span class="icon-btn-spacer" aria-hidden="true"></span>`;
     } else if (isLaunchPending) {
-      launchBtnHtml = `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`;
+      rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`;
     } else if (hasActiveWorker) {
-      launchBtnHtml = renderIssueProgressRing(
-        pct,
-        buildIssueWorkerTooltip(linkedAtomics, pct),
-        { conversationId: linkedAtomics[0]?.conversationId || '', isWorking: isAnyWorking }
-      );
+      rightActionHtml = renderActiveWorkerButton(pct, linkedAtomics, {
+        conversationId: linkedAtomics[0]?.conversationId || '',
+        isWorking: isAnyWorking,
+        availableModels,
+        recommendedModel
+      });
     } else {
-      launchBtnHtml = `<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+      rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
     }
 
     if (isSubIssue) {
@@ -3818,8 +3948,7 @@
           </div>
           <div class="roadmap-right">
             ${subSummaryHtml}
-            ${modelIconHtml}
-            ${launchBtnHtml}
+            ${rightActionHtml}
           </div>
         </div>
         ${nestedHtml}
@@ -3844,8 +3973,7 @@
           </div>
           <div class="roadmap-right">
             ${subSummaryHtml}
-            ${modelIconHtml}
-            ${launchBtnHtml}
+            ${rightActionHtml}
           </div>
         </div>
         ${subIssuesHtml}
@@ -3927,17 +4055,18 @@
 
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
       && openNums.some((n) => pendingLaunchSet.has(n) || pendingLaunchSet.has(`#${n}`));
-    let launchBtnHtml;
+    let bundleActionHtml;
     if (isLaunchPending) {
-      launchBtnHtml = `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`;
+      bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`;
     } else if (hasActiveWorker) {
-      launchBtnHtml = renderIssueProgressRing(
-        pct,
-        buildIssueWorkerTooltip(linkedAtomics, pct),
-        { conversationId: linkedAtomics[0]?.conversationId || '', isWorking: isAnyWorking }
-      );
+      bundleActionHtml = renderActiveWorkerButton(pct, linkedAtomics, {
+        conversationId: linkedAtomics[0]?.conversationId || '',
+        isWorking: isAnyWorking,
+        availableModels,
+        recommendedModel: bundleGroup.recommendedModel || null
+      });
     } else {
-      launchBtnHtml = `<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
+      bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
     }
 
     const subRowsHtml = `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;
@@ -3952,8 +4081,7 @@
           </div>
           <div class="roadmap-right">
             ${countMetaHtml}
-            ${modelIconHtml}
-            ${launchBtnHtml}
+            ${bundleActionHtml}
           </div>
         </div>
         ${subRowsHtml}
@@ -4992,6 +5120,8 @@
     renderIssueRow,
     renderIssueBundleRow,
     renderIssueProgressRing,
+    buildActiveWorkerSparkleTooltip,
+    renderActiveWorkerButton,
     renderIssuesWaveSubsection,
     renderIssuesSection,
     compareWaveValues,

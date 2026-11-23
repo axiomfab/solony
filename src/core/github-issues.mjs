@@ -1472,6 +1472,8 @@ export function enrichIssuesWithSessions(issues, atomicProjects = [], roadmapIte
         conversationId: proj.conversationId,
         title: proj.title || proj.annotationTitle || proj.summary || '',
         isWorking: Boolean(proj.isWorking),
+        ...(typeof proj.model === 'string' && proj.model.trim() ? { model: proj.model.trim() } : {}),
+        ...(typeof proj.modelLabel === 'string' && proj.modelLabel.trim() ? { modelLabel: proj.modelLabel.trim() } : {}),
         roadmapItemId: proj.roadmapItemId || null,
         roadmapItemIds: Array.isArray(proj.roadmapItemIds) ? proj.roadmapItemIds : (proj.roadmapItemId ? [proj.roadmapItemId] : []),
         progress: proj.progress || { percent: 0, source: 'DERIVED' }

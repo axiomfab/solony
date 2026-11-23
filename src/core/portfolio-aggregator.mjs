@@ -491,7 +491,18 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
           ...(p.issue ? [p.issue] : [])
         ])),
         progressPercent: subPct,
-        linkedCount: subLinked.length
+        linkedCount: subLinked.length,
+        isWorking: subLinked.some((a) => Boolean(a.isWorking)),
+        activeAtomicProjects: subLinked.map((a) => ({
+          conversationId: a.conversationId,
+          title: a.title,
+          issue: a.issue,
+          issues: Array.isArray(a.issues) ? a.issues : (a.issue ? [a.issue] : []),
+          isWorking: Boolean(a.isWorking),
+          ...(typeof a.model === 'string' && a.model.trim() ? { model: a.model.trim() } : {}),
+          ...(typeof a.modelLabel === 'string' && a.modelLabel.trim() ? { modelLabel: a.modelLabel.trim() } : {}),
+          progress: a.progress
+        }))
       };
     });
 
@@ -520,11 +531,15 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       subTasks: enrichedSubTasks,
       subProgress,
       progress: { percent: derivedPercent, source: 'DERIVED' },
+      isWorking: linkedAtomics.some((a) => Boolean(a.isWorking)),
       activeAtomicProjects: linkedAtomics.map((a) => ({
         conversationId: a.conversationId,
         title: a.title,
         issue: a.issue,
         issues: Array.isArray(a.issues) ? a.issues : (a.issue ? [a.issue] : []),
+        isWorking: Boolean(a.isWorking),
+        ...(typeof a.model === 'string' && a.model.trim() ? { model: a.model.trim() } : {}),
+        ...(typeof a.modelLabel === 'string' && a.modelLabel.trim() ? { modelLabel: a.modelLabel.trim() } : {}),
         progress: a.progress
       }))
     };

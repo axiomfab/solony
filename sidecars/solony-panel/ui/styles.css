@@ -1300,6 +1300,94 @@ body {
   stroke: #34d399;
 }
 
+/* Unified Active-Worker Button (Sparkle + Progress Ring) */
+.active-worker-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.active-worker-btn:not(.is-static):hover {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.active-worker-btn:not(.is-static):focus-visible {
+  outline: 2px solid rgba(52, 211, 153, 0.65);
+  outline-offset: 1px;
+}
+
+.active-worker-btn.is-static {
+  cursor: default;
+}
+
+.active-worker-sparkle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 3px 0 6px;
+  color: #93c5fd;
+  flex-shrink: 0;
+}
+
+.active-worker-sparkle.is-working {
+  color: #34d399;
+  animation: solony-sparkle-opacity-blink 1.8s ease-in-out infinite;
+}
+
+.active-worker-sparkle .meta-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.active-worker-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 5px 0 3px;
+  flex-shrink: 0;
+}
+
+.active-worker-ring .issue-progress-ring {
+  width: 18px;
+  height: 18px;
+  display: block;
+  stroke: none;
+}
+
+/* Worker Card Focus Highlight Animation (Issue/Roadmap -> Workers Tab) */
+@keyframes solony-worker-focus-highlight {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0), 0 0 0 rgba(52, 211, 153, 0);
+    border-color: rgba(52, 211, 153, 0.9);
+  }
+  20%, 60% {
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.85), 0 0 20px rgba(52, 211, 153, 0.32);
+    border-color: rgba(52, 211, 153, 0.95);
+  }
+  40% {
+    box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.45), 0 0 10px rgba(52, 211, 153, 0.16);
+    border-color: rgba(52, 211, 153, 0.65);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0), 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+.session-card.is-highlighted {
+  animation: solony-worker-focus-highlight 2s ease-out 1;
+}
+
 .inline-controls-row {
   display: flex;
   flex-wrap: wrap;
