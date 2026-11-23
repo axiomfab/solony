@@ -1,12 +1,81 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { ensureGitExclude, normalizePath } from './git-resolver.mjs';
+import { ensureGitExclude, normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
+
+/**
+ * Validates and normalizes optional Linear workspace binding configuration.
+ * Accepts `null`/`undefined` (unbound) or `{ team?, project?, githubSync? }`.
+ * @param {unknown} linear
+ * @returns {{ team: string|null, project: string|null, githubSync: boolean }|null}
+ */
+export function normalizeLinearConfig(linear) {
+  if (linear === undefined || linear === null) {
+    return null;
+  }
+  if (typeof linear !== 'object' || Array.isArray(linear)) {
+    throw new TypeError('CRITICAL: linear must be a non-null plain object or null.');
+  }
+
+  const allowedKeys = new Set(['team', 'project', 'githubSync']);
+  const unknownKeys = Object.keys(linear).filter((k) => !allowedKeys.has(k));
+  if (unknownKeys.length > 0) {
+    throw new TypeError(`CRITICAL: Unsupported linear config field(s): ${unknownKeys.join(', ')}.`);
+  }
+
+  let cleanTeam = null;
+  if (linear.team !== undefined && linear.team !== null) {
+    if (typeof linear.team !== 'string' || /[\r\n]/.test(linear.team)) {
+      throw new TypeError('CRITICAL: linear.team must be a single-line string or null.');
+    }
+    cleanTeam = linear.team.trim() || null;
+  }
+
+  let cleanProject = null;
+  if (linear.project !== undefined && linear.project !== null) {
+    if (typeof linear.project !== 'string' || /[\r\n]/.test(linear.project)) {
+      throw new TypeError('CRITICAL: linear.project must be a single-line string or null.');
+    }
+    cleanProject = linear.project.trim() || null;
+  }
+
+  if (!cleanTeam && !cleanProject) {
+    throw new TypeError('CRITICAL: linear must specify a non-empty team or project.');
+  }
+
+  let githubSync = true;
+  if (linear.githubSync !== undefined) {
+    if (typeof linear.githubSync !== 'boolean') {
+      throw new TypeError('CRITICAL: linear.githubSync must be a boolean.');
+    }
+    githubSync = linear.githubSync;
+  }
+
+  return {
+    team: cleanTeam,
+    project: cleanProject,
+    githubSync
+  };
+}
+
+/**
+ * Safely reads an optional `linear` block from a persisted workspace object without throwing on legacy/malformed data.
+ * @param {unknown} rawLinear
+ * @returns {{ team: string|null, project: string|null, githubSync: boolean }|null}
+ */
+function readPersistedLinearConfig(rawLinear) {
+  if (rawLinear === undefined || rawLinear === null) return null;
+  try {
+    return normalizeLinearConfig(rawLinear);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
- * @param {{ workspaceId: string, name: string, description: string, roadmap?: Array<object> }} options
+ * @param {{ workspaceId: string, name: string, description: string, roadmap?: Array<object>, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} options
  * @returns {object} The created or updated workspace configuration.
  */
 export function initWorkspace(canonicalRoot, options) {
@@ -26,6 +95,8 @@ export function initWorkspace(canonicalRoot, options) {
     throw new TypeError('CRITICAL: options.description must be a string.');
   }
 
+  const normalizedLinear = options.linear !== undefined ? normalizeLinearConfig(options.linear) : undefined;
+
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
@@ -38,12 +109,18 @@ export function initWorkspace(canonicalRoot, options) {
 
   const workspaceFile = join(solonyDir, 'workspace.json');
   let existingRoadmap = [];
+  let existingLinear = null;
   if (existsSync(workspaceFile)) {
     const prev = readJsonSafe(workspaceFile, null);
-    if (prev && typeof prev === 'object' && Array.isArray(prev.roadmap)) {
-      existingRoadmap = prev.roadmap;
+    if (prev && typeof prev === 'object') {
+      if (Array.isArray(prev.roadmap)) {
+        existingRoadmap = prev.roadmap;
+      }
+      existingLinear = readPersistedLinearConfig(prev.linear);
     }
   }
+
+  const effectiveLinear = normalizedLinear !== undefined ? normalizedLinear : existingLinear;
 
   const workspaceData = {
     schemaVersion: '0.2.0',
@@ -51,6 +128,7 @@ export function initWorkspace(canonicalRoot, options) {
     name: options.name.trim(),
     enabled: true,
     description: options.description.trim(),
+    ...(effectiveLinear ? { linear: effectiveLinear } : {}),
     roadmap: Array.isArray(options.roadmap) ? options.roadmap : existingRoadmap
   };
 
@@ -58,6 +136,108 @@ export function initWorkspace(canonicalRoot, options) {
   ensureGitExclude(root);
 
   return workspaceData;
+}
+
+/**
+ * Reads the persisted Solony workspace configuration from `<canonicalRoot>/.solony/workspace.json`.
+ * @param {string} workspacePath
+ * @returns {{ canonicalRoot: string, workspaceFile: string, workspace: object }}
+ */
+export function getWorkspaceConfig(workspacePath) {
+  if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
+    throw new TypeError('CRITICAL: workspacePath must be a non-empty string.');
+  }
+  const { canonicalRoot } = resolveCanonicalRootFast(workspacePath.trim());
+  const workspaceFile = join(canonicalRoot, '.solony', 'workspace.json');
+  if (!existsSync(workspaceFile)) {
+    throw new Error(`CRITICAL: Solony workspace is not initialized at '${canonicalRoot}' (missing .solony/workspace.json).`);
+  }
+  const raw = readJsonSafe(workspaceFile, null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`CRITICAL: Workspace config at '${workspaceFile}' is missing or corrupted.`);
+  }
+  const linear = readPersistedLinearConfig(raw.linear);
+  const workspace = {
+    ...raw,
+    linear
+  };
+  return {
+    canonicalRoot,
+    workspaceFile: normalizePath(workspaceFile),
+    workspace
+  };
+}
+
+/**
+ * Updates mutable fields (`name`, `description`, `enabled`, `linear`) in `<canonicalRoot>/.solony/workspace.json`.
+ * Passing `linear: null` removes the Linear binding.
+ * @param {string} workspacePath
+ * @param {{ name?: string, description?: string, enabled?: boolean, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} patch
+ * @returns {{ canonicalRoot: string, workspaceFile: string, workspace: object }}
+ */
+export function updateWorkspaceConfig(workspacePath, patch) {
+  if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
+    throw new TypeError('CRITICAL: workspacePath must be a non-empty string.');
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new TypeError('CRITICAL: patch must be a non-null plain object.');
+  }
+
+  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear']);
+  const unknownKeys = Object.keys(patch).filter((k) => !allowedKeys.has(k));
+  if (unknownKeys.length > 0) {
+    throw new TypeError(`CRITICAL: Unsupported workspace config patch field(s): ${unknownKeys.join(', ')}.`);
+  }
+
+  const providedKeys = Object.keys(patch).filter((k) => patch[k] !== undefined);
+  if (providedKeys.length === 0) {
+    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, or linear).');
+  }
+
+  if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim() || /[\r\n]/.test(patch.name))) {
+    throw new TypeError('CRITICAL: patch.name must be a non-empty single-line string.');
+  }
+  if (patch.description !== undefined && typeof patch.description !== 'string') {
+    throw new TypeError('CRITICAL: patch.description must be a string.');
+  }
+  if (patch.enabled !== undefined && typeof patch.enabled !== 'boolean') {
+    throw new TypeError('CRITICAL: patch.enabled must be a boolean.');
+  }
+  const normalizedLinear = patch.linear !== undefined ? normalizeLinearConfig(patch.linear) : undefined;
+
+  const { canonicalRoot, workspaceFile, workspace: current } = getWorkspaceConfig(workspacePath);
+  const next = { ...current };
+  if (next.linear === null) {
+    delete next.linear;
+  }
+
+  if (patch.name !== undefined) {
+    next.name = patch.name.trim();
+  }
+  if (patch.description !== undefined) {
+    next.description = patch.description.trim();
+  }
+  if (patch.enabled !== undefined) {
+    next.enabled = patch.enabled;
+  }
+  if (normalizedLinear !== undefined) {
+    if (normalizedLinear === null) {
+      delete next.linear;
+    } else {
+      next.linear = normalizedLinear;
+    }
+  }
+
+  writeJsonAtomic(workspaceFile, next);
+
+  return {
+    canonicalRoot,
+    workspaceFile,
+    workspace: {
+      ...next,
+      linear: readPersistedLinearConfig(next.linear)
+    }
+  };
 }
 
 /**

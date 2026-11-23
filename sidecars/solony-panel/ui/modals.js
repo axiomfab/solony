@@ -2274,6 +2274,123 @@
     });
   }
 
+  /**
+   * Builds the HTML form for editing workspace metadata and optional Linear project binding.
+   * @param {object} workspace
+   * @returns {string}
+   */
+  function buildWorkspaceSettingsForm(workspace) {
+    if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
+      throw new TypeError('CRITICAL: workspace must be a non-null plain object.');
+    }
+    if (typeof workspace.name !== 'string' || !workspace.name.trim()) {
+      throw new TypeError('CRITICAL: workspace.name must be a non-empty string.');
+    }
+
+    const linear = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear))
+      ? workspace.linear
+      : null;
+    const teamVal = typeof linear?.team === 'string' ? linear.team : '';
+    const projectVal = typeof linear?.project === 'string' ? linear.project : '';
+    const githubSyncChecked = linear ? linear.githubSync !== false : true;
+    const descVal = typeof workspace.description === 'string' ? workspace.description : '';
+
+    return `
+      <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
+      <div class="form-group">
+        <label for="inp-ws-name">Workspace Name</label>
+        <input id="inp-ws-name" value="${escapeAttrHtml(workspace.name)}" placeholder="Workspace name" />
+      </div>
+      <div class="form-group">
+        <label for="inp-ws-desc">Description</label>
+        <input id="inp-ws-desc" value="${escapeAttrHtml(descVal)}" placeholder="Optional workspace description" />
+      </div>
+      <div class="modal-section" style="margin-top:12px">
+        <div class="modal-section-header">
+          <span class="modal-section-title">Linear Project Binding (Optional)</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div class="form-group" style="min-width:0">
+            <label for="inp-ws-linear-team">Linear Team</label>
+            <input id="inp-ws-linear-team" value="${escapeAttrHtml(teamVal)}" placeholder="e.g. ENG" />
+          </div>
+          <div class="form-group" style="min-width:0">
+            <label for="inp-ws-linear-project">Linear Project</label>
+            <input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />
+          </div>
+        </div>
+        <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;cursor:pointer">
+          <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
+          <span>Two-way Linear ↔ GitHub issue sync is active</span>
+        </label>
+        <div class="meta-row" style="margin-top:4px;font-size:11px;opacity:0.78">
+          Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * Opens the Workspace Settings modal to update workspace metadata and Linear project binding.
+   * @param {object} ctx
+   * @returns {Function}
+   */
+  function promptWorkspaceSettings(ctx) {
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
+    }
+    const { doc, workspace, apiCall, onCompleted } = ctx;
+    assertDocument(doc);
+    if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
+      throw new TypeError('CRITICAL: ctx.workspace must be a non-null plain object.');
+    }
+    if (typeof apiCall !== 'function' || typeof onCompleted !== 'function') {
+      throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
+    }
+
+    return openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace), async () => {
+      const nameEl = doc.getElementById('inp-ws-name');
+      const descEl = doc.getElementById('inp-ws-desc');
+      const teamEl = doc.getElementById('inp-ws-linear-team');
+      const projectEl = doc.getElementById('inp-ws-linear-project');
+      const syncEl = doc.getElementById('inp-ws-linear-sync');
+      const errEl = doc.getElementById('ws-settings-error');
+
+      const name = nameEl && typeof nameEl.value === 'string' ? nameEl.value.trim() : '';
+      const description = descEl && typeof descEl.value === 'string' ? descEl.value.trim() : '';
+      const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
+      const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
+      const githubSync = syncEl ? Boolean(syncEl.checked) : true;
+
+      if (!name) {
+        if (errEl) {
+          errEl.textContent = 'Workspace name is required.';
+          if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      const linear = (team || project)
+        ? { team: team || null, project: project || null, githubSync }
+        : null;
+
+      try {
+        const nextState = await apiCall('/api/workspace-config', 'POST', { name, description, linear });
+        closeModal(doc);
+        onCompleted(nextState);
+      } catch (err) {
+        const msg = String(err?.message || 'Failed to save workspace settings').replace(/^CRITICAL:\s*/i, '');
+        if (errEl) {
+          errEl.textContent = msg;
+          if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+        }
+        if (typeof ctx.onError === 'function') {
+          ctx.onError(err);
+        }
+      }
+    });
+  }
+
   root.SolonyModals = {
     openModal,
     closeModal,
@@ -2295,10 +2412,12 @@
     extractArchiveErrorMessage,
     buildArchiveSessionForm,
     buildEnrollWorkspaceForm,
+    buildWorkspaceSettingsForm,
     promptAddMilestone,
     promptEditSession,
     promptLaunchWorkerSession,
     promptArchiveSession,
-    promptEnrollWorkspace
+    promptEnrollWorkspace,
+    promptWorkspaceSettings
   };
 })();

@@ -679,3 +679,41 @@ test('R47 (#86) PreInvocation & Stop hooks: preserves newer AGENT_MCP progress o
     fs.rmSync(brainDir, { recursive: true, force: true });
   }
 });
+
+test('processHookEvent SessionStart (#113) - Happy Path: surfaces Linear binding and duplicate-free sync rule when configured', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-linear-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    initWorkspace(tmpDir, {
+      workspaceId: 'linear-ws',
+      name: 'Linear WS',
+      description: 'Synced workspace',
+      linear: { team: 'ENG', project: 'Solony', githubSync: true }
+    });
+
+    const resSynced = processHookEvent('SessionStart', {
+      conversationId: 'conv-linear-1',
+      workspacePaths: [tmpDir]
+    });
+    const msgSynced = resSynced.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msgSynced, /Linear Binding: Team: ENG \| Project: Solony \| GitHub Sync: ENABLED/);
+    assert.match(msgSynced, /Linear \+ GitHub Sync Rule:/);
+    assert.match(msgSynced, /solony_get_workspace_config/);
+
+    initWorkspace(tmpDir, {
+      workspaceId: 'linear-ws',
+      name: 'Linear WS',
+      description: 'Unsynced workspace',
+      linear: { team: 'ENG', project: 'Solony', githubSync: false }
+    });
+    const resUnsynced = processHookEvent('SessionStart', {
+      conversationId: 'conv-linear-2',
+      workspacePaths: [tmpDir]
+    });
+    const msgUnsynced = resUnsynced.injectSteps[0].systemMessage.systemMessage;
+    assert.match(msgUnsynced, /Linear Binding: Team: ENG \| Project: Solony \| GitHub Sync: DISABLED/);
+    assert.doesNotMatch(msgUnsynced, /Linear \+ GitHub Sync Rule:/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

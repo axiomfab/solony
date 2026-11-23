@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { initWorkspace, initProgram, computeProgress } from '../src/core/initializers.mjs';
+import {
+  normalizeLinearConfig,
+  initWorkspace,
+  getWorkspaceConfig,
+  updateWorkspaceConfig,
+  initProgram,
+  computeProgress
+} from '../src/core/initializers.mjs';
+import '../sidecars/solony-panel/ui/chip-picker.js';
+import '../sidecars/solony-panel/ui/modals.js';
 
 test('initWorkspace - Happy Path: scaffolds .solony/workspace.json and sessions/', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-init-ws-'));
@@ -107,4 +116,176 @@ test('computeProgress - Failure Path 2: invalid doneField throws TypeError', () 
     name: 'TypeError',
     message: /CRITICAL: doneField must be a non-empty string\./
   });
+});
+
+test('normalizeLinearConfig (#113) - Happy Path: normalizes team, project, githubSync, and null/undefined', () => {
+  assert.equal(normalizeLinearConfig(null), null);
+  assert.equal(normalizeLinearConfig(undefined), null);
+  assert.deepEqual(normalizeLinearConfig({ team: ' ENG ', project: ' Solony ' }), {
+    team: 'ENG',
+    project: 'Solony',
+    githubSync: true
+  });
+  assert.deepEqual(normalizeLinearConfig({ project: 'Solony', githubSync: false }), {
+    team: null,
+    project: 'Solony',
+    githubSync: false
+  });
+});
+
+test('normalizeLinearConfig (#113) - Failure Path 1: non-object or unknown field throws TypeError', () => {
+  assert.throws(() => normalizeLinearConfig(['ENG']), {
+    name: 'TypeError',
+    message: /CRITICAL: linear must be a non-null plain object or null\./
+  });
+  assert.throws(() => normalizeLinearConfig({ team: 'ENG', extra: true }), {
+    name: 'TypeError',
+    message: /CRITICAL: Unsupported linear config field\(s\): extra\./
+  });
+});
+
+test('normalizeLinearConfig (#113) - Failure Path 2: missing team/project or non-boolean githubSync throws TypeError', () => {
+  assert.throws(() => normalizeLinearConfig({ team: '  ', project: '' }), {
+    name: 'TypeError',
+    message: /CRITICAL: linear must specify a non-empty team or project\./
+  });
+  assert.throws(() => normalizeLinearConfig({ team: 'ENG', githubSync: 'yes' }), {
+    name: 'TypeError',
+    message: /CRITICAL: linear\.githubSync must be a boolean\./
+  });
+});
+
+test('initWorkspace, getWorkspaceConfig & updateWorkspaceConfig (#113) - Happy Path: persists, reads, updates, preserves, and clears Linear binding', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-linear-ws-'));
+  try {
+    const created = initWorkspace(tmpDir, {
+      workspaceId: 'solony',
+      name: 'Solony',
+      description: 'PM plugin',
+      linear: { team: 'ENG', project: 'Solony', githubSync: true }
+    });
+    assert.deepEqual(created.linear, { team: 'ENG', project: 'Solony', githubSync: true });
+
+    // Re-init without specifying linear preserves existing linear binding
+    const reinit = initWorkspace(tmpDir, {
+      workspaceId: 'solony',
+      name: 'Solony v2',
+      description: 'Updated desc'
+    });
+    assert.deepEqual(reinit.linear, { team: 'ENG', project: 'Solony', githubSync: true });
+
+    const loaded = getWorkspaceConfig(tmpDir);
+    assert.equal(loaded.workspace.name, 'Solony v2');
+    assert.deepEqual(loaded.workspace.linear, { team: 'ENG', project: 'Solony', githubSync: true });
+
+    const updated = updateWorkspaceConfig(tmpDir, {
+      name: 'Solony Core',
+      linear: { team: 'PROD', project: 'Solony Board', githubSync: false }
+    });
+    assert.equal(updated.workspace.name, 'Solony Core');
+    assert.deepEqual(updated.workspace.linear, { team: 'PROD', project: 'Solony Board', githubSync: false });
+
+    // Clear linear binding via null
+    const unbound = updateWorkspaceConfig(tmpDir, { linear: null });
+    assert.equal(unbound.workspace.linear, null);
+    const onDisk = JSON.parse(fs.readFileSync(path.join(tmpDir, '.solony', 'workspace.json'), 'utf8'));
+    assert.equal('linear' in onDisk, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getWorkspaceConfig (#113) - Failure Paths 1 & 2: empty path or uninitialized workspace throws', () => {
+  assert.throws(() => getWorkspaceConfig(''), {
+    name: 'TypeError',
+    message: /CRITICAL: workspacePath must be a non-empty string\./
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-uninit-ws-'));
+  try {
+    assert.throws(() => getWorkspaceConfig(tmpDir), {
+      name: 'Error',
+      message: /CRITICAL: Solony workspace is not initialized/
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('updateWorkspaceConfig (#113) - Failure Paths 1 & 2: invalid patch, empty patch, or invalid linear throws TypeError', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-upd-ws-'));
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws', name: 'WS', description: '' });
+    assert.throws(() => updateWorkspaceConfig(tmpDir, {}), {
+      name: 'TypeError',
+      message: /CRITICAL: patch must specify at least one field/
+    });
+    assert.throws(() => updateWorkspaceConfig(tmpDir, { linear: { team: '', project: '' } }), {
+      name: 'TypeError',
+      message: /CRITICAL: linear must specify a non-empty team or project\./
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path & Failure Paths: renders and saves/clears Linear binding', async () => {
+  const { buildWorkspaceSettingsForm, promptWorkspaceSettings } = globalThis.SolonyModals;
+  const html = buildWorkspaceSettingsForm({
+    name: 'Solony',
+    description: 'Board plugin',
+    linear: { team: 'ENG', project: 'Solony', githubSync: true }
+  });
+  assert.match(html, /value="ENG"/);
+  assert.match(html, /value="Solony"/);
+  assert.match(html, /id="inp-ws-linear-sync" checked/);
+
+  assert.throws(() => buildWorkspaceSettingsForm(null), { name: 'TypeError', message: /CRITICAL: workspace/ });
+  assert.throws(() => buildWorkspaceSettingsForm({ name: '' }), { name: 'TypeError', message: /CRITICAL: workspace\.name/ });
+  assert.throws(() => promptWorkspaceSettings(null), { name: 'TypeError', message: /CRITICAL: ctx/ });
+  assert.throws(() => promptWorkspaceSettings({ doc: { getElementById: () => null }, workspace: null, apiCall: () => {}, onCompleted: () => {} }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.workspace/
+  });
+
+  // Mock DOM submission saving Linear binding
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { add() {}, remove() {} } },
+    'inp-ws-name': { value: 'Solony' },
+    'inp-ws-desc': { value: 'Updated' },
+    'inp-ws-linear-team': { value: 'ENG' },
+    'inp-ws-linear-project': { value: 'Solony' },
+    'inp-ws-linear-sync': { checked: true },
+    'ws-settings-error': { textContent: '', classList: { add() {}, remove() {} } }
+  };
+  const doc = { getElementById: (id) => elements[id] || null };
+  let apiPayload = null;
+  let completedState = null;
+  const confirmFn = promptWorkspaceSettings({
+    doc,
+    workspace: { name: 'Solony', description: '' },
+    apiCall: async (url, method, body) => {
+      apiPayload = { url, method, body };
+      return { mode: 'WORKSPACE', workspace: { name: 'Solony', linear: body.linear } };
+    },
+    onCompleted: (st) => { completedState = st; }
+  });
+  await confirmFn();
+  assert.deepEqual(apiPayload, {
+    url: '/api/workspace-config',
+    method: 'POST',
+    body: {
+      name: 'Solony',
+      description: 'Updated',
+      linear: { team: 'ENG', project: 'Solony', githubSync: true }
+    }
+  });
+  assert.ok(completedState);
+
+  // Clearing team & project sends linear: null
+  elements['inp-ws-linear-team'].value = '';
+  elements['inp-ws-linear-project'].value = '';
+  await confirmFn();
+  assert.equal(apiPayload.body.linear, null);
 });
