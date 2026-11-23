@@ -536,3 +536,108 @@ test('createWorkspaceIssue, updateWorkspaceIssue & listWorkspaceIssues (#114) - 
     ws.cleanup();
   }
 });
+
+test('REST PATCH/POST/GET issue mutations (#121) - create, update, close, and reopen use GitHub REST API with 0 GraphQL calls when remoteInfo is known', () => {
+  const ws = makeIssueWorkspace();
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }
+  ];
+  try {
+    /** @type {Array<{ args: string[], input?: string }>} */
+    const calls = [];
+    const execFn = (_cmd, args, opts) => {
+      calls.push({ args, input: opts?.input });
+      if (args[0] === 'label' && args[1] === 'create') return '';
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST' && args[3] === 'repos/axiomfab/solony/issues') {
+        const body = JSON.parse(opts.input);
+        return JSON.stringify({
+          number: 130,
+          title: body.title,
+          state: 'open',
+          html_url: 'https://github.com/axiomfab/solony/issues/130',
+          labels: body.labels.map((name) => ({ name }))
+        });
+      }
+      if (args[0] === 'api' && args[1] === 'repos/axiomfab/solony/issues/130') {
+        return JSON.stringify({
+          number: 130,
+          title: 'REST issue',
+          state: 'open',
+          labels: [{ name: 'bug' }, { name: 'model:hydrogen' }]
+        });
+      }
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH' && args[3] === 'repos/axiomfab/solony/issues/130') {
+        if (opts?.input) {
+          const patch = JSON.parse(opts.input);
+          return JSON.stringify({
+            number: 130,
+            title: patch.title || 'REST issue',
+            state: 'open',
+            html_url: 'https://github.com/axiomfab/solony/issues/130',
+            labels: (patch.labels || []).map((name) => ({ name }))
+          });
+        }
+        const stateFlag = args.find((a) => a.startsWith('state='));
+        const st = stateFlag ? stateFlag.split('=')[1] : 'closed';
+        return JSON.stringify({
+          number: 130,
+          title: 'REST issue updated',
+          state: st,
+          html_url: 'https://github.com/axiomfab/solony/issues/130',
+          labels: [{ name: 'bug' }, { name: 'model:neon' }]
+        });
+      }
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST' && args[3] === 'repos/axiomfab/solony/issues/130/comments') {
+        return '{"id":1}';
+      }
+      throw new Error(`Unexpected gh invocation: ${args.join(' ')}`);
+    };
+
+    const created = createWorkspaceIssue(ws.root, {
+      title: 'REST issue',
+      body: 'Created via REST',
+      modelTag: 'hydrogen',
+      labels: ['bug'],
+      availableModels: models,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(created.issue.number, 130);
+    assert.equal(created.issue.recommendedModel, 'hydrogen');
+
+    const updated = updateWorkspaceIssue(ws.root, {
+      issueNumber: 130,
+      title: 'REST issue updated',
+      modelTag: 'neon',
+      availableModels: models,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(updated.issue.title, 'REST issue updated');
+    assert.equal(updated.issue.recommendedModel, 'neon');
+    assert.deepEqual(updated.removedModelLabels, ['model:hydrogen']);
+
+    const closed = closeWorkspaceIssue(ws.root, {
+      issueNumber: 130,
+      comment: 'Closing via REST',
+      remoteInfo,
+      execFn
+    });
+    assert.equal(closed.issue.state, 'CLOSED');
+
+    const reopened = reopenWorkspaceIssue(ws.root, {
+      issueNumber: 130,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(reopened.issue.state, 'OPEN');
+
+    // Verify 0 GraphQL calls across all 4 mutations
+    assert.equal(calls.some((c) => c.args[0] === 'issue'), false, 'must not invoke GraphQL-backed gh issue subcommands');
+    assert.equal(calls.some((c) => c.args[1] === 'graphql'), false, 'must not invoke gh api graphql during mutations');
+  } finally {
+    ws.cleanup();
+  }
+});

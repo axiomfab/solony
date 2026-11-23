@@ -7,11 +7,21 @@ import { WAVE_VALUE_REGEX, compareWaveValues, extractInlineModelTag, extractInli
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 
 const CACHE_TTL_MS = 60_000;
+const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
 const remoteCache = new Map();
 const issuesCache = new Map();
+const issuesEtagCache = new Map();
 const inflightRefresh = new Map();
+let rateLimitedUntilMs = 0;
 const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'];
-const GH_GRAPHQL_ISSUES_QUERY = [
+
+/**
+ * Lean GitHub GraphQL query for workspace issues.
+ * Intentionally omits nested `subIssues(first: 100)` (which previously multiplied cost to ~2,000+
+ * GraphQL points per call and exhausted the 5,000/hr quota); `parent { number }` is already
+ * returned on every node and `assembleIssueHierarchy` builds the `subIssues` tree in memory (~20 pts/call).
+ */
+export const GH_GRAPHQL_ISSUES_QUERY = [
   'query($owner: String!, $name: String!) {',
   '  repository(owner: $owner, name: $name) {',
   '    issues(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {',
@@ -22,23 +32,100 @@ const GH_GRAPHQL_ISSUES_QUERY = [
   '        url',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
-  '        subIssues(first: 100) {',
-  '          nodes {',
-  '            number',
-  '            title',
-  '            state',
-  '            url',
-  '            labels(first: 20) { nodes { name } }',
-  '            parent { number }',
-  '            subIssuesSummary { total completed }',
-  '          }',
-  '        }',
   '        subIssuesSummary { total completed }',
   '      }',
   '    }',
   '  }',
   '}'
 ].join(' ');
+
+const GITHUB_RATE_LIMIT_PATTERNS = [
+  /\bRATE_LIMITED\b/i,
+  /API rate limit (?:already )?exceeded/i,
+  /secondary rate limit/i,
+  /abuse detection mechanism/i,
+  /\bHTTP\s+429\b/i,
+  /\bToo Many Requests\b/i,
+  /\brate limit exceeded\b/i
+];
+
+/**
+ * Detects whether a `gh` CLI error, stdout payload, or stderr output indicates a GitHub API
+ * primary or secondary rate-limit error (GraphQL `RATE_LIMITED`, HTTP 403/429 rate limit).
+ * @param {Error|object|string|null|undefined} err
+ * @param {string} [stdout='']
+ * @param {string} [stderr='']
+ * @returns {boolean}
+ */
+export function isGitHubRateLimitError(err, stdout = '', stderr = '') {
+  if (err !== null && err !== undefined) {
+    const isValidErr = typeof err === 'string' || (typeof err === 'object' && !Array.isArray(err));
+    if (!isValidErr) {
+      throw new TypeError('CRITICAL: err must be an Error, plain object, string, or null/undefined.');
+    }
+  }
+  if (typeof stdout !== 'string') {
+    throw new TypeError('CRITICAL: stdout must be a string when provided.');
+  }
+  if (typeof stderr !== 'string') {
+    throw new TypeError('CRITICAL: stderr must be a string when provided.');
+  }
+
+  const chunks = [];
+  if (typeof err === 'string') {
+    chunks.push(err);
+  } else if (err && typeof err === 'object') {
+    if (typeof err.message === 'string') chunks.push(err.message);
+    if (typeof err.stderr === 'string') chunks.push(err.stderr);
+    if (typeof err.stdout === 'string') chunks.push(err.stdout);
+    if (Buffer.isBuffer(err.stderr)) chunks.push(err.stderr.toString('utf8'));
+    if (Buffer.isBuffer(err.stdout)) chunks.push(err.stdout.toString('utf8'));
+  }
+  if (stdout) chunks.push(stdout);
+  if (stderr) chunks.push(stderr);
+
+  const combined = chunks.join('\n');
+  if (!combined) return false;
+  return GITHUB_RATE_LIMIT_PATTERNS.some((re) => re.test(combined));
+}
+
+/**
+ * Parses `gh api -i` output containing HTTP status line, headers, and body.
+ * Returns `{ status: null, headers: {}, etag: null, body: rawOut }` when `rawOut` does not begin
+ * with an HTTP status line (e.g. raw JSON from tests or non-`-i` commands).
+ * @param {string} rawOut
+ * @returns {{ status: number|null, headers: Record<string, string>, etag: string|null, body: string }}
+ */
+export function parseHttpHeadersAndBody(rawOut) {
+  if (typeof rawOut !== 'string') {
+    throw new TypeError('CRITICAL: rawOut must be a string.');
+  }
+  const trimmedStart = rawOut.replace(/^\uFEFF/, '');
+  if (!/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(trimmedStart)) {
+    return { status: null, headers: {}, etag: null, body: rawOut };
+  }
+  const sepMatch = trimmedStart.match(/\r?\n\r?\n/);
+  const headerBlock = sepMatch ? trimmedStart.slice(0, sepMatch.index) : trimmedStart;
+  const body = sepMatch ? trimmedStart.slice(sepMatch.index + sepMatch[0].length) : '';
+  const lines = headerBlock.split(/\r?\n/);
+  const statusMatch = lines[0].match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/i);
+  const status = statusMatch ? Number.parseInt(statusMatch[1], 10) : null;
+  const headers = {};
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    const colonIdx = line.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const key = line.slice(0, colonIdx).trim().toLowerCase();
+    const val = line.slice(colonIdx + 1).trim();
+    if (key) headers[key] = val;
+  }
+  return {
+    status,
+    headers,
+    etag: headers.etag || null,
+    body
+  };
+}
 
 function buildGraphqlIssuesArgs(remoteInfo) {
   return [
@@ -51,6 +138,46 @@ function buildGraphqlIssuesArgs(remoteInfo) {
     '-f',
     `query=${GH_GRAPHQL_ISSUES_QUERY}`
   ];
+}
+
+function buildRestIssuesEtagProbeArgs(remoteInfo, etag = null) {
+  const args = ['api', '-i'];
+  if (etag) {
+    args.push('-H', `If-None-Match: ${etag}`);
+  }
+  args.push(`repos/${remoteInfo.owner}/${remoteInfo.repo}/issues?state=all&per_page=1&sort=updated&direction=desc`);
+  return args;
+}
+
+function buildRestIssuePatchStateArgs(remoteInfo, issueNumber, nextState) {
+  const restState = nextState === 'CLOSED' ? 'closed' : 'open';
+  return [
+    'api',
+    '-X',
+    'PATCH',
+    `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}`,
+    '-f',
+    `state=${restState}`
+  ];
+}
+
+function buildRestIssueCommentArgs(remoteInfo, issueNumber, comment) {
+  return [
+    'api',
+    '-X',
+    'POST',
+    `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}/comments`,
+    '-f',
+    `body=${comment}`
+  ];
+}
+
+function recordRateLimitBackoff(nowMs = Date.now()) {
+  rateLimitedUntilMs = Math.max(rateLimitedUntilMs, nowMs + RATE_LIMIT_BACKOFF_MS);
+}
+
+function isRateLimitBackoffActive(nowMs = Date.now()) {
+  return rateLimitedUntilMs > 0 && nowMs < rateLimitedUntilMs;
 }
 
 function normalizeGraphQlIssueNode(node) {
@@ -204,7 +331,9 @@ export function assembleIssueHierarchy(issues) {
 export function clearGitHubIssuesCache() {
   remoteCache.clear();
   issuesCache.clear();
+  issuesEtagCache.clear();
   inflightRefresh.clear();
+  rateLimitedUntilMs = 0;
 }
 
 /**
@@ -268,22 +397,64 @@ function persistIssuesSnapshotIfAppropriate(root, list) {
   } catch { /* best-effort cache persistence */ }
 }
 
+function probeRestIssuesEtagAsync(runner, root, remoteInfo, previousEtag) {
+  return new Promise((resolveProbe) => {
+    runner(
+      'gh',
+      buildRestIssuesEtagProbeArgs(remoteInfo, previousEtag),
+      { cwd: root, encoding: 'utf8', timeout: 4000, windowsHide: true },
+      (err, stdout, stderr) => {
+        const outStr = String(stdout || '');
+        const errStr = String(stderr || '');
+        if (isGitHubRateLimitError(err, outStr, errStr)) {
+          recordRateLimitBackoff();
+          resolveProbe({ notModified: false, rateLimited: true, etag: previousEtag || null });
+          return;
+        }
+        if (err) {
+          // Non-rate-limit probe failure (e.g. offline or mock error): let GraphQL path decide.
+          resolveProbe({ notModified: false, rateLimited: false, etag: null });
+          return;
+        }
+        const parsed = parseHttpHeadersAndBody(outStr);
+        if (parsed.status === 304 || (previousEtag && parsed.etag && parsed.etag === previousEtag)) {
+          resolveProbe({ notModified: true, rateLimited: false, etag: parsed.etag || previousEtag || null });
+          return;
+        }
+        resolveProbe({ notModified: false, rateLimited: false, etag: parsed.etag || null });
+      }
+    );
+  });
+}
+
 function execGhIssuesAsync(runner, root, remoteInfo) {
   const runListFallback = () => new Promise((resolveRaw) => {
-    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout) => {
-      resolveRaw(err ? null : String(stdout || ''));
+    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout, stderr) => {
+      const outStr = String(stdout || '');
+      const errStr = String(stderr || '');
+      if (isGitHubRateLimitError(err, outStr, errStr)) {
+        recordRateLimitBackoff();
+        resolveRaw(null);
+        return;
+      }
+      resolveRaw(err ? null : outStr);
     });
   });
 
   if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
     return new Promise((resolveRaw) => {
-      runner('gh', buildGraphqlIssuesArgs(remoteInfo), { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => {
-        if (!err) {
-          const outStr = String(stdout || '');
-          if (parseGitHubIssuesPayload(outStr) !== null) {
-            resolveRaw(outStr);
-            return;
-          }
+      runner('gh', buildGraphqlIssuesArgs(remoteInfo), { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout, stderr) => {
+        const outStr = String(stdout || '');
+        const errStr = String(stderr || '');
+        if (!err && parseGitHubIssuesPayload(outStr) !== null) {
+          resolveRaw(outStr);
+          return;
+        }
+        if (isGitHubRateLimitError(err, outStr, errStr)) {
+          // Do not fall back to `gh issue list` (which also consumes GraphQL quota); back off and keep cache.
+          recordRateLimitBackoff();
+          resolveRaw(null);
+          return;
         }
         runListFallback().then(resolveRaw);
       });
@@ -295,25 +466,44 @@ function execGhIssuesAsync(runner, root, remoteInfo) {
 function execGhIssuesSync(exec, root, remoteInfo) {
   if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
     try {
-      const gqlOut = exec('gh', buildGraphqlIssuesArgs(remoteInfo), {
+      const gqlOut = String(exec('gh', buildGraphqlIssuesArgs(remoteInfo), {
         cwd: root,
         encoding: 'utf8',
         timeout: 5000,
-        stdio: ['ignore', 'pipe', 'ignore']
-      }) || '';
+        stdio: ['ignore', 'pipe', 'pipe']
+      }) || '');
       if (parseGitHubIssuesPayload(gqlOut) !== null) {
         return gqlOut;
       }
-    } catch { /* fall back to gh issue list */ }
+      if (isGitHubRateLimitError(null, gqlOut, '')) {
+        recordRateLimitBackoff();
+        return '';
+      }
+    } catch (err) {
+      if (isGitHubRateLimitError(err)) {
+        // Do not fall back to `gh issue list` (which also consumes GraphQL quota); back off and keep cache.
+        recordRateLimitBackoff();
+        return '';
+      }
+      /* non-rate-limit error: fall back to gh issue list */
+    }
   }
   try {
-    return exec('gh', GH_ISSUE_LIST_ARGS, {
+    const listOut = String(exec('gh', GH_ISSUE_LIST_ARGS, {
       cwd: root,
       encoding: 'utf8',
       timeout: 3500,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }) || '';
-  } catch {
+      stdio: ['ignore', 'pipe', 'pipe']
+    }) || '');
+    if (isGitHubRateLimitError(null, listOut, '')) {
+      recordRateLimitBackoff();
+      return '';
+    }
+    return listOut;
+  } catch (err) {
+    if (isGitHubRateLimitError(err)) {
+      recordRateLimitBackoff();
+    }
     return '';
   }
 }
@@ -413,19 +603,45 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
   if (!remoteInfo) {
     try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   }
+
+  const now = Date.now();
+  const previous = issuesCache.get(root);
+  if (isRateLimitBackoffActive(now)) {
+    const preserved = previous ? previous.value : collectIssues(root, remoteInfo, '');
+    issuesCache.set(root, { at: now, value: preserved, localMtimeMs: getLocalIssuesMtimeMs(root) });
+    return Promise.resolve(preserved);
+  }
+
   const runner = options.execFileFn || execFile;
-  const refresh = execGhIssuesAsync(runner, root, remoteInfo).then((rawOut) => {
-    const previous = issuesCache.get(root);
+  const runRefresh = async () => {
+    let pendingEtag = null;
+    // Conditional ETag probe on warm refreshes: 304 Not Modified costs 0 REST & 0 GraphQL points.
+    if (previous && remoteInfo && remoteInfo.owner && remoteInfo.repo) {
+      const previousEtag = issuesEtagCache.get(root) || null;
+      const probe = await probeRestIssuesEtagAsync(runner, root, remoteInfo, previousEtag);
+      if (probe.rateLimited || probe.notModified) {
+        if (probe.etag) issuesEtagCache.set(root, probe.etag);
+        issuesCache.set(root, { at: Date.now(), value: previous.value, localMtimeMs: getLocalIssuesMtimeMs(root) });
+        return previous.value;
+      }
+      if (probe.etag) pendingEtag = probe.etag;
+    }
+
+    const rawOut = await execGhIssuesAsync(runner, root, remoteInfo);
+    const latestPrev = issuesCache.get(root) || previous;
     const hasValidLivePayload = rawOut !== null && parseGitHubIssuesPayload(rawOut) !== null;
-    const list = (rawOut === null && previous) ? previous.value : collectIssues(root, remoteInfo, rawOut || '');
+    const list = (rawOut === null && latestPrev) ? latestPrev.value : collectIssues(root, remoteInfo, rawOut || '');
     if (hasValidLivePayload) {
       persistIssuesSnapshotIfAppropriate(root, list);
+      if (pendingEtag) issuesEtagCache.set(root, pendingEtag);
     }
     issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root) });
     return list;
-  }).catch(() => {
-    const previous = issuesCache.get(root);
-    return previous ? previous.value : [];
+  };
+
+  const refresh = runRefresh().catch(() => {
+    const latestPrev = issuesCache.get(root);
+    return latestPrev ? latestPrev.value : [];
   }).finally(() => {
     inflightRefresh.delete(root);
   });
@@ -1001,13 +1217,20 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
         cached.localMtimeMs = diskMtimeMs;
       }
       // Stale-while-revalidate: never block a poll on gh once a list exists.
-      if (now - cached.at >= CACHE_TTL_MS) {
+      if (now - cached.at >= CACHE_TTL_MS && !isRateLimitBackoffActive(now)) {
         refreshGitHubIssuesInBackground(root, {
           remoteInfo: options.remoteInfo || null,
           ...(options.refreshExecFileFn ? { execFileFn: options.refreshExecFileFn } : {})
         });
       }
       return cached.value;
+    }
+    if (isRateLimitBackoffActive(now)) {
+      let localRemote = options.remoteInfo || null;
+      if (!localRemote) {
+        try { localRemote = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+      }
+      return collectIssues(root, localRemote, '');
     }
   }
 
@@ -1472,10 +1695,17 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
 
+  let remoteInfo = params.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
   const verb = nextState === 'CLOSED' ? 'close' : 'reopen';
+  const ghArgs = (remoteInfo && remoteInfo.owner && remoteInfo.repo)
+    ? buildRestIssuePatchStateArgs(remoteInfo, parsedNum, nextState)
+    : ['issue', verb, String(parsedNum)];
   const runner = params.execFileFn || execFile;
   await new Promise((resolve, reject) => {
-    runner('gh', ['issue', verb, String(parsedNum)], { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
+    runner('gh', ghArgs, { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         const detail = String(stderr || '').trim() || err.message || 'unknown error';
         reject(new Error(`CRITICAL: gh issue ${verb} #${parsedNum} failed: ${detail}`));
@@ -1485,30 +1715,45 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
     });
   });
 
+  issuesEtagCache.delete(root);
   applyIssueStateCacheUpdate(root, parsedNum, nextState);
   return { number: parsedNum, state: nextState };
 }
 
 /**
- * Closes a linked GitHub issue via `gh issue close <number>` (with optional `--comment`)
- * and updates both the in-memory `issuesCache` and `.solony/issues.json` (when present).
+ * Closes a linked GitHub issue via REST `PATCH` (when GitHub remote is known, consuming 0 GraphQL points)
+ * or `gh issue close <number>` fallback (with optional comment), and updates both `issuesCache` and `.solony/issues.json`.
  * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, execFn?: Function }} params
+ * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, remoteInfo?: object | null, execFn?: Function }} params
  * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
  */
 export function closeGitHubIssue(canonicalRoot, params) {
   const { root, parsedNum, cleanComment, args, timeoutMs } = validateCloseGitHubIssueInput(canonicalRoot, params);
 
+  let remoteInfo = params.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+  const useRest = Boolean(remoteInfo && remoteInfo.owner && remoteInfo.repo);
+
   const exec = params.execFn || execFileSync;
+  const execOpts = {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore']
+  };
   let ghClosed = false;
   try {
-    exec('gh', args, {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore']
-    });
+    if (useRest) {
+      if (cleanComment) {
+        exec('gh', buildRestIssueCommentArgs(remoteInfo, parsedNum, cleanComment), execOpts);
+      }
+      exec('gh', buildRestIssuePatchStateArgs(remoteInfo, parsedNum, 'CLOSED'), execOpts);
+    } else {
+      exec('gh', args, execOpts);
+    }
     ghClosed = true;
   } catch (err) {
     if (isExecTimeout(err)) {
@@ -1519,26 +1764,33 @@ export function closeGitHubIssue(canonicalRoot, params) {
     ghClosed = false;
   }
 
+  issuesEtagCache.delete(root);
   applyClosedIssueCacheUpdate(root, parsedNum);
   return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
 }
 
 /**
- * Asynchronously closes a linked GitHub issue via `gh issue close <number>` without blocking
- * the Node event loop, updating both `issuesCache` and `.solony/issues.json`.
+ * Asynchronously closes a linked GitHub issue via REST `PATCH` (when GitHub remote is known,
+ * consuming 0 GraphQL points) or `gh issue close <number>` fallback without blocking the event loop,
+ * updating both `issuesCache` and `.solony/issues.json`.
  * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, execAsyncFn?: Function, execFn?: Function }} params
+ * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, remoteInfo?: object | null, execAsyncFn?: Function, execFn?: Function }} params
  * @returns {Promise<{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }>}
  */
 export async function closeGitHubIssueAsync(canonicalRoot, params) {
   const { root, parsedNum, cleanComment, args, timeoutMs } = validateCloseGitHubIssueInput(canonicalRoot, params);
 
-  let ghClosed = false;
-  try {
+  let remoteInfo = params.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+  const useRest = Boolean(remoteInfo && remoteInfo.owner && remoteInfo.repo);
+
+  const runGhStep = async (stepArgs) => {
     if (params.execAsyncFn) {
-      await params.execAsyncFn('gh', args, { cwd: root, timeout: timeoutMs });
+      await params.execAsyncFn('gh', stepArgs, { cwd: root, timeout: timeoutMs });
     } else if (params.execFn) {
-      await params.execFn('gh', args, {
+      await params.execFn('gh', stepArgs, {
         cwd: root,
         encoding: 'utf8',
         timeout: timeoutMs,
@@ -1549,7 +1801,7 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
       await new Promise((resolve, reject) => {
         execFile(
           'gh',
-          args,
+          stepArgs,
           { cwd: root, encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
           (err, stdout) => {
             if (err) reject(err);
@@ -1557,6 +1809,18 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
           }
         );
       });
+    }
+  };
+
+  let ghClosed = false;
+  try {
+    if (useRest) {
+      if (cleanComment) {
+        await runGhStep(buildRestIssueCommentArgs(remoteInfo, parsedNum, cleanComment));
+      }
+      await runGhStep(buildRestIssuePatchStateArgs(remoteInfo, parsedNum, 'CLOSED'));
+    } else {
+      await runGhStep(args);
     }
     ghClosed = true;
   } catch (err) {
@@ -1568,6 +1832,7 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
     ghClosed = false;
   }
 
+  issuesEtagCache.delete(root);
   applyClosedIssueCacheUpdate(root, parsedNum);
   return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
 }

@@ -238,15 +238,66 @@ function extractGhErrorDetail(err) {
  * @param {Function} exec
  * @param {string} canonicalRoot
  * @param {string[]} ghArgs
+ * @param {string} [stdinText]
  * @returns {string}
  */
-function runGhCommand(exec, canonicalRoot, ghArgs) {
-  return String(exec('gh', ghArgs, {
+function runGhCommand(exec, canonicalRoot, ghArgs, stdinText) {
+  const opts = {
     cwd: canonicalRoot,
     encoding: 'utf8',
     timeout: 8000,
-    stdio: ['ignore', 'pipe', 'pipe']
-  }) || '');
+    stdio: stdinText !== undefined ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+    ...(stdinText !== undefined ? { input: stdinText } : {})
+  };
+  return String(exec('gh', ghArgs, opts) || '');
+}
+
+/**
+ * Resolves GitHub `{ owner, repo, webUrl }` remote metadata when available, or `null` when absent.
+ * @param {string} canonicalRoot
+ * @param {object|null|undefined} overrideRemote
+ * @returns {{ owner: string, repo: string, webUrl?: string }|null}
+ */
+function resolveOptionalGitHubRemote(canonicalRoot, overrideRemote) {
+  if (overrideRemote && typeof overrideRemote === 'object' && overrideRemote.owner && overrideRemote.repo) {
+    return /** @type {{ owner: string, repo: string, webUrl?: string }} */ (overrideRemote);
+  }
+  try {
+    const info = getRepoRemoteInfo(canonicalRoot);
+    return (info && info.owner && info.repo) ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses a GitHub REST single-issue response payload into a `categorizeIssue`-compatible patch.
+ * @param {string} rawOut
+ * @returns {{ number?: number, title?: string, state?: 'OPEN'|'CLOSED', labels?: string[], url?: string }|null}
+ */
+function parseRestSingleIssueResponse(rawOut) {
+  if (typeof rawOut !== 'string' || !rawOut.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawOut);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const labels = Array.isArray(parsed.labels)
+    ? parsed.labels.map((l) => (typeof l === 'string' ? l.trim() : (l && typeof l.name === 'string' ? l.name.trim() : ''))).filter(Boolean)
+    : undefined;
+  const rawState = typeof parsed.state === 'string' ? parsed.state.trim().toUpperCase() : '';
+  const state = (rawState === 'CLOSED' || rawState === 'OPEN') ? /** @type {'OPEN'|'CLOSED'} */ (rawState) : undefined;
+  return {
+    ...(Number.isInteger(parsed.number) && parsed.number > 0 ? { number: parsed.number } : {}),
+    ...(typeof parsed.title === 'string' ? { title: parsed.title } : {}),
+    ...(state ? { state } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(typeof parsed.html_url === 'string' && parsed.html_url.trim()
+      ? { url: parsed.html_url.trim() }
+      : (typeof parsed.url === 'string' && /^https?:\/\/github\.com\//.test(parsed.url.trim()) ? { url: parsed.url.trim() } : {}))
+  };
 }
 
 /**
@@ -414,21 +465,24 @@ function ensureGitHubBundleLabel(canonicalRoot, labelName, bundleSlug, exec) {
 }
 
 /**
- * Refreshes `.solony/issues.json` via `fetchGitHubIssues(..., { forceRefresh: true })`,
- * merges with local issues and `fallbackPatch` (compensating for GitHub read-replica lag),
- * persists atomically, and clears the in-memory cache.
+ * Refreshes `.solony/issues.json` by merging local issues with either a REST mutation response
+ * (`skipRemoteRefresh: true`, avoiding an extra GraphQL list query) or `fetchGitHubIssues(..., { forceRefresh: true })`,
+ * applies `fallbackPatch` (compensating for read-replica lag), persists atomically, and clears cache.
  * @param {string} canonicalRoot
  * @param {number} issueNumber
  * @param {{ title?: string, state?: 'OPEN'|'CLOSED', labels?: string[], url?: string }} fallbackPatch
  * @param {Function} [execFn]
+ * @param {{ skipRemoteRefresh?: boolean }} [options={}]
  * @returns {Record<string, unknown>}
  */
-function refreshAndMergeIssueSnapshot(canonicalRoot, issueNumber, fallbackPatch, execFn) {
+function refreshAndMergeIssueSnapshot(canonicalRoot, issueNumber, fallbackPatch, execFn, options = {}) {
   const existingLocal = readExistingLocalIssues(canonicalRoot);
-  const fetched = fetchGitHubIssues(canonicalRoot, {
-    forceRefresh: true,
-    ...(execFn ? { execFn } : {})
-  });
+  const fetched = options.skipRemoteRefresh
+    ? []
+    : fetchGitHubIssues(canonicalRoot, {
+        forceRefresh: true,
+        ...(execFn ? { execFn } : {})
+      });
 
   const mergedMap = new Map();
   for (const item of existingLocal) mergedMap.set(item.number, item);
@@ -466,10 +520,11 @@ function refreshAndMergeIssueSnapshot(canonicalRoot, issueNumber, fallbackPatch,
 }
 
 /**
- * Executes `gh issue <close|reopen>` and immediately updates `.solony/issues.json` and the cache.
+ * Executes a REST `PATCH` (when GitHub remote is known, consuming 0 GraphQL points) or
+ * `gh issue <close|reopen>` fallback and immediately updates `.solony/issues.json` and cache.
  * Fails fast without mutating `.solony/issues.json` if the `gh` CLI invocation fails.
  * @param {string} workspacePath
- * @param {{ issueNumber: number|string, comment?: string|null, execFn?: Function }} params
+ * @param {{ issueNumber: number|string, comment?: string|null, remoteInfo?: object|null, execFn?: Function }} params
  * @param {'CLOSED'|'OPEN'} targetState
  * @returns {{ canonicalRoot: string, issuesFile: string, issue: Record<string, unknown>, comment: string }}
  */
@@ -487,24 +542,57 @@ function mutateWorkspaceIssueState(workspacePath, params, targetState) {
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const subcmd = targetState === 'CLOSED' ? 'close' : 'reopen';
   const cleanComment = typeof input.comment === 'string' ? input.comment.trim() : '';
-  const ghArgs = ['issue', subcmd, String(issueNumber)];
-  if (cleanComment) {
-    ghArgs.push('--comment', cleanComment);
-  }
-
+  const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
-  try {
-    runGhCommand(exec, canonicalRoot, ghArgs);
-  } catch (err) {
-    const detail = extractGhErrorDetail(err);
-    throw new Error(`CRITICAL: Failed to ${subcmd} GitHub issue #${issueNumber}: ${detail}`);
+
+  let restPatch = null;
+  if (remoteInfo) {
+    try {
+      if (cleanComment) {
+        runGhCommand(exec, canonicalRoot, [
+          'api',
+          '-X',
+          'POST',
+          `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}/comments`,
+          '-f',
+          `body=${cleanComment}`
+        ]);
+      }
+      const raw = runGhCommand(exec, canonicalRoot, [
+        'api',
+        '-X',
+        'PATCH',
+        `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}`,
+        '-f',
+        `state=${targetState === 'CLOSED' ? 'closed' : 'open'}`
+      ]);
+      restPatch = parseRestSingleIssueResponse(raw);
+    } catch (err) {
+      const detail = extractGhErrorDetail(err);
+      throw new Error(`CRITICAL: Failed to ${subcmd} GitHub issue #${issueNumber}: ${detail}`);
+    }
+  } else {
+    const ghArgs = ['issue', subcmd, String(issueNumber)];
+    if (cleanComment) {
+      ghArgs.push('--comment', cleanComment);
+    }
+    try {
+      runGhCommand(exec, canonicalRoot, ghArgs);
+    } catch (err) {
+      const detail = extractGhErrorDetail(err);
+      throw new Error(`CRITICAL: Failed to ${subcmd} GitHub issue #${issueNumber}: ${detail}`);
+    }
   }
 
   const updatedIssue = refreshAndMergeIssueSnapshot(
     canonicalRoot,
     issueNumber,
-    { state: targetState },
-    /** @type {Function|undefined} */ (input.execFn)
+    {
+      ...(restPatch || {}),
+      state: targetState
+    },
+    /** @type {Function|undefined} */ (input.execFn),
+    { skipRemoteRefresh: Boolean(remoteInfo) }
   );
   return {
     canonicalRoot,
@@ -556,6 +644,7 @@ export function createWorkspaceIssue(workspacePath, params) {
 
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
+  const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
 
   ensureGitHubModelLabel(canonicalRoot, labelName, resolvedModelId, exec);
   if (waveInfo) {
@@ -565,37 +654,71 @@ export function createWorkspaceIssue(workspacePath, params) {
     ensureGitHubBundleLabel(canonicalRoot, bundleInfo.labelName, bundleInfo.bundle, exec);
   }
 
-  const ghArgs = ['issue', 'create', '--title', title, '--body', body];
-  for (const lbl of allLabels) {
-    ghArgs.push('--label', lbl);
-  }
+  let issueNumber;
+  let createdUrl = '';
+  let restCreated = null;
 
-  let stdout = '';
-  try {
-    stdout = runGhCommand(exec, canonicalRoot, ghArgs);
-  } catch (err) {
-    const detail = extractGhErrorDetail(err);
-    throw new Error(`CRITICAL: Failed to create GitHub issue: ${detail}`);
-  }
+  if (remoteInfo) {
+    const payload = JSON.stringify({ title, body, labels: allLabels });
+    let stdout = '';
+    try {
+      stdout = runGhCommand(
+        exec,
+        canonicalRoot,
+        ['api', '-X', 'POST', `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues`, '--input', '-'],
+        payload
+      );
+    } catch (err) {
+      const detail = extractGhErrorDetail(err);
+      throw new Error(`CRITICAL: Failed to create GitHub issue: ${detail}`);
+    }
+    restCreated = parseRestSingleIssueResponse(stdout);
+    if (restCreated && restCreated.number) {
+      issueNumber = restCreated.number;
+      createdUrl = restCreated.url || '';
+    } else {
+      const numMatch = stdout.match(/\/issues\/(\d+)\b/) || stdout.match(/^\s*#?(\d+)\s*$/m);
+      if (!numMatch) {
+        throw new Error(`CRITICAL: Unable to parse created issue number from gh output: '${stdout.trim()}'.`);
+      }
+      issueNumber = Number.parseInt(numMatch[1], 10);
+      const urlMatch = stdout.match(/https?:\/\/\S+\/issues\/\d+/);
+      createdUrl = urlMatch ? urlMatch[0] : '';
+    }
+  } else {
+    const ghArgs = ['issue', 'create', '--title', title, '--body', body];
+    for (const lbl of allLabels) {
+      ghArgs.push('--label', lbl);
+    }
 
-  const numMatch = stdout.match(/\/issues\/(\d+)\b/) || stdout.match(/^\s*#?(\d+)\s*$/m);
-  if (!numMatch) {
-    throw new Error(`CRITICAL: Unable to parse created issue number from gh output: '${stdout.trim()}'.`);
+    let stdout = '';
+    try {
+      stdout = runGhCommand(exec, canonicalRoot, ghArgs);
+    } catch (err) {
+      const detail = extractGhErrorDetail(err);
+      throw new Error(`CRITICAL: Failed to create GitHub issue: ${detail}`);
+    }
+
+    const numMatch = stdout.match(/\/issues\/(\d+)\b/) || stdout.match(/^\s*#?(\d+)\s*$/m);
+    if (!numMatch) {
+      throw new Error(`CRITICAL: Unable to parse created issue number from gh output: '${stdout.trim()}'.`);
+    }
+    issueNumber = Number.parseInt(numMatch[1], 10);
+    const urlMatch = stdout.match(/https?:\/\/\S+\/issues\/\d+/);
+    createdUrl = urlMatch ? urlMatch[0] : '';
   }
-  const issueNumber = Number.parseInt(numMatch[1], 10);
-  const urlMatch = stdout.match(/https?:\/\/\S+\/issues\/\d+/);
-  const createdUrl = urlMatch ? urlMatch[0] : '';
 
   const createdIssue = refreshAndMergeIssueSnapshot(
     canonicalRoot,
     issueNumber,
     {
-      title,
+      title: (restCreated && restCreated.title) || title,
       state: 'OPEN',
-      labels: allLabels,
+      labels: (restCreated && restCreated.labels) || allLabels,
       ...(createdUrl ? { url: createdUrl } : {})
     },
-    /** @type {Function|undefined} */ (input.execFn)
+    /** @type {Function|undefined} */ (input.execFn),
+    { skipRemoteRefresh: Boolean(remoteInfo) }
   );
 
   return {
@@ -610,24 +733,30 @@ export function createWorkspaceIssue(workspacePath, params) {
 }
 
 /**
- * Reads current labels for an issue via `gh issue view`, falling back to `.solony/issues.json`.
+ * Reads current labels for an issue via REST `GET` (when GitHub remote is known, consuming 0 GraphQL points)
+ * or `gh issue view` fallback, falling back to `.solony/issues.json`.
  * @param {string} canonicalRoot
  * @param {number} issueNumber
  * @param {Function} exec
+ * @param {{ owner: string, repo: string }|null} [remoteInfo=null]
  * @returns {{ title?: string, state?: 'OPEN'|'CLOSED', labels: string[] }}
  */
-function readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec) {
+function readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec, remoteInfo = null) {
   try {
-    const raw = runGhCommand(exec, canonicalRoot, ['issue', 'view', String(issueNumber), '--json', 'number,title,state,labels']);
+    const readArgs = (remoteInfo && remoteInfo.owner && remoteInfo.repo)
+      ? ['api', `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}`]
+      : ['issue', 'view', String(issueNumber), '--json', 'number,title,state,labels'];
+    const raw = runGhCommand(exec, canonicalRoot, readArgs);
     if (raw.trim()) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const labels = Array.isArray(parsed.labels)
           ? parsed.labels.map((l) => (typeof l === 'string' ? l.trim() : (l && typeof l.name === 'string' ? l.name.trim() : ''))).filter(Boolean)
           : [];
+        const normState = typeof parsed.state === 'string' ? parsed.state.trim().toUpperCase() : '';
         return {
           ...(typeof parsed.title === 'string' ? { title: parsed.title } : {}),
-          ...(parsed.state === 'CLOSED' || parsed.state === 'OPEN' ? { state: parsed.state } : {}),
+          ...(normState === 'CLOSED' || normState === 'OPEN' ? { state: /** @type {'OPEN'|'CLOSED'} */ (normState) } : {}),
           labels
         };
       }
@@ -702,7 +831,8 @@ export function updateWorkspaceIssue(workspacePath, params) {
 
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
-  const currentSnapshot = readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec);
+  const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
+  const currentSnapshot = readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec, remoteInfo);
 
   /** @type {string[]} */
   const removedModelLabels = [];
@@ -769,21 +899,6 @@ export function updateWorkspaceIssue(workspacePath, params) {
     }
   }
 
-  const ghArgs = ['issue', 'edit', String(issueNumber)];
-  if (hasTitle) ghArgs.push('--title', /** @type {string} */ (input.title).trim());
-  if (hasBody) ghArgs.push('--body', /** @type {string} */ (input.body));
-  for (const lbl of addSet) ghArgs.push('--add-label', lbl);
-  for (const lbl of removeSet) ghArgs.push('--remove-label', lbl);
-
-  if (ghArgs.length > 3) {
-    try {
-      runGhCommand(exec, canonicalRoot, ghArgs);
-    } catch (err) {
-      const detail = extractGhErrorDetail(err);
-      throw new Error(`CRITICAL: Failed to update GitHub issue #${issueNumber}: ${detail}`);
-    }
-  }
-
   const removeLower = new Set(Array.from(removeSet).map((l) => l.toLowerCase()));
   const nextLabels = currentSnapshot.labels.filter((l) => !removeLower.has(l.toLowerCase()));
   for (const lbl of addSet) {
@@ -792,14 +907,53 @@ export function updateWorkspaceIssue(workspacePath, params) {
     }
   }
 
+  let restUpdated = null;
+  if (remoteInfo) {
+    const patchBody = {};
+    if (hasTitle) patchBody.title = /** @type {string} */ (input.title).trim();
+    if (hasBody) patchBody.body = /** @type {string} */ (input.body);
+    if (addSet.size > 0 || removeSet.size > 0) patchBody.labels = nextLabels;
+    if (Object.keys(patchBody).length > 0) {
+      try {
+        const raw = runGhCommand(
+          exec,
+          canonicalRoot,
+          ['api', '-X', 'PATCH', `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNumber}`, '--input', '-'],
+          JSON.stringify(patchBody)
+        );
+        restUpdated = parseRestSingleIssueResponse(raw);
+      } catch (err) {
+        const detail = extractGhErrorDetail(err);
+        throw new Error(`CRITICAL: Failed to update GitHub issue #${issueNumber}: ${detail}`);
+      }
+    }
+  } else {
+    const ghArgs = ['issue', 'edit', String(issueNumber)];
+    if (hasTitle) ghArgs.push('--title', /** @type {string} */ (input.title).trim());
+    if (hasBody) ghArgs.push('--body', /** @type {string} */ (input.body));
+    for (const lbl of addSet) ghArgs.push('--add-label', lbl);
+    for (const lbl of removeSet) ghArgs.push('--remove-label', lbl);
+
+    if (ghArgs.length > 3) {
+      try {
+        runGhCommand(exec, canonicalRoot, ghArgs);
+      } catch (err) {
+        const detail = extractGhErrorDetail(err);
+        throw new Error(`CRITICAL: Failed to update GitHub issue #${issueNumber}: ${detail}`);
+      }
+    }
+  }
+
   const updatedIssue = refreshAndMergeIssueSnapshot(
     canonicalRoot,
     issueNumber,
     {
+      ...(restUpdated || {}),
       ...(hasTitle ? { title: /** @type {string} */ (input.title).trim() } : {}),
       labels: nextLabels
     },
-    /** @type {Function|undefined} */ (input.execFn)
+    /** @type {Function|undefined} */ (input.execFn),
+    { skipRemoteRefresh: Boolean(remoteInfo) }
   );
 
   return {
