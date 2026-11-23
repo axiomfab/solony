@@ -20,8 +20,10 @@ import {
 import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
 import {
   closeWorkspaceIssue,
+  createWorkspaceIssue,
   listWorkspaceIssues,
-  reopenWorkspaceIssue
+  reopenWorkspaceIssue,
+  updateWorkspaceIssue
 } from '../core/issue-mutations.mjs';
 
 /**
@@ -197,6 +199,30 @@ export function executeToolCall(name, args, context = {}) {
       }
       if (context.execFn) listOpts.execFn = context.execFn;
       return listWorkspaceIssues(workspacePath, listOpts);
+    }
+    case 'solony_create_issue': {
+      const createParams = {
+        title: /** @type {string} */ (args.title),
+        modelTag: /** @type {string} */ (args.modelTag),
+        ...(args.body !== undefined ? { body: /** @type {string|null} */ (args.body) } : {}),
+        ...(args.labels !== undefined ? { labels: /** @type {string|string[]|null} */ (args.labels) } : {}),
+        ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
+        ...(context.execFn ? { execFn: context.execFn } : {})
+      };
+      return createWorkspaceIssue(workspacePath, createParams);
+    }
+    case 'solony_update_issue': {
+      const updateParams = {
+        issueNumber: /** @type {number|string} */ (args.issueNumber),
+        ...(args.title !== undefined ? { title: /** @type {string|null} */ (args.title) } : {}),
+        ...(args.body !== undefined ? { body: /** @type {string|null} */ (args.body) } : {}),
+        ...(args.modelTag !== undefined ? { modelTag: /** @type {string|null} */ (args.modelTag) } : {}),
+        ...(args.addLabels !== undefined ? { addLabels: /** @type {string|string[]|null} */ (args.addLabels) } : {}),
+        ...(args.removeLabels !== undefined ? { removeLabels: /** @type {string|string[]|null} */ (args.removeLabels) } : {}),
+        ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
+        ...(context.execFn ? { execFn: context.execFn } : {})
+      };
+      return updateWorkspaceIssue(workspacePath, updateParams);
     }
     case 'solony_close_issue':
       return closeWorkspaceIssue(workspacePath, {

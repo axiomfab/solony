@@ -238,6 +238,58 @@ export const TOOLS = Object.freeze([
     }
   },
   {
+    name: 'solony_create_issue',
+    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (auto-creating the label if missing) and immediately refresh .solony/issues.json.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...WORKSPACE_PROPERTY,
+        title: { type: 'string', description: 'Issue title (non-empty single-line string).' },
+        body: { type: ['string', 'null'], description: 'Optional markdown issue body.' },
+        modelTag: {
+          type: 'string',
+          description: 'Required execution model tag (e.g. "hydrogen", "neon", "carbon", "model:hydrogen", or exact model id) matching task complexity.'
+        },
+        labels: {
+          type: ['string', 'array', 'null'],
+          items: { type: 'string' },
+          description: 'Optional additional non-model labels (e.g. ["enhancement"] or "bug, ui").'
+        }
+      },
+      required: ['workspacePath', 'title', 'modelTag'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'solony_update_issue',
+    description: 'Update an existing GitHub issue via gh (title, body, labels, and/or modelTag). When modelTag is provided, validates it, auto-creates the model:<tag> label if missing, and swaps out any old model:* labels so at most one remains.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...WORKSPACE_PROPERTY,
+        issueNumber: SINGLE_ISSUE_PROPERTY,
+        title: { type: ['string', 'null'], description: 'Updated issue title.' },
+        body: { type: ['string', 'null'], description: 'Updated markdown issue body.' },
+        modelTag: {
+          type: ['string', 'null'],
+          description: 'Updated execution model tag (e.g. "hydrogen", "neon", "carbon", or exact model id) when scope/complexity changes.'
+        },
+        addLabels: {
+          type: ['string', 'array', 'null'],
+          items: { type: 'string' },
+          description: 'Optional non-model labels to add.'
+        },
+        removeLabels: {
+          type: ['string', 'array', 'null'],
+          items: { type: 'string' },
+          description: 'Optional labels to remove.'
+        }
+      },
+      required: ['workspacePath', 'issueNumber'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'solony_close_issue',
     description: 'Close a GitHub issue via gh (with optional closing comment) and immediately refresh .solony/issues.json so the Solony UI updates.',
     inputSchema: {

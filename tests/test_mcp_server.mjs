@@ -86,12 +86,13 @@ function makeWorkspace() {
 /** @param {string} file */
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('TOOLS - exposes the 15 Solony tools without destructive Git tools', () => {
+test('TOOLS - exposes the 17 Solony tools without destructive Git tools', () => {
   const names = TOOLS.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'solony_add_roadmap_item',
     'solony_attach_issue',
     'solony_close_issue',
+    'solony_create_issue',
     'solony_detach_issue',
     'solony_get_available_models',
     'solony_get_roadmap',
@@ -103,6 +104,7 @@ test('TOOLS - exposes the 15 Solony tools without destructive Git tools', () => 
     'solony_set_roadmap_model',
     'solony_set_roadmap_status',
     'solony_set_roadmap_wave',
+    'solony_update_issue',
     'solony_update_session'
   ]);
   for (const tool of TOOLS) {
@@ -463,6 +465,83 @@ test('executeToolCall solony_list_issues - Failure Path 1 & 2: unsupported arg a
   try {
     assert.throws(() => executeToolCall('solony_list_issues', { workspacePath: ws.root, label: 'bug' }, ws.ctx), /Unsupported argument\(s\) for solony_list_issues: label/);
     assert.throws(() => executeToolCall('solony_list_issues', { workspacePath: ws.root, state: 'PENDING' }, ws.ctx), /CRITICAL: options\.state/);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// executeToolCall: solony_create_issue & solony_update_issue
+test('executeToolCall solony_create_issue - Happy Path: creates issue with model:<tag> label and updates .solony/issues.json', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall(
+      'solony_create_issue',
+      { workspacePath: ws.root, title: 'New feature', modelTag: 'carbon', labels: ['enhancement'] },
+      {
+        ...ws.ctx,
+        execFn: (_cmd, args) => {
+          if (args[0] === 'issue' && args[1] === 'create') return 'https://github.com/o/r/issues/99\n';
+          if (args[0] === 'issue' && args[1] === 'list') {
+            return JSON.stringify([{ number: 99, title: 'New feature', state: 'OPEN', labels: [{ name: 'enhancement' }, { name: 'model:carbon' }] }]);
+          }
+          return '';
+        }
+      }
+    );
+    assert.equal(res.modelLabel, 'model:carbon');
+    assert.equal(/** @type {Record<string, unknown>} */ (res.issue).number, 99);
+    assert.equal(/** @type {Record<string, unknown>} */ (res.issue).recommendedModel, 'carbon');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_create_issue - Failure Path 1 & 2: missing modelTag and unknown modelTag', () => {
+  const ws = makeWorkspace();
+  try {
+    assert.throws(
+      () => executeToolCall('solony_create_issue', { workspacePath: ws.root, title: 'Missing tag' }, ws.ctx),
+      /Missing required argument\(s\) for solony_create_issue: modelTag/
+    );
+    assert.throws(
+      () => executeToolCall('solony_create_issue', { workspacePath: ws.root, title: 'Bad tag', modelTag: 'invalid-model' }, ws.ctx),
+      /CRITICAL: Unknown modelTag/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('executeToolCall solony_update_issue - Happy Path & Failure Paths: swaps model:* label and rejects invalid arguments', () => {
+  const ws = makeWorkspace();
+  try {
+    const res = executeToolCall(
+      'solony_update_issue',
+      { workspacePath: ws.root, issueNumber: 56, modelTag: 'hydrogen' },
+      {
+        ...ws.ctx,
+        execFn: (_cmd, args) => {
+          if (args[0] === 'issue' && args[1] === 'view') {
+            return JSON.stringify({ number: 56, title: 'Expand MCP', state: 'OPEN', labels: [{ name: 'model:carbon' }] });
+          }
+          if (args[0] === 'issue' && args[1] === 'list') {
+            return JSON.stringify([{ number: 56, title: 'Expand MCP', state: 'OPEN', labels: [{ name: 'model:hydrogen' }] }]);
+          }
+          return '';
+        }
+      }
+    );
+    assert.equal(res.modelLabel, 'model:hydrogen');
+    assert.deepEqual(res.removedModelLabels, ['model:carbon']);
+
+    assert.throws(
+      () => executeToolCall('solony_update_issue', { workspacePath: ws.root }),
+      /Missing required argument\(s\) for solony_update_issue: issueNumber/
+    );
+    assert.throws(
+      () => executeToolCall('solony_update_issue', { workspacePath: ws.root, issueNumber: 56 }, ws.ctx),
+      /CRITICAL: At least one field/
+    );
   } finally {
     ws.cleanup();
   }

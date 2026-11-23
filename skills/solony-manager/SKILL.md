@@ -52,8 +52,16 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 | `solony_link_roadmap_issue` | `id`, `issues`, `action?` (`add`/`remove`) | Add or remove `[#N]` issue tags on a milestone or subtask. |
 | `solony_get_available_models` | `refresh?` (`boolean`), `workspacePath?` | List discovered Antigravity models, `activeModelId`, and canonical `[model:<tag>]` aliases. |
 | `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `forceRefresh?` | List workspace GitHub issues from Solony's issue cache/integration. |
+| `solony_create_issue` | `title`, `modelTag`, `body?`, `labels?` | Create a GitHub issue with a validated `model:<tag>` label (auto-creating if missing) and refresh `.solony/issues.json`. |
+| `solony_update_issue` | `issueNumber`, `title?`, `body?`, `modelTag?`, `addLabels?`, `removeLabels?` | Update a GitHub issue and swap outdated `model:*` labels when `modelTag` changes. |
 | `solony_close_issue` | `issueNumber`, `comment?` | Close a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
 | `solony_reopen_issue` | `issueNumber`, `comment?` | Reopen a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
+
+### Issue Creation & Model Labeling Rule
+
+Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** attach and maintain a single `model:<tag>` label indicating the best-fit execution model:
+1. **New Issues (`solony_create_issue`):** Assess task complexity/scope against `solony_get_available_models` (e.g. `hydrogen` for scoped single-surface fixes, `neon` for mid-tier multi-file logic/UI work, `carbon` for complex architecture/concurrency/pipelines) and pass `modelTag`. `solony_create_issue` validates the tag and auto-creates the `model:<tag>` label in GitHub if it does not exist yet.
+2. **Updated Issues (`solony_update_issue`):** Whenever you edit, expand, or narrow an existing issue's scope or subtasks, re-evaluate its `model:<tag>` label. If the complexity tier changed, pass the updated `modelTag` to `solony_update_issue` — it automatically removes any old `model:*` label and applies the new one so at most one `model:*` label remains per issue.
 
 ## 3. Common Chat Operations (Manual Fallback)
 

@@ -108,7 +108,10 @@ export {
 export {
   ISSUE_FILTER_STATES,
   ISSUE_TYPES,
+  validateIssueModelTag,
   listWorkspaceIssues,
+  createWorkspaceIssue,
+  updateWorkspaceIssue,
   closeWorkspaceIssue,
   reopenWorkspaceIssue
 } from './issue-mutations.mjs';

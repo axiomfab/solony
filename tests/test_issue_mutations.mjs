@@ -12,8 +12,11 @@ import {
   ISSUE_FILTER_STATES,
   ISSUE_TYPES,
   closeWorkspaceIssue,
+  createWorkspaceIssue,
   listWorkspaceIssues,
-  reopenWorkspaceIssue
+  reopenWorkspaceIssue,
+  updateWorkspaceIssue,
+  validateIssueModelTag
 } from '../src/core/issue-mutations.mjs';
 
 /**
@@ -219,6 +222,194 @@ test('fetchGitHubIssues - Happy Path: merges external .solony/issues.json mutati
 
     const afterReopen = fetchGitHubIssues(ws.root, { remoteInfo });
     assert.equal(afterReopen[0].state, 'OPEN');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// validateIssueModelTag
+test('validateIssueModelTag - Happy Path & Failure Paths: normalizes tags and rejects invalid/unknown inputs', () => {
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  const res1 = validateIssueModelTag('hydrogen', models);
+  assert.equal(res1.tag, 'hydrogen');
+  assert.equal(res1.labelName, 'model:hydrogen');
+  assert.equal(res1.resolvedModelId, 'gemini-4-hydrogen-medium');
+
+  const res2 = validateIssueModelTag('[model:CARBON]', models);
+  assert.equal(res2.labelName, 'model:carbon');
+  assert.equal(res2.resolvedModelId, 'gemini-4-carbon-medium');
+
+  assert.throws(() => validateIssueModelTag('', models), /CRITICAL: modelTag must be a non-empty/);
+  assert.throws(() => validateIssueModelTag('default', models), /CRITICAL: modelTag must specify a concrete/);
+  assert.throws(() => validateIssueModelTag('nonexistent-model', models), /CRITICAL: Unknown modelTag/);
+});
+
+// createWorkspaceIssue
+test('createWorkspaceIssue - Happy Path: auto-creates missing model:<tag> label, creates issue, and refreshes .solony/issues.json', () => {
+  const ws = makeIssueWorkspace();
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  try {
+    /** @type {Array<{ cmd: string, args: string[] }>} */
+    const calls = [];
+    const execFn = (cmd, args) => {
+      calls.push({ cmd, args });
+      if (args[0] === 'label' && args[1] === 'create') {
+        return '';
+      }
+      if (args[0] === 'issue' && args[1] === 'create') {
+        return 'https://github.com/o/r/issues/112\n';
+      }
+      if (args[0] === 'issue' && args[1] === 'list') {
+        return JSON.stringify([
+          { number: 112, title: 'Add model tag enforcement', state: 'OPEN', labels: [{ name: 'enhancement' }, { name: 'model:carbon' }], url: 'https://github.com/o/r/issues/112' }
+        ]);
+      }
+      return '';
+    };
+
+    const res = createWorkspaceIssue(ws.root, {
+      title: 'Add model tag enforcement',
+      body: 'Details here',
+      modelTag: 'carbon',
+      labels: ['enhancement', 'model:hydrogen'],
+      availableModels: models,
+      execFn
+    });
+
+    assert.equal(res.modelLabel, 'model:carbon');
+    assert.equal(res.resolvedModelId, 'gemini-4-carbon-medium');
+    assert.equal(res.issue.number, 112);
+    assert.equal(res.issue.recommendedModel, 'carbon');
+    assert.equal(calls[0].args[0], 'label');
+    assert.equal(calls[0].args[2], 'model:carbon');
+    // Strips conflicting model:hydrogen from extra labels
+    assert.ok(!calls[1].args.includes('model:hydrogen'));
+    assert.ok(calls[1].args.includes('model:carbon'));
+    const saved = JSON.parse(fs.readFileSync(ws.issuesFile, 'utf8'));
+    assert.equal(saved.find((/** @type {{ number: number }} */ i) => i.number === 112).recommendedModel, 'carbon');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('createWorkspaceIssue - Failure Path 1 & 2: rejects invalid/unknown modelTag and aborts on gh label/create failure without touching issues.json', () => {
+  const ws = makeIssueWorkspace();
+  const models = [{ id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }];
+  try {
+    assert.throws(
+      () => createWorkspaceIssue(ws.root, { title: '', modelTag: 'hydrogen', availableModels: models }),
+      /CRITICAL: params\.title/
+    );
+    assert.throws(
+      () => createWorkspaceIssue(ws.root, { title: 'Valid', modelTag: 'unknown-tier', availableModels: models }),
+      /CRITICAL: Unknown modelTag/
+    );
+    assert.throws(
+      () => createWorkspaceIssue(ws.root, {
+        title: 'Valid',
+        modelTag: 'hydrogen',
+        availableModels: models,
+        execFn: (_cmd, args) => {
+          if (args[0] === 'label') throw new Error('permission denied');
+          return '';
+        }
+      }),
+      /CRITICAL: Failed to ensure GitHub label 'model:hydrogen': permission denied/
+    );
+    assert.equal(fs.existsSync(ws.issuesFile), false);
+  } finally {
+    ws.cleanup();
+  }
+});
+
+// updateWorkspaceIssue
+test('updateWorkspaceIssue - Happy Path: swaps old model:* label for new model:<tag> and ignores already-exists label error', () => {
+  const ws = makeIssueWorkspace();
+  const models = [
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+  ];
+  try {
+    fs.writeFileSync(
+      ws.issuesFile,
+      JSON.stringify([
+        { number: 56, title: 'Old title', state: 'OPEN', type: 'feature', labels: ['enhancement', 'model:hydrogen'], url: 'https://github.com/o/r/issues/56' }
+      ]),
+      'utf8'
+    );
+
+    /** @type {Array<{ cmd: string, args: string[] }>} */
+    const calls = [];
+    const execFn = (cmd, args) => {
+      calls.push({ cmd, args });
+      if (args[0] === 'issue' && args[1] === 'view') {
+        return JSON.stringify({ number: 56, title: 'Old title', state: 'OPEN', labels: [{ name: 'enhancement' }, { name: 'model:hydrogen' }] });
+      }
+      if (args[0] === 'label' && args[1] === 'create') {
+        throw new Error('label "model:carbon" already exists');
+      }
+      if (args[0] === 'issue' && args[1] === 'edit') {
+        return '';
+      }
+      if (args[0] === 'issue' && args[1] === 'list') {
+        return JSON.stringify([
+          { number: 56, title: 'Expanded scope', state: 'OPEN', labels: [{ name: 'enhancement' }, { name: 'model:carbon' }], url: 'https://github.com/o/r/issues/56' }
+        ]);
+      }
+      return '';
+    };
+
+    const res = updateWorkspaceIssue(ws.root, {
+      issueNumber: 56,
+      title: 'Expanded scope',
+      modelTag: 'carbon',
+      availableModels: models,
+      execFn
+    });
+
+    assert.equal(res.modelLabel, 'model:carbon');
+    assert.deepEqual(res.removedModelLabels, ['model:hydrogen']);
+    assert.equal(res.issue.title, 'Expanded scope');
+    assert.equal(res.issue.recommendedModel, 'carbon');
+    const editCall = calls.find((c) => c.args[0] === 'issue' && c.args[1] === 'edit');
+    assert.ok(editCall);
+    assert.ok(editCall.args.includes('--add-label') && editCall.args.includes('model:carbon'));
+    assert.ok(editCall.args.includes('--remove-label') && editCall.args.includes('model:hydrogen'));
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('updateWorkspaceIssue - Failure Path 1 & 2: rejects empty patch, model:* in addLabels, and gh edit failures', () => {
+  const ws = makeIssueWorkspace();
+  const models = [{ id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }];
+  try {
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 56, availableModels: models }),
+      /CRITICAL: At least one field/
+    );
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, { issueNumber: 56, addLabels: ['model:hydrogen'], availableModels: models }),
+      /CRITICAL: Use params\.modelTag instead of params\.addLabels/
+    );
+    assert.throws(
+      () => updateWorkspaceIssue(ws.root, {
+        issueNumber: 56,
+        title: 'New title',
+        availableModels: models,
+        execFn: (_cmd, args) => {
+          if (args[0] === 'issue' && args[1] === 'edit') throw new Error('not found');
+          return '';
+        }
+      }),
+      /CRITICAL: Failed to update GitHub issue #56: not found/
+    );
   } finally {
     ws.cleanup();
   }
