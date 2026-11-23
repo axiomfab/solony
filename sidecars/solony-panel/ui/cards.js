@@ -4115,6 +4115,160 @@
    * }} [opts={}]
    * @returns {string}
    */
+  const ISSUE_VISUAL_STATUSES = Object.freeze(['backlog', 'todo', 'in_progress', 'done', 'canceled']);
+  const ISSUE_VISUAL_STATUS_LABELS = Object.freeze({
+    backlog: 'Backlog',
+    todo: 'Todo',
+    in_progress: 'In Progress',
+    done: 'Done',
+    canceled: 'Canceled'
+  });
+
+  /**
+   * Derives the Linear-style 5-state visual status (`backlog`, `todo`, `in_progress`, `done`, `canceled`)
+   * for a GitHub issue on the Issues tab:
+   * - `CLOSED` + `stateReason === 'NOT_PLANNED'` -> `'canceled'`
+   * - `CLOSED` (otherwise) -> `'done'`
+   * - `OPEN` + active linked Solony worker / in-progress -> `'in_progress'`
+   * - `OPEN` + (`P0`–`P2` or assigned `wave:<N>`) -> `'todo'`
+   * - `OPEN` + (`P3`/`P4` or no `wave:*` and no `P0`–`P2`) -> `'backlog'`
+   * @param {object} issue
+   * @returns {'backlog'|'todo'|'in_progress'|'done'|'canceled'}
+   */
+  function resolveIssueVisualStatus(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+      throw new TypeError('CRITICAL: issue must be a non-null plain object.');
+    }
+    const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
+    if (isClosed) {
+      const rawReason = issue.stateReason !== undefined ? issue.stateReason : issue.state_reason;
+      const normReason = typeof rawReason === 'string'
+        ? rawReason.trim().toUpperCase().replace(/[\s-]+/g, '_')
+        : '';
+      return normReason === 'NOT_PLANNED' ? 'canceled' : 'done';
+    }
+    const linkedAtomics = Array.isArray(issue.activeAtomicProjects) ? issue.activeAtomicProjects : [];
+    const isAnyWorking = Boolean(issue.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const pct = Math.max(0, Math.min(100, Number(issue.progress?.percent) || 0));
+    const effective = String(issue.effectiveStatus || '').toUpperCase();
+    if (linkedAtomics.length > 0 || isAnyWorking || pct > 0 || effective === 'IN_PROGRESS') {
+      return 'in_progress';
+    }
+    const wave = resolveEffectiveIssueWave(issue);
+    const priority = resolveEffectiveIssuePriority(issue);
+    if (wave || priority === 'P0' || priority === 'P1' || priority === 'P2') {
+      return 'todo';
+    }
+    return 'backlog';
+  }
+
+  /**
+   * Renders a crisp Linear-style 14x14 circular SVG status icon for one of the 5 visual states.
+   * @param {'backlog'|'todo'|'in_progress'|'done'|'canceled'} status
+   * @returns {string}
+   */
+  function renderIssueStatusIconSvg(status) {
+    if (typeof status !== 'string' || !ISSUE_VISUAL_STATUSES.includes(status)) {
+      throw new TypeError(`CRITICAL: status must be one of: ${ISSUE_VISUAL_STATUSES.join(', ')}.`);
+    }
+    switch (status) {
+      case 'backlog':
+        return '<svg class="issue-status-svg is-backlog" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.3 2.1" stroke-linecap="round"/></svg>';
+      case 'todo':
+        return '<svg class="issue-status-svg is-todo" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+      case 'in_progress':
+        return '<svg class="issue-status-svg is-in_progress" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor"/></svg>';
+      case 'done':
+        return '<svg class="issue-status-svg is-done" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      case 'canceled':
+        return '<svg class="issue-status-svg is-canceled" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="#0f172a" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      default:
+        return '';
+    }
+  }
+
+  /**
+   * Renders the clickable Linear-style circular status icon and inline Done / Canceled / Reopen popover menu
+   * for a GitHub issue row on the Issues tab.
+   * @param {object} issue
+   * @param {{ isOpen?: boolean, isPending?: boolean }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueStatusPicker(issue, opts = {}) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+      throw new TypeError('CRITICAL: issue must be a non-null plain object.');
+    }
+    const num = Number(issue.number);
+    if (!Number.isInteger(num) || num <= 0) {
+      throw new TypeError('CRITICAL: issue.number must be a positive integer.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+
+    const status = resolveIssueVisualStatus(issue);
+    const statusLabel = ISSUE_VISUAL_STATUS_LABELS[status] || status;
+    const isClosed = status === 'done' || status === 'canceled';
+    const isPending = Boolean(opts.isPending);
+    const isOpen = Boolean(opts.isOpen) && !isPending;
+
+    const triggerTitle = isPending
+      ? `Updating status for #${num}…`
+      : (isClosed
+        ? `${statusLabel} (#${num}) — click to reopen or change status`
+        : `${statusLabel} (#${num}) — click to close as Done or Canceled`);
+
+    let menuHtml = '';
+    if (isOpen) {
+      if (!isClosed) {
+        menuHtml = `
+          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${num}" role="menu" aria-label="Change status for #${num}">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
+              ${renderIssueStatusIconSvg('done')}
+              <span class="issue-picker-option-label">Close as Done</span>
+            </button>
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
+              ${renderIssueStatusIconSvg('canceled')}
+              <span class="issue-picker-option-label">Close as Canceled</span>
+            </button>
+          </div>
+        `;
+      } else {
+        const altAction = status === 'done'
+          ? `
+            <div class="issue-inline-picker-divider" role="separator"></div>
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
+              ${renderIssueStatusIconSvg('canceled')}
+              <span class="issue-picker-option-label">Mark as Canceled</span>
+            </button>
+          `
+          : `
+            <div class="issue-inline-picker-divider" role="separator"></div>
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
+              ${renderIssueStatusIconSvg('done')}
+              <span class="issue-picker-option-label">Mark as Done</span>
+            </button>
+          `;
+        menuHtml = `
+          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${num}" role="menu" aria-label="Change status for #${num}">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="OPEN" data-issue-state-reason="REOPENED">
+              ${renderIssueStatusIconSvg('todo')}
+              <span class="issue-picker-option-label">Reopen</span>
+            </button>
+            ${altAction}
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <span class="issue-inline-picker-wrap issue-status-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="status:${num}">
+        <button type="button" class="issue-status-btn is-${status}${isPending ? ' is-loading' : ''}" data-issue-status-toggle="${num}" data-issue-visual-status="${status}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" title="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${isPending ? LOADER_HTML : renderIssueStatusIconSvg(status)}</button>
+        ${menuHtml}
+      </span>
+    `.trim();
+  }
+
   function renderIssueRow(issue, opts = {}) {
     if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
       throw new TypeError('CRITICAL: issue must be a non-null plain object.');
@@ -4144,14 +4298,8 @@
     const isAnyWorking = Boolean(!isClosed && (issue.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking))));
     const hasActiveWorker = !isClosed && (linkedCount > 0 || isAnyWorking);
     const pct = isClosed ? 100 : Math.max(0, Math.min(100, Number(issue.progress?.percent) || 0));
-    const isInProgress = !isClosed && (linkedCount > 0 || pct > 0 || isAnyWorking);
-
-    const checkSymbol = isClosed ? '✓' : (isInProgress ? '•' : '');
-    const checkClass = isClosed ? 'checked' : (isInProgress ? 'in-progress' : '');
-    const nextState = isClosed ? 'OPEN' : 'CLOSED';
-    const checkTitle = isClosed
-      ? `Closed — click to reopen #${num}`
-      : (isInProgress ? `In Progress (#${num}) — click to close` : `Open — click to close #${num}`);
+    const visualStatus = resolveIssueVisualStatus(issue);
+    const isCanceled = visualStatus === 'canceled';
     const isTogglingState = pendingStateSet.has(num);
     const isUpdatingIssue = pendingUpdateSet.has(num);
 
@@ -4162,9 +4310,10 @@
       showDefault: true,
       isWorking: isAnyWorking
     });
+    const isStatusPickerOpen = openIssuePickerKey === `status:${num}`;
     const isPriorityPickerOpen = openIssuePickerKey === `priority:${num}`;
     const isModelPickerOpen = !hasActiveWorker && openIssuePickerKey === `model:${num}`;
-    const hasOpenPicker = isPriorityPickerOpen || isModelPickerOpen;
+    const hasOpenPicker = isStatusPickerOpen || isPriorityPickerOpen || isModelPickerOpen;
     const modelPickerHtml = renderIssueModelPicker(num, recommendedModel, availableModels, {
       isOpen: isModelPickerOpen,
       isPending: isUpdatingIssue
@@ -4193,9 +4342,10 @@
       ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
       : '';
 
-    const checkBtnHtml = isTogglingState
-      ? `<button type="button" class="roadmap-check is-loading" disabled title="Updating #${num}...">${LOADER_HTML}</button>`
-      : `<button type="button" class="roadmap-check ${checkClass}" data-toggle-issue-state="${num}" data-issue-next-state="${nextState}" aria-label="${escapeHtml(checkTitle)}" title="${escapeHtml(checkTitle)}">${checkSymbol}</button>`;
+    const statusPickerHtml = renderIssueStatusPicker(issue, {
+      isOpen: isStatusPickerOpen,
+      isPending: isTogglingState
+    });
 
     let rightActionHtml;
     if (opts.insideBundle) {
@@ -4218,10 +4368,10 @@
         ? `<div class="roadmap-sublist">${issue.subIssues.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true })).join('')}</div>`
         : '';
       return `
-        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}">
+        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}">
           <div class="roadmap-left">
             ${hasSubIssues ? `<button type="button" class="icon-btn issue-expand-btn" data-expand-issue="${num}" aria-label="Toggle sub-issues for #${num}"><span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span></button>` : ''}
-            ${checkBtnHtml}
+            ${statusPickerHtml}
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
@@ -4243,10 +4393,10 @@
 
     return `
       <div class="roadmap-group issue-group" data-issue-group="${num}">
-        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
+        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
             ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
-            ${checkBtnHtml}
+            ${statusPickerHtml}
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
@@ -5410,6 +5560,10 @@
     sortIssuesByWave,
     groupOpenIssuesIntoBundles,
     groupOpenIssuesByWave,
+    ISSUE_VISUAL_STATUSES,
+    resolveIssueVisualStatus,
+    renderIssueStatusIconSvg,
+    renderIssueStatusPicker,
     renderIssueRow,
     renderIssueBundleRow,
     renderIssueProgressRing,

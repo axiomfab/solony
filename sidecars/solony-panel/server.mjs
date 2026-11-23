@@ -544,7 +544,7 @@ app.api('/api/github-issues', async (data) => {
   return fetchGitHubIssues(canonicalRoot);
 }, 'GET');
 
-// R23 (#53): Worker-card issue chip popover — close / reopen linked GitHub issues.
+// R23 (#53) & #128: Worker-card & Issues-tab status transitions — close (Done/Canceled) / reopen GitHub issues.
 app.api('/api/issue-state', async (data) => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new TypeError('CRITICAL: request body must be a JSON object.');
@@ -555,9 +555,14 @@ app.api('/api/issue-state', async (data) => {
   if (typeof data.state !== 'string' || !data.state.trim()) {
     throw new TypeError('CRITICAL: state ("OPEN" or "CLOSED") is required to change a GitHub issue state.');
   }
+  const rawStateReason = data.stateReason !== undefined ? data.stateReason : data.state_reason;
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  await setGitHubIssueStateAsync(canonicalRoot, { issueNumber: data.issueNumber, state: data.state });
+  await setGitHubIssueStateAsync(canonicalRoot, {
+    issueNumber: data.issueNumber,
+    state: data.state,
+    ...(rawStateReason !== undefined ? { stateReason: rawStateReason } : {})
+  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

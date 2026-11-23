@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   GH_GRAPHQL_ISSUES_QUERY,
+  GITHUB_ISSUE_STATE_REASONS,
   assembleIssueHierarchy,
   categorizeIssue,
   clearGitHubIssuesCache,
@@ -19,6 +20,7 @@ import {
   hasCachedGitHubIssues,
   isGitHubRateLimitError,
   linkIssueToMilestone,
+  normalizeIssueStateReason,
   normalizeSessionIssues,
   parseGitHubIssuesPayload,
   parseGitHubRemote,
@@ -1102,6 +1104,125 @@ test('closeGitHubIssue & closeGitHubIssueAsync (#119) - Failure Paths: fail loud
     const saved = JSON.parse(readFileSync(issuesFile, 'utf8'));
     assert.equal(saved.find((i) => i.number === 119)?.state, 'OPEN');
     assert.equal(saved.find((i) => i.number === 120)?.state, 'OPEN');
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('normalizeIssueStateReason & stateReason persistence (#128) - Happy Path: parses GraphQL/REST stateReason and mutates via REST & CLI', async () => {
+  const { readFileSync } = await import('node:fs');
+  clearGitHubIssuesCache();
+
+  // 1. GH_GRAPHQL_ISSUES_QUERY fetches stateReason
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /\bstateReason\b/);
+  assert.deepEqual(GITHUB_ISSUE_STATE_REASONS, ['COMPLETED', 'NOT_PLANNED', 'REOPENED']);
+
+  // 2. normalizeIssueStateReason normalizes variants and returns null for empty/unknown
+  assert.equal(normalizeIssueStateReason('completed'), 'COMPLETED');
+  assert.equal(normalizeIssueStateReason('not_planned'), 'NOT_PLANNED');
+  assert.equal(normalizeIssueStateReason('not planned'), 'NOT_PLANNED');
+  assert.equal(normalizeIssueStateReason('REOPENED'), 'REOPENED');
+  assert.equal(normalizeIssueStateReason(null), null);
+  assert.equal(normalizeIssueStateReason(''), null);
+  assert.equal(normalizeIssueStateReason('unknown_reason'), null);
+
+  // 3. parseGitHubIssuesPayload & categorizeIssue preserve stateReason (camelCase & snake_case)
+  const gqlOut = JSON.stringify({
+    data: {
+      repository: {
+        issues: {
+          nodes: [
+            { number: 128, title: 'Status icons', state: 'CLOSED', stateReason: 'NOT_PLANNED', url: 'https://github.com/axiomfab/solony/issues/128', labels: { nodes: [] }, parent: null }
+          ]
+        }
+      }
+    }
+  });
+  const parsed = parseGitHubIssuesPayload(gqlOut);
+  assert.equal(parsed?.[0]?.stateReason, 'NOT_PLANNED');
+  assert.equal(categorizeIssue(parsed[0]).stateReason, 'NOT_PLANNED');
+  assert.equal(categorizeIssue({ number: 129, title: 'Done', state: 'CLOSED', state_reason: 'completed' }).stateReason, 'COMPLETED');
+
+  // 4. setGitHubIssueStateAsync sends state_reason on REST PATCH & --reason on CLI fallback and persists to issues.json
+  const dir = createTempDir('solony-state-reason-');
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    const issuesFile = join(dir, '.solony', 'issues.json');
+    writeFileSync(issuesFile, JSON.stringify([
+      { number: 128, title: 'Status icons', state: 'OPEN', stateReason: null }
+    ]), 'utf8');
+    const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+
+    const restCalls = [];
+    const canceledRes = await setGitHubIssueStateAsync(dir, {
+      issueNumber: 128,
+      state: 'CLOSED',
+      stateReason: 'not_planned',
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        restCalls.push(args);
+        cb(null, '{}', '');
+      }
+    });
+    assert.deepEqual(canceledRes, { number: 128, state: 'CLOSED', stateReason: 'NOT_PLANNED' });
+    assert.deepEqual(restCalls[0], ['api', '-X', 'PATCH', 'repos/axiomfab/solony/issues/128', '-f', 'state=closed', '-f', 'state_reason=not_planned']);
+    assert.equal(JSON.parse(readFileSync(issuesFile, 'utf8'))[0].stateReason, 'NOT_PLANNED');
+
+    const reopenRes = await setGitHubIssueStateAsync(dir, {
+      issueNumber: 128,
+      state: 'OPEN',
+      stateReason: 'reopened',
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        restCalls.push(args);
+        cb(null, '{}', '');
+      }
+    });
+    assert.deepEqual(reopenRes, { number: 128, state: 'OPEN', stateReason: 'REOPENED' });
+    assert.deepEqual(restCalls[1], ['api', '-X', 'PATCH', 'repos/axiomfab/solony/issues/128', '-f', 'state=open', '-f', 'state_reason=reopened']);
+    assert.equal(JSON.parse(readFileSync(issuesFile, 'utf8'))[0].stateReason, 'REOPENED');
+
+    // CLI fallback without remoteInfo passes --reason "not planned"
+    const cliCalls = [];
+    await setGitHubIssueStateAsync(dir, {
+      issueNumber: 128,
+      state: 'CLOSED',
+      stateReason: 'NOT_PLANNED',
+      execFileFn: (_cmd, args, _opts, cb) => {
+        cliCalls.push(args);
+        cb(null, '', '');
+      }
+    });
+    assert.deepEqual(cliCalls[0], ['issue', 'close', '128', '--reason', 'not planned']);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('normalizeIssueStateReason & setGitHubIssueStateAsync (#128) - Failure Paths 1 & 2: invalid stateReason throws TypeError with CRITICAL prefix', async () => {
+  assert.throws(() => normalizeIssueStateReason(/** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: stateReason must be a string, null, or undefined\./
+  });
+
+  const dir = createTempDir('solony-state-reason-err-');
+  try {
+    await assert.rejects(
+      () => setGitHubIssueStateAsync(dir, { issueNumber: 128, state: 'CLOSED', stateReason: 'BOGUS_REASON' }),
+      {
+        name: 'TypeError',
+        message: /CRITICAL: params\.stateReason must be one of: COMPLETED, NOT_PLANNED, REOPENED\./
+      }
+    );
+    await assert.rejects(
+      () => setGitHubIssueStateAsync(dir, { issueNumber: 128, state: 'CLOSED', stateReason: /** @type {any} */ (42) }),
+      {
+        name: 'TypeError',
+        message: /CRITICAL: params\.stateReason must be one of: COMPLETED, NOT_PLANNED, REOPENED\./
+      }
+    );
   } finally {
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });

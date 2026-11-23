@@ -13,7 +13,7 @@ const issuesCache = new Map();
 const issuesEtagCache = new Map();
 const inflightRefresh = new Map();
 let rateLimitedUntilMs = 0;
-const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'];
+const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,stateReason,labels,url', '--limit', '100'];
 
 /**
  * Lean GitHub GraphQL query for workspace issues.
@@ -29,6 +29,7 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        number',
   '        title',
   '        state',
+  '        stateReason',
   '        url',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
@@ -149,9 +150,30 @@ function buildRestIssuesEtagProbeArgs(remoteInfo, etag = null) {
   return args;
 }
 
-function buildRestIssuePatchStateArgs(remoteInfo, issueNumber, nextState) {
+export const GITHUB_ISSUE_STATE_REASONS = Object.freeze(['COMPLETED', 'NOT_PLANNED', 'REOPENED']);
+
+/**
+ * Normalizes a GitHub issue `stateReason` / `state_reason` value (`completed`, `not_planned`,
+ * `not planned`, `reopened`, case-insensitive) into canonical uppercase `'COMPLETED' | 'NOT_PLANNED' | 'REOPENED'`,
+ * returning `null` for null/undefined/empty or unrecognized values.
+ * @param {string|null|undefined} rawReason
+ * @returns {'COMPLETED'|'NOT_PLANNED'|'REOPENED'|null}
+ */
+export function normalizeIssueStateReason(rawReason) {
+  if (rawReason === null || rawReason === undefined || rawReason === '') return null;
+  if (typeof rawReason !== 'string') {
+    throw new TypeError('CRITICAL: stateReason must be a string, null, or undefined.');
+  }
+  const clean = rawReason.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!clean) return null;
+  return GITHUB_ISSUE_STATE_REASONS.includes(clean)
+    ? /** @type {'COMPLETED'|'NOT_PLANNED'|'REOPENED'} */ (clean)
+    : null;
+}
+
+function buildRestIssuePatchStateArgs(remoteInfo, issueNumber, nextState, stateReason = null) {
   const restState = nextState === 'CLOSED' ? 'closed' : 'open';
-  return [
+  const args = [
     'api',
     '-X',
     'PATCH',
@@ -159,6 +181,11 @@ function buildRestIssuePatchStateArgs(remoteInfo, issueNumber, nextState) {
     '-f',
     `state=${restState}`
   ];
+  const normalizedReason = normalizeIssueStateReason(stateReason);
+  if (normalizedReason) {
+    args.push('-f', `state_reason=${normalizedReason.toLowerCase()}`);
+  }
+  return args;
 }
 
 function buildRestIssueCommentArgs(remoteInfo, issueNumber, comment) {
@@ -196,6 +223,7 @@ function normalizeGraphQlIssueNode(node) {
     number: node.number,
     title: node.title,
     state: node.state,
+    stateReason: normalizeIssueStateReason(node.stateReason ?? node.state_reason),
     url: node.url,
     labels,
     parentIssueNumber,
@@ -561,6 +589,9 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
           cat.bundle = cat.bundle || existing.bundle || null;
           cat.priority = cat.priority || existing.priority || null;
         }
+      }
+      if (!cat.stateReason && existing && existing.stateReason && cat.state === existing.state) {
+        cat.stateReason = existing.stateReason;
       }
       if (!cat.parentIssueNumber && existing && Number.isInteger(existing.parentIssueNumber)) {
         cat.parentIssueNumber = existing.parentIssueNumber;
@@ -1002,6 +1033,8 @@ function categorizeIssueAtDepth(issue, depth) {
 
   const title = typeof issue.title === 'string' ? issue.title : '';
   const state = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
+  const rawStateReason = issue.stateReason !== undefined ? issue.stateReason : issue.state_reason;
+  const stateReason = typeof rawStateReason === 'string' ? normalizeIssueStateReason(rawStateReason) : null;
   const url = typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : '';
 
   const rawLabels = Array.isArray(issue.labels) ? issue.labels : [];
@@ -1088,6 +1121,7 @@ function categorizeIssueAtDepth(issue, depth) {
     number: rawNum,
     title,
     state,
+    stateReason,
     type,
     url,
     labels: labelNames,
@@ -1622,23 +1656,50 @@ function validateCloseGitHubIssueInput(canonicalRoot, params) {
   return { root, parsedNum, cleanComment, args, timeoutMs };
 }
 
-function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
+function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason = null) {
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   const fallbackUrl = remoteInfo ? `${remoteInfo.webUrl}/issues/${parsedNum}` : '';
+  const resolvedReason = normalizeIssueStateReason(nextStateReason)
+    || (nextState === 'CLOSED' ? 'COMPLETED' : 'REOPENED');
+
+  const updateIssueTree = (iss) => {
+    if (!iss || typeof iss !== 'object') return iss;
+    let updated = iss.number === parsedNum
+      ? { ...iss, state: nextState, stateReason: resolvedReason }
+      : iss;
+    if (Array.isArray(updated.subIssues) && updated.subIssues.length > 0) {
+      let subChanged = false;
+      const nextSubs = updated.subIssues.map((sub) => {
+        const nextSub = updateIssueTree(sub);
+        if (nextSub !== sub) subChanged = true;
+        return nextSub;
+      });
+      if (subChanged) {
+        const completed = nextSubs.filter((s) => s.state === 'CLOSED').length;
+        updated = {
+          ...updated,
+          subIssues: nextSubs,
+          subIssuesSummary: {
+            total: nextSubs.length,
+            completed,
+            percent: Math.round((completed / nextSubs.length) * 100)
+          }
+        };
+      }
+    }
+    return updated;
+  };
 
   const cached = issuesCache.get(root);
   if (cached && Array.isArray(cached.value)) {
     let found = false;
     const nextList = cached.value.map((iss) => {
-      if (iss && iss.number === parsedNum) {
-        found = true;
-        return { ...iss, state: nextState };
-      }
-      return iss;
+      if (iss && iss.number === parsedNum) found = true;
+      return updateIssueTree(iss);
     });
     if (!found) {
-      nextList.push(categorizeIssue({ number: parsedNum, title: `#${parsedNum}`, state: nextState, url: fallbackUrl }));
+      nextList.push(categorizeIssue({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, url: fallbackUrl }));
       nextList.sort((a, b) => a.number - b.number);
     }
     cached.value = nextList;
@@ -1654,12 +1715,12 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
         const num = typeof iss?.number === 'string' ? parseInt(iss.number.replace(/\D/g, ''), 10) : iss?.number;
         if (num === parsedNum) {
           foundLocal = true;
-          return { ...iss, state: nextState };
+          return { ...iss, state: nextState, stateReason: resolvedReason };
         }
         return iss;
       });
       if (!foundLocal) {
-        updatedLocal.push({ number: parsedNum, title: `#${parsedNum}`, state: nextState, ...(fallbackUrl ? { url: fallbackUrl } : {}) });
+        updatedLocal.push({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, ...(fallbackUrl ? { url: fallbackUrl } : {}) });
         updatedLocal.sort((a, b) => {
           const na = typeof a?.number === 'string' ? parseInt(a.number.replace(/\D/g, ''), 10) : Number(a?.number || 0);
           const nb = typeof b?.number === 'string' ? parseInt(b.number.replace(/\D/g, ''), 10) : Number(b?.number || 0);
@@ -1674,8 +1735,8 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState) {
   }
 }
 
-function applyClosedIssueCacheUpdate(root, parsedNum) {
-  applyIssueStateCacheUpdate(root, parsedNum, 'CLOSED');
+function applyClosedIssueCacheUpdate(root, parsedNum, stateReason = 'COMPLETED') {
+  applyIssueStateCacheUpdate(root, parsedNum, 'CLOSED', stateReason);
 }
 
 function extractGhCloseErrorDetail(err) {
@@ -1703,12 +1764,13 @@ export const GITHUB_ISSUE_STATES = Object.freeze(['OPEN', 'CLOSED']);
  * Closes or reopens a GitHub issue via REST `PATCH` (when GitHub remote is known) or
  * `gh issue close|reopen <number>` fallback without blocking the event loop. Fails loud:
  * a `gh` failure rejects and leaves the cached/local issue state untouched.
+ * Supports optional `stateReason` (`'COMPLETED' | 'NOT_PLANNED' | 'REOPENED'`, case-insensitive).
  * On success, the in-memory `issuesCache` and `.solony/issues.json` (when present) are updated.
  *
  * @param {string} canonicalRoot
- * @param {{ issueNumber: number | string, state: 'OPEN' | 'CLOSED', execFileFn?: Function }} params
+ * @param {{ issueNumber: number | string, state: 'OPEN' | 'CLOSED', stateReason?: string | null, execFileFn?: Function, remoteInfo?: object | null }} params
  *   `execFileFn` follows the `child_process.execFile(file, args, opts, callback)` signature.
- * @returns {Promise<{ number: number, state: 'OPEN' | 'CLOSED' }>}
+ * @returns {Promise<{ number: number, state: 'OPEN' | 'CLOSED', stateReason: 'COMPLETED' | 'NOT_PLANNED' | 'REOPENED' }>}
  */
 export async function setGitHubIssueStateAsync(canonicalRoot, params) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
@@ -1728,6 +1790,17 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
   if (!GITHUB_ISSUE_STATES.includes(nextState)) {
     throw new TypeError(`CRITICAL: params.state must be one of: ${GITHUB_ISSUE_STATES.join(', ')}.`);
   }
+  let explicitReason = null;
+  const rawReason = params.stateReason !== undefined ? params.stateReason : params.state_reason;
+  if (rawReason !== undefined && rawReason !== null && rawReason !== '') {
+    if (typeof rawReason !== 'string') {
+      throw new TypeError(`CRITICAL: params.stateReason must be one of: ${GITHUB_ISSUE_STATE_REASONS.join(', ')}.`);
+    }
+    explicitReason = normalizeIssueStateReason(rawReason);
+    if (!explicitReason) {
+      throw new TypeError(`CRITICAL: params.stateReason must be one of: ${GITHUB_ISSUE_STATE_REASONS.join(', ')}.`);
+    }
+  }
   if (params.execFileFn !== undefined && typeof params.execFileFn !== 'function') {
     throw new TypeError('CRITICAL: params.execFileFn must be a function when provided.');
   }
@@ -1741,9 +1814,15 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
     try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   }
   const verb = nextState === 'CLOSED' ? 'close' : 'reopen';
-  const ghArgs = (remoteInfo && remoteInfo.owner && remoteInfo.repo)
-    ? buildRestIssuePatchStateArgs(remoteInfo, parsedNum, nextState)
-    : ['issue', verb, String(parsedNum)];
+  let ghArgs;
+  if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
+    ghArgs = buildRestIssuePatchStateArgs(remoteInfo, parsedNum, nextState, explicitReason);
+  } else {
+    ghArgs = ['issue', verb, String(parsedNum)];
+    if (nextState === 'CLOSED' && explicitReason) {
+      ghArgs.push('--reason', explicitReason === 'NOT_PLANNED' ? 'not planned' : 'completed');
+    }
+  }
   const runner = params.execFileFn || execFile;
   await new Promise((resolve, reject) => {
     runner('gh', ghArgs, { cwd: root, encoding: 'utf8', timeout: 10000, windowsHide: true }, (err, stdout, stderr) => {
@@ -1756,9 +1835,12 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
     });
   });
 
+  const resolvedReason = explicitReason || (nextState === 'CLOSED' ? 'COMPLETED' : 'REOPENED');
   issuesEtagCache.delete(root);
-  applyIssueStateCacheUpdate(root, parsedNum, nextState);
-  return { number: parsedNum, state: nextState };
+  applyIssueStateCacheUpdate(root, parsedNum, nextState, resolvedReason);
+  return explicitReason
+    ? { number: parsedNum, state: nextState, stateReason: explicitReason }
+    : { number: parsedNum, state: nextState };
 }
 
 /**

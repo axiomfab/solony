@@ -1735,25 +1735,47 @@
       };
     });
 
-    document.querySelectorAll('[data-toggle-issue-state]').forEach((btn) => {
+    document.querySelectorAll('[data-issue-status-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-issue-status-toggle') || '', 10);
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
+        if (pendingIssueStateNums.has(issueNumber)) return;
+        const key = `status:${issueNumber}`;
+        openGitDropdownId = null;
+        openOverflowMenuId = null;
+        openIssuePickerKey = openIssuePickerKey === key ? null : key;
+        render(true);
+        adjustIssuePickerPlacement();
+      };
+    });
+
+    document.querySelectorAll('[data-issue-status-set]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-toggle-issue-state') || '', 10);
+        const issueNumber = parseInt(btn.getAttribute('data-issue-status-set') || '', 10);
         const nextStateVal = btn.getAttribute('data-issue-next-state');
+        const stateReason = btn.getAttribute('data-issue-state-reason');
         if (!Number.isInteger(issueNumber) || issueNumber <= 0 || (nextStateVal !== 'OPEN' && nextStateVal !== 'CLOSED')) {
           return;
         }
         if (pendingIssueStateNums.has(issueNumber)) return;
+        openIssuePickerKey = null;
         pendingIssueStateNums.add(issueNumber);
-        render();
+        render(true);
         try {
-          const nextBoardState = await apiCall('/api/issue-state', 'POST', { issueNumber, state: nextStateVal });
+          const payload = {
+            issueNumber,
+            state: nextStateVal,
+            ...(typeof stateReason === 'string' && stateReason.trim() ? { stateReason: stateReason.trim() } : {})
+          };
+          const nextBoardState = await apiCall('/api/issue-state', 'POST', payload);
           applyNextState(nextBoardState);
         } catch (err) {
           console.error(`Failed to set #${issueNumber} to ${nextStateVal}:`, err);
         } finally {
           pendingIssueStateNums.delete(issueNumber);
-          render();
+          render(true);
         }
       };
     });
