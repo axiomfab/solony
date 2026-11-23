@@ -18,6 +18,7 @@ import {
   GIT_UI_ACTIONS,
   initProgram,
   initWorkspace,
+  updateWorkspaceConfig,
   invalidateSessionGitStateCache,
   mergeSessionWithAutoConflictResolutionAsync,
   normalizePath,
@@ -176,8 +177,23 @@ app.api('/api/init-workspace', (data) => {
   const workspaceId = (data && data.workspaceId) ? String(data.workspaceId).trim() : folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-');
   const name = (data && data.name) ? String(data.name).trim() : folderName;
   const description = (data && typeof data.description === 'string') ? data.description : '';
+  const linear = (data && data.linear !== undefined) ? data.linear : undefined;
 
-  initWorkspace(canonicalRoot, { workspaceId, name, description });
+  initWorkspace(canonicalRoot, { workspaceId, name, description, ...(linear !== undefined ? { linear } : {}) });
+  return getWorkspaceBoardState(canonicalRoot);
+}, 'POST');
+
+app.api('/api/workspace-config', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: Request body must be a non-null plain object.');
+  }
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  const patch = {};
+  for (const key of ['name', 'description', 'enabled', 'linear']) {
+    if (data[key] !== undefined) patch[key] = data[key];
+  }
+  updateWorkspaceConfig(canonicalRoot, patch);
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
