@@ -48,6 +48,8 @@ const {
   groupOpenIssuesByWave,
   renderIssueRow,
   renderIssueBundleRow,
+  renderIssueProgressRing,
+  renderRecommendedModelIcon,
   renderIssuesWaveSubsection,
   renderIssuesSection,
   renderWorkspaceTabs,
@@ -676,11 +678,14 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>model:/);
   assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>wave:/);
 
-  // Linked active worker indicator, nested expanded sub-issue #109, and `+` launch button
-  assert.match(panelHtml, /issue-worker-badge is-working"[^>]*data-open-chat="conv-active-108"/);
-  assert.match(panelHtml, /Linked: 1/);
+  // Active worker replaces `+` with circular progress ring + blinking sparkle (no Linked: N or linear bar), while idle #112 keeps `+`
+  assert.match(panelHtml, /issue-progress-ring-btn is-working"[^>]*data-open-chat="conv-active-108"/);
+  assert.match(panelHtml, /roadmap-model-icon is-working/);
+  assert.doesNotMatch(panelHtml, /Linked:\s*\d+/);
+  assert.doesNotMatch(panelHtml, /roadmap-progress-wrap/);
   assert.match(panelHtml, /data-issue-row-number="109"/);
-  assert.match(panelHtml, /data-new-sess-issue="108"/);
+  assert.doesNotMatch(panelHtml, /data-new-sess-issue="108"/);
+  assert.match(panelHtml, /data-new-sess-issue="112"/);
   assert.match(panelHtml, /data-toggle-issue-state="108"/);
 
   // Direct helpers sanity check
@@ -1035,20 +1040,26 @@ test('Bundle UI (#116, #117): always expanded without checkbox/toggle and dedupl
   assert.doesNotMatch(html, /data-expand-bundle/);
   assert.doesNotMatch(html, /issue-bundle-status/);
 
-  // #117: 'Linked: 1' appears exactly once (on the bundle header, not on member issues)
-  const linkedMatches = html.match(/Linked: 1/g) || [];
-  assert.equal(linkedMatches.length, 1, `Expected Linked: 1 once on bundle header, got ${linkedMatches.length}`);
+  // #117 / #123: Circular progress ring appears once on bundle header; no Linked: N or linear progress bars; child issues hide `+` with spacer
+  const ringMatches = html.match(/issue-progress-ring-btn/g) || [];
+  assert.equal(ringMatches.length, 1, `Expected 1 circular progress ring on bundle header, got ${ringMatches.length}`);
   const sublistStart = html.indexOf('class="roadmap-sublist issue-bundle-sublist"');
   assert.ok(sublistStart > 0);
   const headerHtml = html.slice(0, sublistStart);
   const memberHtml = html.slice(sublistStart);
-  assert.match(headerHtml, /Linked: 1/);
-  assert.doesNotMatch(memberHtml, /Linked:/);
-  assert.doesNotMatch(memberHtml, /issue-worker-badge/);
+  assert.match(headerHtml, /issue-progress-ring-btn is-working"[^>]*data-open-chat="conv-bundle-worker-116"/);
+  assert.match(headerHtml, /roadmap-model-icon is-working/);
+  assert.doesNotMatch(html, /Linked:/);
+  assert.doesNotMatch(html, /roadmap-progress-wrap/);
+  assert.doesNotMatch(memberHtml, /issue-progress-ring-btn/);
+  assert.doesNotMatch(memberHtml, /data-new-sess-issue/);
+  assert.match(memberHtml, /class="icon-btn-spacer"/);
 
-  // Standalone issue row still renders Linked: 1, while insideBundle suppresses it
-  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: false }), /Linked: 1/);
-  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: true }), /Linked:/);
+  // Standalone issue row renders circular progress ring, while insideBundle suppresses both `+` and ring with spacer
+  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: false }), /issue-progress-ring-btn/);
+  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: false }), /Linked:/);
+  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: true }), /class="icon-btn-spacer"/);
+  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: true }), /issue-progress-ring-btn|data-new-sess-issue/);
 
   // Failure paths
   assert.throws(() => renderIssueRow(bundledIssues[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
@@ -1137,5 +1148,81 @@ test('renderIssuePriorityBadge (#118) - Failure Path 1 & 2: non-string or out-of
   assert.throws(() => renderIssuePriorityBadge('P5'), {
     name: 'TypeError',
     message: /CRITICAL: priority 'P5' must be one of P0, P1, P2, P3, P4\./
+  });
+});
+
+// ===========================================================================
+// 7. AI Sparkle States, Circular Progress Ring & Linked Pill Removal (#123)
+// ===========================================================================
+
+test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path & Failure Paths', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // 1. Default model sparkle (no model:<tag>) renders light-gray .is-default with "Default model" tooltip
+  const defaultIdleHtml = renderIssueRow({
+    number: 201,
+    title: 'Untagged idle issue',
+    state: 'OPEN',
+    labels: ['enhancement']
+  }, { availableModels: DEFAULT_AGY_MODELS });
+  assert.match(defaultIdleHtml, /<span class="roadmap-model-icon is-default" title="Default model" aria-label="Default model">/);
+  assert.match(defaultIdleHtml, /data-new-sess-issue="201"/);
+  assert.doesNotMatch(defaultIdleHtml, /issue-progress-ring/);
+
+  // 2. Idle issue with model:<tag> renders blue sparkle without .is-default or .is-working
+  const taggedIdleHtml = renderIssueRow({
+    number: 202,
+    title: 'Tagged idle issue',
+    state: 'OPEN',
+    labels: ['model:carbon']
+  }, { availableModels: DEFAULT_AGY_MODELS });
+  assert.match(taggedIdleHtml, /<span class="roadmap-model-icon" title="Recommended model: Gemini 4 Carbon \(Medium\)"/);
+  assert.doesNotMatch(taggedIdleHtml, /is-default|is-working/);
+
+  // 3. Active working issue renders stationary blinking green sparkle (.is-working) + numberless circular progress ring
+  const activeHtml = renderIssueRow({
+    number: 203,
+    title: 'Active working issue',
+    state: 'OPEN',
+    labels: [],
+    isWorking: true,
+    progress: { percent: 65 },
+    activeAtomicProjects: [
+      {
+        conversationId: 'conv-203',
+        title: 'Worker #203',
+        isWorking: true,
+        progress: { percent: 65 }
+      }
+    ]
+  }, { availableModels: DEFAULT_AGY_MODELS });
+  assert.match(activeHtml, /<span class="roadmap-model-icon is-working" title="Default model"/);
+  assert.match(activeHtml, /class="icon-btn issue-progress-ring-btn is-working" data-open-chat="conv-203" title="Active worker: Worker #203 \(65%, running\)"/);
+  assert.match(activeHtml, /<svg class="issue-progress-ring is-working" viewBox="0 0 24 24"/);
+  assert.doesNotMatch(activeHtml, /<text|data-new-sess-issue="203"|Linked:|roadmap-progress-wrap/);
+
+  // 4. CSS defines light-gray .is-default, stationary opacity-only @keyframes solony-sparkle-opacity-blink, and .issue-progress-ring
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  const blinkKeyframesBlock = css.match(/@keyframes solony-sparkle-opacity-blink\s*\{[\s\S]*?\r?\n\}/);
+  assert.ok(blinkKeyframesBlock, 'Expected @keyframes solony-sparkle-opacity-blink');
+  assert.match(blinkKeyframesBlock[0], /opacity:\s*1;[\s\S]*opacity:\s*0\.35;/);
+  assert.doesNotMatch(blinkKeyframesBlock[0], /transform:/, 'Sparkle blink must be stationary (no transform)');
+  assert.match(css, /\.roadmap-model-icon\.is-default\s*\{/);
+  assert.match(css, /\.roadmap-model-icon\.is-working\s*\{[^}]*animation:\s*solony-sparkle-opacity-blink/s);
+  assert.match(css, /\.issue-progress-ring-fill\s*\{/);
+  assert.match(css, /\.icon-btn-spacer\s*\{/);
+
+  // 5. Failure Paths: strict input validation on renderIssueProgressRing and renderRecommendedModelIcon
+  assert.throws(() => renderIssueProgressRing(/** @type {any} */ ('50'), 'Worker (50%)'), {
+    name: 'TypeError',
+    message: /CRITICAL: percent must be a finite number\./
+  });
+  assert.throws(() => renderIssueProgressRing(50, ''), {
+    name: 'TypeError',
+    message: /CRITICAL: tooltip must be a non-empty string\./
+  });
+  assert.throws(() => renderRecommendedModelIcon('hydrogen', DEFAULT_AGY_MODELS, /** @type {any} */ ('bad-opts')), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
   });
 });

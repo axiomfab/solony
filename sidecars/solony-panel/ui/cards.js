@@ -900,16 +900,24 @@
   }
 
   /**
-   * Renders the AI sparkle icon with recommended model tooltip for a roadmap row/subrow,
-   * or an empty string when no `recommendedModel` is set.
+   * Renders the AI sparkle icon with recommended model tooltip for a roadmap/issue row,
+   * or an empty string when no `recommendedModel` is set unless `opts.showDefault` is true.
    * @param {string|null|undefined} recommendedModel
    * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
+   * @param {{ showDefault?: boolean, isWorking?: boolean }} [opts={}]
    * @returns {string}
    */
-  function renderRecommendedModelIcon(recommendedModel, availableModels = []) {
+  function renderRecommendedModelIcon(recommendedModel, availableModels = [], opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const showDefault = Boolean(opts.showDefault);
+    const isWorking = Boolean(opts.isWorking);
     const tooltip = resolveRecommendedModelTooltip(recommendedModel, availableModels);
-    if (!tooltip) return '';
-    return `<span class="roadmap-model-icon" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${getAiModelSvg()}</span>`;
+    if (!tooltip && !showDefault) return '';
+    const effectiveTooltip = tooltip || 'Default model';
+    const stateCls = isWorking ? ' is-working' : (!tooltip ? ' is-default' : '');
+    return `<span class="roadmap-model-icon${stateCls}" title="${escapeHtml(effectiveTooltip)}" aria-label="${escapeHtml(effectiveTooltip)}">${getAiModelSvg()}</span>`;
   }
 
   /**
@@ -3639,6 +3647,76 @@
    * }} [opts={}]
    * @returns {string}
    */
+  /**
+   * Builds a concise hover tooltip describing active worker(s) and their progress %.
+   * @param {Array<object>} linkedAtomics
+   * @param {number} fallbackPct
+   * @returns {string}
+   */
+  function buildIssueWorkerTooltip(linkedAtomics, fallbackPct) {
+    const list = Array.isArray(linkedAtomics) ? linkedAtomics : [];
+    if (list.length === 0) {
+      return `Active worker (${fallbackPct}%)`;
+    }
+    const lines = list.map((a) => {
+      const wTitle = String(a?.title || a?.conversationId || 'Worker').trim();
+      const wPct = Math.max(0, Math.min(100, Number(a?.progress?.percent) || 0));
+      return `${wTitle} (${wPct}%${a?.isWorking ? ', running' : ''})`;
+    });
+    return `Active worker${list.length > 1 ? 's' : ''}: ${lines.join(' • ')}`;
+  }
+
+  /**
+   * Renders a clean, numberless circular SVG progress ring replacing the `+` launch button
+   * on active issues or issue bundles.
+   * @param {number} percent
+   * @param {string} tooltip
+   * @param {{ conversationId?: string, isWorking?: boolean }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueProgressRing(percent, tooltip, opts = {}) {
+    if (typeof percent !== 'number' || !Number.isFinite(percent)) {
+      throw new TypeError('CRITICAL: percent must be a finite number.');
+    }
+    if (typeof tooltip !== 'string' || !tooltip.trim()) {
+      throw new TypeError('CRITICAL: tooltip must be a non-empty string.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const clampedPct = Math.max(0, Math.min(100, Math.round(percent)));
+    const radius = 9;
+    const circumference = 2 * Math.PI * radius;
+    const dashOffset = ((1 - clampedPct / 100) * circumference).toFixed(2);
+    const isWorking = Boolean(opts.isWorking);
+    const convId = typeof opts.conversationId === 'string' ? opts.conversationId.trim() : '';
+    const ringSvg = `
+      <svg class="issue-progress-ring${isWorking ? ' is-working' : ''}" viewBox="0 0 24 24" aria-hidden="true">
+        <circle class="issue-progress-ring-track" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5"></circle>
+        <circle class="issue-progress-ring-fill" cx="12" cy="12" r="${radius}" fill="none" stroke-width="2.5" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${dashOffset}" transform="rotate(-90 12 12)"></circle>
+      </svg>`.trim();
+    if (convId) {
+      return `<button type="button" class="icon-btn issue-progress-ring-btn${isWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(convId)}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</button>`;
+    }
+    return `<span class="icon-btn issue-progress-ring-btn is-static${isWorking ? ' is-working' : ''}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">${ringSvg}</span>`;
+  }
+
+  /**
+   * Renders a single GitHub issue row (with optional expandable sub-issue tree).
+   *
+   * @param {object} issue
+   * @param {{
+   *   expandedIssues?: Set<number|string>,
+   *   isExpanded?: boolean,
+   *   pendingIssueNumbers?: Set<number|string>,
+   *   pendingIssueStateNums?: Set<number>,
+   *   availableModels?: Array<object>,
+   *   repoWebUrl?: string|null,
+   *   isSubIssue?: boolean,
+   *   insideBundle?: boolean
+   * }} [opts={}]
+   * @returns {string}
+   */
   function renderIssueRow(issue, opts = {}) {
     if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
       throw new TypeError('CRITICAL: issue must be a non-null plain object.');
@@ -3663,7 +3741,8 @@
     const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
     const linkedAtomics = Array.isArray(issue.activeAtomicProjects) ? issue.activeAtomicProjects : [];
     const linkedCount = linkedAtomics.length;
-    const isAnyWorking = Boolean(issue.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const isAnyWorking = Boolean(!isClosed && (issue.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking))));
+    const hasActiveWorker = !isClosed && (linkedCount > 0 || isAnyWorking);
     const pct = isClosed ? 100 : Math.max(0, Math.min(100, Number(issue.progress?.percent) || 0));
     const isInProgress = !isClosed && (linkedCount > 0 || pct > 0 || isAnyWorking);
 
@@ -3678,7 +3757,10 @@
     const rawTitle = typeof issue.title === 'string' && issue.title.trim() ? issue.title.trim() : `Issue #${num}`;
     const displayTitle = extractInlineRoadmapTagsUi(rawTitle).cleanText || rawTitle;
     const recommendedModel = resolveEffectiveIssueRecommendedModel(issue);
-    const modelIconHtml = renderRecommendedModelIcon(recommendedModel, availableModels);
+    const modelIconHtml = renderRecommendedModelIcon(recommendedModel, availableModels, {
+      showDefault: true,
+      isWorking: isAnyWorking
+    });
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
       && (pendingLaunchSet.has(num) || pendingLaunchSet.has(`#${num}`));
 
@@ -3692,32 +3774,10 @@
       ? issue.linkedRoadmapIds.slice(0, 2).map((rmId) => `<span class="badge issue-roadmap-badge" title="Linked to Roadmap Milestone ${escapeHtml(rmId)}">${escapeHtml(rmId)}</span>`).join('')
       : '';
 
-    let workerIndicatorHtml = '';
-    if (linkedCount > 0 && !opts.insideBundle) {
-      const workerTooltipLines = linkedAtomics.map((a) => {
-        const wTitle = String(a.title || a.conversationId || 'Worker').trim();
-        const wPct = Math.max(0, Math.min(100, Number(a.progress?.percent) || 0));
-        return `${wTitle} (${wPct}%${a.isWorking ? ', running' : ''})`;
-      });
-      const workerTooltip = `Active worker${linkedCount > 1 ? 's' : ''}: ${workerTooltipLines.join(' • ')}`;
-      const primaryConvId = linkedAtomics[0]?.conversationId || '';
-      const activeDotHtml = isAnyWorking ? LOADER_HTML : '';
-      workerIndicatorHtml = primaryConvId && linkedCount === 1
-        ? `<button type="button" class="issue-worker-badge${isAnyWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(primaryConvId)}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></button>`
-        : `<span class="roadmap-meta issue-worker-badge${isAnyWorking ? ' is-working' : ''}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></span>`;
-    }
-
     const hasSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0;
     const isExpanded = opts.isExpanded !== undefined
       ? Boolean(opts.isExpanded)
       : (expandedIssuesSet.has(num) || expandedIssuesSet.has(String(num)));
-    const showProgress = linkedCount > 0 || Boolean(issue.subIssuesSummary) || (pct > 0 && !isClosed);
-    const progressHtml = showProgress
-      ? `<div class="roadmap-progress-wrap" title="${pct}% complete">
-          <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="roadmap-pct">${pct}%</span>
-        </div>`
-      : '';
     const subSummaryHtml = issue.subIssuesSummary
       ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
       : '';
@@ -3726,9 +3786,20 @@
       ? `<button type="button" class="roadmap-check is-loading" disabled title="Updating #${num}...">${LOADER_HTML}</button>`
       : `<button type="button" class="roadmap-check ${checkClass}" data-toggle-issue-state="${num}" data-issue-next-state="${nextState}" aria-label="${escapeHtml(checkTitle)}" title="${escapeHtml(checkTitle)}">${checkSymbol}</button>`;
 
-    const launchBtnHtml = isLaunchPending
-      ? `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`
-      : `<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+    let launchBtnHtml;
+    if (opts.insideBundle) {
+      launchBtnHtml = `<span class="icon-btn-spacer" aria-hidden="true"></span>`;
+    } else if (isLaunchPending) {
+      launchBtnHtml = `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`;
+    } else if (hasActiveWorker) {
+      launchBtnHtml = renderIssueProgressRing(
+        pct,
+        buildIssueWorkerTooltip(linkedAtomics, pct),
+        { conversationId: linkedAtomics[0]?.conversationId || '', isWorking: isAnyWorking }
+      );
+    } else {
+      launchBtnHtml = `<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+    }
 
     if (isSubIssue) {
       const nestedHtml = (hasSubIssues && isExpanded)
@@ -3746,9 +3817,7 @@
             ${linkedRoadmapHtml}
           </div>
           <div class="roadmap-right">
-            ${workerIndicatorHtml}
             ${subSummaryHtml}
-            ${progressHtml}
             ${modelIconHtml}
             ${launchBtnHtml}
           </div>
@@ -3774,9 +3843,7 @@
             ${linkedRoadmapHtml}
           </div>
           <div class="roadmap-right">
-            ${workerIndicatorHtml}
             ${subSummaryHtml}
-            ${progressHtml}
             ${modelIconHtml}
             ${launchBtnHtml}
           </div>
@@ -3827,6 +3894,7 @@
     const linkedAtomics = Array.isArray(bundleGroup.activeAtomicProjects) ? bundleGroup.activeAtomicProjects : [];
     const linkedCount = linkedAtomics.length;
     const isAnyWorking = Boolean(bundleGroup.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
+    const hasActiveWorker = linkedCount > 0 || isAnyWorking;
     const completedCount = typeof bundleGroup.completedCount === 'number'
       ? bundleGroup.completedCount
       : allMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED').length;
@@ -3851,36 +3919,26 @@
     })).join('');
     const overflowCount = openMembers.length > 6 ? `<span class="inline-pill issue-label-pill">+${openMembers.length - 6}</span>` : '';
 
-    let workerIndicatorHtml = '';
-    if (linkedCount > 0) {
-      const workerTooltipLines = linkedAtomics.map((a) => {
-        const wTitle = String(a.title || a.conversationId || 'Worker').trim();
-        const wPct = Math.max(0, Math.min(100, Number(a.progress?.percent) || 0));
-        return `${wTitle} (${wPct}%${a.isWorking ? ', running' : ''})`;
-      });
-      const workerTooltip = `Active worker${linkedCount > 1 ? 's' : ''}: ${workerTooltipLines.join(' • ')}`;
-      const primaryConvId = linkedAtomics[0]?.conversationId || '';
-      const activeDotHtml = isAnyWorking ? LOADER_HTML : '';
-      workerIndicatorHtml = primaryConvId && linkedCount === 1
-        ? `<button type="button" class="issue-worker-badge${isAnyWorking ? ' is-working' : ''}" data-open-chat="${escapeHtml(primaryConvId)}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></button>`
-        : `<span class="roadmap-meta issue-worker-badge${isAnyWorking ? ' is-working' : ''}" title="${escapeHtml(workerTooltip)}">${activeDotHtml}<span>Linked: ${linkedCount}</span></span>`;
-    }
-
-    const showProgress = linkedCount > 0 || completedCount > 0 || pct > 0;
-    const progressHtml = showProgress
-      ? `<div class="roadmap-progress-wrap" title="${pct}% complete">
-          <div class="roadmap-progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="roadmap-pct">${pct}%</span>
-        </div>`
-      : '';
     const countMetaHtml = `<span class="roadmap-meta" title="Completed issues in bundle:${escapeHtml(slug)}">${completedCount}/${totalCount}</span>`;
-    const modelIconHtml = renderRecommendedModelIcon(bundleGroup.recommendedModel || null, availableModels);
+    const modelIconHtml = renderRecommendedModelIcon(bundleGroup.recommendedModel || null, availableModels, {
+      showDefault: true,
+      isWorking: isAnyWorking
+    });
 
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
       && openNums.some((n) => pendingLaunchSet.has(n) || pendingLaunchSet.has(`#${n}`));
-    const launchBtnHtml = isLaunchPending
-      ? `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`
-      : `<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
+    let launchBtnHtml;
+    if (isLaunchPending) {
+      launchBtnHtml = `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`;
+    } else if (hasActiveWorker) {
+      launchBtnHtml = renderIssueProgressRing(
+        pct,
+        buildIssueWorkerTooltip(linkedAtomics, pct),
+        { conversationId: linkedAtomics[0]?.conversationId || '', isWorking: isAnyWorking }
+      );
+    } else {
+      launchBtnHtml = `<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
+    }
 
     const subRowsHtml = `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;
 
@@ -3893,9 +3951,7 @@
             ${memberLinksHtml}${overflowCount}
           </div>
           <div class="roadmap-right">
-            ${workerIndicatorHtml}
             ${countMetaHtml}
-            ${progressHtml}
             ${modelIconHtml}
             ${launchBtnHtml}
           </div>
@@ -4935,6 +4991,7 @@
     groupOpenIssuesByWave,
     renderIssueRow,
     renderIssueBundleRow,
+    renderIssueProgressRing,
     renderIssuesWaveSubsection,
     renderIssuesSection,
     compareWaveValues,
