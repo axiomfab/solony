@@ -49,6 +49,10 @@ const {
   sortIssuesByWave,
   groupOpenIssuesIntoBundles,
   groupOpenIssuesByWave,
+  ISSUE_VISUAL_STATUSES,
+  resolveIssueVisualStatus,
+  renderIssueStatusIconSvg,
+  renderIssueStatusPicker,
   renderIssueRow,
   renderIssueBundleRow,
   renderIssueProgressRing,
@@ -693,7 +697,8 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.match(panelHtml, /data-issue-row-number="109"/);
   assert.doesNotMatch(panelHtml, /data-new-sess-issue="108"/);
   assert.match(panelHtml, /data-new-sess-issue="112"/);
-  assert.match(panelHtml, /data-toggle-issue-state="108"/);
+  assert.match(panelHtml, /data-issue-status-toggle="108"/);
+  assert.match(panelHtml, /data-issue-visual-status="in_progress"/);
 
   // Direct helpers sanity check
   assert.equal(resolveEffectiveIssueWave({ labels: ['wave:3'] }), '3');
@@ -1612,6 +1617,115 @@ test('Inline AI Model Picker (#127) - Failure Paths 1 & 2: strict input validati
     message: /CRITICAL: issueNumber must be a positive integer\./
   });
   assert.throws(() => renderIssueModelPicker(127, 'carbon', DEFAULT_AGY_MODELS, /** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+});
+
+test('Linear-style 5-State Circular Status Icons & Done/Canceled/Reopen Menu (#128) - Happy Path', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // 1. All 5 visual states are derived accurately from GitHub issue state, stateReason, wave, priority, and active worker
+  assert.deepEqual(ISSUE_VISUAL_STATUSES, ['backlog', 'todo', 'in_progress', 'done', 'canceled']);
+  assert.equal(resolveIssueVisualStatus({ number: 1, state: 'OPEN', labels: ['P3'] }), 'backlog');
+  assert.equal(resolveIssueVisualStatus({ number: 2, state: 'OPEN', labels: ['P4'] }), 'backlog');
+  assert.equal(resolveIssueVisualStatus({ number: 3, state: 'OPEN', labels: ['bug'] }), 'backlog');
+  assert.equal(resolveIssueVisualStatus({ number: 4, state: 'OPEN', labels: ['P1'] }), 'todo');
+  assert.equal(resolveIssueVisualStatus({ number: 5, state: 'OPEN', labels: ['P2'] }), 'todo');
+  assert.equal(resolveIssueVisualStatus({ number: 6, state: 'OPEN', labels: ['wave:2'] }), 'todo');
+  assert.equal(resolveIssueVisualStatus({
+    number: 7,
+    state: 'OPEN',
+    labels: ['P2'],
+    activeAtomicProjects: [{ conversationId: 'conv-7', isWorking: true, progress: { percent: 30 } }]
+  }), 'in_progress');
+  assert.equal(resolveIssueVisualStatus({ number: 8, state: 'CLOSED', stateReason: 'COMPLETED' }), 'done');
+  assert.equal(resolveIssueVisualStatus({ number: 9, state: 'CLOSED' }), 'done');
+  assert.equal(resolveIssueVisualStatus({ number: 10, state: 'CLOSED', stateReason: 'NOT_PLANNED' }), 'canceled');
+
+  // 2. Each state renders a distinct circular SVG status icon
+  for (const status of ISSUE_VISUAL_STATUSES) {
+    const svg = renderIssueStatusIconSvg(status);
+    assert.match(svg, new RegExp(`<svg class="issue-status-svg is-${status}"`));
+    assert.match(svg, /<circle /);
+  }
+  assert.match(renderIssueStatusIconSvg('backlog'), /stroke-dasharray=/);
+  assert.match(renderIssueStatusIconSvg('in_progress'), /<path d="M8 4\.25/);
+  assert.match(renderIssueStatusIconSvg('done'), /<path d="M5\.1 8\.15/);
+  assert.match(renderIssueStatusIconSvg('canceled'), /<path d="M5\.75 5\.75/);
+
+  // 3. Open issue row replaces square .roadmap-check with circular status button + Done/Canceled popover when open
+  const openRowHtml = renderIssueRow({
+    number: 128,
+    title: 'Replace checkboxes with 5-state circular status icons',
+    state: 'OPEN',
+    labels: ['bug', 'P2', 'wave:3']
+  }, { availableModels: DEFAULT_AGY_MODELS, openIssuePickerKey: 'status:128' });
+  assert.doesNotMatch(openRowHtml, /class="roadmap-check/);
+  assert.match(openRowHtml, /class="roadmap-row issue-row\s+has-open-picker"/);
+  assert.match(openRowHtml, /class="issue-status-btn is-todo" data-issue-status-toggle="128" data-issue-visual-status="todo"/);
+  assert.match(openRowHtml, /data-issue-picker-menu="status:128"/);
+  assert.match(openRowHtml, /data-issue-status-set="128" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED"[^>]*>[\s\S]*?Close as Done/);
+  assert.match(openRowHtml, /data-issue-status-set="128" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED"[^>]*>[\s\S]*?Close as Canceled/);
+
+  // 4. Closed (Done) and Canceled issue rows show Reopen (+ swap Done/Canceled) menu and .is-canceled class
+  const doneRowHtml = renderIssueRow({
+    number: 129,
+    title: 'Completed issue',
+    state: 'CLOSED',
+    stateReason: 'COMPLETED'
+  }, { openIssuePickerKey: 'status:129' });
+  assert.match(doneRowHtml, /class="issue-status-btn is-done" data-issue-status-toggle="129" data-issue-visual-status="done"/);
+  assert.match(doneRowHtml, /data-issue-status-set="129" data-issue-next-state="OPEN" data-issue-state-reason="REOPENED"[^>]*>[\s\S]*?Reopen/);
+  assert.match(doneRowHtml, /data-issue-status-set="129" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED"[^>]*>[\s\S]*?Mark as Canceled/);
+
+  const canceledRowHtml = renderIssueRow({
+    number: 130,
+    title: 'Canceled issue',
+    state: 'CLOSED',
+    stateReason: 'NOT_PLANNED'
+  }, { openIssuePickerKey: 'status:130' });
+  assert.match(canceledRowHtml, /class="roadmap-row issue-row is-shipped is-canceled has-open-picker"/);
+  assert.match(canceledRowHtml, /class="issue-status-btn is-canceled" data-issue-status-toggle="130" data-issue-visual-status="canceled"/);
+  assert.match(canceledRowHtml, /data-issue-status-set="130" data-issue-next-state="OPEN" data-issue-state-reason="REOPENED"[^>]*>[\s\S]*?Reopen/);
+  assert.match(canceledRowHtml, /data-issue-status-set="130" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED"[^>]*>[\s\S]*?Mark as Done/);
+
+  // 5. Server, app.js, and styles.css wire stateReason, status menu handlers, and 5-state styles
+  const serverSrc = readFileSync(new URL('../sidecars/solony-panel/server.mjs', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(serverSrc, /stateReason:\s*rawStateReason/);
+  assert.match(appSrc, /\[data-issue-status-toggle\]/);
+  assert.match(appSrc, /\[data-issue-status-set\]/);
+  assert.match(appSrc, /apiCall\('\/api\/issue-state',\s*'POST',\s*payload\)/);
+  assert.match(css, /\.issue-status-btn\.is-backlog/);
+  assert.match(css, /\.issue-status-btn\.is-in_progress/);
+  assert.match(css, /\.issue-status-btn\.is-done/);
+  assert.match(css, /\.issue-status-btn\.is-canceled/);
+});
+
+test('Linear-style 5-State Circular Status Icons (#128) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => resolveIssueVisualStatus(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: issue must be a non-null plain object\./
+  });
+  assert.throws(() => resolveIssueVisualStatus(/** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: issue must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssueStatusIconSvg(/** @type {any} */ ('invalid_state')), {
+    name: 'TypeError',
+    message: /CRITICAL: status must be one of: backlog, todo, in_progress, done, canceled\./
+  });
+  assert.throws(() => renderIssueStatusIconSvg(/** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: status must be one of: backlog, todo, in_progress, done, canceled\./
+  });
+  assert.throws(() => renderIssueStatusPicker(/** @type {any} */ ({ number: 0 })), {
+    name: 'TypeError',
+    message: /CRITICAL: issue\.number must be a positive integer\./
+  });
+  assert.throws(() => renderIssueStatusPicker({ number: 128 }, /** @type {any} */ ('bad-opts')), {
     name: 'TypeError',
     message: /CRITICAL: opts must be a non-null plain object\./
   });
