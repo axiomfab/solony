@@ -12,8 +12,9 @@ Solony separates enduring **Workspaces** (`.solony/workspace.json`) from fluid *
 Always resolve the canonical Git root via `git rev-parse --path-format=absolute --git-common-dir` (stripping trailing `/.git`) so linked worktrees share state cleanly.
 
 1. **Workspace & Roadmap (`<canonical-root>/.solony/workspace.json`)**:
-   - Stores `workspaceId`, `name`, `enabled`, `description`, and `roadmap[]`.
+   - Stores `workspaceId`, `name`, `enabled`, `description`, optional `linear` binding (`{ team, project, githubSync }`), and `roadmap[]`.
    - Each roadmap item has: `id` (e.g. `"R1"`), `title`, `status` (`"PLANNED" | "IN_PROGRESS" | "SHIPPED"`), `targetDate` (e.g. `"2026-12-31"`), `timeframe` (e.g. `"Q4 2026"`), and `horizon` (`"NOW" | "NEXT" | "LATER"`).
+   - Optional `linear` binding associates the workspace with a Linear team/project and records whether two-way Linear ↔ GitHub sync is active (e.g. `{ "team": "ENG", "project": "Solony", "githubSync": true }`).
 2. **Sessions & Atomic Projects (`<canonical-root>/.solony/sessions/<conversationId>.json`)**:
    - Gitignored via `.git/info/exclude` (`.solony/sessions/`).
    - Starts as thin `"tier": "SCRATCH"`.
@@ -40,10 +41,12 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 2. **At Intermediate Checkpoints (~Every 10–20%):** Call `solony_set_progress` at meaningful intermediate milestones — roughly every ~10–20% of progress or upon completing each major sub-step — with a concise 1-sentence `reason` (never only at start and completion, and never fake or interpolate percentages), or set `status: "WAITING_FOR_USER"` / `"BLOCKED"` if paused for user input or blocked.
 3. **Before Concluding:** Always call `solony_set_progress` with `percent: 100`, `status: "COMPLETED"`, and a 1-sentence `reason` once all deliverables and verification are complete.
 
-### Roadmap, Model & GitHub Issue Tools
+### Workspace, Roadmap, Model & GitHub Issue Tools
 
 | Tool | Extra arguments | Effect |
 |---|---|---|
+| `solony_get_workspace_config` | – | Read workspace metadata (`workspaceId`, `name`, `description`, `enabled`) and optional Linear project binding (`linear: { team, project, githubSync }`). |
+| `solony_update_workspace_config` | `name?`, `description?`, `enabled?`, `linear?` (`{ team?, project?, githubSync? }` or `null`) | Update workspace metadata and/or bind/unbind a Linear project in `.solony/workspace.json`. |
 | `solony_get_roadmap` | `status?` (`PLANNED`/`IN_PROGRESS`/`SHIPPED`), `wave?`, `sortBy?` (`default`/`wave`) | Read structured `R#` / `R#.#` items, `wave`, `recommendedModel`, counts, and linked `#N` issues. |
 | `solony_set_roadmap_status` | `id` (`"R25"`/`"R25.1"`), `status`, `cascadeSubTasks?` | Update checkbox status in `.solony/ROADMAP.md` with parent rollup. |
 | `solony_add_roadmap_item` | `title`, `id?`, `parentId?`, `status?`, `issues?`, `wave?`, `recommendedModel?`, `targetDate?`, `timeframe?` | Create a new milestone (`R#`) or subtask (`R#.#`) safely (including optional `[wave:<N>]` and `[model:<tag>]`). |
@@ -64,6 +67,22 @@ Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** a
 2. **Updated Issues (`solony_update_issue`):** Whenever you edit, expand, or narrow an existing issue's scope or subtasks, re-evaluate its `model:<tag>` label. If the complexity tier changed, pass the updated `modelTag` to `solony_update_issue` — it automatically removes any old `model:*` label and applies the new one so at most one `model:*` label remains per issue.
 3. **Execution Waves (`wave:<INTEGER>`):** Pass `wave` (`1`, `2`, ...) to `solony_create_issue` / `solony_update_issue` (or `null` to clear) to order independent vs. dependent issues into execution waves without needing `ROADMAP.md` milestones. Query `solony_list_issues` with `wave` or `sortBy: "wave"` when dispatching workers wave-by-wave.
 4. **Issue Bundling (`bundle:<slug>`):** When multiple peer issues touch overlapping files or belong in one cohesive worker pass, attach a shared `bundle:<slug>` label (e.g. `bundle: "when-ui"`) via `solony_create_issue` / `solony_update_issue` instead of creating synthetic umbrella issues (reserve GitHub sub-issues for multi-worker Epic decomposition). In the Solony `Issues` tab, open issues sharing `bundle:<slug>` group under one bundle row whose `+` button launches a single worker addressing and closing all bundled issues together.
+
+### Linear + GitHub Two-Way Sync: Duplicate-Free Issue & Milestone Creation
+
+Before creating issues in a workspace that also uses Linear, check whether a Linear binding with GitHub sync is configured via `solony_get_workspace_config` (or the `Linear Binding` line in the `SessionStart` workspace context). When `linear.githubSync` is `true`, **never** create a GitHub issue via `solony_create_issue` and then call Linear `save_issue` without an `id` — Linear's two-way sync already auto-creates a Linear issue from the GitHub issue, so a second `save_issue` creates a duplicate Linear issue and a second synced GitHub issue.
+
+Use one of these two duplicate-free workflows instead:
+
+1. **Option A (Linear-first — Recommended when assigning a Linear project and/or milestone):**
+   - Resolve the appropriate `model:<tag>` label (validated via `solony_get_available_models`).
+   - Create the issue via Linear `save_issue` with `team`, `project` (from `workspace.linear`), `milestone` (if applicable), and `labels` (including `model:<tag>`).
+   - Let Linear's two-way GitHub sync auto-create the linked GitHub issue.
+   - Call `solony_list_issues(workspacePath, forceRefresh: true)` to refresh `.solony/issues.json` and retrieve the synced GitHub `#N` number (then link it to a Solony roadmap item via `solony_link_roadmap_issue` if needed).
+2. **Option B (GitHub-first):**
+   - Create the GitHub issue via `solony_create_issue` (with `modelTag`).
+   - Do **not** call Linear `save_issue` without an `id` afterward.
+   - Instead, look up the auto-synced Linear issue (e.g., via Linear `list_issues` matching the title or GitHub issue number) and call Linear `save_issue` **with that existing `id`** to attach `project` and `milestone`.
 
 ## 3. Common Chat Operations (Manual Fallback)
 

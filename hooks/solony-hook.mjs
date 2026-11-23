@@ -383,20 +383,36 @@ export function processHookEvent(eventName, payload) {
       .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''}${r.wave ? `, Wave: ${r.wave}` : ''}${r.recommendedModel ? `, Model: ${r.recommendedModel}` : ''})`)
       .join('\n');
 
+    const linearCfg = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear) && (workspace.linear.team || workspace.linear.project))
+      ? workspace.linear
+      : null;
+    const linearSyncEnabled = Boolean(linearCfg && linearCfg.githubSync !== false);
+    const linearBindingLine = linearCfg
+      ? `- Linear Binding: ${[
+          linearCfg.team ? `Team: ${linearCfg.team}` : null,
+          linearCfg.project ? `Project: ${linearCfg.project}` : null,
+          `GitHub Sync: ${linearSyncEnabled ? 'ENABLED' : 'DISABLED'}`
+        ].filter(Boolean).join(' | ')}`
+      : null;
+
     const msg = [
       `[Solony v0.2 Workspace Context]`,
       `- Workspace: ${workspace.name} (${workspace.workspaceId})`,
       `- Canonical Root: ${canonicalRoot}`,
       `- Session ID: ${conversationId} | Current Tier: ${existingSession.tier}`,
+      linearBindingLine,
       roadmapLines ? `- Roadmap Milestones:\n${roadmapLines}` : `- Roadmap Milestones: (none defined)`,
       `- Chat Project Management Paths:`,
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
       `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
-      `  * Roadmap & GitHub Issue Tools: Use solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_create_issue, solony_update_issue, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing ROADMAP.md or issues.json.`,
+      `  * Workspace, Roadmap & GitHub Issue Tools: Use solony_get_workspace_config, solony_update_workspace_config, solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_create_issue, solony_update_issue, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing workspace.json, ROADMAP.md, or issues.json.`,
       `  * Issue Labeling, Waves & Bundling Rule: Whenever filing or updating a GitHub issue in this Solony project, always attach and maintain a single \`model:<tag>\` label (validated against \`solony_get_available_models\`, e.g. \`model:hydrogen\`, \`model:neon\`, \`model:carbon\`) matching task complexity, and use \`wave:<INTEGER>\` (execution ordering) and \`bundle:<slug>\` (cohesive single-worker peer bundles) via \`solony_create_issue\` / \`solony_update_issue\` which auto-create missing labels and swap outdated \`model:*\` / \`wave:*\` / \`bundle:*\` labels.`,
+      linearSyncEnabled
+        ? `  * Linear + GitHub Sync Rule: Two-way Linear ↔ GitHub sync is active for this workspace. To avoid duplicate issues, either (A) create issues Linear-first via Linear \`save_issue\` with team/project/milestone + \`model:<tag>\` label and then call \`solony_list_issues(forceRefresh: true)\`, OR (B) if creating via \`solony_create_issue\`, NEVER call Linear \`save_issue\` without an \`id\` afterward — look up and update the auto-synced Linear issue instead.`
+        : null,
       `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     return {
       injectSteps: [

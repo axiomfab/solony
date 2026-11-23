@@ -86,7 +86,7 @@ function makeWorkspace() {
 /** @param {string} file */
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-test('TOOLS - exposes the 17 Solony tools without destructive Git tools', () => {
+test('TOOLS - exposes the 19 Solony tools without destructive Git tools', () => {
   const names = TOOLS.map((t) => t.name).sort();
   assert.deepEqual(names, [
     'solony_add_roadmap_item',
@@ -97,6 +97,7 @@ test('TOOLS - exposes the 17 Solony tools without destructive Git tools', () => 
     'solony_get_available_models',
     'solony_get_roadmap',
     'solony_get_session',
+    'solony_get_workspace_config',
     'solony_link_roadmap_issue',
     'solony_list_issues',
     'solony_reopen_issue',
@@ -105,7 +106,8 @@ test('TOOLS - exposes the 17 Solony tools without destructive Git tools', () => 
     'solony_set_roadmap_status',
     'solony_set_roadmap_wave',
     'solony_update_issue',
-    'solony_update_session'
+    'solony_update_session',
+    'solony_update_workspace_config'
   ]);
   for (const tool of TOOLS) {
     if (tool.name === 'solony_get_available_models') {
@@ -732,6 +734,44 @@ test('executeToolCall solony_create_issue, solony_update_issue & solony_list_iss
     assert.throws(
       () => executeToolCall('solony_update_issue', { workspacePath: ws.root, issueNumber: 201, bundle: 'bad slug!' }, { ...ws.ctx, availableModels: models, execFn }),
       /CRITICAL: bundle 'bad slug!' has invalid slug syntax/
+    );
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('solony_get_workspace_config & solony_update_workspace_config (#113) - Happy Path & Failure Paths', () => {
+  const ws = makeWorkspace();
+  try {
+    const initial = executeToolCall('solony_get_workspace_config', { workspacePath: ws.root });
+    assert.equal(initial.workspace.workspaceId, 'mcp-ws');
+    assert.equal(initial.workspace.linear, null);
+
+    const bound = executeToolCall('solony_update_workspace_config', {
+      workspacePath: ws.root,
+      linear: { team: 'ENG', project: 'Solony', githubSync: true }
+    });
+    assert.deepEqual(bound.workspace.linear, { team: 'ENG', project: 'Solony', githubSync: true });
+    assert.deepEqual(readJson(path.join(ws.root, '.solony', 'workspace.json')).linear, {
+      team: 'ENG',
+      project: 'Solony',
+      githubSync: true
+    });
+
+    const cleared = executeToolCall('solony_update_workspace_config', {
+      workspacePath: ws.root,
+      linear: null
+    });
+    assert.equal(cleared.workspace.linear, null);
+
+    // Failure paths
+    assert.throws(
+      () => executeToolCall('solony_update_workspace_config', { workspacePath: ws.root }),
+      /CRITICAL: patch must specify at least one field/
+    );
+    assert.throws(
+      () => executeToolCall('solony_update_workspace_config', { workspacePath: ws.root, linear: { team: '', project: '' } }),
+      /CRITICAL: linear must specify a non-empty team or project/
     );
   } finally {
     ws.cleanup();

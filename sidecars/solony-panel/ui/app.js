@@ -71,7 +71,7 @@
   const commitMessageDrafts = new Map();
 
   const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
+  const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { layoutAllCardGrids } = window.SolonyMasonry || {};
@@ -444,10 +444,47 @@
     }
 
     if (badge && state) badge.textContent = state.mode;
-    if (topActions && document.getElementById('btn-top-enroll-workspace')) {
-      topActions.innerHTML = `<button class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>`;
-      const syncBtn = document.getElementById('btn-refresh');
-      if (syncBtn) syncBtn.onclick = () => refresh(false);
+    if (topActions) {
+      if (state && state.mode === 'WORKSPACE') {
+        const linear = state.workspace && state.workspace.linear && typeof state.workspace.linear === 'object'
+          ? state.workspace.linear
+          : null;
+        const linearLabel = linear && (linear.team || linear.project)
+          ? [linear.team, linear.project].filter(Boolean).join(' / ')
+          : '';
+        const linearSyncText = linear ? (linear.githubSync !== false ? 'GitHub sync ON' : 'GitHub sync OFF') : '';
+        const linearBtnTitle = linearLabel
+          ? `Workspace Settings • Linear: ${linearLabel} (${linearSyncText})`
+          : 'Workspace Settings (Linear binding & metadata)';
+        const linearPillHtml = linearLabel
+          ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:11px;opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
+          : '';
+        topActions.innerHTML = `
+          ${linearPillHtml}
+          <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
+          <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
+        `;
+        const openSettings = () => {
+          if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
+            activeModalAction = promptWorkspaceSettings({
+              doc: document,
+              workspace: currentState.workspace,
+              apiCall,
+              onCompleted: onModalStateCompleted
+            });
+          }
+        };
+        const settingsBtn = document.getElementById('btn-workspace-settings');
+        if (settingsBtn) settingsBtn.onclick = openSettings;
+        const linearBtn = document.getElementById('btn-linear-binding');
+        if (linearBtn) linearBtn.onclick = openSettings;
+        const syncBtn = document.getElementById('btn-refresh');
+        if (syncBtn) syncBtn.onclick = () => refresh(false);
+      } else if (document.getElementById('btn-top-enroll-workspace') || document.getElementById('btn-workspace-settings')) {
+        topActions.innerHTML = `<button class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>`;
+        const syncBtn = document.getElementById('btn-refresh');
+        if (syncBtn) syncBtn.onclick = () => refresh(false);
+      }
     }
   }
 
@@ -539,9 +576,8 @@
         const roadmap = ws.roadmap || [];
         const issuesCount = countOpenWorkspaceIssues(ws);
         const atomics = currentState.atomicProjects || [];
-        const scratchList = currentState.scratchSessions || [];
         const workersCount = atomics.length;
-        const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+        const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
           const temp = document.createElement('div');
@@ -564,12 +600,11 @@
     const ws = currentState.workspace;
     const roadmap = ws.roadmap || [];
     const atomics = currentState.atomicProjects || [];
-    const scratchList = currentState.scratchSessions || [];
     headerTitle.textContent = ws.name;
 
     const workersCount = atomics.length;
     const issuesCount = countOpenWorkspaceIssues(ws);
-    const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+    const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
     const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, expandedBundles, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });

@@ -44,7 +44,10 @@ export {
 } from './git-ui-actions.mjs';
 
 export {
+  normalizeLinearConfig,
   initWorkspace,
+  getWorkspaceConfig,
+  updateWorkspaceConfig,
   initProgram,
   computeProgress
 } from './initializers.mjs';

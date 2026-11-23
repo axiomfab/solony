@@ -38,6 +38,41 @@ const ISSUES_PROPERTY = Object.freeze({
 /** @type {ReadonlyArray<{ name: string, description: string, inputSchema: Record<string, unknown> }>} */
 export const TOOLS = Object.freeze([
   {
+    name: 'solony_get_workspace_config',
+    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, and optional Linear binding { team, project, githubSync }).',
+    inputSchema: {
+      type: 'object',
+      properties: { ...WORKSPACE_PROPERTY },
+      required: ['workspacePath'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'solony_update_workspace_config',
+    description: 'Update Solony workspace metadata (name, description, enabled) and/or optional Linear project binding ({ team, project, githubSync }, or null to unbind) in .solony/workspace.json.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...WORKSPACE_PROPERTY,
+        name: { type: 'string', description: 'Updated workspace display name.' },
+        description: { type: 'string', description: 'Updated workspace description.' },
+        enabled: { type: 'boolean', description: 'Whether Solony hooks are enabled for this workspace.' },
+        linear: {
+          type: ['object', 'null'],
+          description: 'Optional Linear project binding ({ team?, project?, githubSync? }), or null to remove binding.',
+          properties: {
+            team: { type: ['string', 'null'], description: 'Linear team key or name (e.g. "ENG").' },
+            project: { type: ['string', 'null'], description: 'Linear project name or id (e.g. "Solony").' },
+            githubSync: { type: 'boolean', description: 'Whether two-way Linear <-> GitHub issue sync is enabled (default true).' }
+          },
+          additionalProperties: false
+        }
+      },
+      required: ['workspacePath'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'solony_get_session',
     description: 'Read the stored Solony session record (tier, title, roadmapItemId, issues, progress, git state) for a conversation.',
     inputSchema: {

@@ -2,6 +2,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { TOOLS } from './tool-schemas.mjs';
+import { getWorkspaceConfig, updateWorkspaceConfig } from '../core/initializers.mjs';
 import {
   attachSessionIssues,
   detachSessionIssues,
@@ -42,6 +43,21 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
  * @property {number} [nowMs] - Clock override for progress timestamps (tests).
  * @property {Function} [execFn] - Override for `child_process.execFileSync` in GitHub issue tools (tests).
  */
+
+/**
+ * Picks the workspace-config projection returned to agents (omits the roadmap array, which is read via solony_get_roadmap).
+ * @param {Record<string, unknown>} workspace
+ * @returns {Record<string, unknown>}
+ */
+function summarizeWorkspaceConfig(workspace) {
+  return {
+    workspaceId: workspace.workspaceId,
+    name: workspace.name,
+    description: workspace.description ?? '',
+    enabled: workspace.enabled !== false,
+    linear: workspace.linear ?? null
+  };
+}
 
 /**
  * Picks the session-facing projection returned to agents.
@@ -108,6 +124,18 @@ export function executeToolCall(name, args, context = {}) {
   const mutationOptions = context.annotationsDir !== undefined ? { annotationsDir: context.annotationsDir } : {};
 
   switch (tool) {
+    case 'solony_get_workspace_config': {
+      const record = getWorkspaceConfig(workspacePath);
+      return { canonicalRoot: record.canonicalRoot, workspace: summarizeWorkspaceConfig(record.workspace) };
+    }
+    case 'solony_update_workspace_config': {
+      const patch = {};
+      for (const k of ['name', 'description', 'enabled', 'linear']) {
+        if (args[k] !== undefined) patch[k] = args[k];
+      }
+      const record = updateWorkspaceConfig(workspacePath, patch);
+      return { canonicalRoot: record.canonicalRoot, workspace: summarizeWorkspaceConfig(record.workspace) };
+    }
     case 'solony_get_session': {
       const record = getSessionRecord(workspacePath, conversationId);
       return { canonicalRoot: record.canonicalRoot, sessionFile: record.sessionFile, session: summarizeSession(record.session) };
