@@ -1674,7 +1674,7 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
   assert.equal(recordedTabsCounts.length, 1);
   assert.equal(recordedTabsCounts[0].roadmapCount, 1);
   assert.equal(recordedTabsCounts[0].workersCount, 2, 'workersCount must equal 2 atomics (excluding 3 scratch sessions)');
-  assert.equal(recordedTabsCounts[0].hasActiveWorking, true);
+  assert.equal(recordedTabsCounts[0].hasActiveWorking, false, 'hasActiveWorking must be false when only scratch sessions are working (#115)');
   assert.match(mainEl.innerHTML, /<span class="tab-count">2<\/span>/);
   assert.doesNotMatch(mainEl.innerHTML, /<span class="tab-count">5<\/span>/);
 });
@@ -6873,4 +6873,104 @@ test('R63 (#106) Auto-Resuming Conflict-Resolved Wrap-Up UI & Sidecar Server Wir
     name: 'TypeError',
     message: /CRITICAL: state must be a plain object, null, or undefined\./
   });
+});
+
+test('Workers tab working indicator ignores Scratch Tray sessions (#115) - Happy Path & Live Reconcile', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const vm = await import('node:vm');
+
+  const appSource = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.doesNotMatch(appSource, /scratchList\.some\(\s*\(?s\)?\s*=>\s*s\.isWorking/);
+
+  // 1. renderWorkspaceTabs renders working-dots only when hasActiveWorking is true
+  const idleTabs = renderWorkspaceTabs('workers', { roadmapCount: 1, issuesCount: 0, workersCount: 0, hasActiveWorking: false });
+  assert.doesNotMatch(idleTabs, /class="working-dots"/);
+  const activeTabs = renderWorkspaceTabs('workers', { roadmapCount: 1, issuesCount: 0, workersCount: 1, hasActiveWorking: true });
+  assert.match(activeTabs, /class="working-dots"/);
+
+  // 2. Full render and live reconcile paths in app.js ignore active scratchSessions
+  const recordedTabsCounts = [];
+  let fetchPayload = {
+    mode: 'WORKSPACE',
+    workspace: { name: 'Solony', roadmap: [] },
+    atomicProjects: [],
+    scratchSessions: [{ conversationId: 'scr-active', summary: 'Chat', isWorking: true, git: { branch: 'main', uncommittedFiles: 0 } }]
+  };
+  let intervalCb = null;
+  const mainEl = { innerHTML: '' };
+  const badgeEl = { textContent: '' };
+  const headerTitleEl = { textContent: '' };
+  const tabsNavEl = { innerHTML: '' };
+  const workersTabBtn = { getAttribute: (k) => (k === 'data-tab' ? 'workers' : null), onclick: null };
+
+  const sandboxWindow = {
+    localStorage: null,
+    addEventListener: () => {},
+    SolonyCards: {
+      ...globalThis.SolonyCards,
+      renderWorkspaceTabs: (activeTab, counts) => {
+        recordedTabsCounts.push({ activeTab, ...counts });
+        return globalThis.SolonyCards.renderWorkspaceTabs(activeTab, counts);
+      }
+    },
+    SolonyModals: globalThis.SolonyModals,
+    SolonyDragDrop: { destroySortables: () => [], initWorkspaceDragAndDrop: () => [] },
+    SolonyReconciler: { reconcileWorkersBoard: () => true, shouldPollNow: () => true },
+    fetch: async () => ({ ok: true, json: async () => fetchPayload })
+  };
+
+  const sandboxDoc = {
+    hidden: false,
+    getElementById: (id) => {
+      if (id === 'main-content') return mainEl;
+      if (id === 'mode-badge') return badgeEl;
+      if (id === 'header-title') return headerTitleEl;
+      if (id === 'tab-panel-workers') return {};
+      if (id === 'btn-refresh' || id === 'modal-cancel' || id === 'modal-confirm' || id === 'modal-overlay') return { onclick: null };
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === '[data-tab]' ? [workersTabBtn] : []),
+    querySelector: (sel) => (sel === '.workspace-tabs' ? tabsNavEl : null),
+    addEventListener: () => {},
+    createElement: () => ({
+      _html: '',
+      set innerHTML(val) {
+        this._html = val;
+        this.firstElementChild = { innerHTML: val };
+      },
+      get innerHTML() { return this._html; },
+      firstElementChild: null
+    })
+  };
+
+  vm.runInNewContext(appSource, {
+    window: sandboxWindow,
+    document: sandboxDoc,
+    setInterval: (fn) => { intervalCb = fn; return 1; },
+    setTimeout: () => 1,
+    console
+  });
+
+  await new Promise((r) => setImmediate(r));
+  assert.equal(recordedTabsCounts.length, 1);
+  assert.equal(recordedTabsCounts[0].hasActiveWorking, false);
+  assert.doesNotMatch(mainEl.innerHTML, /class="working-dots"/);
+
+  // Switch to workers tab, then trigger live reconcile tick with active scratch vs active atomic
+  workersTabBtn.onclick();
+  assert.equal(recordedTabsCounts.length, 2);
+  assert.equal(recordedTabsCounts[1].hasActiveWorking, false);
+
+  fetchPayload = {
+    mode: 'WORKSPACE',
+    workspace: { name: 'Solony', roadmap: [] },
+    atomicProjects: [{ conversationId: 'atom-active', title: 'Worker', isWorking: true, git: { branch: 'feat/1', uncommittedFiles: 0 } }],
+    scratchSessions: [{ conversationId: 'scr-active', summary: 'Chat', isWorking: true, git: { branch: 'main', uncommittedFiles: 0 } }]
+  };
+  intervalCb();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(recordedTabsCounts.length, 3);
+  assert.equal(recordedTabsCounts[2].hasActiveWorking, true);
+  assert.match(tabsNavEl.innerHTML, /class="working-dots"/);
 });
