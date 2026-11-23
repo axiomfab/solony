@@ -420,3 +420,106 @@ test('applyFreshIssuesToState - Failure Path 2: invalid workspacePath throws Typ
   assert.throws(() => applyFreshIssuesToState({ mode: 'PROGRAM' }, 123, []), { name: 'TypeError', message: /CRITICAL: workspacePath/ });
   assert.equal(applyFreshIssuesToState({ mode: 'PROGRAM', workspaces: [] }, 'C:/missing', []), false);
 });
+
+test('appendWorkspaceQuery (#112) - Happy Path: joins with ? for bare paths and & for paths that already contain query params', () => {
+  const { appendWorkspaceQuery } = globalThis.SolonyChipPopovers;
+  assert.equal(
+    appendWorkspaceQuery('/api/state', '?workspaceUri=file%3A%2F%2FC%3A%2Frepo'),
+    '/api/state?workspaceUri=file%3A%2F%2FC%3A%2Frepo'
+  );
+  assert.equal(
+    appendWorkspaceQuery('/api/github-issues?refresh=1', '?workspaceUri=file%3A%2F%2FC%3A%2Frepo'),
+    '/api/github-issues?refresh=1&workspaceUri=file%3A%2F%2FC%3A%2Frepo'
+  );
+  assert.equal(
+    appendWorkspaceQuery('/api/github-issues?refresh=1&workspacePath=C%3A%2Frepo', '?workspaceUri=file%3A%2F%2FC%3A%2Frepo'),
+    '/api/github-issues?refresh=1&workspacePath=C%3A%2Frepo&workspaceUri=file%3A%2F%2FC%3A%2Frepo'
+  );
+  assert.equal(appendWorkspaceQuery('/api/github-issues?refresh=1&', '&workspaceUri=abc'), '/api/github-issues?refresh=1&workspaceUri=abc');
+  assert.equal(appendWorkspaceQuery('/api/state', ''), '/api/state');
+  assert.equal(appendWorkspaceQuery('/api/state', null), '/api/state');
+});
+
+test('appendWorkspaceQuery (#112) - Failure Path 1 & 2: invalid path or workspaceQuery throws TypeError', () => {
+  const { appendWorkspaceQuery } = globalThis.SolonyChipPopovers;
+  assert.throws(() => appendWorkspaceQuery('', '?workspaceUri=a'), { name: 'TypeError', message: /CRITICAL: path/ });
+  assert.throws(() => appendWorkspaceQuery(null, '?workspaceUri=a'), { name: 'TypeError', message: /CRITICAL: path/ });
+  assert.throws(() => appendWorkspaceQuery('/api/state', 123), { name: 'TypeError', message: /CRITICAL: workspaceQuery/ });
+  assert.throws(() => appendWorkspaceQuery('/api/state', {}), { name: 'TypeError', message: /CRITICAL: workspaceQuery/ });
+});
+
+test('applyFreshIssuesToState (#112) - Happy Path: preserves existing session enrichment and updates state transitions without flicker', () => {
+  const { applyFreshIssuesToState } = globalThis.SolonyChipPopovers;
+  const wsState = {
+    mode: 'WORKSPACE',
+    workspace: {
+      issues: [
+        {
+          number: 112,
+          title: 'Old title',
+          state: 'OPEN',
+          activeAtomicProjects: [{ conversationId: 'conv-1', title: 'Worker 1', isWorking: true }],
+          linkedCount: 1,
+          linkedRoadmapIds: ['R66'],
+          isWorking: true,
+          effectiveStatus: 'IN_PROGRESS',
+          progress: { percent: 45, source: 'DERIVED' },
+          subIssues: [
+            {
+              number: 113,
+              title: 'Subtask',
+              state: 'OPEN',
+              activeAtomicProjects: [{ conversationId: 'conv-2', title: 'Subworker', isWorking: false }],
+              linkedCount: 1,
+              linkedRoadmapIds: [],
+              isWorking: false,
+              effectiveStatus: 'IN_PROGRESS',
+              progress: { percent: 50, source: 'DERIVED' }
+            }
+          ]
+        },
+        {
+          number: 114,
+          title: 'Closing soon',
+          state: 'OPEN',
+          activeAtomicProjects: [],
+          linkedCount: 0,
+          linkedRoadmapIds: [],
+          isWorking: false,
+          effectiveStatus: 'OPEN',
+          progress: { percent: 0, source: 'DERIVED' }
+        }
+      ]
+    }
+  };
+
+  const freshFromApi = [
+    {
+      number: 112,
+      title: 'Updated title',
+      state: 'OPEN',
+      subIssues: [{ number: 113, title: 'Subtask', state: 'CLOSED' }]
+    },
+    { number: 114, title: 'Closing soon', state: 'CLOSED' },
+    { number: 115, title: 'Brand new issue', state: 'OPEN' }
+  ];
+
+  assert.equal(applyFreshIssuesToState(wsState, null, freshFromApi), true);
+  assert.equal(wsState.workspace.issues.length, 3);
+  const iss112 = wsState.workspace.issues.find((i) => i.number === 112);
+  assert.equal(iss112.title, 'Updated title');
+  assert.equal(iss112.linkedCount, 1);
+  assert.equal(iss112.isWorking, true);
+  assert.equal(iss112.effectiveStatus, 'IN_PROGRESS');
+  assert.deepEqual(iss112.linkedRoadmapIds, ['R66']);
+  assert.deepEqual(iss112.progress, { percent: 45, source: 'DERIVED' });
+  assert.equal(iss112.subIssues[0].effectiveStatus, 'CLOSED');
+  assert.deepEqual(iss112.subIssues[0].progress, { percent: 100, source: 'DERIVED' });
+
+  const iss114 = wsState.workspace.issues.find((i) => i.number === 114);
+  assert.equal(iss114.effectiveStatus, 'CLOSED');
+  assert.deepEqual(iss114.progress, { percent: 100, source: 'DERIVED' });
+
+  const iss115 = wsState.workspace.issues.find((i) => i.number === 115);
+  assert.equal(iss115.title, 'Brand new issue');
+});

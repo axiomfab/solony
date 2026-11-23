@@ -747,3 +747,12 @@ test('Issues Tab UI helpers (R66 / #108) - Failure Path 1 & 2: strict input vali
     message: /CRITICAL: viewOpts\.issuesSections must be a non-null plain object\./
   });
 });
+
+test('Issues tab Refresh & worker launch URL wiring (#112) - Happy Path: apiCall joins query params safely and refresh passes workspacePath', async () => {
+  const { readFileSync } = await import('node:fs');
+  const appSource = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  assert.match(appSource, /appendWorkspaceQuery\(path, query\)/, 'apiCall must use appendWorkspaceQuery to avoid double-? URLs');
+  assert.doesNotMatch(appSource, /fetchFn\(path \+ query, opts\)/, 'apiCall must not concatenate path + query directly');
+  assert.match(appSource, /latestStateRequestSeq/, 'refresh() must guard against out-of-order state responses');
+  assert.match(appSource, /refreshIssuesBtn\.onclick = async[\s\S]*workspacePath=\$\{encodeURIComponent\(targetWsPath\)\}[\s\S]*applyFreshIssuesToState\(currentState, null, freshIssues\)/);
+});
