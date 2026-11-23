@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  assembleIssueHierarchy,
   categorizeIssue,
   clearGitHubIssuesCache,
   closeGitHubIssue,
@@ -16,6 +17,7 @@ import {
   hasCachedGitHubIssues,
   linkIssueToMilestone,
   normalizeSessionIssues,
+  parseGitHubIssuesPayload,
   parseGitHubRemote
 } from '../src/core/github-issues.mjs';
 
@@ -566,5 +568,185 @@ test('fetchGitHubIssues nonBlocking & hasCachedGitHubIssues (R33 / #66) - Failur
     assert.throws(() => hasCachedGitHubIssues(42), { name: 'TypeError' });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('parseGitHubIssuesPayload (#110) - Happy Path: parses GraphQL sub-issue nodes, gh issue list arrays, and rejects GraphQL error payloads', () => {
+  const gqlPayload = JSON.stringify({
+    data: {
+      repository: {
+        issues: {
+          nodes: [
+            {
+              number: 100,
+              title: 'Parent Epic',
+              state: 'OPEN',
+              url: 'https://github.com/axiomfab/solony/issues/100',
+              labels: { nodes: [{ name: 'enhancement' }] },
+              parent: null,
+              subIssues: {
+                nodes: [
+                  {
+                    number: 101,
+                    title: 'Child Task',
+                    state: 'CLOSED',
+                    url: 'https://github.com/axiomfab/solony/issues/101',
+                    labels: { nodes: [{ name: 'bug' }] },
+                    parent: { number: 100 },
+                    subIssuesSummary: { total: 0, completed: 0 }
+                  }
+                ]
+              },
+              subIssuesSummary: { total: 1, completed: 1 }
+            }
+          ]
+        }
+      }
+    }
+  });
+  const parsedGql = parseGitHubIssuesPayload(gqlPayload);
+  assert.equal(parsedGql.length, 1);
+  assert.equal(parsedGql[0].number, 100);
+  assert.deepEqual(parsedGql[0].labels, [{ name: 'enhancement' }]);
+  assert.equal(parsedGql[0].subIssues[0].number, 101);
+  assert.equal(parsedGql[0].subIssues[0].parentIssueNumber, 100);
+
+  const listPayload = JSON.stringify([{ number: 5, title: 'Flat issue', state: 'OPEN', labels: [] }]);
+  assert.equal(parseGitHubIssuesPayload(listPayload).length, 1);
+
+  const gqlError = JSON.stringify({ data: { repository: null }, errors: [{ message: 'Field subIssues does not exist' }] });
+  assert.equal(parseGitHubIssuesPayload(gqlError), null);
+});
+
+test('parseGitHubIssuesPayload (#110) - Failure Paths 1 & 2: non-string throws TypeError and empty/malformed returns null', () => {
+  assert.throws(() => parseGitHubIssuesPayload(null), { name: 'TypeError', message: /CRITICAL: rawOut must be a string\./ });
+  assert.throws(() => parseGitHubIssuesPayload(123), { name: 'TypeError', message: /CRITICAL: rawOut must be a string\./ });
+  assert.equal(parseGitHubIssuesPayload(''), null);
+  assert.equal(parseGitHubIssuesPayload('{not-json'), null);
+});
+
+test('assembleIssueHierarchy (#110) - Happy Path: builds multi-level subIssues tree, links parentIssueNumber, and guards against cycles', () => {
+  const assembled = assembleIssueHierarchy([
+    { number: 10, title: 'Parent', state: 'OPEN', labels: ['enhancement'] },
+    { number: 11, title: 'Child A', state: 'CLOSED', parentIssueNumber: 10, labels: [] },
+    { number: 12, title: 'Child B', state: 'OPEN', parentIssueNumber: 10, labels: ['bug'] },
+    { number: 13, title: 'Grandchild', state: 'OPEN', parentIssueNumber: 12, labels: [] }
+  ]);
+
+  const parent = assembled.find((i) => i.number === 10);
+  assert.equal(parent.subIssues.length, 2);
+  assert.deepEqual(parent.subIssues.map((s) => s.number), [11, 12]);
+  assert.deepEqual(parent.subIssuesSummary, { total: 2, completed: 1, percent: 50 });
+
+  const childB = parent.subIssues.find((s) => s.number === 12);
+  assert.equal(childB.parentIssueNumber, 10);
+  assert.equal(childB.subIssues.length, 1);
+  assert.equal(childB.subIssues[0].number, 13);
+  assert.equal(childB.subIssues[0].parentIssueNumber, 12);
+
+  // Cycle guard: 20 -> 21 -> 20 must terminate cleanly
+  const cyclic = assembleIssueHierarchy([
+    { number: 20, title: 'Cycle A', state: 'OPEN', parentIssueNumber: 21 },
+    { number: 21, title: 'Cycle B', state: 'OPEN', parentIssueNumber: 20 }
+  ]);
+  assert.equal(cyclic.length, 2);
+});
+
+test('assembleIssueHierarchy (#110) - Failure Paths 1 & 2: non-array or invalid issue entries throw TypeError', () => {
+  assert.throws(() => assembleIssueHierarchy(null), { name: 'TypeError', message: /CRITICAL: issues must be an Array\./ });
+  assert.throws(() => assembleIssueHierarchy([null]), { name: 'TypeError', message: /CRITICAL: issues\[0\] must be a non-null plain object\./ });
+  assert.throws(() => assembleIssueHierarchy([{ title: 'Missing number' }]), { name: 'TypeError', message: /CRITICAL: issue must have a positive integer number\./ });
+});
+
+test('fetchGitHubIssues & refreshGitHubIssuesInBackground (#110) - Happy Path: fetches GraphQL sub-issues, caches to .solony/issues.json, and falls back to gh issue list on GraphQL failure', async () => {
+  const { readFileSync } = await import('node:fs');
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-subissues-fetch-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    const calls = [];
+    const gqlResponse = {
+      data: {
+        repository: {
+          issues: {
+            nodes: [
+              {
+                number: 100,
+                title: 'Parent Epic',
+                state: 'OPEN',
+                url: 'https://github.com/axiomfab/solony/issues/100',
+                labels: { nodes: [{ name: 'enhancement' }] },
+                parent: null,
+                subIssues: {
+                  nodes: [
+                    {
+                      number: 101,
+                      title: 'Sub-task 1',
+                      state: 'CLOSED',
+                      url: 'https://github.com/axiomfab/solony/issues/101',
+                      labels: { nodes: [] },
+                      parent: { number: 100 },
+                      subIssuesSummary: { total: 0, completed: 0 }
+                    }
+                  ]
+                },
+                subIssuesSummary: { total: 1, completed: 1 }
+              },
+              {
+                number: 101,
+                title: 'Sub-task 1',
+                state: 'CLOSED',
+                url: 'https://github.com/axiomfab/solony/issues/101',
+                labels: { nodes: [] },
+                parent: { number: 100 },
+                subIssues: { nodes: [] },
+                subIssuesSummary: { total: 0, completed: 0 }
+              }
+            ]
+          }
+        }
+      }
+    };
+
+    const issues = fetchGitHubIssues(dir, {
+      remoteInfo,
+      execFn: (_cmd, args) => {
+        calls.push(args[0]);
+        if (args[0] === 'api') return JSON.stringify(gqlResponse);
+        throw new Error('unexpected fallback');
+      }
+    });
+
+    assert.deepEqual(calls, ['api']);
+    const parent = issues.find((i) => i.number === 100);
+    const child = issues.find((i) => i.number === 101);
+    assert.equal(parent.subIssues.length, 1);
+    assert.equal(parent.subIssues[0].number, 101);
+    assert.deepEqual(parent.subIssuesSummary, { total: 1, completed: 1, percent: 100 });
+    assert.equal(child.parentIssueNumber, 100);
+
+    // Persisted to .solony/issues.json
+    const persisted = JSON.parse(readFileSync(join(dir, '.solony', 'issues.json'), 'utf8'));
+    assert.equal(persisted.find((i) => i.number === 100).subIssues.length, 1);
+
+    // Graceful fallback when GraphQL fails in background refresh
+    clearGitHubIssuesCache();
+    const fallbackCalls = [];
+    const bgResult = await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        fallbackCalls.push(args[0]);
+        if (args[0] === 'api') {
+          cb(new Error('GraphQL subIssues unsupported'));
+          return;
+        }
+        cb(null, JSON.stringify([{ number: 200, title: 'Fallback issue', state: 'OPEN', labels: [] }]));
+      }
+    });
+    assert.deepEqual(fallbackCalls, ['api', 'issue']);
+    assert.equal(bgResult.some((i) => i.number === 200), true);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

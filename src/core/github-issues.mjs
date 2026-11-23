@@ -2,7 +2,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
-import { normalizePath } from './git-resolver.mjs';
+import { normalizePath, ensureGitExclude } from './git-resolver.mjs';
 import { WAVE_VALUE_REGEX, extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 
@@ -11,6 +11,195 @@ const remoteCache = new Map();
 const issuesCache = new Map();
 const inflightRefresh = new Map();
 const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,labels,url', '--limit', '100'];
+const GH_GRAPHQL_ISSUES_QUERY = [
+  'query($owner: String!, $name: String!) {',
+  '  repository(owner: $owner, name: $name) {',
+  '    issues(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {',
+  '      nodes {',
+  '        number',
+  '        title',
+  '        state',
+  '        url',
+  '        labels(first: 20) { nodes { name } }',
+  '        parent { number }',
+  '        subIssues(first: 100) {',
+  '          nodes {',
+  '            number',
+  '            title',
+  '            state',
+  '            url',
+  '            labels(first: 20) { nodes { name } }',
+  '            parent { number }',
+  '            subIssuesSummary { total completed }',
+  '          }',
+  '        }',
+  '        subIssuesSummary { total completed }',
+  '      }',
+  '    }',
+  '  }',
+  '}'
+].join(' ');
+
+function buildGraphqlIssuesArgs(remoteInfo) {
+  return [
+    'api',
+    'graphql',
+    '-F',
+    `owner=${remoteInfo.owner}`,
+    '-F',
+    `name=${remoteInfo.repo}`,
+    '-f',
+    `query=${GH_GRAPHQL_ISSUES_QUERY}`
+  ];
+}
+
+function normalizeGraphQlIssueNode(node) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
+  const labels = Array.isArray(node.labels?.nodes)
+    ? node.labels.nodes
+    : (Array.isArray(node.labels) ? node.labels : []);
+  const subIssueNodes = Array.isArray(node.subIssues?.nodes)
+    ? node.subIssues.nodes.map(normalizeGraphQlIssueNode)
+    : (Array.isArray(node.subIssues) ? node.subIssues.map(normalizeGraphQlIssueNode) : []);
+  const parentIssueNumber = node.parentIssueNumber !== undefined
+    ? node.parentIssueNumber
+    : (node.parent?.number ?? null);
+
+  return {
+    number: node.number,
+    title: node.title,
+    state: node.state,
+    url: node.url,
+    labels,
+    parentIssueNumber,
+    subIssues: subIssueNodes,
+    ...(node.subIssuesSummary ? { subIssuesSummary: node.subIssuesSummary } : {})
+  };
+}
+
+/**
+ * Parses raw `gh` stdout from either `gh api graphql` or `gh issue list --json ...`.
+ * Returns `null` when `rawOut` is empty, malformed, or a GraphQL error without issue nodes.
+ * @param {string} rawOut
+ * @returns {Array<object>|null}
+ */
+export function parseGitHubIssuesPayload(rawOut) {
+  if (typeof rawOut !== 'string') {
+    throw new TypeError('CRITICAL: rawOut must be a string.');
+  }
+  if (!rawOut.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawOut);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(parsed)) {
+    return parsed;
+  }
+  if (parsed && typeof parsed === 'object') {
+    const nodes = parsed.data?.repository?.issues?.nodes;
+    if (Array.isArray(nodes)) {
+      return nodes.map(normalizeGraphQlIssueNode);
+    }
+  }
+  return null;
+}
+
+/**
+ * Assembles a cycle-safe parent/child `subIssues` hierarchy and `subIssuesSummary` rollups
+ * across a list of categorized or raw GitHub issues.
+ * @param {Array<object>} issues
+ * @returns {Array<object>}
+ */
+export function assembleIssueHierarchy(issues) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  const byNumber = new Map();
+  for (let i = 0; i < issues.length; i += 1) {
+    const item = issues[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
+    }
+    const cat = categorizeIssue(item);
+    byNumber.set(cat.number, cat);
+  }
+
+  const childrenMap = new Map();
+  const registerChild = (parentNum, childObj) => {
+    if (!Number.isInteger(parentNum) || parentNum <= 0 || !childObj || childObj.number === parentNum) return;
+    if (!childrenMap.has(parentNum)) childrenMap.set(parentNum, new Map());
+    const childMap = childrenMap.get(parentNum);
+    const normalizedChild = childObj.parentIssueNumber === parentNum
+      ? childObj
+      : { ...childObj, parentIssueNumber: parentNum };
+    childMap.set(normalizedChild.number, normalizedChild);
+    const topEntry = byNumber.get(normalizedChild.number);
+    if (topEntry && !topEntry.parentIssueNumber) {
+      byNumber.set(normalizedChild.number, { ...topEntry, parentIssueNumber: parentNum });
+    }
+  };
+
+  for (const issue of byNumber.values()) {
+    if (Number.isInteger(issue.parentIssueNumber) && issue.parentIssueNumber > 0 && byNumber.has(issue.parentIssueNumber)) {
+      registerChild(issue.parentIssueNumber, issue);
+    }
+    if (Array.isArray(issue.subIssues)) {
+      for (const sub of issue.subIssues) {
+        registerChild(issue.number, sub);
+      }
+    }
+  }
+
+  const buildSubTree = (parentNum, depth, visited) => {
+    if (depth >= MAX_SUBISSUE_DEPTH) return [];
+    const childMap = childrenMap.get(parentNum);
+    if (!childMap || childMap.size === 0) return [];
+    const nextVisited = new Set(visited);
+    nextVisited.add(parentNum);
+
+    const children = [];
+    const sortedNums = Array.from(childMap.keys()).sort((a, b) => a - b);
+    for (const childNum of sortedNums) {
+      if (nextVisited.has(childNum)) continue;
+      const baseChild = byNumber.get(childNum) || childMap.get(childNum);
+      const nestedSubs = buildSubTree(childNum, depth + 1, nextVisited);
+      const subIssuesSummary = nestedSubs.length > 0
+        ? {
+            total: nestedSubs.length,
+            completed: nestedSubs.filter((s) => s.state === 'CLOSED').length,
+            percent: Math.round((nestedSubs.filter((s) => s.state === 'CLOSED').length / nestedSubs.length) * 100)
+          }
+        : baseChild.subIssuesSummary;
+      children.push({
+        ...baseChild,
+        parentIssueNumber: baseChild.parentIssueNumber || parentNum,
+        subIssues: nestedSubs,
+        subIssuesSummary
+      });
+    }
+    return children;
+  };
+
+  const assembled = [];
+  for (const issue of byNumber.values()) {
+    const subIssues = buildSubTree(issue.number, 0, new Set());
+    const subIssuesSummary = subIssues.length > 0
+      ? {
+          total: subIssues.length,
+          completed: subIssues.filter((s) => s.state === 'CLOSED').length,
+          percent: Math.round((subIssues.filter((s) => s.state === 'CLOSED').length / subIssues.length) * 100)
+        }
+      : issue.subIssuesSummary;
+    assembled.push({
+      ...issue,
+      subIssues,
+      subIssuesSummary
+    });
+  }
+  return assembled.sort((a, b) => a.number - b.number);
+}
 
 export function clearGitHubIssuesCache() {
   remoteCache.clear();
@@ -42,12 +231,10 @@ export function hasCachedGitHubIssues(canonicalRoot) {
 function collectIssues(root, remoteInfo, rawOut) {
   const results = [];
   if (typeof rawOut === 'string' && rawOut.trim()) {
-    try {
-      const parsed = JSON.parse(rawOut);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) results.push(categorizeIssue(item));
-      }
-    } catch { /* malformed gh output */ }
+    const parsed = parseGitHubIssuesPayload(rawOut);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) results.push(categorizeIssue(item));
+    }
   }
 
   const localFile = join(root, '.solony', 'issues.json');
@@ -67,7 +254,68 @@ function collectIssues(root, remoteInfo, rawOut) {
       }
     }
   }
-  return results.sort((a, b) => a.number - b.number);
+  return assembleIssueHierarchy(results);
+}
+
+function persistIssuesSnapshotIfAppropriate(root, list) {
+  if (!Array.isArray(list)) return;
+  if (list.length === 0 && !existsSync(join(root, '.solony'))) return;
+  try {
+    ensureGitExclude(root);
+  } catch { /* optional git exclude */ }
+  try {
+    writeJsonAtomic(join(root, '.solony', 'issues.json'), list);
+  } catch { /* best-effort cache persistence */ }
+}
+
+function execGhIssuesAsync(runner, root, remoteInfo) {
+  const runListFallback = () => new Promise((resolveRaw) => {
+    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout) => {
+      resolveRaw(err ? null : String(stdout || ''));
+    });
+  });
+
+  if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
+    return new Promise((resolveRaw) => {
+      runner('gh', buildGraphqlIssuesArgs(remoteInfo), { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout) => {
+        if (!err) {
+          const outStr = String(stdout || '');
+          if (parseGitHubIssuesPayload(outStr) !== null) {
+            resolveRaw(outStr);
+            return;
+          }
+        }
+        runListFallback().then(resolveRaw);
+      });
+    });
+  }
+  return runListFallback();
+}
+
+function execGhIssuesSync(exec, root, remoteInfo) {
+  if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
+    try {
+      const gqlOut = exec('gh', buildGraphqlIssuesArgs(remoteInfo), {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }) || '';
+      if (parseGitHubIssuesPayload(gqlOut) !== null) {
+        return gqlOut;
+      }
+    } catch { /* fall back to gh issue list */ }
+  }
+  try {
+    return exec('gh', GH_ISSUE_LIST_ARGS, {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 3500,
+      stdio: ['ignore', 'pipe', 'ignore']
+    }) || '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -132,7 +380,7 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
       byNumber.set(cat.number, cat);
     } catch { /* skip malformed issue entry */ }
   }
-  return Array.from(byNumber.values()).sort((a, b) => a.number - b.number);
+  return assembleIssueHierarchy(Array.from(byNumber.values()));
 }
 
 /**
@@ -165,13 +413,13 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
     try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   }
   const runner = options.execFileFn || execFile;
-  const refresh = new Promise((resolveRaw) => {
-    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout) => {
-      resolveRaw(err ? null : String(stdout || ''));
-    });
-  }).then((rawOut) => {
+  const refresh = execGhIssuesAsync(runner, root, remoteInfo).then((rawOut) => {
     const previous = issuesCache.get(root);
+    const hasValidLivePayload = rawOut !== null && parseGitHubIssuesPayload(rawOut) !== null;
     const list = (rawOut === null && previous) ? previous.value : collectIssues(root, remoteInfo, rawOut || '');
+    if (hasValidLivePayload) {
+      persistIssuesSnapshotIfAppropriate(root, list);
+    }
     issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root) });
     return list;
   }).catch(() => {
@@ -591,17 +839,12 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     return collectIssues(root, remoteInfo, '');
   }
 
-  let rawOut = '';
-  try {
-    rawOut = exec('gh', GH_ISSUE_LIST_ARGS, {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 3500,
-      stdio: ['ignore', 'pipe', 'ignore']
-    }) || '';
-  } catch { /* gh cli unavailable */ }
+  const rawOut = execGhIssuesSync(exec, root, remoteInfo);
 
   const sorted = collectIssues(root, remoteInfo, rawOut);
+  if (rawOut && parseGitHubIssuesPayload(rawOut) !== null) {
+    persistIssuesSnapshotIfAppropriate(root, sorted);
+  }
   if (useCache) issuesCache.set(root, { at: now, value: sorted, localMtimeMs: getLocalIssuesMtimeMs(root) });
   return sorted;
 }

@@ -199,6 +199,8 @@ export {
   extractIssueReferences,
   normalizeSessionIssues,
   parseIssueWorkerLabels,
+  parseGitHubIssuesPayload,
+  assembleIssueHierarchy,
   categorizeIssue,
   fetchGitHubIssues,
   hasCachedGitHubIssues,
