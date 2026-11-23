@@ -2223,3 +2223,119 @@ test('R63 (#106) Non-Completion Guard, Stop-Hook Archive Race Guard & Input Vali
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Archive wrap-up close_issue failure (#119, #120) - halts with FAILED status and does not archive worker when closing linked GitHub issues fails', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-close-halt-'));
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'ws-close-halt', name: 'Close Halt WS', description: '' });
+    const issuesFile = path.join(tmpDir, '.solony', 'issues.json');
+    fs.writeFileSync(
+      issuesFile,
+      JSON.stringify([
+        { number: 119, title: 'Issue 119', state: 'OPEN' },
+        { number: 120, title: 'Issue 120', state: 'OPEN' }
+      ]),
+      'utf8'
+    );
+
+    const convAsync = 'conv-close-fail-async';
+    elevateSession(tmpDir, convAsync, {
+      title: 'Bundle Archive Close Issues (#119, #120)',
+      issues: ['#119', '#120']
+    });
+
+    // 1. Async pipeline via startArchiveWrapUpJob: #119 succeeds, #120 fails -> job transitions to FAILED and never archives
+    let asyncArchiveCalled = false;
+    const { completionPromise } = startArchiveWrapUpJob(
+      tmpDir,
+      {
+        conversationId: convAsync,
+        closeIssue: true,
+        issueNumbers: ['#119', '#120'],
+        issueComment: 'Merged to main'
+      },
+      {
+        execAsyncFn: async (_cmd, args) => {
+          if (args.includes('120') || args.some((a) => String(a).includes('/issues/120'))) {
+            const err = new Error('gh failed');
+            err.stderr = 'gh: API rate limit exceeded (HTTP 403)';
+            throw err;
+          }
+          return '{}';
+        },
+        archiveFn: () => {
+          asyncArchiveCalled = true;
+          return { status: 'ARCHIVED' };
+        }
+      }
+    );
+
+    const outcome = await completionPromise;
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.status, 'FAILED');
+    assert.equal(asyncArchiveCalled, false);
+    assert.equal(outcome.archiveWrapUp?.failedStepId, 'close_issue');
+    assert.equal(outcome.archiveWrapUp?.errorCode, 'GITHUB_ISSUE_CLOSE_FAILED');
+    assert.match(outcome.error || '', /Failed to close GitHub issue #120: gh: API rate limit exceeded \(HTTP 403\)/);
+
+    const sessionAfterAsync = JSON.parse(
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', `${convAsync}.json`), 'utf8')
+    );
+    assert.notEqual(sessionAfterAsync.status, 'ARCHIVED');
+    assert.equal(sessionAfterAsync.archiveWrapUp?.status, 'FAILED');
+    assert.equal(sessionAfterAsync.archiveWrapUp?.failedStepId, 'close_issue');
+    assert.equal(sessionAfterAsync.archiveWrapUp?.errorCode, 'GITHUB_ISSUE_CLOSE_FAILED');
+
+    const savedIssues = JSON.parse(fs.readFileSync(issuesFile, 'utf8'));
+    assert.equal(savedIssues.find((i) => i.number === 119)?.state, 'CLOSED');
+    assert.equal(savedIssues.find((i) => i.number === 120)?.state, 'OPEN');
+
+    // 2. Defense-in-depth: custom closeIssueFn returning { ghClosed: false } halts both sync and async pipelines without archiving
+    const convSync = 'conv-close-fail-sync';
+    elevateSession(tmpDir, convSync, {
+      title: 'Sync Close Fail',
+      issues: ['#120']
+    });
+    let syncArchiveCalled = false;
+    assert.throws(
+      () => executeArchiveWrapUpPipeline(
+        tmpDir,
+        { conversationId: convSync, closeIssue: true, issueNumbers: ['#120'] },
+        {
+          closeIssueFn: () => ({ number: 120, state: 'CLOSED', comment: '', ghClosed: false }),
+          archiveFn: () => {
+            syncArchiveCalled = true;
+            return { status: 'ARCHIVED' };
+          }
+        }
+      ),
+      (err) => err.code === 'GITHUB_ISSUE_CLOSE_FAILED'
+        && err.failedStepId === 'close_issue'
+        && /Failed to close GitHub issue #120/.test(err.message)
+    );
+    assert.equal(syncArchiveCalled, false);
+
+    let asyncGuardArchiveCalled = false;
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(
+        tmpDir,
+        { conversationId: convSync, closeIssue: true, issueNumbers: ['#120'] },
+        {
+          closeIssueFn: async () => ({ number: 120, state: 'CLOSED', comment: '', ghClosed: false }),
+          archiveFn: async () => {
+            asyncGuardArchiveCalled = true;
+            return { status: 'ARCHIVED' };
+          }
+        }
+      ),
+      (err) => err.code === 'GITHUB_ISSUE_CLOSE_FAILED'
+        && err.failedStepId === 'close_issue'
+        && /Failed to close GitHub issue #120/.test(err.message)
+    );
+    assert.equal(asyncGuardArchiveCalled, false);
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
