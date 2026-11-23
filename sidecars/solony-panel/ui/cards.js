@@ -3186,12 +3186,30 @@
   const ISSUE_LABEL_PRIORITY_RE = /^P([0-4])$/i;
   const ISSUE_LABEL_PRIORITY_DIRECTIVE_RE = /^(?:priority:\s*)?(P[0-4])$/i;
   const ISSUE_PRIORITY_TITLES = {
-    P0: 'Priority: P0 (Critical)',
-    P1: 'Priority: P1 (High)',
-    P2: 'Priority: P2 (Medium)',
-    P3: 'Priority: P3 (Low)',
-    P4: 'Priority: P4 (Backlog)'
+    P0: 'Urgent',
+    P1: 'High',
+    P2: 'Medium',
+    P3: 'Low',
+    P4: 'Backlog'
   };
+  const ISSUE_PRIORITY_UNSET_TITLE = 'No priority — click to set';
+  const ISSUE_PRIORITY_PICKER_OPTIONS = Object.freeze([
+    Object.freeze({ value: 'P0', label: 'P0', description: 'Urgent', cls: 'is-p0' }),
+    Object.freeze({ value: 'P1', label: 'P1', description: 'High', cls: 'is-p1' }),
+    Object.freeze({ value: 'P2', label: 'P2', description: 'Medium', cls: 'is-p2' }),
+    Object.freeze({ value: 'P3', label: 'P3', description: 'Low', cls: 'is-p3' })
+  ]);
+  const FALLBACK_MODEL_PICKER_OPTIONS = Object.freeze([
+    Object.freeze({ tag: 'hydrogen', label: 'Gemini 4 Hydrogen', resolvedModelId: 'gemini-4-hydrogen-medium' }),
+    Object.freeze({ tag: 'neon', label: 'Gemini 4 Neon', resolvedModelId: 'gemini-4-neon-medium' }),
+    Object.freeze({ tag: 'carbon', label: 'Gemini 4 Carbon', resolvedModelId: 'gemini-4-carbon-medium' }),
+    Object.freeze({ tag: 'argon', label: 'Gemini 4 Argon', resolvedModelId: 'gemini-4-argon-medium' }),
+    Object.freeze({ tag: 'flash', label: 'Gemini 3.8 Flash', resolvedModelId: 'gemini-3.8-flash-medium' }),
+    Object.freeze({ tag: 'opus', label: 'Claude Opus 5.5', resolvedModelId: 'claude-opus-5-5-medium' }),
+    Object.freeze({ tag: 'sonnet', label: 'Claude Sonnet 5.5', resolvedModelId: 'claude-sonnet-5-5-medium' }),
+    Object.freeze({ tag: 'orchestrator', label: 'Orchestrator (Carbon)', resolvedModelId: 'gemini-pro-orchestrator' }),
+    Object.freeze({ tag: 'gpt-oss', label: 'GPT-OSS 120B', resolvedModelId: 'openai/gpt-oss-120b-maas' })
+  ]);
   const REDUNDANT_TYPE_LABELS = new Set(['bug', 'enhancement', 'feature', 'feat']);
 
   function extractIssueLabelDirectivesUi(labels) {
@@ -3276,6 +3294,249 @@
     const cls = `is-${norm.toLowerCase()}`;
     const title = ISSUE_PRIORITY_TITLES[norm] || `Priority: ${norm}`;
     return `<span class="inline-pill issue-priority-badge ${cls}" data-issue-priority="${norm}" title="${escapeHtml(title)}">${norm}</span>`;
+  }
+
+  /**
+   * Renders a clickable inline priority chip (`P0`–`P3`, legacy `P4`, or muted `P?` when unset)
+   * with an optional inline popover menu (`P0 (Urgent)` .. `P3 (Low)` + `Clear (No priority)`).
+   * @param {number} issueNumber
+   * @param {string|null|undefined} priority
+   * @param {{ isOpen?: boolean, isPending?: boolean }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuePriorityPicker(issueNumber, priority, opts = {}) {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    let norm = '';
+    if (priority !== null && priority !== undefined && priority !== '') {
+      if (typeof priority !== 'string') {
+        throw new TypeError('CRITICAL: priority must be a string, null, or undefined.');
+      }
+      const match = priority.trim().match(ISSUE_LABEL_PRIORITY_DIRECTIVE_RE);
+      if (!match) {
+        throw new TypeError(`CRITICAL: priority '${priority}' must be one of P0, P1, P2, P3, P4.`);
+      }
+      norm = match[1].toUpperCase();
+    }
+
+    const isPending = Boolean(opts.isPending);
+    const isOpen = Boolean(opts.isOpen) && !isPending;
+    const cls = norm ? `is-${norm.toLowerCase()}` : 'is-unset';
+    const labelText = norm || 'P?';
+    const tooltip = norm ? (ISSUE_PRIORITY_TITLES[norm] || norm) : ISSUE_PRIORITY_UNSET_TITLE;
+    const triggerTitle = isPending ? `Updating priority for #${issueNumber}…` : tooltip;
+    const ariaLabel = norm
+      ? `Priority ${norm} (${tooltip}) — click to change`
+      : ISSUE_PRIORITY_UNSET_TITLE;
+
+    let menuHtml = '';
+    if (isOpen) {
+      const optionRows = ISSUE_PRIORITY_PICKER_OPTIONS.map((opt) => {
+        const isSelected = norm === opt.value;
+        return `
+          <button type="button" class="issue-inline-picker-option${isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isSelected ? 'true' : 'false'}" data-issue-priority-set="${issueNumber}" data-priority-value="${opt.value}">
+            <span class="inline-pill issue-priority-badge ${opt.cls}">${opt.label}</span>
+            <span class="issue-picker-option-label">${escapeHtml(opt.description)}</span>
+            <span class="issue-picker-check" aria-hidden="true">${isSelected ? '✓' : ''}</span>
+          </button>
+        `;
+      }).join('');
+      const isClearSelected = !norm;
+      menuHtml = `
+        <div class="issue-inline-picker-menu issue-priority-menu" data-issue-picker-menu="priority:${issueNumber}" role="menu" aria-label="Set priority for #${issueNumber}">
+          ${optionRows}
+          <div class="issue-inline-picker-divider" role="separator"></div>
+          <button type="button" class="issue-inline-picker-option is-clear${isClearSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isClearSelected ? 'true' : 'false'}" data-issue-priority-set="${issueNumber}" data-priority-value="">
+            <span class="inline-pill issue-priority-badge is-unset">P?</span>
+            <span class="issue-picker-option-label">Clear (No priority)</span>
+            <span class="issue-picker-check" aria-hidden="true">${isClearSelected ? '✓' : ''}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    return `
+      <span class="issue-inline-picker-wrap issue-priority-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="priority:${issueNumber}">
+        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn ${cls}${isPending ? ' is-loading' : ''}" data-issue-priority="${norm}" data-issue-priority-toggle="${issueNumber}" title="${escapeHtml(triggerTitle)}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(ariaLabel)}" ${isPending ? 'disabled' : ''}>${labelText}</button>
+        ${menuHtml}
+      </span>
+    `.trim();
+  }
+
+  /**
+   * Builds canonical model tag options for the inline issue model picker from `availableModels`.
+   * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
+   * @param {string|null|undefined} [currentModelTag=null]
+   * @returns {Array<{ tag: string, label: string, resolvedModelId: string|null, isSelected: boolean }>}
+   */
+  function buildIssueModelPickerOptions(availableModels = [], currentModelTag = null) {
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    if (currentModelTag !== null && currentModelTag !== undefined && typeof currentModelTag !== 'string') {
+      throw new TypeError('CRITICAL: currentModelTag must be a string, null, or undefined.');
+    }
+
+    const cleanCurrent = typeof currentModelTag === 'string'
+      ? currentModelTag.trim().toLowerCase().replace(/^model:\s*/i, '')
+      : '';
+    const rootObj = typeof window !== 'undefined' ? window : globalThis;
+    let currentResolvedId = null;
+    if (cleanCurrent && rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
+      try {
+        currentResolvedId = rootObj.SolonyModals.resolveModelIdForTag(
+          cleanCurrent,
+          availableModels.length > 0 ? availableModels : undefined
+        );
+      } catch {
+        currentResolvedId = null;
+      }
+    }
+
+    const rawEntries = [];
+    const seenTags = new Set();
+    const stripEffortSuffix = (lbl) => String(lbl || '').replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim();
+
+    for (const m of availableModels) {
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || !m.id.trim()) continue;
+      const id = m.id.trim();
+      const lower = id.toLowerCase();
+      const rawLabel = typeof m.label === 'string' && m.label.trim() ? m.label.trim() : formatModelDisplayLabel(id, availableModels);
+      let tag = '';
+      let displayLabel = '';
+
+      if (lower === 'gemini-pro-orchestrator') {
+        tag = 'orchestrator';
+        displayLabel = rawLabel || 'Orchestrator (Carbon)';
+      } else {
+        const orchMatch = lower.match(/^gemini-pro-orchestrator-([a-z0-9._-]+)$/);
+        const claudeMatch = lower.match(/^claude-([a-z]+)-\d+-\d+-(low|medium|high|xhigh|max)$/);
+        const geminiMatch = lower.match(/^gemini-[0-9.]+-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/);
+        if (orchMatch) {
+          tag = `orchestrator-${orchMatch[1]}`;
+          displayLabel = rawLabel || `Orchestrator (${orchMatch[1]})`;
+        } else if (lower.includes('gpt-oss')) {
+          tag = 'gpt-oss';
+          displayLabel = stripEffortSuffix(rawLabel) || 'GPT-OSS 120B';
+        } else if (claudeMatch) {
+          tag = claudeMatch[1];
+          displayLabel = stripEffortSuffix(rawLabel) || `Claude ${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
+        } else if (geminiMatch) {
+          tag = geminiMatch[1];
+          displayLabel = stripEffortSuffix(rawLabel) || `Gemini ${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
+        } else {
+          tag = lower;
+          displayLabel = stripEffortSuffix(rawLabel) || id;
+        }
+      }
+
+      if (!tag || seenTags.has(tag)) continue;
+      seenTags.add(tag);
+      let resolvedId = id;
+      if (rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
+        try {
+          resolvedId = rootObj.SolonyModals.resolveModelIdForTag(tag, availableModels) || id;
+        } catch {
+          resolvedId = id;
+        }
+      }
+      rawEntries.push({ tag, label: displayLabel, resolvedModelId: resolvedId });
+    }
+
+    const baseList = rawEntries.length > 0
+      ? rawEntries
+      : FALLBACK_MODEL_PICKER_OPTIONS.map((item) => ({ ...item }));
+
+    let matchedAny = false;
+    const options = baseList.map((entry) => {
+      const isSelected = Boolean(cleanCurrent) && (
+        entry.tag.toLowerCase() === cleanCurrent
+        || (Boolean(currentResolvedId) && entry.resolvedModelId && entry.resolvedModelId.toLowerCase() === currentResolvedId.toLowerCase())
+      );
+      if (isSelected) matchedAny = true;
+      return { ...entry, isSelected };
+    });
+
+    if (cleanCurrent && !matchedAny) {
+      const customLabel = formatModelDisplayLabel(currentResolvedId || cleanCurrent, availableModels) || cleanCurrent;
+      options.unshift({
+        tag: cleanCurrent,
+        label: customLabel,
+        resolvedModelId: currentResolvedId || null,
+        isSelected: true
+      });
+    }
+
+    return options;
+  }
+
+  /**
+   * Renders a clickable Spark AI model picker button for idle issue rows with an inline menu
+   * populated from `availableModels` / canonical tags plus `Default / Clear`.
+   * @param {number} issueNumber
+   * @param {string|null|undefined} recommendedModel
+   * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
+   * @param {{ isOpen?: boolean, isPending?: boolean }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueModelPicker(issueNumber, recommendedModel, availableModels = [], opts = {}) {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+
+    const isPending = Boolean(opts.isPending);
+    const isOpen = Boolean(opts.isOpen) && !isPending;
+    const cleanCurrent = typeof recommendedModel === 'string' && recommendedModel.trim()
+      ? recommendedModel.trim().toLowerCase().replace(/^model:\s*/i, '')
+      : '';
+    const baseTooltip = resolveRecommendedModelTooltip(recommendedModel, availableModels) || 'Default model';
+    const triggerTitle = isPending
+      ? `Updating AI model for #${issueNumber}…`
+      : `${baseTooltip} — click to change`;
+    const iconHtml = renderRecommendedModelIcon(recommendedModel, availableModels, {
+      showDefault: true,
+      isWorking: false
+    });
+
+    let menuHtml = '';
+    if (isOpen) {
+      const modelOptions = buildIssueModelPickerOptions(availableModels, cleanCurrent || null);
+      const optionRows = modelOptions.map((opt) => `
+        <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${issueNumber}" data-model-tag="${escapeHtml(opt.tag)}">
+          <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
+          <span class="issue-picker-option-tag">${escapeHtml(opt.tag)}</span>
+          <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
+        </button>
+      `).join('');
+      const isDefaultSelected = !cleanCurrent;
+      menuHtml = `
+        <div class="issue-inline-picker-menu issue-model-menu" data-issue-picker-menu="model:${issueNumber}" role="menu" aria-label="Set AI model for #${issueNumber}">
+          ${optionRows}
+          <div class="issue-inline-picker-divider" role="separator"></div>
+          <button type="button" class="issue-inline-picker-option is-clear${isDefaultSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isDefaultSelected ? 'true' : 'false'}" data-issue-model-set="${issueNumber}" data-model-tag="">
+            <span class="issue-picker-option-label">Default / Clear</span>
+            <span class="issue-picker-check" aria-hidden="true">${isDefaultSelected ? '✓' : ''}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    return `
+      <span class="issue-inline-picker-wrap issue-model-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="model:${issueNumber}">
+        <button type="button" class="issue-model-picker-btn${isPending ? ' is-loading' : ''}" data-issue-model-toggle="${issueNumber}" title="${escapeHtml(triggerTitle)}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${iconHtml}</button>
+        ${menuHtml}
+      </span>
+    `.trim();
   }
 
   /**
@@ -3872,6 +4133,8 @@
     const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
     const pendingLaunchSet = opts.pendingIssueNumbers || new Set();
     const pendingStateSet = opts.pendingIssueStateNums instanceof Set ? opts.pendingIssueStateNums : new Set();
+    const pendingUpdateSet = opts.pendingIssueUpdateNums instanceof Set ? opts.pendingIssueUpdateNums : new Set();
+    const openIssuePickerKey = typeof opts.openIssuePickerKey === 'string' ? opts.openIssuePickerKey : null;
     const expandedIssuesSet = opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set();
     const isSubIssue = Boolean(opts.isSubIssue);
 
@@ -3890,6 +4153,7 @@
       ? `Closed — click to reopen #${num}`
       : (isInProgress ? `In Progress (#${num}) — click to close` : `Open — click to close #${num}`);
     const isTogglingState = pendingStateSet.has(num);
+    const isUpdatingIssue = pendingUpdateSet.has(num);
 
     const rawTitle = typeof issue.title === 'string' && issue.title.trim() ? issue.title.trim() : `Issue #${num}`;
     const displayTitle = extractInlineRoadmapTagsUi(rawTitle).cleanText || rawTitle;
@@ -3898,6 +4162,13 @@
       showDefault: true,
       isWorking: isAnyWorking
     });
+    const isPriorityPickerOpen = openIssuePickerKey === `priority:${num}`;
+    const isModelPickerOpen = !hasActiveWorker && openIssuePickerKey === `model:${num}`;
+    const hasOpenPicker = isPriorityPickerOpen || isModelPickerOpen;
+    const modelPickerHtml = renderIssueModelPicker(num, recommendedModel, availableModels, {
+      isOpen: isModelPickerOpen,
+      isPending: isUpdatingIssue
+    });
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
       && (pendingLaunchSet.has(num) || pendingLaunchSet.has(`#${num}`));
 
@@ -3905,7 +4176,10 @@
       repoWebUrl: opts.repoWebUrl || null,
       issues: [issue]
     });
-    const priorityBadgeHtml = renderIssuePriorityBadge(resolveEffectiveIssuePriority(issue));
+    const priorityBadgeHtml = renderIssuePriorityPicker(num, resolveEffectiveIssuePriority(issue), {
+      isOpen: isPriorityPickerOpen,
+      isPending: isUpdatingIssue
+    });
     const typeAndLabelsHtml = renderIssueTypeAndLabels(issue, { hideBundlePill: Boolean(opts.insideBundle) });
     const linkedRoadmapHtml = (Array.isArray(issue.linkedRoadmapIds) && issue.linkedRoadmapIds.length > 0)
       ? issue.linkedRoadmapIds.slice(0, 2).map((rmId) => `<span class="badge issue-roadmap-badge" title="Linked to Roadmap Milestone ${escapeHtml(rmId)}">${escapeHtml(rmId)}</span>`).join('')
@@ -3925,7 +4199,7 @@
 
     let rightActionHtml;
     if (opts.insideBundle) {
-      rightActionHtml = `${modelIconHtml}<span class="icon-btn-spacer" aria-hidden="true"></span>`;
+      rightActionHtml = `${hasActiveWorker ? modelIconHtml : modelPickerHtml}<span class="icon-btn-spacer" aria-hidden="true"></span>`;
     } else if (isLaunchPending) {
       rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`;
     } else if (hasActiveWorker) {
@@ -3936,7 +4210,7 @@
         recommendedModel
       });
     } else {
-      rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+      rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
     }
 
     if (isSubIssue) {
@@ -3944,7 +4218,7 @@
         ? `<div class="roadmap-sublist">${issue.subIssues.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true })).join('')}</div>`
         : '';
       return `
-        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}" data-issue-row-number="${num}">
+        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}">
           <div class="roadmap-left">
             ${hasSubIssues ? `<button type="button" class="icon-btn issue-expand-btn" data-expand-issue="${num}" aria-label="Toggle sub-issues for #${num}"><span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span></button>` : ''}
             ${checkBtnHtml}
@@ -3969,7 +4243,7 @@
 
     return `
       <div class="roadmap-group issue-group" data-issue-group="${num}">
-        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
+        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
             ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
             ${checkBtnHtml}
@@ -4187,6 +4461,8 @@
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
       pendingIssueNumbers: opts.pendingIssueNumbers,
       pendingIssueStateNums: opts.pendingIssueStateNums,
+      pendingIssueUpdateNums: opts.pendingIssueUpdateNums,
+      openIssuePickerKey: typeof opts.openIssuePickerKey === 'string' ? opts.openIssuePickerKey : null,
       availableModels: Array.isArray(opts.availableModels) ? opts.availableModels : [],
       repoWebUrl: opts.repoWebUrl || null
     };
@@ -4498,6 +4774,8 @@
       const expandedIssues = viewOpts.expandedIssues instanceof Set ? viewOpts.expandedIssues : new Set();
       const pendingIssueNumbers = viewOpts.pendingIssueNumbers;
       const pendingIssueStateNums = viewOpts.pendingIssueStateNums instanceof Set ? viewOpts.pendingIssueStateNums : new Set();
+      const pendingIssueUpdateNums = viewOpts.pendingIssueUpdateNums instanceof Set ? viewOpts.pendingIssueUpdateNums : new Set();
+      const openIssuePickerKey = typeof viewOpts.openIssuePickerKey === 'string' ? viewOpts.openIssuePickerKey : null;
       const isRefreshingIssues = Boolean(viewOpts.isRefreshingIssues);
       const repoWebUrl = typeof ws.repoWebUrl === 'string' && ws.repoWebUrl.trim() ? ws.repoWebUrl.trim().replace(/\/+$/, '') : '';
       const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
@@ -4521,6 +4799,8 @@
         expandedIssues,
         pendingIssueNumbers,
         pendingIssueStateNums,
+        pendingIssueUpdateNums,
+        openIssuePickerKey,
         availableModels,
         repoWebUrl,
         emptyHint: 'No open or in-progress issues'
@@ -4533,6 +4813,8 @@
         expandedIssues,
         pendingIssueNumbers,
         pendingIssueStateNums,
+        pendingIssueUpdateNums,
+        openIssuePickerKey,
         availableModels,
         repoWebUrl,
         emptyHint: 'No closed issues'
@@ -5122,6 +5404,9 @@
     resolveEffectiveIssueBundle,
     resolveEffectiveIssuePriority,
     renderIssuePriorityBadge,
+    renderIssuePriorityPicker,
+    buildIssueModelPickerOptions,
+    renderIssueModelPicker,
     sortIssuesByWave,
     groupOpenIssuesIntoBundles,
     groupOpenIssuesByWave,

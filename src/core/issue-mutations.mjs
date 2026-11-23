@@ -874,7 +874,7 @@ export function updateWorkspaceIssue(workspacePath, params) {
 
   const hasTitle = typeof input.title === 'string' && input.title.trim().length > 0;
   const hasBody = typeof input.body === 'string';
-  const hasModelTag = input.modelTag !== undefined && input.modelTag !== null;
+  const hasModelField = input.modelTag !== undefined;
   const hasWaveField = input.wave !== undefined;
   const hasBundleField = input.bundle !== undefined;
   const hasPriorityField = input.priority !== undefined;
@@ -905,14 +905,13 @@ export function updateWorkspaceIssue(workspacePath, params) {
     extraAddLabels.push(lbl);
   }
 
-  if (!hasTitle && !hasBody && !hasModelTag && !hasWaveField && !hasBundleField && !hasPriorityField && !inferredPriorityInfo && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
+  if (!hasTitle && !hasBody && !hasModelField && !hasWaveField && !hasBundleField && !hasPriorityField && !inferredPriorityInfo && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
     throw new TypeError('CRITICAL: At least one field (title, body, modelTag, wave, bundle, priority, addLabels, removeLabels) must be provided.');
   }
 
-  let targetModelInfo = null;
-  if (hasModelTag) {
-    targetModelInfo = validateIssueModelTag(input.modelTag, input.availableModels);
-  }
+  const targetModelInfo = (hasModelField && input.modelTag !== null)
+    ? validateIssueModelTag(input.modelTag, input.availableModels)
+    : null;
   const targetWaveInfo = (hasWaveField && input.wave !== null) ? validateIssueWave(input.wave) : null;
   const targetBundleInfo = (hasBundleField && input.bundle !== null) ? validateIssueBundle(input.bundle) : null;
   const managePriority = hasPriorityField || Boolean(inferredPriorityInfo);
@@ -936,19 +935,23 @@ export function updateWorkspaceIssue(workspacePath, params) {
   const addSet = new Set(extraAddLabels);
   const removeSet = new Set(extraRemoveLabels);
 
-  if (targetModelInfo) {
-    ensureGitHubModelLabel(canonicalRoot, targetModelInfo.labelName, targetModelInfo.resolvedModelId, exec);
+  if (hasModelField) {
+    if (targetModelInfo) {
+      ensureGitHubModelLabel(canonicalRoot, targetModelInfo.labelName, targetModelInfo.resolvedModelId, exec);
+    }
     for (const existingLabel of currentSnapshot.labels) {
-      if (/^model:/i.test(existingLabel) && existingLabel.toLowerCase() !== targetModelInfo.labelName.toLowerCase()) {
+      if (/^model:/i.test(existingLabel) && (!targetModelInfo || existingLabel.toLowerCase() !== targetModelInfo.labelName.toLowerCase())) {
         removedModelLabels.push(existingLabel);
         removeSet.add(existingLabel);
       }
     }
-    const alreadyHasTarget = currentSnapshot.labels.some(
-      (l) => l.toLowerCase() === targetModelInfo.labelName.toLowerCase()
-    );
-    if (!alreadyHasTarget) {
-      addSet.add(targetModelInfo.labelName);
+    if (targetModelInfo) {
+      const alreadyHasTarget = currentSnapshot.labels.some(
+        (l) => l.toLowerCase() === targetModelInfo.labelName.toLowerCase()
+      );
+      if (!alreadyHasTarget) {
+        addSet.add(targetModelInfo.labelName);
+      }
     }
   }
 

@@ -25,6 +25,7 @@
   let activeModalAction = null;
   let openGitDropdownId = null;
   let openOverflowMenuId = null;
+  let openIssuePickerKey = null;
   let gitHoverOpenTimer = null;
   let gitHoverCloseTimer = null;
   let sortableInstances = [];
@@ -49,6 +50,7 @@
   const pendingRoadmapIds = new Map();
   const pendingIssueNumbers = new Map();
   const pendingIssueStateNums = new Set();
+  const pendingIssueUpdateNums = new Set();
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
   const pendingArchiveIds = new Set();
@@ -153,6 +155,8 @@
       + '|' + [...pendingRoadmapIds.keys()].join(',')
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
+      + '|' + [...pendingIssueUpdateNums].sort().join(',')
+      + '|' + (openIssuePickerKey || '')
       + '|' + [...pendingArchiveIds].sort().join(',')
       + '|' + JSON.stringify([...archiveProgressMap.entries()])
       + '|' + JSON.stringify([...archiveActionErrors.entries()]);
@@ -607,7 +611,7 @@
     const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1754,6 +1758,103 @@
       };
     });
 
+    function adjustIssuePickerPlacement() {
+      const openMenu = document.querySelector('[data-issue-picker-menu]');
+      if (!openMenu || typeof openMenu.getBoundingClientRect !== 'function') return;
+      openMenu.classList.remove('opens-up');
+      const rect = openMenu.getBoundingClientRect();
+      const viewportH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 0;
+      if (viewportH > 0 && rect.bottom > viewportH - 8) {
+        openMenu.classList.add('opens-up');
+      }
+    }
+
+    document.querySelectorAll('[data-issue-picker-menu]').forEach((menu) => {
+      menu.onclick = (e) => {
+        e.stopPropagation();
+      };
+    });
+
+    document.querySelectorAll('[data-issue-priority-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-issue-priority-toggle') || '', 10);
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
+        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        const key = `priority:${issueNumber}`;
+        openGitDropdownId = null;
+        openOverflowMenuId = null;
+        openIssuePickerKey = openIssuePickerKey === key ? null : key;
+        render(true);
+        adjustIssuePickerPlacement();
+      };
+    });
+
+    document.querySelectorAll('[data-issue-model-toggle]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-issue-model-toggle') || '', 10);
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
+        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        const key = `model:${issueNumber}`;
+        openGitDropdownId = null;
+        openOverflowMenuId = null;
+        openIssuePickerKey = openIssuePickerKey === key ? null : key;
+        render(true);
+        adjustIssuePickerPlacement();
+      };
+    });
+
+    document.querySelectorAll('[data-issue-priority-set]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-issue-priority-set') || '', 10);
+        const rawPriority = btn.getAttribute('data-priority-value');
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
+        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        const priority = (typeof rawPriority === 'string' && rawPriority.trim()) ? rawPriority.trim().toUpperCase() : null;
+        openIssuePickerKey = null;
+        pendingIssueUpdateNums.add(issueNumber);
+        render(true);
+        try {
+          const nextBoardState = await apiCall('/api/issue-update', 'POST', { issueNumber, priority });
+          applyNextState(nextBoardState);
+        } catch (err) {
+          console.error(`Failed to update priority for #${issueNumber}:`, err);
+        } finally {
+          pendingIssueUpdateNums.delete(issueNumber);
+          render(true);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-issue-model-set]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-issue-model-set') || '', 10);
+        const rawModelTag = btn.getAttribute('data-model-tag');
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
+        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        const modelTag = (typeof rawModelTag === 'string' && rawModelTag.trim()) ? rawModelTag.trim().toLowerCase() : null;
+        openIssuePickerKey = null;
+        pendingIssueUpdateNums.add(issueNumber);
+        render(true);
+        try {
+          const nextBoardState = await apiCall('/api/issue-update', 'POST', { issueNumber, modelTag });
+          applyNextState(nextBoardState);
+        } catch (err) {
+          console.error(`Failed to update AI model for #${issueNumber}:`, err);
+        } finally {
+          pendingIssueUpdateNums.delete(issueNumber);
+          render(true);
+        }
+      };
+    });
+
+    if (openIssuePickerKey) {
+      adjustIssuePickerPlacement();
+    }
+
     document.querySelectorAll('[data-new-sess-issue]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
@@ -1844,7 +1945,18 @@
       }
       changed = true;
     }
+    if (openIssuePickerKey && (!e.target || !e.target.closest('[data-issue-picker-wrap]'))) {
+      openIssuePickerKey = null;
+      changed = true;
+    }
     if (changed) {
+      render(true);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && openIssuePickerKey) {
+      openIssuePickerKey = null;
       render(true);
     }
   });
