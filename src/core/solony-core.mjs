@@ -200,8 +200,11 @@ export {
 } from './roadmap-markdown.mjs';
 
 export {
+  GH_GRAPHQL_ISSUES_QUERY,
   ISSUE_BUNDLE_SLUG_RE,
   ISSUE_WAVE_INT_RE,
+  isGitHubRateLimitError,
+  parseHttpHeadersAndBody,
   parseGitHubRemote,
   getRepoRemoteInfo,
   extractInlineBundleTag,

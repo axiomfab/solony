@@ -5,20 +5,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  GH_GRAPHQL_ISSUES_QUERY,
   assembleIssueHierarchy,
   categorizeIssue,
   clearGitHubIssuesCache,
   closeGitHubIssue,
+  closeGitHubIssueAsync,
   refreshGitHubIssuesInBackground,
   enrichMilestonesWithIssues,
   extractIssueReferences,
   fetchGitHubIssues,
   getRepoRemoteInfo,
   hasCachedGitHubIssues,
+  isGitHubRateLimitError,
   linkIssueToMilestone,
   normalizeSessionIssues,
   parseGitHubIssuesPayload,
-  parseGitHubRemote
+  parseGitHubRemote,
+  parseHttpHeadersAndBody,
+  setGitHubIssueStateAsync
 } from '../src/core/github-issues.mjs';
 
 function createTempDir(prefix = 'solony-test-issues-') {
@@ -745,6 +750,299 @@ test('fetchGitHubIssues & refreshGitHubIssuesInBackground (#110) - Happy Path: f
     });
     assert.deepEqual(fallbackCalls, ['api', 'issue']);
     assert.equal(bgResult.some((i) => i.number === 200), true);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GH_GRAPHQL_ISSUES_QUERY (#121) - omits nested subIssues(first: 100) and assembles hierarchy purely from parent.number', () => {
+  assert.equal(/\bsubIssues\s*\(/.test(GH_GRAPHQL_ISSUES_QUERY), false, 'must not nest subIssues(first: ...)');
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /parent\s*\{\s*number\s*\}/);
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /subIssuesSummary\s*\{\s*total\s+completed\s*\}/);
+
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-gql-lean-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    const leanGqlResponse = {
+      data: {
+        repository: {
+          issues: {
+            nodes: [
+              {
+                number: 10,
+                title: 'Parent Epic',
+                state: 'OPEN',
+                url: 'https://github.com/axiomfab/solony/issues/10',
+                labels: { nodes: [{ name: 'enhancement' }] },
+                parent: null,
+                subIssuesSummary: { total: 2, completed: 1 }
+              },
+              {
+                number: 11,
+                title: 'Child Done',
+                state: 'CLOSED',
+                url: 'https://github.com/axiomfab/solony/issues/11',
+                labels: { nodes: [] },
+                parent: { number: 10 },
+                subIssuesSummary: { total: 0, completed: 0 }
+              },
+              {
+                number: 12,
+                title: 'Child Open',
+                state: 'OPEN',
+                url: 'https://github.com/axiomfab/solony/issues/12',
+                labels: { nodes: [{ name: 'bug' }] },
+                parent: { number: 10 },
+                subIssuesSummary: { total: 0, completed: 0 }
+              }
+            ]
+          }
+        }
+      }
+    };
+
+    const issues = fetchGitHubIssues(dir, {
+      remoteInfo,
+      execFn: () => JSON.stringify(leanGqlResponse)
+    });
+    const parent = issues.find((i) => i.number === 10);
+    assert.deepEqual(parent.subIssues.map((s) => s.number), [11, 12]);
+    assert.deepEqual(parent.subIssuesSummary, { total: 2, completed: 1, percent: 50 });
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isGitHubRateLimitError (#121) - Happy Path & Failure Paths', () => {
+  // Happy Path: detects GraphQL RATE_LIMITED, HTTP 403/429, and secondary rate limits
+  assert.equal(isGitHubRateLimitError(new Error('gh: API rate limit already exceeded for user ID 123')), true);
+  assert.equal(isGitHubRateLimitError(null, JSON.stringify({ errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] })), true);
+  assert.equal(isGitHubRateLimitError(null, '', 'HTTP 429: Too Many Requests'), true);
+  assert.equal(isGitHubRateLimitError({ stderr: Buffer.from('You have exceeded a secondary rate limit') }), true);
+
+  // Failure Path 1: invalid argument types throw TypeError with CRITICAL prefix
+  assert.throws(() => isGitHubRateLimitError(123), { name: 'TypeError', message: /CRITICAL: err must be/ });
+  assert.throws(() => isGitHubRateLimitError([]), { name: 'TypeError', message: /CRITICAL: err must be/ });
+  assert.throws(() => isGitHubRateLimitError(null, 42), { name: 'TypeError', message: /CRITICAL: stdout must be a string/ });
+  assert.throws(() => isGitHubRateLimitError(null, '', false), { name: 'TypeError', message: /CRITICAL: stderr must be a string/ });
+
+  // Failure Path 2: non-rate-limit errors and empty inputs return false
+  assert.equal(isGitHubRateLimitError(new Error('Field parent does not exist')), false);
+  assert.equal(isGitHubRateLimitError(null, '', ''), false);
+});
+
+test('parseHttpHeadersAndBody (#121) - Happy Path & Failure Paths', () => {
+  // Happy Path: parses 304 Not Modified and 200 OK with Etag + JSON body
+  const notMod = parseHttpHeadersAndBody('HTTP/2.0 304 Not Modified\r\nEtag: W/"abc123"\r\nX-Ratelimit-Remaining: 4999\r\n\r\n');
+  assert.equal(notMod.status, 304);
+  assert.equal(notMod.etag, 'W/"abc123"');
+  assert.equal(notMod.body, '');
+
+  const okResp = parseHttpHeadersAndBody('HTTP/2.0 200 OK\nEtag: "xyz789"\nContent-Type: application/json\n\n[{"number":1}]');
+  assert.equal(okResp.status, 200);
+  assert.equal(okResp.etag, '"xyz789"');
+  assert.equal(okResp.body, '[{"number":1}]');
+
+  // Failure Path 1: non-string input throws TypeError
+  assert.throws(() => parseHttpHeadersAndBody(null), { name: 'TypeError', message: /CRITICAL: rawOut must be a string\./ });
+  assert.throws(() => parseHttpHeadersAndBody({}), { name: 'TypeError', message: /CRITICAL: rawOut must be a string\./ });
+
+  // Failure Path 2: raw JSON without HTTP status line returns status null and original body
+  const rawJson = '[{"number":1}]';
+  const plain = parseHttpHeadersAndBody(rawJson);
+  assert.equal(plain.status, null);
+  assert.equal(plain.etag, null);
+  assert.equal(plain.body, rawJson);
+});
+
+test('Rate-limit backoff (#121) - does not fall back to gh issue list on rate limit, preserves cache, and skips gh during backoff', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-ratelimit-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    // Seed cache with issue #1
+    await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          cb(null, JSON.stringify({
+            data: { repository: { issues: { nodes: [{ number: 1, title: 'Cached', state: 'OPEN', url: '', labels: { nodes: [] }, parent: null }] } } }
+          }));
+          return;
+        }
+        cb(null, '[]');
+      }
+    });
+
+    // Trigger rate-limit on GraphQL refresh: must NOT call gh issue list and must preserve [#1]
+    const callsOnRateLimit = [];
+    const preserved = await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        callsOnRateLimit.push(args.slice(0, 2));
+        if (args[0] === 'api' && args[1] === '-i') {
+          cb(null, 'HTTP/2.0 200 OK\r\nEtag: W/"v2"\r\n\r\n[]');
+          return;
+        }
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          cb(new Error('exit 1'), '', 'gh: API rate limit already exceeded for user ID 99');
+          return;
+        }
+        cb(new Error('unexpected fallback to gh issue list'));
+      }
+    });
+    assert.deepEqual(preserved.map((i) => i.number), [1]);
+    assert.equal(callsOnRateLimit.some((c) => c[0] === 'issue'), false, 'must NOT fall back to gh issue list on rate limit');
+
+    // Subsequent refresh during backoff window must not spawn gh at all
+    let spawnedDuringBackoff = false;
+    const duringBackoff = await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: () => {
+        spawnedDuringBackoff = true;
+      }
+    });
+    assert.equal(spawnedDuringBackoff, false);
+    assert.deepEqual(duringBackoff.map((i) => i.number), [1]);
+
+    // Sync fetchGitHubIssues also refuses to fall back to gh issue list on rate-limit error
+    clearGitHubIssuesCache();
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    writeFileSync(join(dir, '.solony', 'issues.json'), JSON.stringify([{ number: 7, title: 'Local fallback', state: 'OPEN' }]));
+    const syncCalls = [];
+    const syncResult = fetchGitHubIssues(dir, {
+      remoteInfo,
+      execFn: (_cmd, args) => {
+        syncCalls.push(args.slice(0, 2));
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          const err = new Error('API rate limit exceeded');
+          throw err;
+        }
+        throw new Error('unexpected gh issue list fallback');
+      }
+    });
+    assert.deepEqual(syncCalls, [['api', 'graphql']]);
+    assert.deepEqual(syncResult.map((i) => i.number), [7]);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Conditional ETag polling (#121) - 304 Not Modified skips GraphQL completely on warm refresh', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-etag-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    // 1. Cold load via GraphQL
+    await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          cb(null, JSON.stringify({
+            data: { repository: { issues: { nodes: [{ number: 121, title: 'Rate limit bug', state: 'OPEN', url: '', labels: { nodes: [] }, parent: null }] } } }
+          }));
+          return;
+        }
+        cb(new Error('unexpected'));
+      }
+    });
+
+    // 2. First warm refresh captures ETag from REST probe and fetches GraphQL
+    const warm1Calls = [];
+    await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        warm1Calls.push(args);
+        if (args[0] === 'api' && args[1] === '-i') {
+          cb(null, 'HTTP/2.0 200 OK\r\nEtag: W/"etag-121"\r\n\r\n[{"number":121}]');
+          return;
+        }
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          cb(null, JSON.stringify({
+            data: { repository: { issues: { nodes: [{ number: 121, title: 'Rate limit bug', state: 'OPEN', url: '', labels: { nodes: [] }, parent: null }] } } }
+          }));
+          return;
+        }
+        cb(new Error('unexpected'));
+      }
+    });
+    assert.equal(warm1Calls.length, 2);
+
+    // 3. Second warm refresh sends If-None-Match and receives 304 -> 0 GraphQL calls!
+    const warm2Calls = [];
+    const res304 = await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        warm2Calls.push(args);
+        if (args[0] === 'api' && args[1] === '-i') {
+          assert.ok(args.includes('If-None-Match: W/"etag-121"'), 'must send cached ETag');
+          cb(null, 'HTTP/2.0 304 Not Modified\r\nEtag: W/"etag-121"\r\n\r\n');
+          return;
+        }
+        cb(new Error('GraphQL must not be called on 304 Not Modified'));
+      }
+    });
+    assert.equal(warm2Calls.length, 1);
+    assert.deepEqual(res304.map((i) => i.number), [121]);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('REST PATCH state mutations (#121) - setGitHubIssueStateAsync, closeGitHubIssue, and closeGitHubIssueAsync use REST API when remoteInfo is known', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-rest-state-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    writeFileSync(join(dir, '.solony', 'issues.json'), JSON.stringify([{ number: 121, title: 'Rate limit', state: 'OPEN' }]));
+
+    const stateCalls = [];
+    await setGitHubIssueStateAsync(dir, {
+      issueNumber: 121,
+      state: 'CLOSED',
+      remoteInfo,
+      execFileFn: (_file, args, _opts, cb) => {
+        stateCalls.push(args);
+        cb(null, '{"number":121,"state":"closed"}', '');
+      }
+    });
+    assert.deepEqual(stateCalls, [['api', '-X', 'PATCH', 'repos/axiomfab/solony/issues/121', '-f', 'state=closed']]);
+
+    const closeSyncCalls = [];
+    closeGitHubIssue(dir, {
+      issueNumber: 121,
+      comment: 'Fixed via REST',
+      remoteInfo,
+      execFn: (_file, args) => {
+        closeSyncCalls.push(args);
+        return '{}';
+      }
+    });
+    assert.deepEqual(closeSyncCalls, [
+      ['api', '-X', 'POST', 'repos/axiomfab/solony/issues/121/comments', '-f', 'body=Fixed via REST'],
+      ['api', '-X', 'PATCH', 'repos/axiomfab/solony/issues/121', '-f', 'state=closed']
+    ]);
+
+    const closeAsyncCalls = [];
+    await closeGitHubIssueAsync(dir, {
+      issueNumber: 121,
+      comment: 'Done async',
+      remoteInfo,
+      execAsyncFn: async (_file, args) => {
+        closeAsyncCalls.push(args);
+        return '{}';
+      }
+    });
+    assert.deepEqual(closeAsyncCalls, [
+      ['api', '-X', 'POST', 'repos/axiomfab/solony/issues/121/comments', '-f', 'body=Done async'],
+      ['api', '-X', 'PATCH', 'repos/axiomfab/solony/issues/121', '-f', 'state=closed']
+    ]);
   } finally {
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });
