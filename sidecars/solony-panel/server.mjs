@@ -32,13 +32,10 @@ import {
   watchConflictResolutionForResume,
   updateSessionInline,
   setSessionAlertSilence,
-  upsertRoadmapItem,
-  setRoadmapItemStatus,
   fetchGitHubIssues,
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync,
   updateWorkspaceIssue,
-  linkIssueToMilestone,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunchAsync,
@@ -242,15 +239,11 @@ app.api('/api/elevate', (data) => {
   const updated = elevateSession(canonicalRoot, data.conversationId, {
     title: data.title,
     issue: data.issue,
-    issues: data.issues,
-    roadmapItemId: data.roadmapItemId,
-    roadmapItemIds: data.roadmapItemIds
+    issues: data.issues
   });
-  if (updated.title || updated.roadmapItemId || (Array.isArray(updated.roadmapItemIds) && updated.roadmapItemIds.length > 0)) {
+  if (updated.title || updated.issue || (Array.isArray(updated.issues) && updated.issues.length > 0)) {
     const formatted = formatWorkerSessionTitle({
       title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
-      roadmapItemId: updated.roadmapItemId,
-      roadmapItemIds: updated.roadmapItemIds,
       issue: updated.issue,
       issues: updated.issues
     });
@@ -282,8 +275,6 @@ app.api('/api/session-update', (data) => {
     title: data.title,
     issue: data.issue,
     issues: data.issues,
-    roadmapItemId: data.roadmapItemId,
-    roadmapItemIds: data.roadmapItemIds,
     progress: data.progress,
     ...(data.clearArchiveWrapUp === true ? { clearArchiveWrapUp: true } : {}),
     ...(data.silencedUntil !== undefined ? { silencedUntil: data.silencedUntil } : {}),
@@ -291,17 +282,11 @@ app.api('/api/session-update', (data) => {
   });
   if (
     updated.title ||
-    updated.roadmapItemId ||
-    (Array.isArray(updated.roadmapItemIds) && updated.roadmapItemIds.length > 0) ||
-    data.roadmapItemId !== undefined ||
-    data.roadmapItemIds !== undefined ||
     data.issue !== undefined ||
     data.issues !== undefined
   ) {
     const formatted = formatWorkerSessionTitle({
       title: updated.title || `Session ${data.conversationId.slice(0, 8)}`,
-      roadmapItemId: updated.roadmapItemId,
-      roadmapItemIds: updated.roadmapItemIds,
       issue: updated.issue,
       issues: updated.issues
     });
@@ -494,45 +479,11 @@ app.api('/api/prepare-launch', async (data) => {
   } catch (err) {
     console.error('[solony:launch] /api/prepare-launch failed', {
       durationMs: Math.max(0, Date.now() - startedAtMs),
-      milestoneId: data.milestoneId || null,
       branchStrategy: data.branchStrategy || 'isolated_worktree',
       error: err?.message || String(err)
     });
     throw err;
   }
-}, 'POST');
-
-app.api('/api/roadmap', (data) => {
-  if (!data || typeof data.id !== 'string' || typeof data.title !== 'string') {
-    throw new TypeError('CRITICAL: Roadmap item id and title are required.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  upsertRoadmapItem(canonicalRoot, {
-    id: data.id,
-    title: data.title,
-    status: data.status || 'PLANNED',
-    targetDate: data.targetDate || null,
-    timeframe: data.timeframe || null,
-    horizon: data.horizon || 'NOW',
-    ...(data.wave !== undefined ? { wave: data.wave } : {}),
-    ...(data.recommendedModel !== undefined ? { recommendedModel: data.recommendedModel } : {})
-  });
-  return getWorkspaceBoardState(canonicalRoot);
-}, 'POST');
-
-// R23 (#54): Worker-card roadmap chip popover — Not Started / Working On It / Done.
-app.api('/api/roadmap-status', (data) => {
-  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.id !== 'string' || !data.id.trim()) {
-    throw new TypeError('CRITICAL: Roadmap item id is required to set its status.');
-  }
-  if (typeof data.status !== 'string' || !data.status.trim()) {
-    throw new TypeError('CRITICAL: status is required to set a roadmap item status.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  setRoadmapItemStatus(canonicalRoot, { id: data.id.trim(), status: data.status.trim() });
-  return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
 app.api('/api/github-issues', async (data) => {
@@ -588,20 +539,6 @@ app.api('/api/issue-update', (data) => {
     ...(data.removeLabels !== undefined ? { removeLabels: data.removeLabels } : {})
   };
   updateWorkspaceIssue(canonicalRoot, patch);
-  return getWorkspaceBoardState(canonicalRoot);
-}, 'POST');
-
-app.api('/api/link-issue', (data) => {
-  if (!data || typeof data.milestoneId !== 'string' || (!data.issueNumber && data.issueNumber !== 0)) {
-    throw new TypeError('CRITICAL: milestoneId and issueNumber are required to link an issue.');
-  }
-  const wsPath = resolveTargetWorkspace(data);
-  const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  linkIssueToMilestone(canonicalRoot, {
-    milestoneId: data.milestoneId,
-    issueNumber: data.issueNumber,
-    action: data.action || 'add'
-  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

@@ -194,12 +194,12 @@ export function cleanupBrokenWorktreeDir(worktreePath) {
   }
 }
 
-function resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title) {
+function resolveWorktreeTarget(canonicalRoot, worktreeKey, title) {
   if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
-  if (typeof roadmapItemId !== 'string' || !roadmapItemId.trim()) {
-    throw new TypeError('CRITICAL: roadmapItemId must be a non-empty string.');
+  if (typeof worktreeKey !== 'string' || !worktreeKey.trim()) {
+    throw new TypeError('CRITICAL: worktreeKey must be a non-empty string.');
   }
   if (typeof title !== 'string') {
     throw new TypeError('CRITICAL: title must be a string.');
@@ -210,26 +210,26 @@ function resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
   }
 
-  const cleanId = roadmapItemId.trim();
-  const escapedId = cleanId.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const cleanKey = worktreeKey.trim();
+  const escapedKey = cleanKey.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   const cleanedTitle = title
     .replace(/^(?:\s*\[[^\]]+\]\s*)+/, '')
-    .replace(new RegExp(`^${escapedId}:?\\s*`, 'i'), '')
+    .replace(new RegExp(`^${escapedKey}:?\\s*`, 'i'), '')
     .replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '')
     .trim();
-  const rawSlug = `${cleanId}-${cleanedTitle}`
+  const rawSlug = `${cleanKey}-${cleanedTitle}`
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 36)
-    .replace(/-+$/g, '') || cleanId.toLowerCase();
+    .replace(/-+$/g, '') || cleanKey.toLowerCase();
 
   const branchName = `feat/${rawSlug}`;
   const worktreePath = normalizePath(join(root, '.solony', 'worktrees', rawSlug));
   return { root, branchName, worktreePath };
 }
 
-function* ensureRoadmapWorktreeSteps(root, branchName, worktreePath) {
+function* ensureWorktreeSteps(root, branchName, worktreePath) {
   ensureGitExclude(root);
 
   if (existsSync(join(worktreePath, '.git'))) {
@@ -258,30 +258,30 @@ function* ensureRoadmapWorktreeSteps(root, branchName, worktreePath) {
 
 /**
  * Creates or reuses an isolated Git worktree and feature branch (`feat/<slug>`) under
- * `<canonicalRoot>/.solony/worktrees/<slug>` for a Roadmap Atomic Project.
+ * `<canonicalRoot>/.solony/worktrees/<slug>` for an Atomic Project.
  * @param {string} canonicalRoot
- * @param {string} roadmapItemId
+ * @param {string} worktreeKey
  * @param {string} title
  * @returns {{ branchName: string, worktreePath: string, isLinkedWorktree: boolean, git: { branch: string, uncommittedFiles: number, dirtyFiles: Array<{ status: string, path: string }>, lastCommit: string, aheadCount: number, isMerged: boolean, hasMergeConflict: boolean, conflictFiles: string[] } }}
  */
-export function ensureRoadmapWorktree(canonicalRoot, roadmapItemId, title) {
-  const { root, branchName, worktreePath } = resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title);
-  return runGitStepsSync(ensureRoadmapWorktreeSteps(root, branchName, worktreePath));
+export function ensureWorktree(canonicalRoot, worktreeKey, title) {
+  const { root, branchName, worktreePath } = resolveWorktreeTarget(canonicalRoot, worktreeKey, title);
+  return runGitStepsSync(ensureWorktreeSteps(root, branchName, worktreePath));
 }
 
 /**
- * Non-blocking variant of {@link ensureRoadmapWorktree} executing git subprocesses via async `execFile`
+ * Non-blocking variant of {@link ensureWorktree} executing git subprocesses via async `execFile`
  * so sidecar HTTP handlers remain responsive during worktree provisioning.
  * @param {string} canonicalRoot
- * @param {string} roadmapItemId
+ * @param {string} worktreeKey
  * @param {string} title
  * @param {{ execFileFn?: Function }} [options={}]
- * @returns {Promise<ReturnType<typeof ensureRoadmapWorktree>>}
+ * @returns {Promise<ReturnType<typeof ensureWorktree>>}
  */
-export async function ensureRoadmapWorktreeAsync(canonicalRoot, roadmapItemId, title, options = {}) {
+export async function ensureWorktreeAsync(canonicalRoot, worktreeKey, title, options = {}) {
   const runner = resolveExecFileFn(options);
-  const { root, branchName, worktreePath } = resolveRoadmapWorktreeTarget(canonicalRoot, roadmapItemId, title);
-  return runGitStepsAsync(ensureRoadmapWorktreeSteps(root, branchName, worktreePath), runner);
+  const { root, branchName, worktreePath } = resolveWorktreeTarget(canonicalRoot, worktreeKey, title);
+  return runGitStepsAsync(ensureWorktreeSteps(root, branchName, worktreePath), runner);
 }
 
 function resolveSessionCheckoutTarget(canonicalRoot, conversationId, options) {
@@ -364,17 +364,13 @@ function* commitSessionChangesSteps(canonicalRoot, conversationId, options) {
     throw new Error(`CRITICAL: Cannot commit changes for session '${convId}' because working tree '${targetDir}' has 0 uncommitted files.`);
   }
 
-  const milestoneId = typeof sessionData.roadmapItemId === 'string' && sessionData.roadmapItemId.trim()
-    ? sessionData.roadmapItemId.trim()
-    : '';
   const rawTitle = (sessionData.title || sessionData.annotationTitle || sessionData.summary || '')
     .replace(/^(?:\[[^\]]+\]\s*)+/, '')
     .trim();
-  const defaultScope = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
   const defaultSummary = rawTitle ? `update ${rawTitle}` : 'update deliverables';
   const resolvedMessage = (typeof options.commitMessage === 'string' && options.commitMessage.trim())
     ? options.commitMessage.trim()
-    : `${defaultScope}: ${defaultSummary}`;
+    : `feat: ${defaultSummary}`;
 
   try {
     yield { args: ['-C', targetDir, 'add', '-A'], pipeStderr: true, timeoutMs: 30_000 };
@@ -539,7 +535,6 @@ export {
   isSolonyMetadataPath,
   listDirtyRepoPaths,
   listBranchModifiedPaths,
-  reconcileSolonyRoadmapMergeConflict,
   mergeSessionBranch,
   mergeSessionBranchAsync,
   cleanupSessionWorktree,

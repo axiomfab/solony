@@ -328,7 +328,7 @@ function normalizeRawModelTag(tag) {
 }
 
 /**
- * Resolves a roadmap `[model:<tag>]` shorthand alias (e.g. `'hydrogen'`, `'carbon'`, `'argon'`,
+ * Resolves a `model:<tag>` shorthand alias (e.g. `'hydrogen'`, `'carbon'`, `'argon'`,
  * `'flash'`, `'hydrogen-high'`, `'opus-max'`, `'orchestrator'`) or exact model ID
  * (`'gemini-4-carbon-medium'`) to a canonical model ID in `availableModels`.
  * Family-only aliases default to `Medium` on the latest discovered family version.

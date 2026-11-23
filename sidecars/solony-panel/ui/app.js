@@ -1,7 +1,7 @@
 (function () {
   const storageRef = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
   let currentState = null;
-  let activeTab = 'roadmap';
+  let activeTab = 'issues';
   let scratchExpanded = window.SolonyCards.resolveInitialScratchExpanded(storageRef);
   let hideIdleWorkspaces = typeof window.SolonyCards.resolveInitialHideIdleWorkspaces === 'function'
     ? window.SolonyCards.resolveInitialHideIdleWorkspaces(storageRef)
@@ -9,12 +9,6 @@
   let workersSortMode = typeof window.SolonyCards.resolveInitialWorkersSortMode === 'function'
     ? window.SolonyCards.resolveInitialWorkersSortMode(storageRef)
     : 'manual';
-  let roadmapSortMode = typeof window.SolonyCards.resolveInitialRoadmapSortMode === 'function'
-    ? window.SolonyCards.resolveInitialRoadmapSortMode(storageRef)
-    : 'default';
-  let roadmapSectionState = typeof window.SolonyCards.resolveInitialRoadmapSectionState === 'function'
-    ? window.SolonyCards.resolveInitialRoadmapSectionState(storageRef)
-    : { openExpanded: true, completedExpanded: false };
   let issuesSortMode = typeof window.SolonyCards.resolveInitialIssuesSortMode === 'function'
     ? window.SolonyCards.resolveInitialIssuesSortMode(storageRef)
     : 'default';
@@ -39,7 +33,6 @@
   let highlightWorkerTimer = null;
   let highlightIssueTimer = null;
   let highlightedIssueNumbers = new Set();
-  const expandedMilestones = new Set();
   const expandedIssues = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
     ? window.SolonyCards.resolveInitialWorkspaceCollapseState(storageRef)
@@ -49,7 +42,6 @@
   const minimizedCardIds = typeof window.SolonyCards.resolveInitialMinimizedCardIds === 'function'
     ? window.SolonyCards.resolveInitialMinimizedCardIds(storageRef)
     : new Set();
-  const pendingRoadmapIds = new Map();
   const pendingIssueNumbers = new Map();
   const pendingIssueStateNums = new Set();
   const pendingIssueUpdateNums = new Set();
@@ -74,8 +66,8 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
-  const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { parseFocusIssueNumbers, resolveIssueFocusPlan } = window.SolonyChipPopovers || {};
@@ -130,12 +122,6 @@
     return parsed;
   }
 
-  function countProjectsForMilestone(state, rmId) {
-    if (!state) return 0;
-    const all = state.atomicProjects || [];
-    return all.filter((s) => (Array.isArray(s.roadmapItemIds) && s.roadmapItemIds.length > 0) ? s.roadmapItemIds.includes(rmId) : s.roadmapItemId === rmId).length;
-  }
-
   function countProjectsForIssue(state, issueNum) {
     if (!state || !Number.isInteger(issueNum) || issueNum <= 0) return 0;
     const ref = `#${issueNum}`;
@@ -155,7 +141,6 @@
 
   function computeStateSignature(state) {
     return JSON.stringify(state)
-      + '|' + [...pendingRoadmapIds.keys()].join(',')
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingIssueUpdateNums].sort().join(',')
@@ -202,9 +187,6 @@
       const nextState = await apiCall('/api/state', 'GET');
       if (reqSeq < latestAppliedStateSeq) return;
       latestAppliedStateSeq = reqSeq;
-      for (const [rmId, prevCount] of pendingRoadmapIds.entries()) {
-        if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
-      }
       for (const [issNum, prevCount] of pendingIssueNumbers.entries()) {
         if (countProjectsForIssue(nextState, issNum) > prevCount) pendingIssueNumbers.delete(issNum);
       }
@@ -319,7 +301,6 @@
       const wsIssues = currentState?.workspace?.issues || [];
       return {
         workspacePath: null,
-        roadmap: currentState?.workspace?.roadmap || [],
         issues: wsIssues,
         loadIssues: () => fetchFreshIssuesForWorkspace(null),
         scopedApiCall: apiCall,
@@ -332,7 +313,6 @@
       const wsIssues = currentState?.workspace?.issues || [];
       return {
         workspacePath: null,
-        roadmap: currentState?.workspace?.roadmap || [],
         issues: wsIssues,
         loadIssues: () => fetchFreshIssuesForWorkspace(null),
         scopedApiCall: apiCall,
@@ -340,7 +320,6 @@
       };
     }
     const wsEntry = (currentState.workspaces || []).find((w) => w && w.path === wsPath);
-    const roadmap = wsEntry?.board?.workspace?.roadmap || [];
     const issues = wsEntry?.board?.workspace?.issues || wsEntry?.board?.issues || [];
     const scopedApiCall = async (path, method, body) => {
       const payload = body && typeof body === 'object' ? { ...body, workspacePath: wsPath } : body;
@@ -358,7 +337,6 @@
     };
     return {
       workspacePath: wsPath,
-      roadmap,
       issues,
       loadIssues: () => fetchFreshIssuesForWorkspace(wsPath),
       scopedApiCall,
@@ -577,10 +555,9 @@
     }
 
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
-      const reconciled = reconcileWorkersBoard(document, currentState, { renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [], roadmap: currentState.workspace?.roadmap || [] });
+      const reconciled = reconcileWorkersBoard(document, currentState, { renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
       if (reconciled) {
         const ws = currentState.workspace || {};
-        const roadmap = ws.roadmap || [];
         const issuesCount = countOpenWorkspaceIssues(ws);
         const atomics = currentState.atomicProjects || [];
         const workersCount = atomics.length;
@@ -588,7 +565,7 @@
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
           const temp = document.createElement('div');
-          temp.innerHTML = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking }).trim();
+          temp.innerHTML = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking }).trim();
           if (temp.firstElementChild && tabsNav.innerHTML !== temp.firstElementChild.innerHTML) {
             tabsNav.innerHTML = temp.firstElementChild.innerHTML;
           }
@@ -605,7 +582,6 @@
 
   function renderWorkspaceView(main, headerTitle) {
     const ws = currentState.workspace;
-    const roadmap = ws.roadmap || [];
     const atomics = currentState.atomicProjects || [];
     headerTitle.textContent = ws.name;
 
@@ -613,8 +589,8 @@
     const issuesCount = countOpenWorkspaceIssues(ws);
     const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
 
-    const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
+    const tabsHtml = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -653,7 +629,6 @@
   }
 
   function bindWorkspaceEvents() {
-    const roadmap = currentState.workspace?.roadmap || [];
     const availableModels = currentState.availableModels || [];
     const activeModelId = currentState.activeModelId || '';
 
@@ -663,17 +638,6 @@
         const nextMode = e.target.value;
         workersSortMode = typeof persistWorkersSortMode === 'function'
           ? persistWorkersSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
-          : nextMode;
-        render();
-      };
-    }
-
-    const roadmapSortSelect = document.getElementById('select-roadmap-sort');
-    if (roadmapSortSelect) {
-      roadmapSortSelect.onchange = (e) => {
-        const nextMode = e.target.value;
-        roadmapSortMode = typeof persistRoadmapSortMode === 'function'
-          ? persistRoadmapSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
           : nextMode;
         render();
       };
@@ -723,7 +687,7 @@
     document.querySelectorAll('[data-tab]').forEach((tabBtn) => {
       tabBtn.onclick = () => {
         const targetTab = tabBtn.getAttribute('data-tab');
-        if ((targetTab === 'roadmap' || targetTab === 'issues' || targetTab === 'workers') && targetTab !== activeTab) {
+        if ((targetTab === 'issues' || targetTab === 'workers') && targetTab !== activeTab) {
           activeTab = targetTab;
           openGitDropdownId = null;
           openOverflowMenuId = null;
@@ -731,13 +695,6 @@
         }
       };
     });
-
-    const addRoadmapBtn = document.getElementById('btn-add-roadmap');
-    if (addRoadmapBtn) {
-      addRoadmapBtn.onclick = () => {
-        activeModalAction = promptAddMilestone({ doc: document, roadmap, apiCall, onCompleted: onModalStateCompleted });
-      };
-    }
 
     const enrollWorkspaceBtn = document.getElementById('btn-enroll-workspace');
     if (enrollWorkspaceBtn && typeof promptEnrollWorkspace === 'function') {
@@ -890,42 +847,57 @@
     const launchWorkerBtn = document.getElementById('btn-launch-worker');
     if (launchWorkerBtn) {
       launchWorkerBtn.onclick = () => {
-        let launchedRmId = null;
+        let launchedIssueNums = [];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          roadmap,
           issues: currentState.workspace?.issues || [],
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
-          preselectedMilestoneId: '',
           preselectedTitle: '',
           escapeHtml,
-          buildRoadmapOptions,
           apiCall,
-          onLaunchStart: (selectedRmId) => {
-            launchedRmId = selectedRmId || null;
-            if (launchedRmId) {
-              pendingRoadmapIds.set(launchedRmId, countProjectsForMilestone(currentState, launchedRmId));
+          onLaunchStart: (selectedIssues) => {
+            launchedIssueNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            if (launchedIssueNums.length > 0) {
+              for (const n of launchedIssueNums) {
+                pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+              }
               render();
             }
           },
           onCompleted: () => {
             activeModalAction = null;
-            setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
-            if (launchedRmId) {
-              const targetRm = launchedRmId;
+            setTimeout(() => refresh(true), 1200);
+            if (launchedIssueNums.length > 0) {
+              const cleanupNums = [...launchedIssueNums];
               setTimeout(() => {
-                if (pendingRoadmapIds.has(targetRm)) { pendingRoadmapIds.delete(targetRm); render(); }
+                let removed = false;
+                for (const n of cleanupNums) {
+                  if (pendingIssueNumbers.has(n)) {
+                    pendingIssueNumbers.delete(n);
+                    removed = true;
+                  }
+                }
+                if (removed) render();
               }, 15000);
             }
           },
-          onError: (err, selectedRmId) => {
-            const targetRm = selectedRmId || launchedRmId;
-            if (targetRm && pendingRoadmapIds.has(targetRm)) {
-              pendingRoadmapIds.delete(targetRm);
-              render();
+          onError: (err, selectedIssues) => {
+            const parsedNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            let removed = false;
+            for (const n of targetNums) {
+              if (pendingIssueNumbers.has(n)) {
+                pendingIssueNumbers.delete(n);
+                removed = true;
+              }
             }
+            if (removed) render();
             console.error('Worker launch failed:', err);
           }
         });
@@ -1145,50 +1117,6 @@
         ? { message, errorCode, overlappingFiles, baseBranch, currentBranch }
         : { message };
     }
-
-    /**
-     * R23: Runs a footer chip popover mutation (issue close/reopen, roadmap status) with chip-level
-     * loading + error feedback, then re-opens the popover so the user sees the refreshed state.
-     * Chip keys (`issues:<cid>`, `roadmap:<cid>`) share the Git chip registry maps.
-     */
-    async function runChipPopoverAction(el, chipKey, path, body, failureLabel) {
-      const wsCtx = resolveCardWorkspaceContext(el);
-      gitActionErrors.delete(chipKey);
-      pendingGitIds.add(chipKey);
-      render(true);
-      try {
-        const nextState = await wsCtx.scopedApiCall(path, 'POST', body);
-        applyNextState(nextState);
-      } catch (err) {
-        console.error(`${failureLabel}:`, err);
-        gitActionErrors.set(chipKey, parseApiGitError(err, failureLabel));
-      } finally {
-        pendingGitIds.delete(chipKey);
-        openOverflowMenuId = null;
-        openGitDropdownId = chipKey;
-        render(true);
-        if (typeof adjustGitDropdownPlacement === 'function') {
-          adjustGitDropdownPlacement(document);
-        }
-      }
-    }
-
-    // R23 (#54): Set roadmap item status (Not Started / Working On It / Done) from the roadmap chip popover.
-    document.querySelectorAll('[data-roadmap-status-set]').forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const rmId = btn.getAttribute('data-roadmap-status-set');
-        const nextStatus = btn.getAttribute('data-roadmap-status');
-        const chipKey = btn.getAttribute('data-chip-key');
-        if (!chipKey || pendingGitIds.has(chipKey)) return;
-        if (!rmId || !['PLANNED', 'IN_PROGRESS', 'SHIPPED'].includes(nextStatus)) {
-          gitActionErrors.set(chipKey, { message: 'Invalid roadmap status payload.' });
-          render(true);
-          return;
-        }
-        await runChipPopoverAction(btn, chipKey, '/api/roadmap-status', { id: rmId, status: nextStatus }, `Failed to update ${rmId}`);
-      };
-    });
 
     document.querySelectorAll('[data-commit-msg-input]').forEach((inp) => {
       const convId = inp.getAttribute('data-commit-msg-input');
@@ -1437,11 +1365,9 @@
         activeModalAction = promptEditSession({
           doc: document,
           sess,
-          roadmap: wsCtx.roadmap,
           issues: wsCtx.issues,
           loadIssues: wsCtx.loadIssues,
           escapeHtml,
-          buildRoadmapOptions,
           apiCall: wsCtx.scopedApiCall,
           onCompleted: onModalStateCompleted,
           onError: (err) => console.error('Edit worker details failed:', err)
@@ -1541,7 +1467,6 @@
       activeModalAction = promptArchiveSession({
         doc: document,
         sess,
-        roadmap: wsCtx.roadmap,
         apiCall: wsCtx.scopedApiCall,
         onArchiveStart: (archivingConvId, initialProgress) => {
           activeModalAction = null;
@@ -1626,93 +1551,6 @@
       };
     });
 
-    document.querySelectorAll('[data-toggle-roadmap-section]').forEach((btn) => {
-      btn.onclick = () => {
-        const sectionKey = btn.getAttribute('data-toggle-roadmap-section');
-        if (sectionKey === 'open') {
-          roadmapSectionState = { ...roadmapSectionState, openExpanded: !roadmapSectionState.openExpanded };
-        } else if (sectionKey === 'completed') {
-          roadmapSectionState = { ...roadmapSectionState, completedExpanded: !roadmapSectionState.completedExpanded };
-        } else {
-          return;
-        }
-        if (typeof persistRoadmapSectionState === 'function') {
-          roadmapSectionState = persistRoadmapSectionState(storageRef, roadmapSectionState, currentState?.workspace?.workspaceId);
-        }
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-expand-roadmap]').forEach((row) => {
-      row.onclick = (e) => {
-        if (e.target.closest('button')) return;
-        const rmId = row.getAttribute('data-expand-roadmap');
-        if (expandedMilestones.has(rmId)) expandedMilestones.delete(rmId);
-        else expandedMilestones.add(rmId);
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-toggle-roadmap]').forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const rmId = btn.getAttribute('data-toggle-roadmap');
-        const currentStatus = btn.getAttribute('data-current-status') || 'PLANNED';
-        const nextStatus = window.SolonyChipPopovers.getNextRoadmapStatus(currentStatus);
-        const nextState = await apiCall('/api/roadmap-status', 'POST', { id: rmId, status: nextStatus });
-        applyNextState(nextState);
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-new-sess-roadmap]').forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        const rmId = btn.getAttribute('data-new-sess-roadmap');
-        const rmTitle = btn.getAttribute('data-roadmap-title');
-        let launchedRmId = rmId || null;
-        activeModalAction = promptLaunchWorkerSession({
-          doc: document,
-          roadmap,
-          issues: currentState.workspace?.issues || [],
-          loadIssues: () => fetchFreshIssuesForWorkspace(null),
-          availableModels,
-          activeModelId,
-          preselectedMilestoneId: rmId,
-          preselectedTitle: rmTitle,
-          escapeHtml,
-          buildRoadmapOptions,
-          apiCall,
-          onLaunchStart: (selectedRmId) => {
-            const targetRm = selectedRmId || rmId;
-            launchedRmId = targetRm || null;
-            if (targetRm) {
-              pendingRoadmapIds.set(targetRm, countProjectsForMilestone(currentState, targetRm));
-              render();
-            }
-          },
-          onCompleted: () => {
-            activeModalAction = null;
-            setTimeout(() => refresh(true), 1200); // regular 3s poll picks up anything later
-            if (launchedRmId) {
-              const cleanupRm = launchedRmId;
-              setTimeout(() => {
-                if (pendingRoadmapIds.has(cleanupRm)) { pendingRoadmapIds.delete(cleanupRm); render(); }
-              }, 15000);
-            }
-          },
-          onError: (err, selectedRmId) => {
-            const targetRm = selectedRmId || launchedRmId || rmId;
-            if (targetRm && pendingRoadmapIds.has(targetRm)) {
-              pendingRoadmapIds.delete(targetRm);
-              render();
-            }
-            console.error('Worker launch failed:', err);
-          }
-        });
-      };
-    });
-
     document.querySelectorAll('[data-toggle-issues-section]').forEach((btn) => {
       btn.onclick = () => {
         const sectionKey = btn.getAttribute('data-toggle-issues-section');
@@ -1755,19 +1593,16 @@
         let launchedIssueNums = [...bundleNums];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          roadmap,
           issues: currentState.workspace?.issues || [],
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
-          preselectedMilestoneId: '',
           preselectedIssues: bundleNums.map((n) => `#${n}`),
           preselectedBundle: bundleSlug,
           preselectedTitle: bundleTitle,
           escapeHtml,
-          buildRoadmapOptions,
           apiCall,
-          onLaunchStart: (_selectedRmId, selectedIssues) => {
+          onLaunchStart: (selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
               : [];
@@ -1792,7 +1627,7 @@
               if (removed) render();
             }, 15000);
           },
-          onError: (err, _selectedRmId, selectedIssues) => {
+          onError: (err, selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
               : [];
@@ -1962,18 +1797,15 @@
         let launchedIssueNums = [issueNum];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          roadmap,
           issues: currentState.workspace?.issues || [],
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
-          preselectedMilestoneId: '',
           preselectedIssues: [`#${issueNum}`],
           preselectedTitle: issueTitle,
           escapeHtml,
-          buildRoadmapOptions,
           apiCall,
-          onLaunchStart: (_selectedRmId, selectedIssues) => {
+          onLaunchStart: (selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
               : [];
@@ -1998,7 +1830,7 @@
               if (removed) render();
             }, 15000);
           },
-          onError: (err, _selectedRmId, selectedIssues) => {
+          onError: (err, selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
               : [];

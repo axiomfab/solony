@@ -1,10 +1,9 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonSafe } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 import { runGitStepsSync } from './git-status-reader.mjs';
-import { parseRoadmapMarkdown, updateRoadmapMarkdownInPlace } from './roadmap-markdown.mjs';
 
 /**
  * Structured error codes for Solony Git operations.
@@ -23,12 +22,6 @@ export const GIT_ERROR_CODES = Object.freeze({
 });
 
 const VALID_GIT_ERROR_CODE_SET = new Set(Object.values(GIT_ERROR_CODES));
-
-const STATUS_RANK = Object.freeze({
-  PLANNED: 0,
-  IN_PROGRESS: 1,
-  SHIPPED: 2
-});
 
 /**
  * Creates an Error instance tagged with a structured `GIT_ERROR_CODES` code and metadata.
@@ -255,157 +248,6 @@ export function listBranchModifiedPaths(repoPath, baseBranch, branchName) {
     throw new Error(`CRITICAL: repoPath does not exist on disk: '${root}'.`);
   }
   return runGitStepsSync(listBranchModifiedPathsSteps(root, baseBranch, branchName));
-}
-
-/**
- * Step generator listing unmerged conflict paths.
- * @param {string} repoPath
- */
-export function* listUnmergedPathsSteps(repoPath) {
-  try {
-    const out = yield { args: ['-C', repoPath, 'diff', '--name-only', '--diff-filter=U', '-z'], pipeStderr: true, timeoutMs: 30_000 };
-    if (!out) return [];
-    return Array.from(new Set(out.split('\0').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean)));
-  } catch {
-    return [];
-  }
-}
-
-function* readGitIndexStageSteps(repoPath, stage, relPath) {
-  try {
-    return yield { args: ['-C', repoPath, 'show', `:${stage}:${relPath}`], pipeStderr: true, timeoutMs: 30_000 };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Step generator reconciling merge conflicts strictly limited to `.solony/ROADMAP.md`
- * and/or `.solony/workspace.json` during an active Git merge.
- * @param {string} root
- * @param {string[]} normalizedPaths
- */
-export function* reconcileSolonyRoadmapMergeConflictSteps(root, normalizedPaths) {
-  const allowed = new Set(['.solony/ROADMAP.md', '.solony/workspace.json']);
-  if (!normalizedPaths.every((p) => allowed.has(p))) {
-    return false;
-  }
-
-  const roadmapRel = '.solony/ROADMAP.md';
-  const roadmapFull = join(root, '.solony', 'ROADMAP.md');
-
-  if (normalizedPaths.includes(roadmapRel)) {
-    const baseRaw = (yield* readGitIndexStageSteps(root, 1, roadmapRel)) || '';
-    const oursRaw = yield* readGitIndexStageSteps(root, 2, roadmapRel);
-    const theirsRaw = yield* readGitIndexStageSteps(root, 3, roadmapRel);
-    if (oursRaw === null || theirsRaw === null) {
-      return false;
-    }
-
-    writeFileAtomic(roadmapFull, oursRaw);
-    const baseMap = new Map(parseRoadmapMarkdown(baseRaw).map((item) => [item.id, item]));
-    const oursMap = new Map(parseRoadmapMarkdown(oursRaw).map((item) => [item.id, item]));
-    const theirsItems = parseRoadmapMarkdown(theirsRaw);
-
-    for (const tItem of theirsItems) {
-      const baseItem = baseMap.get(tItem.id);
-      const oursItem = oursMap.get(tItem.id);
-      const tHasSubTasks = Array.isArray(tItem.subTasks) && tItem.subTasks.length > 0;
-
-      if (!oursItem || !tHasSubTasks) {
-        const tChanged = !baseItem || tItem.status !== baseItem.status;
-        if (!oursItem || tChanged) {
-          const oursRank = oursItem ? (STATUS_RANK[oursItem.status] ?? 0) : -1;
-          const theirsRank = STATUS_RANK[tItem.status] ?? 0;
-          const winningStatus = oursRank >= theirsRank ? oursItem.status : tItem.status;
-          updateRoadmapMarkdownInPlace(roadmapFull, {
-            id: tItem.id,
-            title: tItem.title,
-            status: winningStatus,
-            targetDate: tItem.targetDate,
-            timeframe: tItem.timeframe,
-            horizon: tItem.horizon
-          });
-        }
-      }
-
-      if (tHasSubTasks) {
-        const baseSubMap = new Map((baseItem?.subTasks || []).map((st) => [st.id, st]));
-        const oursSubMap = new Map((oursItem?.subTasks || []).map((st) => [st.id, st]));
-        for (const st of tItem.subTasks) {
-          const baseSub = baseSubMap.get(st.id);
-          const oursSub = oursSubMap.get(st.id);
-          if (!oursSub) continue;
-          if (st.done && !oursSub.done && (!baseSub || !baseSub.done)) {
-            updateRoadmapMarkdownInPlace(roadmapFull, {
-              id: st.id,
-              title: st.title,
-              status: 'SHIPPED'
-            });
-          }
-        }
-      }
-    }
-  }
-
-  const wsRel = '.solony/workspace.json';
-  const wsFull = join(root, '.solony', 'workspace.json');
-  if (normalizedPaths.includes(wsRel)) {
-    const oursWsRaw = yield* readGitIndexStageSteps(root, 2, wsRel);
-    const theirsWsRaw = yield* readGitIndexStageSteps(root, 3, wsRel);
-    const candidateRaw = oursWsRaw !== null ? oursWsRaw : theirsWsRaw;
-    if (candidateRaw === null) {
-      return false;
-    }
-    let parsedWs = null;
-    try {
-      parsedWs = JSON.parse(candidateRaw);
-    } catch {
-      return false;
-    }
-    if (!parsedWs || typeof parsedWs !== 'object' || Array.isArray(parsedWs)) {
-      return false;
-    }
-    if (existsSync(roadmapFull)) {
-      const mdContent = readFileSync(roadmapFull, 'utf8').replace(/\0/g, '');
-      parsedWs.roadmap = parseRoadmapMarkdown(mdContent);
-    }
-    writeJsonAtomic(wsFull, parsedWs);
-  }
-
-  yield { args: ['-C', root, 'add', '--', ...normalizedPaths], pipeStderr: true, timeoutMs: 30_000 };
-  const remaining = yield* listUnmergedPathsSteps(root);
-  if (remaining.length > 0) {
-    return false;
-  }
-
-  yield { args: ['-C', root, 'commit', '--no-edit'], pipeStderr: true, timeoutMs: 30_000 };
-  return true;
-}
-
-/**
- * Semantically reconciles merge conflicts that are strictly limited to `.solony/ROADMAP.md`
- * and/or `.solony/workspace.json` during an active Git merge.
- * Preserves completed/shipped milestone checkboxes across both branches and commits the merge.
- * @param {string} canonicalRoot
- * @param {string[]} unmergedPaths
- * @returns {boolean} True if all conflicts were Solony roadmap metadata and were resolved & committed.
- */
-export function reconcileSolonyRoadmapMergeConflict(canonicalRoot, unmergedPaths) {
-  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
-    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
-  }
-  if (!Array.isArray(unmergedPaths) || unmergedPaths.length === 0 || unmergedPaths.some((p) => typeof p !== 'string' || !p.trim())) {
-    throw new TypeError('CRITICAL: unmergedPaths must be a non-empty Array of non-empty strings.');
-  }
-
-  const root = normalizePath(canonicalRoot);
-  if (!existsSync(root)) {
-    throw new Error(`CRITICAL: canonicalRoot does not exist on disk: '${root}'.`);
-  }
-
-  const normalizedPaths = unmergedPaths.map((p) => p.trim().replace(/\\/g, '/'));
-  return runGitStepsSync(reconcileSolonyRoadmapMergeConflictSteps(root, normalizedPaths));
 }
 
 /**

@@ -12,8 +12,8 @@ import {
   resolveSessionGitState,
   ensureGitExclude,
   cleanupBrokenWorktreeDir,
-  ensureRoadmapWorktree,
-  ensureRoadmapWorktreeAsync,
+  ensureWorktree,
+  ensureWorktreeAsync,
   commitSessionChanges,
   pushSessionBranch,
   mergeSessionBranch,
@@ -25,8 +25,7 @@ import {
   classifyGitActionError,
   isSolonyMetadataPath,
   listDirtyRepoPaths,
-  listBranchModifiedPaths,
-  reconcileSolonyRoadmapMergeConflict
+  listBranchModifiedPaths
 } from '../src/core/git-resolver.mjs';
 import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
 
@@ -115,7 +114,7 @@ test('ensureGitExclude - Failure Path 2: non-existent root throws Error', () => 
   });
 });
 
-test('ensureRoadmapWorktree - Happy Path: creates isolated git worktree on feat/<slug> branch', () => {
+test('ensureWorktree - Happy Path: creates isolated git worktree on feat/<slug> branch', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-wt-test-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
@@ -125,10 +124,10 @@ test('ensureRoadmapWorktree - Happy Path: creates isolated git worktree on feat/
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R7.1', 'Jimi Hendrix Show');
+    const wt = ensureWorktree(tmpDir, 'issue-71', 'Jimi Hendrix Show');
     assert.equal(wt.isLinkedWorktree, true);
-    assert.equal(wt.branchName, 'feat/r7-1-jimi-hendrix-show');
-    assert.equal(wt.git.branch, 'feat/r7-1-jimi-hendrix-show');
+    assert.equal(wt.branchName, 'feat/issue-71-jimi-hendrix-show');
+    assert.equal(wt.git.branch, 'feat/issue-71-jimi-hendrix-show');
     assert.equal(wt.git.isMerged, false);
     assert.ok(fs.existsSync(path.join(wt.worktreePath, 'README.md')));
   } finally {
@@ -136,10 +135,10 @@ test('ensureRoadmapWorktree - Happy Path: creates isolated git worktree on feat/
   }
 });
 
-test('ensureRoadmapWorktree - Failure Path 1 & 2: invalid arguments or missing root throw errors', () => {
-  assert.throws(() => ensureRoadmapWorktree('', 'R1', 'Title'), /CRITICAL: canonicalRoot must be a non-empty string/);
-  assert.throws(() => ensureRoadmapWorktree('C:/tmp', '', 'Title'), /CRITICAL: roadmapItemId must be a non-empty string/);
-  assert.throws(() => ensureRoadmapWorktree('C:/non_existent_solony_dir_999999', 'R1', 'Title'), /CRITICAL: canonicalRoot does not exist/);
+test('ensureWorktree - Failure Path 1 & 2: invalid arguments or missing root throw errors', () => {
+  assert.throws(() => ensureWorktree('', 'issue-1', 'Title'), /CRITICAL: canonicalRoot must be a non-empty string/);
+  assert.throws(() => ensureWorktree('C:/tmp', '', 'Title'), /CRITICAL: worktreeKey must be a non-empty string/);
+  assert.throws(() => ensureWorktree('C:/non_existent_solony_dir_999999', 'issue-1', 'Title'), /CRITICAL: canonicalRoot does not exist/);
 });
 
 test('resolveSessionGitState & getGitMetadata - Happy Path: detects aheadCount, uncommittedFiles, and merged worktree status', () => {
@@ -152,7 +151,7 @@ test('resolveSessionGitState & getGitMetadata - Happy Path: detects aheadCount, 
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R1', 'Tab Feature');
+    const wt = ensureWorktree(tmpDir, 'issue-1', 'Tab Feature');
     assert.equal(wt.git.isMerged, false);
     assert.equal(wt.git.aheadCount, 0);
     assert.equal(wt.git.uncommittedFiles, 0);
@@ -208,7 +207,7 @@ test('cleanupSessionWorktree - Happy Path: prunes linked worktree, sets branch t
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R7', 'Git Cleanup');
+    const wt = ensureWorktree(tmpDir, 'issue-7', 'Git Cleanup');
     fs.writeFileSync(path.join(wt.worktreePath, 'cleanup.txt'), 'clean me\n', 'utf8');
     execFileSync('git', ['add', 'cleanup.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'feat(r7): add cleanup'], { cwd: wt.worktreePath, stdio: 'ignore' });
@@ -298,7 +297,7 @@ test('cleanupSessionWorktree - Failure Path 1 & 2: invalid arguments, unmerged b
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R7', 'Dirty Branch');
+    const wt = ensureWorktree(tmpDir, 'issue-7', 'Dirty Branch');
     const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const convId = 'sess-dirty-001';
@@ -339,7 +338,7 @@ test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linke
     fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Repo\n', 'utf8');
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
-    const wt = ensureRoadmapWorktree(tmpDir, 'R8.1', 'Fast Root');
+    const wt = ensureWorktree(tmpDir, 'issue-81', 'Fast Root');
     fs.mkdirSync(path.join(wt.worktreePath, 'nested', 'dir'), { recursive: true });
 
     // With git unreachable, only the filesystem-based resolution can produce isGitRepo: true.
@@ -393,7 +392,7 @@ test('mergeSessionBranch (R10.1 / #9) - Happy Path: merges clean ahead feature b
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R10', 'UI Merge Workflow');
+    const wt = ensureWorktree(tmpDir, 'issue-9', 'UI Merge Workflow');
     fs.writeFileSync(path.join(wt.worktreePath, 'merge-feature.txt'), 'merged via UI\n', 'utf8');
     execFileSync('git', ['add', 'merge-feature.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'feat(r10): add merge feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
@@ -444,7 +443,7 @@ test('mergeSessionBranch (R10.1 / #9) - Failure Path 1 & 2: validates inputs, re
     execFileSync('git', ['add', 'shared.txt'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R10', 'Conflict Test');
+    const wt = ensureWorktree(tmpDir, 'issue-9', 'Conflict Test');
     const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
     const convId = 'sess-conflict-001';
@@ -502,7 +501,7 @@ test('commitSessionChanges (#21) - Happy Path: stages and commits dirty files in
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R3', 'Compact Git Popover');
+    const wt = ensureWorktree(tmpDir, 'issue-21', 'Compact Git Popover');
     fs.writeFileSync(path.join(wt.worktreePath, 'popover.js'), 'export const ok = true;\n', 'utf8');
     fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), '# Updated\n', 'utf8');
 
@@ -519,8 +518,8 @@ test('commitSessionChanges (#21) - Happy Path: stages and commits dirty files in
     fs.writeFileSync(sessFile, JSON.stringify({
       conversationId: convId,
       tier: 'ATOMIC',
-      title: '[R3] Compact Git Popover',
-      roadmapItemId: 'R3',
+      title: '[#21] Compact Git Popover',
+      issue: '#21',
       workspaceRoot: normalizePath(tmpDir),
       worktreePath: wt.worktreePath,
       isLinkedWorktree: true,
@@ -530,12 +529,12 @@ test('commitSessionChanges (#21) - Happy Path: stages and commits dirty files in
     const res = commitSessionChanges(tmpDir, convId);
     assert.equal(res.conversationId, convId);
     assert.equal(res.branch, wt.branchName);
-    assert.equal(res.commitMessage, 'feat(r3): update Compact Git Popover');
+    assert.equal(res.commitMessage, 'feat: update Compact Git Popover');
     assert.equal(res.pushed, false);
     assert.equal(res.session.git.uncommittedFiles, 0);
     assert.deepEqual(res.session.git.dirtyFiles, []);
     assert.equal(res.session.git.aheadCount, 1);
-    assert.match(res.lastCommit, /feat\(r3\): update Compact Git Popover/);
+    assert.match(res.lastCommit, /feat: update Compact Git Popover/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -673,9 +672,9 @@ test('createGitActionError & classifyGitActionError - Happy Path & Failure Paths
   assert.throws(() => classifyGitActionError({}), { name: 'TypeError', message: /CRITICAL:/ });
 });
 
-test('isSolonyMetadataPath, listDirtyRepoPaths, listBranchModifiedPaths & reconcileSolonyRoadmapMergeConflict - Happy & Failure Paths', () => {
-  assert.equal(isSolonyMetadataPath('.solony/ROADMAP.md'), true);
-  assert.equal(isSolonyMetadataPath('.solony\\workspace.json'), true);
+test('isSolonyMetadataPath, listDirtyRepoPaths & listBranchModifiedPaths - Happy & Failure Paths', () => {
+  assert.equal(isSolonyMetadataPath('.solony/workspace.json'), true);
+  assert.equal(isSolonyMetadataPath('.solony\\program.json'), true);
   assert.equal(isSolonyMetadataPath('.solony/worktrees/r9/file.js'), false);
   assert.equal(isSolonyMetadataPath('.solony/sessions/abc.json'), false);
   assert.equal(isSolonyMetadataPath('src/core/index.mjs'), false);
@@ -686,48 +685,33 @@ test('isSolonyMetadataPath, listDirtyRepoPaths, listBranchModifiedPaths & reconc
   assert.throws(() => listDirtyRepoPaths(path.join(os.tmpdir(), 'missing-dir-999')), { name: 'Error', message: /CRITICAL:/ });
   assert.throws(() => listBranchModifiedPaths('', 'main', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => listBranchModifiedPaths(os.tmpdir(), '', 'feat/x'), { name: 'TypeError', message: /CRITICAL:/ });
-  assert.throws(() => reconcileSolonyRoadmapMergeConflict('', ['.solony/ROADMAP.md']), { name: 'TypeError', message: /CRITICAL:/ });
-  assert.throws(() => reconcileSolonyRoadmapMergeConflict(os.tmpdir(), []), { name: 'TypeError', message: /CRITICAL:/ });
 
   const tmpDir = initTempGitRepo('solony-helpers-');
   try {
     fs.mkdirSync(path.join(tmpDir, '.solony'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'base.txt'), 'a\n', 'utf8');
-    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'workspace.json'), '{"workspaceId":"demo"}\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
 
-    execFileSync('git', ['checkout', '-b', 'feat/r2'], { cwd: tmpDir, stdio: 'ignore' });
-    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [x] **[R2]** Second [#2]\n', 'utf8');
+    execFileSync('git', ['checkout', '-b', 'feat/issue-2'], { cwd: tmpDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(tmpDir, 'feature.txt'), 'feat\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'complete r2'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'complete #2'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const modified = listBranchModifiedPaths(tmpDir, 'main', 'feat/r2');
-    assert.deepEqual(modified.sort(), ['.solony/ROADMAP.md', 'feature.txt']);
+    const modified = listBranchModifiedPaths(tmpDir, 'main', 'feat/issue-2');
+    assert.deepEqual(modified.sort(), ['feature.txt']);
 
     execFileSync('git', ['checkout', 'main'], { cwd: tmpDir, stdio: 'ignore' });
-    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [x] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
-    execFileSync('git', ['add', '.solony/ROADMAP.md'], { cwd: tmpDir, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'complete r1'], { cwd: tmpDir, stdio: 'ignore' });
-
     fs.writeFileSync(path.join(tmpDir, 'untracked-note.txt'), 'temp', 'utf8');
     assert.deepEqual(listDirtyRepoPaths(tmpDir), ['untracked-note.txt']);
     fs.rmSync(path.join(tmpDir, 'untracked-note.txt'));
-
-    // Trigger conflict only on .solony/ROADMAP.md and reconcile semantically
-    assert.throws(() => execFileSync('git', ['merge', '--no-ff', 'feat/r2'], { cwd: tmpDir, stdio: 'ignore' }));
-    const resolved = reconcileSolonyRoadmapMergeConflict(tmpDir, ['.solony/ROADMAP.md']);
-    assert.equal(resolved, true);
-    const mergedRoadmap = fs.readFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), 'utf8');
-    assert.match(mergedRoadmap, /- \[x\] \*\*\[R1\]\*\*/);
-    assert.match(mergedRoadmap, /- \[x\] \*\*\[R2\]\*\*/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('ensureGitExclude ignores .solony/board-order.json and .solony/issues.json; ensureRoadmapWorktree strips tags', () => {
+test('ensureGitExclude ignores .solony/board-order.json and .solony/issues.json; ensureWorktree strips tags', () => {
   const tmpDir = initTempGitRepo('solony-exclude-wt-');
   try {
     fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Repo\n', 'utf8');
@@ -739,29 +723,28 @@ test('ensureGitExclude ignores .solony/board-order.json and .solony/issues.json;
     assert.ok(excludeContent.includes('.solony/board-order.json'));
     assert.ok(excludeContent.includes('.solony/issues.json'));
 
-    const res = ensureRoadmapWorktree(tmpDir, 'R9', '[R9][#32] Make Worktree Merging Resilient');
-    assert.ok(res.worktreePath.endsWith('/.solony/worktrees/r9-make-worktree-merging-resilient'));
-    assert.equal(res.branchName, 'feat/r9-make-worktree-merging-resilient');
-    assert.ok(!res.branchName.includes('r9-r9'));
+    const res = ensureWorktree(tmpDir, 'issue-32', '[#32] Make Worktree Merging Resilient');
+    assert.ok(res.worktreePath.endsWith('/.solony/worktrees/issue-32-make-worktree-merging-resil'));
+    assert.equal(res.branchName, 'feat/issue-32-make-worktree-merging-resil');
+    assert.ok(!res.branchName.includes('issue-32-32'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, overlapping solony reconciliation, overlapping user file rejection & stashDirtyRoot, WRONG_BASE_BRANCH & checkoutBaseBranch, and MERGE_CONFLICT restore', () => {
+test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, solony metadata auto-commit, overlapping user file rejection & stashDirtyRoot, WRONG_BASE_BRANCH & checkoutBaseBranch, and MERGE_CONFLICT restore', () => {
   const tmpDir = initTempGitRepo('solony-merge-resilience-');
   try {
     fs.mkdirSync(path.join(tmpDir, '.solony', 'sessions'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'src-main.txt'), 'v1\n', 'utf8');
     fs.writeFileSync(path.join(tmpDir, 'src-other.txt'), 'other v1\n', 'utf8');
-    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'workspace.json'), '{"workspaceId":"ws","name":"V1"}\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir, stdio: 'ignore' });
 
-    // 1) Non-overlapping dirty modified + untracked files on main auto-stash and re-apply
-    const wt1 = ensureRoadmapWorktree(tmpDir, 'R1', 'First');
+    // 1) Non-overlapping dirty modified + untracked files + .solony metadata on main auto-commit/stash and re-apply
+    const wt1 = ensureWorktree(tmpDir, 'issue-1', 'First');
     fs.writeFileSync(path.join(wt1.worktreePath, 'src-main.txt'), 'v2 from r1\n', 'utf8');
-    fs.writeFileSync(path.join(wt1.worktreePath, '.solony', 'ROADMAP.md'), '# Roadmap\n- [x] **[R1]** First [#1]\n- [ ] **[R2]** Second [#2]\n', 'utf8');
     execFileSync('git', ['add', '-A'], { cwd: wt1.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'r1 work'], { cwd: wt1.worktreePath, stdio: 'ignore' });
 
@@ -775,27 +758,23 @@ test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, 
       git: getGitMetadata(wt1.worktreePath)
     }, null, 2), 'utf8');
 
-    // Dirty non-overlapping file + untracked file + overlapping .solony/ROADMAP.md change on main!
     fs.writeFileSync(path.join(tmpDir, 'src-other.txt'), 'dirty unrelated edit\n', 'utf8');
     fs.writeFileSync(path.join(tmpDir, 'scratch-note.txt'), 'untracked scratch\n', 'utf8');
-    fs.writeFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R1]** First [#1]\n- [x] **[R2]** Second [#2]\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.solony', 'workspace.json'), '{"workspaceId":"ws","name":"V2"}\n', 'utf8');
 
     clearSessionGitStateCache();
     const merge1 = mergeSessionBranch(tmpDir, conv1);
     assert.equal(merge1.merged, true);
     assert.equal(merge1.autoStashed, true);
-    assert.equal(merge1.autoCommittedSolony, true);
+    assert.equal(merge1.autoCommittedSolony, false);
     assert.equal(fs.readFileSync(path.join(tmpDir, 'src-main.txt'), 'utf8').replace(/\r\n/g, '\n'), 'v2 from r1\n');
     assert.equal(fs.readFileSync(path.join(tmpDir, 'src-other.txt'), 'utf8').replace(/\r\n/g, '\n'), 'dirty unrelated edit\n');
     assert.equal(fs.readFileSync(path.join(tmpDir, 'scratch-note.txt'), 'utf8').replace(/\r\n/g, '\n'), 'untracked scratch\n');
-    const rmAfter1 = fs.readFileSync(path.join(tmpDir, '.solony', 'ROADMAP.md'), 'utf8');
-    assert.match(rmAfter1, /- \[x\] \*\*\[R1\]\*\*/);
-    assert.match(rmAfter1, /- \[x\] \*\*\[R2\]\*\*/);
     fs.rmSync(path.join(tmpDir, 'scratch-note.txt'));
     execFileSync('git', ['checkout', '--', 'src-other.txt'], { cwd: tmpDir, stdio: 'ignore' });
 
     // 2) Overlapping dirty user file throws DIRTY_CANONICAL_ROOT; stashDirtyRoot recovers
-    const wt2 = ensureRoadmapWorktree(tmpDir, 'R3', 'Overlap');
+    const wt2 = ensureWorktree(tmpDir, 'issue-3', 'Overlap');
     fs.writeFileSync(path.join(wt2.worktreePath, 'src-other.txt'), 'from r3\n', 'utf8');
     execFileSync('git', ['add', 'src-other.txt'], { cwd: wt2.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'r3 edit'], { cwd: wt2.worktreePath, stdio: 'ignore' });
@@ -823,7 +802,7 @@ test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, 
     assert.equal(fs.readFileSync(path.join(tmpDir, 'src-other.txt'), 'utf8').replace(/\r\n/g, '\n'), 'from r3\n');
 
     // 3) WRONG_BASE_BRANCH & checkoutBaseBranch
-    const wt3 = ensureRoadmapWorktree(tmpDir, 'R4', 'WrongBase');
+    const wt3 = ensureWorktree(tmpDir, 'issue-4', 'WrongBase');
     fs.writeFileSync(path.join(wt3.worktreePath, 'r4.txt'), 'r4 content\n', 'utf8');
     execFileSync('git', ['add', 'r4.txt'], { cwd: wt3.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'r4 commit'], { cwd: wt3.worktreePath, stdio: 'ignore' });
@@ -851,7 +830,7 @@ test('mergeSessionBranch resilience: non-overlapping dirty root auto-stash/pop, 
     assert.equal(execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: tmpDir, encoding: 'utf8' }).trim(), 'main');
 
     // 4) MERGE_CONFLICT restores auto-stashed non-overlapping dirty files on main
-    const wt4 = ensureRoadmapWorktree(tmpDir, 'R5', 'TrueConflict');
+    const wt4 = ensureWorktree(tmpDir, 'issue-5', 'TrueConflict');
     fs.writeFileSync(path.join(wt4.worktreePath, 'src-main.txt'), 'conflicting branch edit\n', 'utf8');
     execFileSync('git', ['add', 'src-main.txt'], { cwd: wt4.worktreePath, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'r5 conflict'], { cwd: wt4.worktreePath, stdio: 'ignore' });
@@ -895,10 +874,10 @@ test('R17.1 (#48) resolveSessionGitState, commitSessionChanges & pushSessionBran
     execFileSync('git', ['remote', 'add', 'origin', remoteDir], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: tmpDir, stdio: 'ignore' });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R17', 'Commit Push Main');
+    const wt = ensureWorktree(tmpDir, 'issue-48', 'Commit Push Main');
     fs.writeFileSync(path.join(wt.worktreePath, 'feature.txt'), 'worktree change\n', 'utf8');
     execFileSync('git', ['add', 'feature.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'feat(r17): add feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: add feature'], { cwd: wt.worktreePath, stdio: 'ignore' });
 
     const sessionsDir = path.join(tmpDir, '.solony', 'sessions');
     fs.mkdirSync(sessionsDir, { recursive: true });
@@ -906,8 +885,8 @@ test('R17.1 (#48) resolveSessionGitState, commitSessionChanges & pushSessionBran
     fs.writeFileSync(path.join(sessionsDir, `${convId}.json`), JSON.stringify({
       conversationId: convId,
       tier: 'ATOMIC',
-      title: '[R17] Commit Push Main',
-      roadmapItemId: 'R17',
+      title: '[#48] Commit Push Main',
+      issue: '#48',
       workspaceRoot: normalizePath(tmpDir),
       worktreePath: wt.worktreePath,
       isLinkedWorktree: true,
@@ -1048,7 +1027,7 @@ test('R17.1 (#48) pushSessionBranch - Failure Path 1 & 2: validates input types,
   }
 });
 
-test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Happy Path: removes empty half-initialized dir, provisions worktree non-blockingly, and reuses existing worktree', async () => {
+test('cleanupBrokenWorktreeDir & ensureWorktreeAsync (R31 / #63) - Happy Path: removes empty half-initialized dir, provisions worktree non-blockingly, and reuses existing worktree', async () => {
   const tmpDir = initTempGitRepo('solony-r31-async-wt-');
   try {
     fs.writeFileSync(path.join(tmpDir, 'README.md'), '# R31\n', 'utf8');
@@ -1056,7 +1035,7 @@ test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Happy 
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpDir, stdio: 'ignore' });
 
     // Pre-create an empty half-initialized directory lacking .git to simulate an interrupted prior launch
-    const brokenDir = path.join(tmpDir, '.solony', 'worktrees', 'r31-make-worker-launch-non-blocking');
+    const brokenDir = path.join(tmpDir, '.solony', 'worktrees', 'issue-63-make-worker-launch-non-blockin');
     fs.mkdirSync(brokenDir, { recursive: true });
     assert.equal(cleanupBrokenWorktreeDir(brokenDir), true);
     assert.equal(fs.existsSync(brokenDir), false);
@@ -1068,24 +1047,24 @@ test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Happy 
     assert.equal(cleanupBrokenWorktreeDir(populatedDir), false);
     assert.equal(fs.existsSync(populatedDir), true);
 
-    // Recreate empty broken worktree dir right before ensureRoadmapWorktreeAsync to prove automatic recovery
+    // Recreate empty broken worktree dir right before ensureWorktreeAsync to prove automatic recovery
     fs.mkdirSync(brokenDir, { recursive: true });
     let timerFiredWhileRunning = false;
     const timer = setTimeout(() => {
       timerFiredWhileRunning = true;
     }, 1);
 
-    const wt = await ensureRoadmapWorktreeAsync(tmpDir, 'R31', 'Make Worker Launch Non-Blocking [#63]');
+    const wt = await ensureWorktreeAsync(tmpDir, 'issue-63', 'Make Worker Launch Non-Blocking [#63]');
     clearTimeout(timer);
     assert.equal(wt.isLinkedWorktree, true);
-    assert.equal(wt.branchName, 'feat/r31-make-worker-launch-non-blocking');
+    assert.equal(wt.branchName, 'feat/issue-63-make-worker-launch-non-bloc');
     assert.ok(fs.existsSync(path.join(wt.worktreePath, '.git')));
-    assert.equal(wt.git.branch, 'feat/r31-make-worker-launch-non-blocking');
+    assert.equal(wt.git.branch, 'feat/issue-63-make-worker-launch-non-bloc');
     assert.equal(timerFiredWhileRunning, true, 'event loop timers must run while async git worktree add executes');
 
-    // Valid linked worktree is preserved by cleanupBrokenWorktreeDir and reused by ensureRoadmapWorktreeAsync
+    // Valid linked worktree is preserved by cleanupBrokenWorktreeDir and reused by ensureWorktreeAsync
     assert.equal(cleanupBrokenWorktreeDir(wt.worktreePath), false);
-    const reused = await ensureRoadmapWorktreeAsync(tmpDir, 'R31', 'Make Worker Launch Non-Blocking [#63]');
+    const reused = await ensureWorktreeAsync(tmpDir, 'issue-63', 'Make Worker Launch Non-Blocking [#63]');
     assert.equal(reused.worktreePath, wt.worktreePath);
     assert.equal(reused.isLinkedWorktree, true);
   } finally {
@@ -1093,7 +1072,7 @@ test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Happy 
   }
 });
 
-test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Failure Paths 1 & 2: invalid arguments throw TypeError/Error', async () => {
+test('cleanupBrokenWorktreeDir & ensureWorktreeAsync (R31 / #63) - Failure Paths 1 & 2: invalid arguments throw TypeError/Error', async () => {
   assert.throws(() => cleanupBrokenWorktreeDir(''), {
     name: 'TypeError',
     message: /CRITICAL: worktreePath must be a non-empty string\./
@@ -1104,15 +1083,15 @@ test('cleanupBrokenWorktreeDir & ensureRoadmapWorktreeAsync (R31 / #63) - Failur
   });
 
   await assert.rejects(
-    () => ensureRoadmapWorktreeAsync('', 'R31', 'Title'),
+    () => ensureWorktreeAsync('', 'issue-63', 'Title'),
     { name: 'TypeError', message: /CRITICAL: canonicalRoot must be a non-empty string\./ }
   );
   await assert.rejects(
-    () => ensureRoadmapWorktreeAsync(path.join(os.tmpdir(), 'nonexistent-r31-dir-99999'), 'R31', 'Title'),
+    () => ensureWorktreeAsync(path.join(os.tmpdir(), 'nonexistent-r31-dir-99999'), 'issue-63', 'Title'),
     { name: 'Error', message: /CRITICAL: canonicalRoot does not exist/ }
   );
   await assert.rejects(
-    () => ensureRoadmapWorktreeAsync(os.tmpdir(), 'R31', 'Title', { execFileFn: 'not-a-fn' }),
+    () => ensureWorktreeAsync(os.tmpdir(), 'issue-63', 'Title', { execFileFn: 'not-a-fn' }),
     { name: 'TypeError', message: /CRITICAL: options\.execFileFn must be a function when provided\./ }
   );
 });

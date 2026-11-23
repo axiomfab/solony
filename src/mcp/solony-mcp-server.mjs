@@ -10,14 +10,6 @@ import {
   setSessionProgress,
   updateSessionFields
 } from '../core/session-mutations.mjs';
-import {
-  addRoadmapItem,
-  getWorkspaceRoadmap,
-  linkRoadmapIssues,
-  setRoadmapItemModel,
-  setRoadmapItemStatus,
-  setRoadmapItemWave
-} from '../core/roadmap-mutations.mjs';
 import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
 import {
   closeWorkspaceIssue,
@@ -29,7 +21,7 @@ import {
 
 /**
  * Solony MCP service: dependency-free stdio JSON-RPC 2.0 server (newline-delimited) that exposes
- * validated session, roadmap, and GitHub issue mutations so agents never edit `.solony/` files directly.
+ * validated workspace, session, model catalog, and GitHub issue mutations so agents never edit `.solony/` files directly.
  */
 
 export const PROTOCOL_VERSION = '2024-11-05';
@@ -45,7 +37,7 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
  */
 
 /**
- * Picks the workspace-config projection returned to agents (omits the roadmap array, which is read via solony_get_roadmap).
+ * Picks the workspace-config projection returned to agents.
  * @param {Record<string, unknown>} workspace
  * @returns {Record<string, unknown>}
  */
@@ -65,7 +57,7 @@ function summarizeWorkspaceConfig(workspace) {
  * @returns {Record<string, unknown>}
  */
 function summarizeSession(session) {
-  const keys = ['conversationId', 'tier', 'title', 'annotationTitle', 'roadmapItemId', 'issue', 'issues', 'issuesExplicit', 'status', 'progress', 'worktreePath', 'git', 'updatedAt'];
+  const keys = ['conversationId', 'tier', 'title', 'annotationTitle', 'issue', 'issues', 'issuesExplicit', 'status', 'progress', 'worktreePath', 'git', 'updatedAt'];
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const k of keys) {
@@ -146,7 +138,7 @@ export function executeToolCall(name, args, context = {}) {
       return { session: summarizeSession(detachSessionIssues(workspacePath, conversationId, /** @type {number|string|Array<number|string>} */ (args.issues), mutationOptions)) };
     case 'solony_update_session': {
       const patch = {};
-      for (const k of ['title', 'roadmapItemId', 'tier']) {
+      for (const k of ['title', 'tier']) {
         if (args[k] !== undefined) patch[k] = args[k];
       }
       return { session: summarizeSession(updateSessionFields(workspacePath, conversationId, patch, mutationOptions)) };
@@ -165,45 +157,6 @@ export function executeToolCall(name, args, context = {}) {
       );
       return { session: summarizeSession(session) };
     }
-    case 'solony_get_roadmap': {
-      const rmOpts = {};
-      for (const k of ['status', 'wave', 'sortBy']) {
-        if (args[k] !== undefined) rmOpts[k] = args[k];
-      }
-      return getWorkspaceRoadmap(workspacePath, rmOpts);
-    }
-    case 'solony_set_roadmap_status':
-      return setRoadmapItemStatus(workspacePath, {
-        id: /** @type {string} */ (args.id),
-        status: /** @type {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} */ (args.status),
-        ...(args.cascadeSubTasks !== undefined ? { cascadeSubTasks: /** @type {boolean} */ (args.cascadeSubTasks) } : {})
-      });
-    case 'solony_add_roadmap_item': {
-      const addParams = /** @type {{ title: string, id?: string|null, parentId?: string|null, status?: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', issues?: number|string|Array<number|string>|null, wave?: string|number|null, recommendedModel?: string|null, targetDate?: string|null, timeframe?: string|null }} */ ({
-        title: /** @type {string} */ (args.title)
-      });
-      for (const k of ['id', 'parentId', 'status', 'issues', 'wave', 'recommendedModel', 'targetDate', 'timeframe']) {
-        if (args[k] !== undefined) addParams[k] = args[k];
-      }
-      const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
-      return addRoadmapItem(workspacePath, addParams, modelOpts);
-    }
-    case 'solony_set_roadmap_wave':
-      return setRoadmapItemWave(workspacePath, {
-        id: /** @type {string} */ (args.id),
-        wave: /** @type {string|number|null} */ (args.wave)
-      });
-    case 'solony_set_roadmap_model': {
-      const modelOpts = Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {};
-      return setRoadmapItemModel(
-        workspacePath,
-        {
-          id: /** @type {string} */ (args.id),
-          recommendedModel: /** @type {string|null} */ (args.recommendedModel)
-        },
-        modelOpts
-      );
-    }
     case 'solony_get_available_models': {
       if (args.workspacePath !== undefined && (typeof args.workspacePath !== 'string' || !args.workspacePath.trim())) {
         throw new TypeError('CRITICAL: workspacePath must be a non-empty string when provided.');
@@ -214,12 +167,6 @@ export function executeToolCall(name, args, context = {}) {
         ...(context.brainDir !== undefined ? { brainDir: context.brainDir } : {})
       });
     }
-    case 'solony_link_roadmap_issue':
-      return linkRoadmapIssues(workspacePath, {
-        id: /** @type {string} */ (args.id),
-        issues: /** @type {number|string|Array<number|string>} */ (args.issues),
-        ...(args.action !== undefined ? { action: /** @type {'add'|'remove'} */ (args.action) } : {})
-      });
     case 'solony_list_issues': {
       const listOpts = {};
       for (const k of ['state', 'type', 'wave', 'bundle', 'priority', 'sortBy', 'forceRefresh']) {

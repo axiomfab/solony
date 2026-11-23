@@ -1,7 +1,7 @@
 /**
  * @file card-ordering.mjs
  * Provides deterministic, stable ordering algorithms for Solony Board & Tray cards.
- * Supports configurable sorting modes (manual, recent, triage, progress, milestone)
+ * Supports configurable sorting modes (manual, recent, triage, progress)
  * while preserving stability against background live `updatedAt` polling updates.
  */
 
@@ -12,8 +12,7 @@ export const VALID_SORT_MODES = Object.freeze([
   'recent',
   'triage',
   'progress-desc',
-  'progress-asc',
-  'milestone'
+  'progress-asc'
 ]);
 
 export const DEFAULT_SORT_MODE = 'manual';
@@ -153,37 +152,6 @@ function resolveTriageRank(item) {
 }
 
 /**
- * Parses and extracts roadmap milestone metadata for chronological sorting.
- * @param {object} item
- * @returns {{ hasMilestone: boolean, major: number, minor: number, raw: string }}
- */
-function resolveMilestoneSortKey(item) {
-  let raw = '';
-  if (typeof item.roadmapItemId === 'string' && item.roadmapItemId.trim()) {
-    raw = item.roadmapItemId.trim();
-  } else {
-    const text = String(item.title || item.annotationTitle || item.summary || '');
-    const match = text.match(/\[(R\d+(?:\.\d+)?)\]/i);
-    if (match) {
-      raw = match[1];
-    }
-  }
-
-  if (!raw) {
-    return { hasMilestone: false, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: '' };
-  }
-
-  const numMatch = raw.match(/^R?(\d+)(?:\.(\d+))?$/i);
-  if (numMatch) {
-    const major = parseInt(numMatch[1], 10);
-    const minor = numMatch[2] ? parseInt(numMatch[2], 10) : 0;
-    return { hasMilestone: true, major, minor, raw: raw.toUpperCase() };
-  }
-
-  return { hasMilestone: true, major: Number.POSITIVE_INFINITY, minor: Number.POSITIVE_INFINITY, raw: raw.toUpperCase() };
-}
-
-/**
  * Resolves a primary identifier for tie-breaking.
  * @param {object} item
  * @returns {string}
@@ -219,7 +187,6 @@ export function buildCustomOrderMap(orderedIds) {
  * - 'triage': Pinned first, health triage rank (blocked -> waiting -> active in-progress -> idle in-progress -> completed), latest activity, tie-breaker.
  * - 'progress-desc': Pinned first, completion percent descending (100% -> 0%), latest activity, tie-breaker.
  * - 'progress-asc': Pinned first, completion percent ascending (0% -> 100%), latest activity, tie-breaker.
- * - 'milestone': Pinned first, roadmap milestone chronological (R1, R2, R10...), creation timestamp, tie-breaker.
  *
  * @param {Array<object>} cards
  * @param {object} [options={}]
@@ -297,28 +264,6 @@ export function sortBoardCards(cards, options = {}) {
       const bTime = resolveActivityTimestamp(b);
       if (aTime !== bTime) {
         return bTime - aTime;
-      }
-    } else if (sortMode === 'milestone') {
-      const aMs = resolveMilestoneSortKey(a);
-      const bMs = resolveMilestoneSortKey(b);
-      if (aMs.hasMilestone !== bMs.hasMilestone) {
-        return aMs.hasMilestone ? -1 : 1;
-      }
-      if (aMs.hasMilestone && bMs.hasMilestone) {
-        if (aMs.major !== bMs.major) {
-          return aMs.major - bMs.major;
-        }
-        if (aMs.minor !== bMs.minor) {
-          return aMs.minor - bMs.minor;
-        }
-        if (aMs.raw !== bMs.raw) {
-          return aMs.raw.localeCompare(bMs.raw, undefined, { numeric: true, sensitivity: 'base' });
-        }
-      }
-      const aCreated = resolveCreationTimestamp(a);
-      const bCreated = resolveCreationTimestamp(b);
-      if (aCreated !== bCreated) {
-        return bCreated.localeCompare(aCreated);
       }
     } else {
       // Manual / Custom

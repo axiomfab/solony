@@ -33,12 +33,11 @@ function makeWorkspace(sessionOverrides = {}) {
     workspaceRoot: root,
     tier: 'ATOMIC',
     title: 'Build MCP service',
-    roadmapItemId: 'R20',
     issue: '#50',
     issues: ['#50'],
     status: 'IN_PROGRESS',
     progress: { percent: 0, status: 'IN_PROGRESS', source: 'DERIVED' },
-    git: { branch: 'feat/r20', uncommittedFiles: 0 },
+    git: { branch: 'feat/issue-50', uncommittedFiles: 0 },
     ...sessionOverrides
   }, null, 2));
   return { root, annotationsDir, sessionFile, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
@@ -87,7 +86,6 @@ test('getSessionRecord - Happy Path: returns stored session', () => {
   const ws = makeWorkspace();
   try {
     const { session } = getSessionRecord(ws.root, CONV_ID);
-    assert.equal(session.roadmapItemId, 'R20');
     assert.deepEqual(session.issues, ['#50']);
   } finally {
     ws.cleanup();
@@ -121,8 +119,8 @@ test('attachSessionIssues - Happy Path: merges issues, clears issuesExplicit, sy
     assert.deepEqual(updated.issues, ['#3', '#8']);
     assert.equal(updated.issue, '#3');
     assert.equal(updated.issuesExplicit, false);
-    assert.equal(updated.annotationTitle, '[R20][#3][#8] Build MCP service');
-    assert.match(readPbtxt(ws.annotationsDir), /title:"\[R20\]\[#3\]\[#8\] Build MCP service"/);
+    assert.equal(updated.annotationTitle, '[#3][#8] Build MCP service');
+    assert.match(readPbtxt(ws.annotationsDir), /title:"\[#3\]\[#8\] Build MCP service"/);
     const again = attachSessionIssues(ws.root, CONV_ID, '#8, #50', { annotationsDir: ws.annotationsDir });
     assert.deepEqual(readJson(ws.sessionFile).issues, ['#3', '#8', '#50']);
     assert.deepEqual(again.issues, ['#3', '#8', '#50']);
@@ -164,7 +162,7 @@ test('detachSessionIssues - Happy Path: removes issues and marks explicit-empty 
     assert.deepEqual(last.issues, []);
     assert.equal(last.issue, null);
     assert.equal(last.issuesExplicit, true);
-    assert.equal(last.annotationTitle, '[R20] Build MCP service');
+    assert.equal(last.annotationTitle, 'Build MCP service');
   } finally {
     ws.cleanup();
   }
@@ -190,13 +188,12 @@ test('detachSessionIssues - Failure Path: rejects missing issues argument', () =
 });
 
 // updateSessionFields
-test('updateSessionFields - Happy Path: updates title and roadmap link and syncs pbtxt', () => {
+test('updateSessionFields - Happy Path: updates title and syncs pbtxt', () => {
   const ws = makeWorkspace();
   try {
-    const updated = updateSessionFields(ws.root, CONV_ID, { title: 'Ship MCP tools', roadmapItemId: 'R3.1' }, { annotationsDir: ws.annotationsDir });
+    const updated = updateSessionFields(ws.root, CONV_ID, { title: 'Ship MCP tools' }, { annotationsDir: ws.annotationsDir });
     assert.equal(updated.title, 'Ship MCP tools');
-    assert.equal(updated.roadmapItemId, 'R3.1');
-    assert.match(readPbtxt(ws.annotationsDir), /title:"\[R3\.1\]\[#50\] Ship MCP tools"/);
+    assert.match(readPbtxt(ws.annotationsDir), /title:"\[#50\] Ship MCP tools"/);
   } finally {
     ws.cleanup();
   }
@@ -214,23 +211,23 @@ test('updateSessionFields - Happy Path: demotes and re-promotes tier', () => {
   }
 });
 
-test('updateSessionFields - Failure Path: rejects empty patch and unknown fields', () => {
+test('updateSessionFields - Failure Path: rejects empty patch and unknown fields including legacy roadmapItemId', () => {
   const ws = makeWorkspace();
   try {
     assert.throws(() => updateSessionFields(ws.root, CONV_ID, {}), /CRITICAL: patch must include at least one/);
     assert.throws(() => updateSessionFields(ws.root, CONV_ID, /** @type {any} */ ({ progress: 5 })), /CRITICAL: Unsupported session field/);
+    assert.throws(() => updateSessionFields(ws.root, CONV_ID, /** @type {any} */ ({ roadmapItemId: 'R1' })), /CRITICAL: Unsupported session field/);
   } finally {
     ws.cleanup();
   }
 });
 
-test('updateSessionFields - Failure Path: rejects invalid roadmap id, tier, and title', () => {
+test('updateSessionFields - Failure Path: rejects invalid tier and title', () => {
   const ws = makeWorkspace();
   try {
-    assert.throws(() => updateSessionFields(ws.root, CONV_ID, { roadmapItemId: 'milestone-1' }), /CRITICAL: roadmapItemId/);
     assert.throws(() => updateSessionFields(ws.root, CONV_ID, /** @type {any} */ ({ tier: 'ARCHIVED' })), /CRITICAL: tier/);
     assert.throws(() => updateSessionFields(ws.root, CONV_ID, { title: '   ' }), /CRITICAL: title/);
-    assert.equal(readJson(ws.sessionFile).roadmapItemId, 'R20');
+    assert.equal(readJson(ws.sessionFile).title, 'Build MCP service');
   } finally {
     ws.cleanup();
   }

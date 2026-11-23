@@ -185,10 +185,7 @@
       ...(cardOpts && typeof cardOpts === 'object' ? cardOpts : {}),
       availableModels: Array.isArray(cardOpts?.availableModels)
         ? cardOpts.availableModels
-        : (Array.isArray(state.availableModels) ? state.availableModels : []),
-      roadmap: Array.isArray(cardOpts?.roadmap)
-        ? cardOpts.roadmap
-        : (Array.isArray(state.workspace?.roadmap) ? state.workspace.roadmap : [])
+        : (Array.isArray(state.availableModels) ? state.availableModels : [])
     };
 
     const sortFn = (renderers && typeof renderers.sortBoardCards === 'function')
@@ -323,7 +320,6 @@
       if (isReachable) {
         const board = wsEntry.board;
         const ws = board.workspace || {};
-        const roadmap = Array.isArray(ws.roadmap) ? ws.roadmap : [];
         const atomics = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
         const activeWorkersCount = atomics.length;
         const isIdle = activeWorkersCount === 0;
@@ -367,8 +363,7 @@
             ? cardOpts.availableModels
             : (Array.isArray(state.availableModels) ? state.availableModels : []),
           repoWebUrl: ws.repoWebUrl || null,
-          issues: Array.isArray(ws.issues) ? ws.issues : [],
-          roadmap
+          issues: Array.isArray(ws.issues) ? ws.issues : []
         };
 
         reconcileCardGrid(

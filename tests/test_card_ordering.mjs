@@ -71,7 +71,7 @@ test('buildCustomOrderMap - Failure Path 1 & 2: non-array or invalid id element 
 
 test('sortBoardCards - Happy Path: sorts correctly across all candidate sorting modes', () => {
   assert.equal(DEFAULT_SORT_MODE, 'manual');
-  assert.deepEqual(VALID_SORT_MODES, ['manual', 'recent', 'triage', 'progress-desc', 'progress-asc', 'milestone']);
+  assert.deepEqual(VALID_SORT_MODES, ['manual', 'recent', 'triage', 'progress-desc', 'progress-asc']);
 
   // Mode: recent
   const sRecent1 = { conversationId: 's1', updatedAt: '2026-11-10T09:00:00Z', isWorking: false };
@@ -103,18 +103,6 @@ test('sortBoardCards - Happy Path: sorts correctly across all candidate sorting 
 
   const sortedAsc = sortBoardCards([p100, p0, p50, pPinned], { sortMode: 'progress-asc' });
   assert.deepEqual(sortedAsc.map((s) => s.conversationId), ['pP', 'p0', 'p50', 'p100']);
-
-  // Mode: milestone
-  const m1 = { conversationId: 'm1', roadmapItemId: 'R1' };
-  const m2 = { conversationId: 'm2', roadmapItemId: 'R2' };
-  const m10 = { conversationId: 'm10', roadmapItemId: 'R10' };
-  const m1_1 = { conversationId: 'm1.1', roadmapItemId: 'R1.1' };
-  const mNone = { conversationId: 'mNone', title: 'Exploration session without milestone' };
-  const mPinned = { conversationId: 'mPinned', roadmapItemId: 'R5', pinned: true };
-
-  const sortedMilestone = sortBoardCards([m10, m2, mNone, m1, m1_1, mPinned], { sortMode: 'milestone' });
-  // Pinned first, then R1, then R1.1, then R2, then R10, then items with no milestone
-  assert.deepEqual(sortedMilestone.map((s) => s.conversationId), ['mPinned', 'm1', 'm1.1', 'm2', 'm10', 'mNone']);
 });
 
 test('sortBoardCards - Failure Path 1 & 2: invalid cards, options, or sortMode throw TypeError', () => {
@@ -132,11 +120,11 @@ test('sortBoardCards - Failure Path 1 & 2: invalid cards, options, or sortMode t
   });
   assert.throws(() => sortBoardCards([], { sortMode: 'invalid_mode' }), {
     name: 'TypeError',
-    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone\./
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
   assert.throws(() => sortBoardCards([], { sortMode: 123 }), {
     name: 'TypeError',
-    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone\./
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
 });
 

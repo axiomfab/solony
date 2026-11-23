@@ -16,8 +16,8 @@ export {
   resolveSessionGitStateAsync,
   ensureGitExclude,
   cleanupBrokenWorktreeDir,
-  ensureRoadmapWorktree,
-  ensureRoadmapWorktreeAsync,
+  ensureWorktree,
+  ensureWorktreeAsync,
   commitSessionChanges,
   commitSessionChangesAsync,
   pushSessionBranch,
@@ -28,7 +28,6 @@ export {
   isSolonyMetadataPath,
   listDirtyRepoPaths,
   listBranchModifiedPaths,
-  reconcileSolonyRoadmapMergeConflict,
   mergeSessionBranch,
   mergeSessionBranchAsync,
   cleanupSessionWorktree,
@@ -66,7 +65,6 @@ export {
   matchBranchPattern,
   harvestArtifactMetadata,
   writeScratchSession,
-  normalizeSessionRoadmapIds,
   evaluateAutoElevation,
   elevateSession,
   demoteSessionToScratch,
@@ -97,18 +95,6 @@ export {
 } from './session-mutations.mjs';
 
 export {
-  ROADMAP_SORT_VALUES,
-  ROADMAP_STATUS_VALUES,
-  resolveSolonyWorkspace,
-  getWorkspaceRoadmap,
-  setRoadmapItemStatus as setWorkspaceRoadmapStatus,
-  addRoadmapItem,
-  setRoadmapItemModel,
-  setRoadmapItemWave,
-  linkRoadmapIssues
-} from './roadmap-mutations.mjs';
-
-export {
   ISSUE_FILTER_STATES,
   ISSUE_TYPES,
   ISSUE_SORT_VALUES,
@@ -131,9 +117,7 @@ export {
   isSubprocessTimeoutError,
   createSubprocessTimeoutError,
   resolveArchiveCommitTarget,
-  resolveArchiveShipMilestoneTarget,
   refreshSessionGitAfterCommit,
-  resolveTargetMilestoneId,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
@@ -187,20 +171,6 @@ export {
 export {
   WAVE_VALUE_REGEX,
   compareWaveValues,
-  extractInlineModelTag,
-  extractInlineWaveTag,
-  isRoadmapItemShipped,
-  parseRoadmapMarkdown,
-  readRoadmapItemInDir,
-  serializeRoadmapMarkdown,
-  sortRoadmapItemsByWave,
-  loadWorkspaceRoadmap,
-  upsertRoadmapItem,
-  ROADMAP_ITEM_STATUSES,
-  setRoadmapItemStatus
-} from './roadmap-markdown.mjs';
-
-export {
   GH_GRAPHQL_ISSUES_QUERY,
   ISSUE_BUNDLE_SLUG_RE,
   ISSUE_PRIORITY_RE,
@@ -222,8 +192,6 @@ export {
   summarizeIssueBundles,
   fetchGitHubIssues,
   hasCachedGitHubIssues,
-  linkIssueToMilestone,
-  enrichMilestonesWithIssues,
   enrichIssuesWithSessions,
   refreshGitHubIssuesInBackground,
   clearGitHubIssuesCache,
@@ -243,8 +211,6 @@ export {
   resolveModelIdForTag,
   buildCanonicalModelTags,
   getAvailableModelsCatalog,
-  resolveMilestoneLinkedIssue,
-  resolveMilestoneLinkedIssues,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch,

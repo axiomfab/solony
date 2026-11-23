@@ -13,9 +13,7 @@ import {
   isSubprocessTimeoutError,
   createSubprocessTimeoutError,
   resolveArchiveCommitTarget,
-  resolveArchiveShipMilestoneTarget,
   refreshSessionGitAfterCommit,
-  resolveTargetMilestoneId,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
@@ -32,9 +30,7 @@ import {
   getWorkspaceArchiveWrapUpJobs,
   dismissArchiveWrapUpJob,
   clearArchiveWrapUpJobs,
-  ensureRoadmapWorktree,
-  isRoadmapItemShipped,
-  readRoadmapItemInDir,
+  ensureWorktree,
   initWorkspace,
   elevateSession,
   archiveSession,
@@ -52,9 +48,8 @@ import {
 } from '../src/core/solony-core.mjs';
 import { processHookEvent } from '../hooks/solony-hook.mjs';
 
-test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of enabled wrap-up steps starting with ship_milestone and ending in archive', () => {
+test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of enabled wrap-up steps ending in archive', () => {
   assert.deepEqual(ARCHIVE_WRAP_UP_STEP_IDS, [
-    'ship_milestone',
     'commit',
     'merge',
     'prune',
@@ -71,21 +66,18 @@ test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of
       pruneWorktree: true,
       pushRemote: true,
       closeIssue: true,
-      shipMilestone: true,
-      milestoneId: 'R12',
       issueNumbers: [40, 41]
     },
-    { conversationId: 'conv-r12-plan', roadmapItemId: 'R12', issue: '#40' }
+    { conversationId: 'conv-r12-plan', issue: '#40' }
   );
 
-  assert.equal(plan.length, 7);
+  assert.equal(plan.length, 6);
   assert.deepEqual(plan.map((s) => s.id), ARCHIVE_WRAP_UP_STEP_IDS);
   assert.equal(plan[0].index, 1);
-  assert.equal(plan[0].total, 7);
-  assert.match(plan[0].activeLabel, /R12/);
-  assert.match(plan[5].activeLabel, /#40, #41/);
-  assert.equal(plan[6].index, 7);
-  assert.equal(plan[6].id, 'archive');
+  assert.equal(plan[0].total, 6);
+  assert.match(plan[4].activeLabel, /#40, #41/);
+  assert.equal(plan[5].index, 6);
+  assert.equal(plan[5].id, 'archive');
 
   const minimalPlan = buildArchiveWrapUpPlan({ conversationId: 'conv-minimal' });
   assert.equal(minimalPlan.length, 1);
@@ -194,13 +186,12 @@ test('writeSessionArchiveProgress (#40) - Happy Path & Failure Paths: persists a
   }
 });
 
-test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order, emits live step progress, supports onlyStep, and persists cleared archiveWrapUp', () => {
+test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 6 steps in order, emits live step progress, supports onlyStep, and persists cleared archiveWrapUp', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-pipe-happy-'));
   try {
     initWorkspace(tmpDir, { workspaceId: 'ws-pipe', name: 'Pipeline Test', description: '' });
     elevateSession(tmpDir, 'conv-pipe-1', {
-      title: '[R12] Live Progress',
-      roadmapItemId: 'R12',
+      title: '[#40] Live Progress',
       issue: '#40'
     });
 
@@ -213,15 +204,13 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order
       {
         conversationId: 'conv-pipe-1',
         commitChanges: true,
-        commitMessage: 'feat(r12): test',
+        commitMessage: 'feat: test',
         mergeWorktree: true,
         pruneWorktree: true,
         pushRemote: true,
         closeIssue: true,
         issueNumbers: [40],
-        issueComment: 'Done',
-        shipMilestone: true,
-        milestoneId: 'R12'
+        issueComment: 'Done'
       },
       {
         execFn: (_cmd, args) => {
@@ -230,16 +219,14 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order
           return '';
         },
         mergeFn: () => {
-          // Verify disk session file already reflects active step 3 during merge (after ship_milestone & commit)
           const disk = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
           assert.equal(disk.archiveWrapUp.active, true);
           assert.equal(disk.archiveWrapUp.currentStepId, 'merge');
-          assert.deepEqual(disk.archiveWrapUp.completedSteps, ['Shipped R12', 'Committed changes']);
+          assert.deepEqual(disk.archiveWrapUp.completedSteps, ['Committed changes']);
           callOrder.push('merge');
         },
         cleanupFn: () => callOrder.push('prune'),
         closeIssueFn: (_root, opts) => callOrder.push(`close_issue:${opts.issueNumber}`),
-        upsertRoadmapFn: (_root, opts) => callOrder.push(`ship:${opts.id}:${opts.status}`),
         archiveFn: () => {
           callOrder.push('archive');
           return { session: { conversationId: 'conv-pipe-1', archived: true, archiveWrapUp: null } };
@@ -249,7 +236,6 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order
     );
 
     assert.deepEqual(callOrder, [
-      'ship:R12:SHIPPED',
       'commit',
       'merge',
       'prune',
@@ -258,12 +244,12 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 7 steps in order
       'archive'
     ]);
     assert.deepEqual(events.map((e) => e.step), ARCHIVE_WRAP_UP_STEP_IDS);
-    assert.match(events[0].msg, /^1\/7 - Shipping milestone R12…$/);
-    assert.match(events[2].msg, /^3\/7 - Merging branch into main…$/);
-    assert.match(events[6].msg, /^7\/7 - Archiving worker session…$/);
+    assert.match(events[0].msg, /^1\/6 - Committing uncommitted changes…$/);
+    assert.match(events[1].msg, /^2\/6 - Merging branch into main…$/);
+    assert.match(events[5].msg, /^6\/6 - Archiving worker session…$/);
 
     // Verify single-step (onlyStep) orchestration mode for live browser-driven steps
-    elevateSession(tmpDir, 'conv-step-1', { title: 'Step Runner', roadmapItemId: 'R12' });
+    elevateSession(tmpDir, 'conv-step-1', { title: 'Step Runner', issue: '#40' });
     const step1 = executeArchiveWrapUpPipeline(
       tmpDir,
       {
@@ -382,19 +368,9 @@ test('buildArchiveWrapUpPlan & executeArchiveWrapUpPipeline (R13) - Happy Path &
   const pbtxtPaths = [];
   try {
     initWorkspace(tmpDir, { workspaceId: 'arch-multi', name: 'Arch Multi', description: 'Archive multi-issue test workspace', type: 'web' });
-    fs.writeFileSync(
-      path.join(tmpDir, '.solony', 'ROADMAP.md'),
-      [
-        '# Roadmap',
-        '- [ ] [R10] Parent Multi Milestone [#39]',
-        '  - [ ] [R10.1] Child inherits parent when child has none'
-      ].join('\n'),
-      'utf8'
-    );
 
     elevateSession(tmpDir, 'conv-arch-multi', {
-      title: '[R10.1][#36][#34] Archive Multi',
-      roadmapItemId: 'R10.1',
+      title: '[#36][#34] Archive Multi',
       issues: ['#36', '#34']
     });
 
@@ -404,7 +380,6 @@ test('buildArchiveWrapUpPlan & executeArchiveWrapUpPipeline (R13) - Happy Path &
       {
         conversationId: 'conv-arch-multi',
         closeIssue: true,
-        shipMilestone: false,
         commitChanges: false,
         mergeWorktree: false,
         pruneWorktree: false,
@@ -421,35 +396,6 @@ test('buildArchiveWrapUpPlan & executeArchiveWrapUpPipeline (R13) - Happy Path &
 
     assert.equal(result.session.archived, true);
     assert.deepEqual(closedNumbers, [34, 36]);
-
-    // Sub-task inheriting parent roadmap milestone issue when session itself has none
-    elevateSession(tmpDir, 'conv-arch-parent-inherit', {
-      title: 'Child without direct issue',
-      roadmapItemId: 'R10.1',
-      issue: null
-    });
-    const inheritedClosed = [];
-    const result2 = await executeArchiveWrapUpPipeline(
-      tmpDir,
-      {
-        conversationId: 'conv-arch-parent-inherit',
-        closeIssue: true,
-        shipMilestone: false,
-        commitChanges: false,
-        mergeWorktree: false,
-        pruneWorktree: false,
-        pushRemote: false
-      },
-      {
-        closeIssueFn: (_root, { issueNumber }) => {
-          inheritedClosed.push(issueNumber);
-          return { closed: true, issueNumber };
-        }
-      }
-    );
-    if (result2?.pbtxtPath) pbtxtPaths.push(result2.pbtxtPath);
-    assert.equal(result2.session.archived, true);
-    assert.deepEqual(inheritedClosed, [39]);
   } finally {
     for (const p of pbtxtPaths) {
       if (fs.existsSync(p)) fs.rmSync(p, { force: true });
@@ -458,29 +404,23 @@ test('buildArchiveWrapUpPlan & executeArchiveWrapUpPipeline (R13) - Happy Path &
   }
 });
 
-test('resolveTargetMilestoneId, collectIssueNumbersForClose & sanitizeArchiveWrapUpOptions (R21 / #51) - Happy Path & Failure Paths', () => {
-  assert.equal(resolveTargetMilestoneId({ milestoneId: ' R21 ' }, { roadmapItemId: 'R10' }), 'R21');
-  assert.equal(resolveTargetMilestoneId({}, { roadmapItemId: 'R21' }), 'R21');
-  assert.equal(resolveTargetMilestoneId({}, null), '');
-
+test('collectIssueNumbersForClose & sanitizeArchiveWrapUpOptions (R21 / #51) - Happy Path & Failure Paths', () => {
   assert.deepEqual(
-    collectIssueNumbersForClose(null, { issueNumbers: ['51', 12] }, { issues: ['#99'] }, 'R21'),
+    collectIssueNumbersForClose(null, { issueNumbers: ['51', 12] }, { issues: ['#99'] }),
     [12, 51]
   );
   assert.deepEqual(
-    collectIssueNumbersForClose(null, {}, { issues: ['#52', '#51'], annotationTitle: '[R21][#53] Title' }, ''),
+    collectIssueNumbersForClose(null, {}, { issues: ['#52', '#51'], annotationTitle: '[#53] Title' }),
     [51, 52, 53]
   );
 
   const sanitized = sanitizeArchiveWrapUpOptions({
     conversationId: ' conv-r21 ',
     commitChanges: true,
-    commitMessage: ' feat(r21): async wrap-up ',
+    commitMessage: ' feat: async wrap-up ',
     mergeWorktree: true,
     pruneWorktree: false,
     pushRemote: true,
-    milestoneId: ' R21 ',
-    shipMilestone: true,
     closeIssue: true,
     issueNumbers: ['#51', 10, '#51'],
     issueComment: ' Shipped '
@@ -488,33 +428,19 @@ test('resolveTargetMilestoneId, collectIssueNumbersForClose & sanitizeArchiveWra
   assert.deepEqual(sanitized, {
     conversationId: 'conv-r21',
     commitChanges: true,
-    commitMessage: 'feat(r21): async wrap-up',
+    commitMessage: 'feat: async wrap-up',
     mergeWorktree: true,
     pruneWorktree: false,
     pushRemote: true,
-    milestoneId: 'R21',
-    shipMilestone: true,
     closeIssue: true,
     issueNumbers: [10, 51],
     issueComment: 'Shipped'
   });
 
   // Failure paths
-  assert.throws(() => resolveTargetMilestoneId(null), {
-    name: 'TypeError',
-    message: /CRITICAL: data must be a non-null plain object\./
-  });
-  assert.throws(() => resolveTargetMilestoneId({}, ['bad']), {
-    name: 'TypeError',
-    message: /CRITICAL: existingSession must be a plain object, null, or undefined\./
-  });
   assert.throws(() => collectIssueNumbersForClose(123, {}), {
     name: 'TypeError',
     message: /CRITICAL: root must be a string, null, or undefined\./
-  });
-  assert.throws(() => collectIssueNumbersForClose(null, {}, null, 42), {
-    name: 'TypeError',
-    message: /CRITICAL: targetMilestoneId must be a string\./
   });
   assert.throws(() => sanitizeArchiveWrapUpOptions({ conversationId: '' }), {
     name: 'TypeError',
@@ -575,8 +501,7 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
   try {
     initWorkspace(tmpDir, { workspaceId: 'ws-async', name: 'Async Job Test', description: '' });
     elevateSession(tmpDir, 'conv-async-1', {
-      title: '[R21][#51] Server Async Wrap-Up',
-      roadmapItemId: 'R21',
+      title: '[#51] Server Async Wrap-Up',
       issue: '#51'
     });
 
@@ -593,15 +518,13 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
       {
         conversationId: 'conv-async-1',
         commitChanges: true,
-        commitMessage: 'feat(r21): async test',
+        commitMessage: 'feat: async test',
         mergeWorktree: true,
         pruneWorktree: true,
         pushRemote: true,
         closeIssue: true,
         issueNumbers: [51],
-        issueComment: 'Wrapped up async',
-        shipMilestone: true,
-        milestoneId: 'R21'
+        issueComment: 'Wrapped up async'
       },
       {
         scheduleFn: (fn) => {
@@ -625,9 +548,6 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
           stepOrder.push(`close:${issueNumber}`);
           return { number: issueNumber, state: 'CLOSED' };
         },
-        upsertRoadmapFn: async (_root, { id, status }) => {
-          stepOrder.push(`ship:${id}:${status}`);
-        },
         archiveFn: async (root, convId) => {
           stepOrder.push('archive');
           return archiveSession(root, convId, { annotationsDir: annotDir });
@@ -637,15 +557,15 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
 
     assert.equal(alreadyRunning, false);
     assert.equal(job.active, true);
-    assert.equal(job.currentStepId, 'ship_milestone');
+    assert.equal(job.currentStepId, 'commit');
     assert.equal(job.currentStepIndex, 1);
-    assert.equal(job.totalSteps, 7);
+    assert.equal(job.totalSteps, 6);
 
-    // /api/state immediately reflects step 1 (ship_milestone) before the background callback even starts
+    // /api/state immediately reflects step 1 (commit) before the background callback even starts
     const boardAtStart = getWorkspaceBoardState(tmpDir);
     assert.equal(boardAtStart.archiveJobs['conv-async-1'].active, true);
     assert.equal(boardAtStart.archiveJobs['conv-async-1'].currentStepIndex, 1);
-    assert.match(boardAtStart.atomicProjects[0].archiveWrapUp.message, /^1\/7 - Shipping milestone R21…$/);
+    assert.match(boardAtStart.atomicProjects[0].archiveWrapUp.message, /^1\/6 - Committing uncommitted changes…$/);
 
     // Duplicate trigger returns existing active job without spawning a second run
     const duplicate = startArchiveWrapUpJob(tmpDir, { conversationId: 'conv-async-1' });
@@ -662,18 +582,18 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
     assert.equal(typeof scheduledRun, 'function');
     const bgPromise = scheduledRun();
 
-    // Wait for step 1 yield gate, release step 1 (ship_milestone) -> advances to step 2 (commit)
+    // Wait for step 1 yield gate, release step 1 (commit) -> advances to step 2 (merge)
     await new Promise((r) => setTimeout(r, 15));
     releaseNext();
     await new Promise((r) => setTimeout(r, 15));
 
     const boardStep2 = getWorkspaceBoardState(tmpDir);
-    assert.equal(boardStep2.archiveJobs['conv-async-1'].currentStepId, 'commit');
+    assert.equal(boardStep2.archiveJobs['conv-async-1'].currentStepId, 'merge');
     assert.equal(boardStep2.archiveJobs['conv-async-1'].currentStepIndex, 2);
-    assert.match(boardStep2.atomicProjects[0].archiveWrapUp.message, /^2\/7 - Committing uncommitted changes…$/);
+    assert.match(boardStep2.atomicProjects[0].archiveWrapUp.message, /^2\/6 - Merging branch into main…$/);
 
-    // Release remaining steps (commit, merge, prune, push, close_issue, archive)
-    for (let i = 0; i < 6; i += 1) {
+    // Release remaining steps (merge, prune, push, close_issue, archive)
+    for (let i = 0; i < 5; i += 1) {
       releaseNext();
       await new Promise((r) => setTimeout(r, 15));
     }
@@ -683,7 +603,6 @@ test('executeArchiveWrapUpPipelineAsync & startArchiveWrapUpJob (R21 / #51) - Ha
     assert.equal(finalOutcome.ok, true);
     assert.equal(finalOutcome.status, 'COMPLETED');
     assert.deepEqual(stepOrder, [
-      'ship:R21:SHIPPED',
       'commit',
       'merge',
       'prune',
@@ -708,8 +627,7 @@ test('startArchiveWrapUpJob & dismissArchiveWrapUpJob (R21 / #51) - Failure Path
   try {
     initWorkspace(tmpDir, { workspaceId: 'ws-async-fail', name: 'Async Fail Test', description: '' });
     elevateSession(tmpDir, 'conv-async-fail', {
-      title: '[R21] Failing Background Job',
-      roadmapItemId: 'R21',
+      title: '[#51] Failing Background Job',
       issue: '#51'
     });
 
@@ -724,8 +642,7 @@ test('startArchiveWrapUpJob & dismissArchiveWrapUpJob (R21 / #51) - Failure Path
         pushRemote: true,
         closeIssue: true,
         issueNumbers: [51],
-        issueComment: 'Keep this remark',
-        shipMilestone: false
+        issueComment: 'Keep this remark'
       },
       {
         yieldFn: async () => {},
@@ -966,8 +883,8 @@ test('execArchiveCommandAsync & subprocess timeouts across sync/async pipelines 
       message: /CRITICAL: params\.timeoutMs must be a positive finite number when provided\./
     });
 
-    // 2. Sync pipeline: stalled push and stalled ship_milestone auto-push abort with SUBPROCESS_TIMEOUT without archiving
-    elevateSession(tmpDir, 'conv-sync-to', { title: '[R29] Sync Timeout', roadmapItemId: 'R29', issue: '#58' });
+    // 2. Sync pipeline: stalled push aborts with SUBPROCESS_TIMEOUT without archiving
+    elevateSession(tmpDir, 'conv-sync-to', { title: '[#58] Sync Timeout', issue: '#58' });
     let syncArchiveCalled = false;
     assert.throws(
       () => executeArchiveWrapUpPipeline(
@@ -992,36 +909,13 @@ test('execArchiveCommandAsync & subprocess timeouts across sync/async pipelines 
     );
     assert.equal(syncArchiveCalled, false);
 
-    // Regression: ship_milestone auto-commit timeout MUST propagate rather than being silently ignored
-    assert.throws(
-      () => executeArchiveWrapUpPipeline(
-        tmpDir,
-        { conversationId: 'conv-sync-to', shipMilestone: true, pushRemote: true, milestoneId: 'R29', onlyStep: 'ship_milestone' },
-        {
-          subprocessTimeoutMs: 300,
-          upsertRoadmapFn: () => {},
-          execFn: (_cmd, args) => {
-            if (args.includes('ls-files')) return '.solony/ROADMAP.md\n';
-            if (args.includes('status')) return ' M .solony/ROADMAP.md\n';
-            if (args.includes('commit')) {
-              const err = new Error('Command timed out');
-              err.code = 'ETIMEDOUT';
-              throw err;
-            }
-            return '';
-          }
-        }
-      ),
-      (err) => err.code === 'SUBPROCESS_TIMEOUT' && /shipping milestone R29/.test(err.message)
-    );
-
     assert.throws(
       () => executeArchiveWrapUpPipeline(tmpDir, { conversationId: 'conv-sync-to' }, { subprocessTimeoutMs: 0 }),
       { name: 'TypeError', message: /CRITICAL: subprocessTimeoutMs must be a positive finite number when provided\./ }
     );
 
     // 3. Async background job: real subprocess kill via execArchiveCommandAsync transitions job to FAILED cleanly
-    elevateSession(tmpDir, 'conv-async-to', { title: '[R29] Async Timeout', roadmapItemId: 'R29', issue: '#58' });
+    elevateSession(tmpDir, 'conv-async-to', { title: '[#58] Async Timeout', issue: '#58' });
     let asyncArchiveCalled = false;
     const { completionPromise } = startArchiveWrapUpJob(
       tmpDir,
@@ -1069,7 +963,7 @@ test('recoverOrphanedArchiveWrapUpJobs (R29 / #58) - Happy Path: recovers orphan
     initWorkspace(tmpDir, { workspaceId: 'ws-orphan', name: 'Orphan Recovery', description: '' });
 
     // 1. Orphaned RUNNING job on disk (pre-R29 without ownerPid & dead PID) recovers automatically on /api/state read
-    elevateSession(tmpDir, 'conv-orphan-legacy', { title: '[R29] Pre-R29 Orphan', roadmapItemId: 'R29', issue: '#58' });
+    elevateSession(tmpDir, 'conv-orphan-legacy', { title: '[#58] Pre-R29 Orphan', issue: '#58' });
     writeSessionArchiveProgress(tmpDir, 'conv-orphan-legacy', {
       jobId: 'wrapup-legacy-1',
       active: true,
@@ -1081,12 +975,12 @@ test('recoverOrphanedArchiveWrapUpJobs (R29 / #58) - Happy Path: recovers orphan
       completedSteps: [],
       currentLabel: 'Pushing main to origin…',
       message: '⏳ Wrap-up (1/4): Pushing main to origin…',
-      requestOptions: { pushRemote: true, closeIssue: true, shipMilestone: true, issueNumbers: [58] },
+      requestOptions: { pushRemote: true, closeIssue: true, issueNumbers: [58] },
       startedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });
 
-    elevateSession(tmpDir, 'conv-orphan-deadpid', { title: '[R29] Dead PID Orphan', roadmapItemId: 'R29', issue: '#58' });
+    elevateSession(tmpDir, 'conv-orphan-deadpid', { title: '[#58] Dead PID Orphan', issue: '#58' });
     writeSessionArchiveProgress(tmpDir, 'conv-orphan-deadpid', {
       jobId: 'wrapup-deadpid-1',
       ownerPid: 99999999,
@@ -1105,7 +999,7 @@ test('recoverOrphanedArchiveWrapUpJobs (R29 / #58) - Happy Path: recovers orphan
     });
 
     // Live foreign PID with fresh timestamp is preserved until stale or startupRecovery: true
-    elevateSession(tmpDir, 'conv-foreign-live', { title: '[R29] Live Foreign PID', roadmapItemId: 'R29', issue: '#58' });
+    elevateSession(tmpDir, 'conv-foreign-live', { title: '[#58] Live Foreign PID', issue: '#58' });
     writeSessionArchiveProgress(tmpDir, 'conv-foreign-live', {
       jobId: 'wrapup-foreign-1',
       ownerPid: process.pid + 4321,
@@ -1169,7 +1063,7 @@ test('recoverOrphanedArchiveWrapUpJobs (R29 / #58) - Happy Path: recovers orphan
     assert.equal(retryRes.status, 'COMPLETED');
 
     // 2. Stale in-memory hung job exceeding staleThresholdMs is aborted, marked FAILED, and does not clobber Retry/Dismiss when it later wakes up
-    elevateSession(tmpDir, 'conv-stale-mem', { title: '[R29] Stale In-Memory', roadmapItemId: 'R29' });
+    elevateSession(tmpDir, 'conv-stale-mem', { title: '[#58] Stale In-Memory', issue: '#58' });
     let releaseHungGate = null;
     let hungArchiveCalled = false;
     const staleStartMs = Date.now() - DEFAULT_ARCHIVE_JOB_STALE_MS - 5000;
@@ -1252,7 +1146,7 @@ test('recoverOrphanedArchiveWrapUpJobs & server.mjs startup wiring (R29 / #58) -
   }
 });
 
-function createGitRepoWithBareOrigin(baseDir, milestoneId, milestoneLine) {
+function createGitRepoWithBareOrigin(baseDir, workspaceKey) {
   const originDir = path.join(baseDir, 'origin.git');
   const repoDir = path.join(baseDir, 'repo');
   fs.mkdirSync(originDir, { recursive: true });
@@ -1265,12 +1159,7 @@ function createGitRepoWithBareOrigin(baseDir, milestoneId, milestoneLine) {
   execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Solony Test'], gitOpts);
   execFileSync('git', ['-C', repoDir, 'remote', 'add', 'origin', originDir], gitOpts);
 
-  initWorkspace(repoDir, { workspaceId: `ws-${milestoneId.toLowerCase()}`, name: 'R41 Repo', description: '' });
-  fs.writeFileSync(
-    path.join(repoDir, '.solony', 'ROADMAP.md'),
-    `# R41 Repo — Workspace Roadmap\n\n${milestoneLine}\n`,
-    'utf8'
-  );
+  initWorkspace(repoDir, { workspaceId: `ws-${workspaceKey.toLowerCase()}`, name: 'Test Repo', description: '' });
   fs.writeFileSync(path.join(repoDir, 'README.md'), '# Initial\n', 'utf8');
   execFileSync('git', ['-C', repoDir, 'add', '-A'], gitOpts);
   execFileSync('git', ['-C', repoDir, 'commit', '-m', 'chore: initial workspace'], gitOpts);
@@ -1279,120 +1168,21 @@ function createGitRepoWithBareOrigin(baseDir, milestoneId, milestoneLine) {
   return { originDir, repoDir, gitOpts };
 }
 
-test('resolveArchiveShipMilestoneTarget (R41 / #80) - Happy Path & Failure Paths', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-ship-target-'));
-  try {
-    initWorkspace(tmpDir, { workspaceId: 'ws-ship-t', name: 'Ship Target', description: '' });
-    fs.writeFileSync(
-      path.join(tmpDir, '.solony', 'ROADMAP.md'),
-      '# Roadmap\n- [ ] **[R41]** Ship before commit [#80]\n',
-      'utf8'
-    );
-
-    const wtDir = path.join(tmpDir, '.solony', 'worktrees', 'r41-wt');
-    fs.mkdirSync(path.join(wtDir, '.solony'), { recursive: true });
-    fs.writeFileSync(path.join(wtDir, '.solony', 'workspace.json'), JSON.stringify({ workspaceId: 'ws-ship-t', name: 'Ship Target' }), 'utf8');
-    fs.writeFileSync(path.join(wtDir, '.solony', 'ROADMAP.md'), '# Roadmap\n- [ ] **[R41]** Ship before commit [#80]\n', 'utf8');
-
-    elevateSession(tmpDir, 'conv-wt-1', { title: '[R41] WT Session', roadmapItemId: 'R41' });
-    const sessionFile = path.join(tmpDir, '.solony', 'sessions', 'conv-wt-1.json');
-    const sess = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
-    fs.writeFileSync(
-      sessionFile,
-      JSON.stringify({ ...sess, isLinkedWorktree: true, worktreePath: wtDir, git: { branch: 'feat/r41', isMerged: false } }),
-      'utf8'
-    );
-
-    // 1. Dirty worktree with commitChanges: true -> targets worktree without separate auto-commit
-    const commitTarget = resolveArchiveShipMilestoneTarget(tmpDir, 'conv-wt-1', {
-      commitChanges: true,
-      mergeWorktree: true,
-      milestoneId: 'R41'
-    });
-    assert.equal(commitTarget.targetDir, wtDir.replace(/\\/g, '/'));
-    assert.equal(commitTarget.isWorktreeTarget, true);
-    assert.equal(commitTarget.shouldAutoCommit, false);
-    assert.equal(commitTarget.roadmapItem.title, 'Ship before commit [#80]');
-    assert.equal(commitTarget.roadmapItem.status, 'SHIPPED');
-
-    // 2. Clean worktree with commitChanges: false & mergeWorktree: true -> targets worktree WITH auto-commit so merge stays clean
-    const cleanMergeTarget = resolveArchiveShipMilestoneTarget(tmpDir, 'conv-wt-1', {
-      commitChanges: false,
-      mergeWorktree: true,
-      milestoneId: 'R41'
-    });
-    assert.equal(cleanMergeTarget.targetDir, wtDir.replace(/\\/g, '/'));
-    assert.equal(cleanMergeTarget.isWorktreeTarget, true);
-    assert.equal(cleanMergeTarget.shouldAutoCommit, true);
-
-    // 3. No feature commit/merge occurring (e.g. main checkout or already merged) -> targets canonicalRoot WITH auto-commit
-    const mainTarget = resolveArchiveShipMilestoneTarget(tmpDir, 'conv-wt-1', {
-      commitChanges: false,
-      mergeWorktree: false,
-      milestoneId: 'R41'
-    });
-    assert.equal(mainTarget.targetDir, tmpDir.replace(/\\/g, '/'));
-    assert.equal(mainTarget.isWorktreeTarget, false);
-    assert.equal(mainTarget.shouldAutoCommit, true);
-
-    // 4. Main checkout with commitChanges: true -> targets canonicalRoot without separate auto-commit
-    elevateSession(tmpDir, 'conv-main-1', { title: '[R41] Main Session', roadmapItemId: 'R41' });
-    const mainCommitTarget = resolveArchiveShipMilestoneTarget(tmpDir, 'conv-main-1', {
-      commitChanges: true,
-      mergeWorktree: false,
-      milestoneId: 'R41'
-    });
-    assert.equal(mainCommitTarget.targetDir, tmpDir.replace(/\\/g, '/'));
-    assert.equal(mainCommitTarget.isWorktreeTarget, false);
-    assert.equal(mainCommitTarget.shouldAutoCommit, false);
-
-    // Failure paths (2+ per exported unit)
-    assert.throws(() => resolveArchiveShipMilestoneTarget('', 'conv-wt-1', {}), {
-      name: 'TypeError',
-      message: /CRITICAL: root must be a non-empty string\./
-    });
-    assert.throws(() => resolveArchiveShipMilestoneTarget(tmpDir, '   ', {}), {
-      name: 'TypeError',
-      message: /CRITICAL: convId must be a non-empty string\./
-    });
-    assert.throws(() => resolveArchiveShipMilestoneTarget(tmpDir, 'conv-wt-1', null), {
-      name: 'TypeError',
-      message: /CRITICAL: data must be a non-null plain object\./
-    });
-    assert.throws(() => resolveArchiveShipMilestoneTarget(tmpDir, 'conv-wt-1', {}, ['bad']), {
-      name: 'TypeError',
-      message: /CRITICAL: existingSession must be a plain object, null, or undefined\./
-    });
-  } finally {
-    const pbtxt1 = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', 'conv-wt-1.pbtxt');
-    const pbtxt2 = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', 'conv-main-1.pbtxt');
-    for (const p of [pbtxt1, pbtxt2]) {
-      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
-    }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/merge/push in dirty worktree, clean worktree, and main checkout without extra post-push commits', async () => {
+test('End-to-end Git wrap-up pipeline (#80): commits, merges, prunes, pushes, closes issue, and archives in dirty and clean worktrees', async () => {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r41-e2e-'));
   const annotDir = path.join(tmpBase, 'annotations');
   clearArchiveWrapUpJobs();
   try {
-    // Case A: Dirty linked worktree (commitChanges: true) — [x] is folded into the worker commit, merged, pruned, and pushed once
+    // Case A: Dirty linked worktree (commitChanges: true)
     const dirA = path.join(tmpBase, 'case-a');
-    const { originDir: originA, repoDir: repoA, gitOpts } = createGitRepoWithBareOrigin(
-      dirA,
-      'R41',
-      '- [ ] **[R41]** Mark Roadmap Milestone Shipped Before Commit [#80]'
-    );
-    const wtInfoA = ensureRoadmapWorktree(repoA, 'R41', 'Mark Roadmap Milestone Shipped Before Commit');
+    const { originDir: originA, repoDir: repoA, gitOpts } = createGitRepoWithBareOrigin(dirA, 'issue80a');
+    const wtInfoA = ensureWorktree(repoA, 'issue-80', 'Dirty Worktree Wrap-Up');
     assert.equal(wtInfoA.isLinkedWorktree, true);
     execFileSync('git', ['-C', wtInfoA.worktreePath, 'config', 'user.email', 'test@solony.local'], gitOpts);
     execFileSync('git', ['-C', wtInfoA.worktreePath, 'config', 'user.name', 'Solony Test'], gitOpts);
 
     elevateSession(repoA, 'conv-r41-dirty', {
-      title: '[R41][#80] Dirty Worktree Wrap-Up',
-      roadmapItemId: 'R41',
+      title: '[#80] Dirty Worktree Wrap-Up',
       issue: '#80'
     });
     const sessFileA = path.join(repoA, '.solony', 'sessions', 'conv-r41-dirty.json');
@@ -1407,17 +1197,15 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
       }),
       'utf8'
     );
-    fs.writeFileSync(path.join(wtInfoA.worktreePath, 'feature.txt'), 'implemented R41\n', 'utf8');
+    fs.writeFileSync(path.join(wtInfoA.worktreePath, 'feature.txt'), 'implemented #80\n', 'utf8');
 
     const closedA = [];
     executeArchiveWrapUpPipeline(
       repoA,
       {
         conversationId: 'conv-r41-dirty',
-        shipMilestone: true,
-        milestoneId: 'R41',
         commitChanges: true,
-        commitMessage: 'feat(r41): implement milestone wrap-up order',
+        commitMessage: 'feat: implement wrap-up order',
         mergeWorktree: true,
         pruneWorktree: true,
         pushRemote: true,
@@ -1426,9 +1214,8 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
       },
       {
         closeIssueFn: (_root, { issueNumber }) => {
-          // Verify origin/main ALREADY has the shipped [x] roadmap before close_issue executes
-          const remoteRoadmap = execFileSync('git', ['-C', originA, 'show', 'main:.solony/ROADMAP.md'], gitOpts);
-          assert.match(remoteRoadmap, /- \[x\] \*\*\[R41\]\*\*/);
+          const remoteFeature = execFileSync('git', ['-C', originA, 'show', 'main:feature.txt'], gitOpts);
+          assert.match(remoteFeature, /implemented #80/);
           closedA.push(issueNumber);
         },
         archiveFn: (root, convId) => archiveSession(root, convId, { annotationsDir: annotDir })
@@ -1441,26 +1228,19 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
     assert.equal(mainStatusA, '', 'Canonical main checkout must remain completely clean after wrap-up');
     const unpushedA = execFileSync('git', ['-C', repoA, 'rev-list', '--count', 'origin/main..main'], gitOpts).trim();
     assert.equal(unpushedA, '0', 'Zero unpushed commits must remain on main after push');
-    const logA = execFileSync('git', ['-C', repoA, 'log', '--oneline'], gitOpts);
-    assert.doesNotMatch(logA, /chore\(solony\): ship milestone R41/, 'commitChanges: true must include [x] in the feature commit without an extra chore commit');
 
     // Case B: Clean linked worktree (commitChanges: false, worker already committed code) via async pipeline
     const dirB = path.join(tmpBase, 'case-b');
-    const { originDir: originB, repoDir: repoB } = createGitRepoWithBareOrigin(
-      dirB,
-      'R41',
-      '- [ ] **[R41]** Clean Worktree Async Wrap-Up [#80]'
-    );
-    const wtInfoB = ensureRoadmapWorktree(repoB, 'R41', 'Clean Worktree Async Wrap-Up');
+    const { originDir: originB, repoDir: repoB } = createGitRepoWithBareOrigin(dirB, 'issue80b');
+    const wtInfoB = ensureWorktree(repoB, 'issue-80', 'Clean Worktree Async Wrap-Up');
     execFileSync('git', ['-C', wtInfoB.worktreePath, 'config', 'user.email', 'test@solony.local'], gitOpts);
     execFileSync('git', ['-C', wtInfoB.worktreePath, 'config', 'user.name', 'Solony Test'], gitOpts);
     fs.writeFileSync(path.join(wtInfoB.worktreePath, 'clean-feature.txt'), 'already committed\n', 'utf8');
     execFileSync('git', ['-C', wtInfoB.worktreePath, 'add', '-A'], gitOpts);
-    execFileSync('git', ['-C', wtInfoB.worktreePath, 'commit', '-m', 'feat(r41): worker pre-committed changes'], gitOpts);
+    execFileSync('git', ['-C', wtInfoB.worktreePath, 'commit', '-m', 'feat: worker pre-committed changes'], gitOpts);
 
     elevateSession(repoB, 'conv-r41-clean', {
-      title: '[R41][#80] Clean Worktree Wrap-Up',
-      roadmapItemId: 'R41',
+      title: '[#80] Clean Worktree Wrap-Up',
       issue: '#80'
     });
     const sessFileB = path.join(repoB, '.solony', 'sessions', 'conv-r41-clean.json');
@@ -1481,8 +1261,6 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
       repoB,
       {
         conversationId: 'conv-r41-clean',
-        shipMilestone: true,
-        milestoneId: 'R41',
         commitChanges: false,
         mergeWorktree: true,
         pruneWorktree: true,
@@ -1493,8 +1271,8 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
       {
         yieldFn: async () => {},
         closeIssueFn: async (_root, { issueNumber }) => {
-          const remoteRoadmap = execFileSync('git', ['-C', originB, 'show', 'main:.solony/ROADMAP.md'], gitOpts);
-          assert.match(remoteRoadmap, /- \[x\] \*\*\[R41\]\*\*/);
+          const remoteFeature = execFileSync('git', ['-C', originB, 'show', 'main:clean-feature.txt'], gitOpts);
+          assert.match(remoteFeature, /already committed/);
           closedB.push(issueNumber);
         },
         archiveFn: async (root, convId) => archiveSession(root, convId, { annotationsDir: annotDir })
@@ -1504,136 +1282,12 @@ test('R41 (#80) end-to-end Git wrap-up pipeline: ships milestone before commit/m
     assert.deepEqual(closedB, [80]);
     assert.equal(fs.existsSync(wtInfoB.worktreePath), false);
     const unpushedB = execFileSync('git', ['-C', repoB, 'rev-list', '--count', 'origin/main..main'], gitOpts).trim();
-    assert.equal(unpushedB, '0', 'Main and origin/main must match with [x] already merged before push');
-    const firstParentTipB = execFileSync('git', ['-C', repoB, 'log', '-1', '--first-parent', '--oneline'], gitOpts);
-    assert.match(firstParentTipB, /Merge branch 'feat\/r41-clean-worktree-async-wrap-up' into main/);
-
-    // Case C: Failure path — if git commit fails while auto-committing shipped milestone, pipeline aborts without archiving
-    const roadmapPathB = path.join(repoB, '.solony', 'ROADMAP.md');
-    fs.writeFileSync(roadmapPathB, fs.readFileSync(roadmapPathB, 'utf8').replace('- [x] **[R41]**', '- [ ] **[R41]**'));
-    let archivedOnFail = false;
-    assert.throws(
-      () => executeArchiveWrapUpPipeline(
-        repoB,
-        { conversationId: 'conv-r41-fail', shipMilestone: true, milestoneId: 'R41', commitChanges: false },
-        {
-          upsertRoadmapFn: () => {},
-          execFn: (_cmd, args) => {
-            if (args.includes('ls-files')) return '.solony/ROADMAP.md\n';
-            if (args.includes('status')) return ' M .solony/ROADMAP.md\n';
-            if (args.includes('commit')) throw new Error('gpg failed to sign the data');
-            return '';
-          },
-          archiveFn: () => {
-            archivedOnFail = true;
-            return {};
-          }
-        }
-      ),
-      (err) => err.failedStepId === 'ship_milestone' && /Failed to commit shipped milestone 'R41'/.test(err.message)
-    );
-    assert.equal(archivedOnFail, false);
+    assert.equal(unpushedB, '0');
   } finally {
     for (const id of ['conv-r41-dirty', 'conv-r41-clean']) {
       const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', `${id}.pbtxt`);
       if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     }
-    clearArchiveWrapUpJobs();
-    fs.rmSync(tmpBase, { recursive: true, force: true });
-  }
-});
-
-test('R48 (#87) readRoadmapItemInDir, isRoadmapItemShipped, getWorkspaceBoardState worktreeRoadmapShipped & ship_milestone no-op - Happy Path & Failure Paths', async () => {
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r48-'));
-  const repoDir = path.join(tmpBase, 'repo');
-  const wtDir = path.join(repoDir, '.solony', 'worktrees', 'r48');
-  try {
-    fs.mkdirSync(path.join(repoDir, '.solony', 'sessions'), { recursive: true });
-    fs.mkdirSync(wtDir, { recursive: true });
-    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.email', 'test@solony.local'], { cwd: repoDir, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.name', 'Solony Test'], { cwd: repoDir, stdio: 'ignore' });
-
-    fs.writeFileSync(
-      path.join(repoDir, '.solony', 'workspace.json'),
-      JSON.stringify({ schemaVersion: '0.2.0', workspaceId: 'r48-test', name: 'R48 Test' }, null, 2)
-    );
-    fs.writeFileSync(
-      path.join(repoDir, '.solony', 'ROADMAP.md'),
-      '# R48 Test Roadmap\n\n- [/] **[R48]** Check Linked Worktree ROADMAP.md [#87]\n'
-    );
-    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'init main'], { cwd: repoDir, stdio: 'ignore' });
-
-    execFileSync('git', ['worktree', 'add', '-b', 'feat/r48', wtDir], { cwd: repoDir, stdio: 'ignore' });
-    // Worker marks [R48] as [x] in the linked worktree while main still has [/]
-    fs.writeFileSync(
-      path.join(wtDir, '.solony', 'ROADMAP.md'),
-      '# R48 Test Roadmap\n\n- [x] **[R48]** Check Linked Worktree ROADMAP.md [#87]\n'
-    );
-
-    const mainItem = readRoadmapItemInDir(repoDir, 'R48');
-    const wtItem = readRoadmapItemInDir(wtDir, 'R48');
-    assert.equal(isRoadmapItemShipped(mainItem), false);
-    assert.equal(isRoadmapItemShipped(wtItem), true);
-
-    const convId = 'conv-r48-wt';
-    fs.writeFileSync(
-      path.join(repoDir, '.solony', 'sessions', `${convId}.json`),
-      JSON.stringify({
-        conversationId: convId,
-        tier: 'ATOMIC',
-        title: '[R48] Check Linked Worktree ROADMAP.md',
-        roadmapItemId: 'R48',
-        isLinkedWorktree: true,
-        worktreePath: wtDir,
-        progress: { percent: 100, status: 'COMPLETED' }
-      }, null, 2)
-    );
-
-    const board = getWorkspaceBoardState(repoDir);
-    const sessPayload = board.atomicProjects.find((s) => s.conversationId === convId);
-    assert.ok(sessPayload);
-    assert.equal(sessPayload.worktreeRoadmapShipped, true);
-
-    // ship_milestone cleanly no-ops when target worktree ROADMAP.md already has [x]
-    let upsertCalled = false;
-    let commitCalled = false;
-    const stepRes = await executeArchiveWrapUpPipeline(
-      repoDir,
-      {
-        conversationId: convId,
-        shipMilestone: true,
-        milestoneId: 'R48',
-        commitChanges: false,
-        mergeWorktree: true,
-        pruneWorktree: false,
-        pushRemote: false,
-        closeIssue: false
-      },
-      {
-        upsertRoadmapFn: () => { upsertCalled = true; },
-        mergeFn: () => {},
-        archiveFn: () => ({ archived: true }),
-        execFn: (_cmd, args) => {
-          if (args.includes('commit')) commitCalled = true;
-          return '';
-        }
-      }
-    );
-    assert.equal(stepRes.archived, true);
-    assert.equal(upsertCalled, false);
-    assert.equal(commitCalled, false);
-
-    // Failure Paths 1 & 2: strict input validation on readRoadmapItemInDir & isRoadmapItemShipped
-    assert.throws(() => readRoadmapItemInDir('', 'R48'), { name: 'TypeError' });
-    assert.throws(() => readRoadmapItemInDir(wtDir, ''), { name: 'TypeError' });
-    assert.throws(() => readRoadmapItemInDir(wtDir, 'R48', {}), { name: 'TypeError' });
-    assert.throws(() => isRoadmapItemShipped(['bad']), { name: 'TypeError' });
-    assert.throws(() => isRoadmapItemShipped('SHIPPED'), { name: 'TypeError' });
-  } finally {
-    const p = path.join(os.homedir(), '.gemini', 'antigravity', 'annotations', 'conv-r48-wt.pbtxt');
-    if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
@@ -1646,8 +1300,7 @@ test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Ha
     initWorkspace(tmpDir, { workspaceId: 'ws-r53-wrap', name: 'R53 Wrap', description: '' });
     const convId = 'conv-r53-wrap-conflict';
     elevateSession(tmpDir, convId, {
-      title: '[R53][#94] Auto Resolve Conflict',
-      roadmapItemId: 'R53',
+      title: '[#94] Auto Resolve Conflict',
       issue: '#94'
     });
     const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
@@ -1658,7 +1311,7 @@ test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Ha
         ...seeded,
         isLinkedWorktree: true,
         worktreePath: `${tmpDir}/.solony/worktrees/r53`,
-        git: { branch: 'feat/r53', uncommittedFiles: 0, aheadCount: 1, lastCommit: 'sha1111 feat(r53): initial' }
+        git: { branch: 'feat/r53', uncommittedFiles: 0, aheadCount: 1, lastCommit: 'sha1111 feat: initial' }
       }, null, 2),
       'utf8'
     );
@@ -1672,7 +1325,6 @@ test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Ha
       tmpDir,
       {
         conversationId: convId,
-        shipMilestone: false,
         commitChanges: false,
         mergeWorktree: true,
         pruneWorktree: true,
@@ -1763,7 +1415,7 @@ test('R53.2 (#94) startArchiveWrapUpJob & executeArchiveWrapUpPipelineAsync - Ha
 
     // 4. Non-conflict errors (e.g. DIRTY_CANONICAL_ROOT, WRONG_BASE_BRANCH) NEVER auto-trigger worker
     const nonConflictConvId = 'conv-r53-dirty-root';
-    elevateSession(tmpDir, nonConflictConvId, { title: '[R53] Non-conflict test', roadmapItemId: 'R53' });
+    elevateSession(tmpDir, nonConflictConvId, { title: '[#94] Non-conflict test', issue: '#94' });
     let nonConflictDispatched = false;
     const runNonConflict = startArchiveWrapUpJob(
       tmpDir,
@@ -1934,14 +1586,13 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
   try {
     const { originDir, repoDir, gitOpts } = createGitRepoWithBareOrigin(
       path.join(tmpBase, 'ws'),
-      'R63',
-      '- [ ] **[R63]** Automatically Resume Archive Wrap-Up Pipeline After MERGE_CONFLICT [#106]'
+      'issue106'
     );
-    const wtInfo = ensureRoadmapWorktree(repoDir, 'R63', 'Auto Resume Wrap-Up After Conflict');
+    const wtInfo = ensureWorktree(repoDir, 'issue-106', 'Auto Resume Wrap-Up After Conflict');
     execFileSync('git', ['-C', wtInfo.worktreePath, 'config', 'user.email', 'test@solony.local'], gitOpts);
     execFileSync('git', ['-C', wtInfo.worktreePath, 'config', 'user.name', 'Solony Test'], gitOpts);
 
-    // Worker modifies README.md (uncommitted initially so commitChanges: true runs on Step 2!)
+    // Worker modifies README.md (uncommitted initially so commitChanges: true runs on Step 1!)
     fs.writeFileSync(path.join(wtInfo.worktreePath, 'README.md'), '# Worker Feature Content\n', 'utf8');
     // Meanwhile main advances with a conflicting edit to README.md
     fs.writeFileSync(path.join(repoDir, 'README.md'), '# Upstream Main Content\n', 'utf8');
@@ -1950,8 +1601,7 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
 
     const convId = 'conv-r63-e2e';
     elevateSession(repoDir, convId, {
-      title: '[R63][#106] Auto Resume Archive Wrap-Up',
-      roadmapItemId: 'R63',
+      title: '[#106] Auto Resume Archive Wrap-Up',
       issue: '#106'
     });
     const sessionFile = path.join(repoDir, '.solony', 'sessions', `${convId}.json`);
@@ -1970,21 +1620,19 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
     const dispatchedPrompts = [];
     const closedIssues = [];
 
-    // 1. Start full 7-step wrap-up job with background conflict watcher enabled (25ms interval)
+    // 1. Start full 6-step wrap-up job with background conflict watcher enabled (25ms interval)
     const initialJob = startArchiveWrapUpJob(
       repoDir,
       {
         conversationId: convId,
-        shipMilestone: true,
-        milestoneId: 'R63',
         commitChanges: true,
-        commitMessage: 'feat(r63): pre-merge commit with shipped roadmap',
+        commitMessage: 'feat: pre-merge commit',
         mergeWorktree: true,
         pruneWorktree: true,
         pushRemote: true,
         closeIssue: true,
         issueNumbers: [106],
-        issueComment: 'Automatically resumed and shipped R63'
+        issueComment: 'Automatically resumed and shipped #106'
       },
       {
         watchConflictResolution: true,
@@ -2007,7 +1655,7 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
     assert.equal(firstOutcome.autoTriggeredConflictResolution, true);
     assert.equal(dispatchedPrompts.length, 1);
     assert.match(dispatchedPrompts[0].message, /automatically resumes any paused Archive & Wrap-Up pipeline/);
-    assert.deepEqual(firstOutcome.archiveWrapUp.completedSteps, ['Shipped R63', 'Committed changes']);
+    assert.deepEqual(firstOutcome.archiveWrapUp.completedSteps, ['Committed changes']);
     assert.equal(firstOutcome.archiveWrapUp.failedStepId, 'merge');
 
     // 2. Intermediate 50% IN_PROGRESS update (even mentioning "Merge conflict resolved") must NOT unlock or auto-resume
@@ -2034,7 +1682,7 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
       'utf8'
     );
     execFileSync('git', ['-C', wtInfo.worktreePath, 'add', 'README.md'], gitOpts);
-    execFileSync('git', ['-C', wtInfo.worktreePath, 'commit', '-m', 'Merge branch main into feat/r63'], gitOpts);
+    execFileSync('git', ['-C', wtInfo.worktreePath, 'commit', '-m', 'Merge branch main into feat/issue-106'], gitOpts);
 
     setSessionProgress(repoDir, convId, {
       percent: 100,
@@ -2067,13 +1715,11 @@ test('R63 (#106) End-to-End Archive Wrap-Up Auto-Resume After MERGE_CONFLICT: re
     assert.equal(finalSession.status, 'ARCHIVED');
     assert.equal(finalSession.archiveWrapUp, null);
     assert.equal(fs.existsSync(wtInfo.worktreePath), false, 'Linked worktree should be pruned after auto-resumed merge');
-    assert.deepEqual(closedIssues, [{ issueNumber: 106, comment: 'Automatically resumed and shipped R63' }]);
+    assert.deepEqual(closedIssues, [{ issueNumber: 106, comment: 'Automatically resumed and shipped #106' }]);
 
     const remoteReadme = execFileSync('git', ['-C', originDir, 'show', 'main:README.md'], gitOpts);
     assert.match(remoteReadme, /# Upstream Main Content/);
     assert.match(remoteReadme, /# Worker Feature Content/);
-    const remoteRoadmap = execFileSync('git', ['-C', originDir, 'show', 'main:.solony/ROADMAP.md'], gitOpts);
-    assert.match(remoteRoadmap, /- \[x\] \*\*\[R63\]\*\*/);
     const unpushed = execFileSync('git', ['-C', repoDir, 'rev-list', '--count', 'origin/main..main'], gitOpts).trim();
     assert.equal(unpushed, '0');
 
@@ -2094,7 +1740,7 @@ test('R63 (#106) Non-Completion Guard, Stop-Hook Archive Race Guard & Input Vali
   try {
     initWorkspace(tmpDir, { workspaceId: 'ws-r63-guards', name: 'R63 Guards', description: '' });
     const convId = 'conv-r63-blocked';
-    elevateSession(tmpDir, convId, { title: '[R63] Blocked Worker', roadmapItemId: 'R63', issue: '#106' });
+    elevateSession(tmpDir, convId, { title: '[#106] Blocked Worker', issue: '#106' });
     const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
     const baseSess = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
     fs.writeFileSync(
@@ -2153,7 +1799,7 @@ test('R63 (#106) Non-Completion Guard, Stop-Hook Archive Race Guard & Input Vali
 
     const archivedConv = 'conv-r63-already-archived';
     const annotDir = path.join(tmpDir, 'annotations');
-    elevateSession(tmpDir, archivedConv, { title: '[R63] Archived Guard', roadmapItemId: 'R63' });
+    elevateSession(tmpDir, archivedConv, { title: '[#106] Archived Guard', issue: '#106' });
     archiveSession(tmpDir, archivedConv, { annotationsDir: annotDir });
     processHookEvent('Stop', { conversationId: archivedConv, workspacePaths: [tmpDir] });
     const postHookArchived = JSON.parse(

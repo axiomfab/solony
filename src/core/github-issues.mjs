@@ -1,10 +1,79 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, ensureGitExclude } from './git-resolver.mjs';
-import { WAVE_VALUE_REGEX, compareWaveValues, extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown } from './roadmap-parser.mjs';
-import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
+
+export const WAVE_VALUE_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
+function tokenizeWaveString(waveStr) {
+  const tokens = [];
+  const tokenRe = /(\d+)|([a-z]+)|([._-]+)/gi;
+  let m;
+  while ((m = tokenRe.exec(waveStr)) !== null) {
+    if (m[1] !== undefined) {
+      tokens.push({ kind: 'num', val: Number.parseInt(m[1], 10) });
+    } else if (m[2] !== undefined) {
+      tokens.push({ kind: 'str', val: m[2].toLowerCase() });
+    } else {
+      tokens.push({ kind: 'sep', val: m[3] });
+    }
+  }
+  return tokens;
+}
+
+function normalizeWaveInput(raw, paramName) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) {
+      throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+    }
+    return String(raw);
+  }
+  if (typeof raw !== 'string') {
+    throw new TypeError(`CRITICAL: ${paramName} must be a string, finite number, null, or undefined.`);
+  }
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Natural ordering comparator for execution waves (`wave:<N>`).
+ * Orders numeric segments numerically (`1 < 2 < 2.1 < 2.10 < 10`), alphabetic sub-waves
+ * lexicographically (`1 < 1a < 1b < 2`), and places `null` / `undefined` / `""` last.
+ *
+ * @param {string|number|null|undefined} waveA
+ * @param {string|number|null|undefined} waveB
+ * @returns {number}
+ */
+export function compareWaveValues(waveA, waveB) {
+  const normA = normalizeWaveInput(waveA, 'waveA');
+  const normB = normalizeWaveInput(waveB, 'waveB');
+  if (normA === null && normB === null) return 0;
+  if (normA === null) return 1;
+  if (normB === null) return -1;
+  if (normA.toLowerCase() === normB.toLowerCase()) return 0;
+
+  const tokA = tokenizeWaveString(normA);
+  const tokB = tokenizeWaveString(normB);
+  const len = Math.min(tokA.length, tokB.length);
+  for (let i = 0; i < len; i += 1) {
+    const a = tokA[i];
+    const b = tokB[i];
+    if (a.kind === b.kind) {
+      if (a.kind === 'num' && a.val !== b.val) {
+        return a.val - b.val;
+      }
+      if (a.kind === 'str' && a.val !== b.val) {
+        return a.val < b.val ? -1 : 1;
+      }
+      continue;
+    }
+    const rank = { str: 0, sep: 1, num: 2 };
+    return (rank[a.kind] ?? 3) - (rank[b.kind] ?? 3);
+  }
+  return tokA.length - tokB.length;
+}
 
 const CACHE_TTL_MS = 60_000;
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
@@ -1045,9 +1114,7 @@ function categorizeIssueAtDepth(issue, depth) {
   }).filter(Boolean);
 
   const parsedLabels = parseIssueWorkerLabels(labelNames);
-  const inlineModel = extractInlineModelTag(title);
-  const inlineWave = extractInlineWaveTag(inlineModel.cleanText);
-  const inlineBundle = extractInlineBundleTag(inlineWave.cleanText);
+  const inlineBundle = extractInlineBundleTag(title);
 
   const explicitModel = (typeof issue.recommendedModel === 'string' && ISSUE_MODEL_TAG_RE.test(issue.recommendedModel.trim().toLowerCase()))
     ? issue.recommendedModel.trim().toLowerCase()
@@ -1065,8 +1132,8 @@ function categorizeIssueAtDepth(issue, depth) {
     ? issue.priority.trim().toUpperCase()
     : null;
 
-  const recommendedModel = parsedLabels.recommendedModel || explicitModel || inlineModel.recommendedModel || null;
-  const wave = parsedLabels.wave || explicitWave || inlineWave.wave || null;
+  const recommendedModel = parsedLabels.recommendedModel || explicitModel || null;
+  const wave = parsedLabels.wave || explicitWave || null;
   const executionMode = parsedLabels.executionMode || explicitMode || null;
   const bundle = parsedLabels.bundle || explicitBundle || inlineBundle.bundle || null;
   const priority = parsedLabels.priority || explicitPriority || null;
@@ -1313,167 +1380,21 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   return sorted;
 }
 
-export function linkIssueToMilestone(canonicalRoot, { milestoneId, issueNumber, action = 'add' }) {
-  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
-    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
-  }
-  if (typeof milestoneId !== 'string' || !milestoneId.trim()) {
-    throw new TypeError('CRITICAL: milestoneId must be a non-empty string.');
-  }
-  const cleanId = milestoneId.trim();
-  const num = typeof issueNumber === 'string' ? parseInt(issueNumber.replace(/\D/g, ''), 10) : issueNumber;
-  if (typeof num !== 'number' || !Number.isInteger(num) || num <= 0) {
-    throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
-  }
-
-  const root = normalizePath(canonicalRoot);
-  const wsFile = join(root, '.solony', 'workspace.json');
-  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, null) : null;
-  const { path: roadmapMdPath } = resolveRoadmapFilePath(root, wsConfig);
-  if (!existsSync(roadmapMdPath)) {
-    throw new Error(`CRITICAL: Roadmap file does not exist at '${roadmapMdPath}'.`);
-  }
-
-  const raw = readFileSync(roadmapMdPath, 'utf8').replace(/\0/g, '');
-  const lines = raw.split(/\r?\n/);
-  const parsed = parseRoadmapMarkdown(raw);
-
-  let targetLineIndex = -1;
-  for (const parent of parsed) {
-    if (parent.id === cleanId) {
-      targetLineIndex = parent.lineIndex;
-      break;
-    }
-    const sub = (parent.subTasks || []).find((s) => s.id === cleanId);
-    if (sub) {
-      targetLineIndex = sub.lineIndex;
-      break;
-    }
-  }
-
-  if (targetLineIndex === -1 || targetLineIndex >= lines.length) {
-    throw new Error(`CRITICAL: Milestone with id '${cleanId}' not found in roadmap.`);
-  }
-
-  const currentLine = lines[targetLineIndex];
-  const tag = `#${num}`;
-
-  if (action === 'remove') {
-    const indentMatch = currentLine.match(/^(\s*)/);
-    const indent = indentMatch ? indentMatch[1] : '';
-    const content = currentLine.slice(indent.length);
-    const cleaned = content
-      .replace(new RegExp(`\\s*(?:\\[(?:#|GH-|issue-)?${num}\\]|\\((?:#|GH-|issue-)?${num}\\)|(?:#|GH-|issue-)${num}(?!\\d))`, 'gi'), '')
-      .replace(/\s{2,}/g, ' ')
-      .trimEnd();
-    lines[targetLineIndex] = `${indent}${cleaned}`;
-  } else if (!extractIssueReferences(currentLine).includes(num)) {
-    const metaMatch = currentLine.match(/(\s*\*?\([^)]+\)\*?\s*)$/);
-    if (metaMatch) {
-      const beforeMeta = currentLine.slice(0, metaMatch.index);
-      lines[targetLineIndex] = `${beforeMeta} [${tag}]${metaMatch[1]}`;
-    } else {
-      lines[targetLineIndex] = `${currentLine} [${tag}]`;
-    }
-  }
-
-  const updatedRaw = lines.join('\n');
-  writeFileAtomic(roadmapMdPath, updatedRaw);
-  return parseRoadmapMarkdown(updatedRaw);
-}
-
-export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = null) {
-  if (!Array.isArray(roadmapItems)) {
-    throw new TypeError('CRITICAL: roadmapItems must be an Array.');
-  }
-  if (!Array.isArray(issues)) {
-    throw new TypeError('CRITICAL: issues must be an Array.');
-  }
-
-  const issueMap = new Map();
-  for (const iss of issues) {
-    if (iss && typeof iss.number === 'number') issueMap.set(iss.number, iss);
-  }
-  const baseUrl = remoteInfo?.webUrl ? `${remoteInfo.webUrl}/issues/` : 'https://github.com/issues/';
-
-  const resolveItemIssues = (text, explicitList) => {
-    const numbers = new Set(extractIssueReferences(text || ''));
-    if (Array.isArray(explicitList)) {
-      for (const entry of explicitList) {
-        for (const n of extractIssueReferences(String(entry))) numbers.add(n);
-        const direct = typeof entry === 'number' ? entry : parseInt(String(entry).trim(), 10);
-        if (Number.isInteger(direct) && direct > 0) numbers.add(direct);
-      }
-    }
-    const linked = [];
-    for (const num of numbers) {
-      linked.push(issueMap.get(num) || {
-        number: num,
-        title: `#${num}`,
-        state: 'OPEN',
-        type: 'task',
-        url: `${baseUrl}${num}`,
-        labels: []
-      });
-    }
-    return linked.sort((a, b) => a.number - b.number);
-  };
-
-  const computeStats = (linked) => ({
-    total: linked.length,
-    open: linked.filter((i) => i.state === 'OPEN').length,
-    closed: linked.filter((i) => i.state === 'CLOSED').length,
-    bugs: linked.filter((i) => i.type === 'bug').length,
-    features: linked.filter((i) => i.type === 'feature').length
-  });
-
-  return roadmapItems.map((item) => {
-    const collectProjectIssues = (projects) => (projects || []).flatMap((a) => [
-      ...(Array.isArray(a.issues) ? a.issues : []),
-      ...(a.issue ? [a.issue] : [])
-    ]);
-    const sessionIssues = collectProjectIssues(item.activeAtomicProjects);
-    const itemLinked = resolveItemIssues(item.title, [...(item.issues || []), ...sessionIssues]);
-    const enrichedSubTasks = (item.subTasks || []).map((sub) => {
-      const subSessionIssues = collectProjectIssues(sub.activeAtomicProjects);
-      const subLinked = resolveItemIssues(`${sub.title} ${sub.description || ''}`, [...(sub.issues || []), ...subSessionIssues]);
-      return { ...sub, linkedIssues: subLinked, issueStats: computeStats(subLinked) };
-    });
-
-    const combinedMap = new Map();
-    for (const iss of [...itemLinked, ...enrichedSubTasks.flatMap((st) => st.linkedIssues)]) {
-      combinedMap.set(iss.number, iss);
-    }
-    const combinedLinked = Array.from(combinedMap.values()).sort((a, b) => a.number - b.number);
-
-    return {
-      ...item,
-      linkedIssues: combinedLinked,
-      issueStats: computeStats(combinedLinked),
-      subTasks: enrichedSubTasks
-    };
-  });
-}
-
 /**
- * Reverse-indexes active worker sessions (`atomicProjects`) and roadmap milestones onto
- * workspace GitHub issues (including nested `subIssues` up to 8 levels deep) so the
- * Workspace `Issues` tab can display active worker status, progress rollups, and roadmap cross-links.
+ * Reverse-indexes active worker sessions (`atomicProjects`) onto workspace GitHub issues
+ * (including nested `subIssues` up to 8 levels deep) so the Workspace `Issues` tab can display
+ * active worker status and progress rollups.
  *
  * @param {Array<object>} issues
  * @param {Array<object>} [atomicProjects=[]]
- * @param {Array<object>} [roadmapItems=[]]
  * @returns {Array<object>}
  */
-export function enrichIssuesWithSessions(issues, atomicProjects = [], roadmapItems = []) {
+export function enrichIssuesWithSessions(issues, atomicProjects = []) {
   if (!Array.isArray(issues)) {
     throw new TypeError('CRITICAL: issues must be an Array.');
   }
   if (!Array.isArray(atomicProjects)) {
     throw new TypeError('CRITICAL: atomicProjects must be an Array.');
-  }
-  if (!Array.isArray(roadmapItems)) {
-    throw new TypeError('CRITICAL: roadmapItems must be an Array.');
   }
 
   const extractSessionIssueNums = (proj) => {
@@ -1508,44 +1429,8 @@ export function enrichIssuesWithSessions(issues, atomicProjects = [], roadmapIte
         isWorking: Boolean(proj.isWorking),
         ...(typeof proj.model === 'string' && proj.model.trim() ? { model: proj.model.trim() } : {}),
         ...(typeof proj.modelLabel === 'string' && proj.modelLabel.trim() ? { modelLabel: proj.modelLabel.trim() } : {}),
-        roadmapItemId: proj.roadmapItemId || null,
-        roadmapItemIds: Array.isArray(proj.roadmapItemIds) ? proj.roadmapItemIds : (proj.roadmapItemId ? [proj.roadmapItemId] : []),
         progress: proj.progress || { percent: 0, source: 'DERIVED' }
       });
-    }
-  }
-
-  const roadmapByIssue = new Map();
-  const addRoadmapRef = (num, rmId) => {
-    if (!Number.isInteger(num) || num <= 0 || typeof rmId !== 'string' || !rmId.trim()) return;
-    if (!roadmapByIssue.has(num)) roadmapByIssue.set(num, []);
-    const arr = roadmapByIssue.get(num);
-    if (!arr.includes(rmId.trim())) arr.push(rmId.trim());
-  };
-  for (const item of roadmapItems) {
-    if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
-    const directNums = new Set(extractIssueReferences(item.title || ''));
-    for (const li of Array.isArray(item.linkedIssues) ? item.linkedIssues : []) {
-      if (li && Number.isInteger(li.number) && li.number > 0) directNums.add(li.number);
-    }
-    const subClaimedNums = new Set();
-    for (const st of Array.isArray(item.subTasks) ? item.subTasks : []) {
-      if (!st || typeof st !== 'object' || typeof st.id !== 'string') continue;
-      for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) {
-        subClaimedNums.add(n);
-        addRoadmapRef(n, st.id);
-      }
-      for (const li of Array.isArray(st.linkedIssues) ? st.linkedIssues : []) {
-        if (li && Number.isInteger(li.number) && li.number > 0) {
-          subClaimedNums.add(li.number);
-          addRoadmapRef(li.number, st.id);
-        }
-      }
-    }
-    for (const n of directNums) {
-      if (!subClaimedNums.has(n) || extractIssueReferences(item.title || '').includes(n)) {
-        addRoadmapRef(n, item.id);
-      }
     }
   }
 
@@ -1593,7 +1478,6 @@ export function enrichIssuesWithSessions(issues, atomicProjects = [], roadmapIte
       isWorking: isAnyWorking,
       linkedCount: linkedAtomics.length,
       activeAtomicProjects: linkedAtomics,
-      linkedRoadmapIds: roadmapByIssue.get(normalized.number) || [],
       progress: { percent: derivedPercent, source: 'DERIVED' }
     };
   };

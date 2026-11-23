@@ -12,7 +12,7 @@ import {
   cleanupSessionWorktreeAsync,
   commitSessionChangesAsync,
   ensureGitExclude,
-  ensureRoadmapWorktree,
+  ensureWorktree,
   getGitMetadata,
   getWorkspaceBoardState,
   initWorkspace,
@@ -69,11 +69,11 @@ function writeAtomicSession(rootDir, convId, fields = {}) {
 test('commitSessionChangesAsync & pushSessionBranchAsync (R26 / #59) - Happy Path: commits and pushes non-blockingly while keeping event loop responsive', async () => {
   const { rootDir, remoteDir } = createRepoWithRemote('solony-r26-cp-');
   try {
-    const wt = ensureRoadmapWorktree(rootDir, 'R26', 'Async Commit Push');
+    const wt = ensureWorktree(rootDir, 'issue-59', 'Async Commit Push');
     const convId = 'conv-r26-cp';
     writeAtomicSession(rootDir, convId, {
-      title: '[R26] Async Commit Push',
-      roadmapItemId: 'R26',
+      title: '[#59] Async Commit Push',
+      issue: '#59',
       isLinkedWorktree: true,
       worktreePath: wt.worktreePath,
       git: getGitMetadata(wt.worktreePath)
@@ -164,15 +164,15 @@ test('commitSessionChangesAsync & pushSessionBranchAsync (R26 / #59) - Failure P
 test('mergeSessionBranchAsync & cleanupSessionWorktreeAsync (R26 / #59) - Happy Path: merges with unrelated dirty root auto-stash and prunes worktree while tracking unpushed main commits', async () => {
   const { rootDir, remoteDir } = createRepoWithRemote('solony-r26-mc-');
   try {
-    const wt = ensureRoadmapWorktree(rootDir, 'R26', 'Async Merge Cleanup');
+    const wt = ensureWorktree(rootDir, 'issue-59', 'Async Merge Cleanup');
     const convId = 'conv-r26-mc';
     fs.writeFileSync(path.join(wt.worktreePath, 'deliverable.txt'), 'async merge ok\n', 'utf8');
     gitSync(wt.worktreePath, 'add', '-A');
-    gitSync(wt.worktreePath, 'commit', '-q', '-m', 'feat(r26): deliverable');
+    gitSync(wt.worktreePath, 'commit', '-q', '-m', 'feat: deliverable');
 
     writeAtomicSession(rootDir, convId, {
-      title: '[R26] Async Merge Cleanup',
-      roadmapItemId: 'R26',
+      title: '[#59] Async Merge Cleanup',
+      issue: '#59',
       isLinkedWorktree: true,
       worktreePath: wt.worktreePath,
       git: getGitMetadata(wt.worktreePath)
@@ -214,7 +214,7 @@ test('mergeSessionBranchAsync & cleanupSessionWorktreeAsync (R26 / #59) - Failur
 
   const { rootDir, remoteDir } = createRepoWithRemote('solony-r26-mc-fail-');
   try {
-    const wt = ensureRoadmapWorktree(rootDir, 'R26', 'Conflict Async');
+    const wt = ensureWorktree(rootDir, 'issue-59', 'Conflict Async');
     const convId = 'conv-r26-conflict';
     fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), '# Branch Conflict\n', 'utf8');
     gitSync(wt.worktreePath, 'add', 'README.md');
@@ -298,27 +298,27 @@ test('applyScopedGitActionCacheInvalidation & runScopedGitBoardMutationAsync (R2
     fs.writeFileSync(path.join(wsA, '.solony', 'issues.json'), '[]', 'utf8');
     fs.writeFileSync(path.join(wsB, '.solony', 'issues.json'), '[]', 'utf8');
 
-    const wt1 = ensureRoadmapWorktree(wsA, 'R26', 'Primary Worker');
-    const wt2 = ensureRoadmapWorktree(wsA, 'R27', 'Sibling Worker');
-    const wtB = ensureRoadmapWorktree(wsB, 'R1', 'Other Portfolio Worker');
+    const wt1 = ensureWorktree(wsA, 'issue-59', 'Primary Worker');
+    const wt2 = ensureWorktree(wsA, 'issue-60', 'Sibling Worker');
+    const wtB = ensureWorktree(wsB, 'issue-1', 'Other Portfolio Worker');
 
     const { record: s1 } = writeAtomicSession(wsA, 'conv-wt1', {
-      title: '[R26] Primary Worker',
-      roadmapItemId: 'R26',
+      title: '[#59] Primary Worker',
+      issue: '#59',
       isLinkedWorktree: true,
       worktreePath: wt1.worktreePath,
       git: getGitMetadata(wt1.worktreePath)
     });
     const { record: s2 } = writeAtomicSession(wsA, 'conv-wt2', {
-      title: '[R27] Sibling Worker',
-      roadmapItemId: 'R27',
+      title: '[#60] Sibling Worker',
+      issue: '#60',
       isLinkedWorktree: true,
       worktreePath: wt2.worktreePath,
       git: getGitMetadata(wt2.worktreePath)
     });
     const { record: sB } = writeAtomicSession(wsB, 'conv-wtb', {
-      title: '[R1] Other Portfolio Worker',
-      roadmapItemId: 'R1',
+      title: '[#1] Other Portfolio Worker',
+      issue: '#1',
       isLinkedWorktree: true,
       worktreePath: wtB.worktreePath,
       git: getGitMetadata(wtB.worktreePath)
@@ -427,8 +427,8 @@ test('applyScopedGitActionCacheInvalidation & runScopedGitBoardMutationAsync (R2
   try {
     initWorkspace(wsA, { workspaceId: 'ws-err-a', name: 'Err A', description: '' });
     initWorkspace(wsB, { workspaceId: 'ws-err-b', name: 'Err B', description: '' });
-    const wtA = ensureRoadmapWorktree(wsA, 'R26', 'Conflict');
-    const wtB = ensureRoadmapWorktree(wsB, 'R1', 'Safe');
+    const wtA = ensureWorktree(wsA, 'issue-59', 'Conflict');
+    const wtB = ensureWorktree(wsB, 'issue-1', 'Safe');
     fs.writeFileSync(path.join(wtA.worktreePath, 'README.md'), 'branch\n', 'utf8');
     gitSync(wtA.worktreePath, 'add', 'README.md');
     gitSync(wtA.worktreePath, 'commit', '-q', '-m', 'branch edit');
@@ -491,7 +491,7 @@ test('assertSessionGitActionUnlocked & mergeSessionWithAutoConflictResolutionAsy
   const { rootDir, remoteDir } = createRepoWithRemote('solony-r53-ui-merge-');
   try {
     initWorkspace(rootDir, { workspaceId: 'ws-r53-ui', name: 'WS R53 UI', description: '' });
-    const wt = ensureRoadmapWorktree(rootDir, 'R53', 'UI Merge Auto Resolve');
+    const wt = ensureWorktree(rootDir, 'issue-93', 'UI Merge Auto Resolve');
     const convId = 'conv-r53-ui-merge';
 
     fs.writeFileSync(path.join(wt.worktreePath, 'README.md'), '# Branch Version\n', 'utf8');
@@ -503,8 +503,8 @@ test('assertSessionGitActionUnlocked & mergeSessionWithAutoConflictResolutionAsy
     gitSync(rootDir, 'commit', '-q', '-m', 'feat: main conflict');
 
     writeAtomicSession(rootDir, convId, {
-      title: '[R53] UI Merge Auto Resolve',
-      roadmapItemId: 'R53',
+      title: '[#93] UI Merge Auto Resolve',
+      issue: '#93',
       isLinkedWorktree: true,
       worktreePath: wt.worktreePath,
       git: getGitMetadata(wt.worktreePath)

@@ -14,31 +14,30 @@ import {
 import '../sidecars/solony-panel/ui/chip-picker.js';
 import '../sidecars/solony-panel/ui/modals.js';
 
-test('initWorkspace - Happy Path: scaffolds .solony/workspace.json and sessions/', () => {
+test('initWorkspace - Happy Path: scaffolds .solony/workspace.json and sessions/ without roadmap fields', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-init-ws-'));
   try {
     const ws = initWorkspace(tmpDir, {
       workspaceId: 'core-engine',
       name: 'Core Engine',
-      description: 'Low-latency compute runtime.',
-      roadmap: [
-        {
-          id: 'R1',
-          title: 'Initial release',
-          status: 'IN_PROGRESS',
-          targetDate: '2026-12-31',
-          timeframe: 'Q4 2026',
-          horizon: 'NOW'
-        }
-      ]
+      description: 'Low-latency compute runtime.'
     });
 
     assert.equal(ws.workspaceId, 'core-engine');
     assert.equal(ws.enabled, true);
-    assert.equal(ws.roadmap.length, 1);
+    assert.equal('roadmap' in ws, false);
     assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'workspace.json')), true);
     assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'projects')), false);
     assert.equal(fs.existsSync(path.join(tmpDir, '.solony', 'sessions')), true);
+
+    // Legacy workspace.json with roadmap/roadmapFile is stripped cleanly on read
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'workspace.json'),
+      JSON.stringify({ ...ws, roadmap: [{ id: 'R1' }], roadmapFile: '.solony/ROADMAP.md' }, null, 2)
+    );
+    const loaded = getWorkspaceConfig(tmpDir);
+    assert.equal('roadmap' in loaded.workspace, false);
+    assert.equal('roadmapFile' in loaded.workspace, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

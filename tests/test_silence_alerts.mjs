@@ -138,8 +138,8 @@ test('setSessionAlertSilence & updateSessionInline (R8 / #30) - Happy Path & Fai
       description: ''
     });
     const created = elevateSession(tmpDir, 'conv-silence-1', {
-      title: '[R8] Silence Worker',
-      roadmapItemId: 'R8',
+      title: '[#30] Silence Worker',
+      issue: '#30',
       status: 'WAITING_FOR_USER',
       progress: { percent: 45, status: 'WAITING_FOR_USER', source: 'AGENT_ESTIMATE' }
     });

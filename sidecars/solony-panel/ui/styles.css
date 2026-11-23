@@ -323,27 +323,6 @@ body {
   flex: 1;
 }
 
-.roadmap-check {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  background: rgba(15, 23, 42, 0.6);
-  color: var(--accent-blue);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  padding: 0;
-  flex-shrink: 0;
-}
-
-.roadmap-check:hover { border-color: var(--accent-blue); }
-.roadmap-check.checked { background: rgba(34, 197, 94, 0.2); border-color: var(--accent-green); color: var(--accent-green); }
-.roadmap-check.in-progress { border-color: var(--accent-blue); }
-
 .roadmap-title {
   font-weight: 500;
   font-size: 13px;
@@ -425,28 +404,6 @@ body {
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-}
-
-.roadmap-progress-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.roadmap-progress-track {
-  width: 40px;
-  height: 5px;
-  background: rgba(148, 163, 184, 0.2);
-  border-radius: 3px;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.roadmap-pct {
-  min-width: 28px;
-  text-align: right;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 
 .card-grid {
@@ -2150,12 +2107,12 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   outline: none;
 }
 
-.form-group select.is-roadmap-preselected {
+.form-group select.is-model-preselected {
   border-color: rgba(168, 85, 247, 0.52);
   box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.18);
 }
 
-.form-group select.is-roadmap-preselected:focus {
+.form-group select.is-model-preselected:focus {
   border-color: #c084fc;
   box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.22);
 }
@@ -2215,10 +2172,6 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
 .modal-section-icon .meta-icon {
   width: 13px;
   height: 13px;
-}
-
-.modal-section-header.tone-roadmap .modal-section-icon {
-  color: #c084fc;
 }
 
 .modal-section-header.tone-issues .modal-section-icon {
@@ -2304,19 +2257,12 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   line-height: 1;
 }
 
-.modal-picker-chip.chip-kind-roadmap {
-  background: rgba(168, 85, 247, 0.16);
-  border: 1px solid rgba(168, 85, 247, 0.44);
-  color: #e9d5ff;
-}
-
 .modal-picker-chip.chip-kind-issues {
   background: rgba(56, 189, 248, 0.15);
   border: 1px solid rgba(56, 189, 248, 0.44);
   color: #bae6fd;
 }
 
-.modal-picker-chip.is-shipped .modal-chip-label,
 .modal-picker-chip.is-closed .modal-chip-label {
   opacity: 0.68;
   text-decoration: line-through;
@@ -2392,24 +2338,9 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   transition: background 0.12s ease;
 }
 
-.chip-picker-option.is-subtask {
-  padding-left: 16px;
-}
-
 .chip-picker-option:hover,
 .chip-picker-option.is-active {
   background: rgba(56, 189, 248, 0.16);
-}
-
-.chip-picker-option.kind-roadmap:hover,
-.chip-picker-option.kind-roadmap.is-active {
-  background: rgba(168, 85, 247, 0.18);
-}
-
-.picker-subtask-indent {
-  color: var(--text-muted);
-  font-size: 11px;
-  flex-shrink: 0;
 }
 
 .picker-opt-icon {
@@ -2417,10 +2348,6 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   align-items: center;
   flex-shrink: 0;
   opacity: 0.85;
-}
-
-.chip-picker-option.kind-roadmap .picker-opt-icon {
-  color: #c084fc;
 }
 
 .chip-picker-option.kind-issues .picker-opt-icon {
@@ -2436,11 +2363,6 @@ a.inline-pill-link.is-closed, .inline-pill.is-closed {
   color: #f8fafc;
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.chip-picker-option.kind-roadmap .picker-opt-code {
-  color: #d8b4fe;
-  background: rgba(168, 85, 247, 0.14);
 }
 
 .chip-picker-option.kind-issues .picker-opt-code {
@@ -2894,14 +2816,12 @@ body.is-program-mode .program-portfolio-bar {
   white-space: nowrap;
 }
 
-.card-footer .git-status-chip.chip-kind-issues .git-chip-branch,
-.card-footer .git-status-chip.chip-kind-roadmap .git-chip-branch {
+.card-footer .git-status-chip.chip-kind-issues .git-chip-branch {
   color: var(--text-muted);
   font-weight: 500;
 }
 
-.card-footer .git-status-chip.chip-kind-issues.is-closed .chip-label,
-.card-footer .git-status-chip.chip-kind-roadmap.is-shipped .chip-label {
+.card-footer .git-status-chip.chip-kind-issues.is-closed .chip-label {
   opacity: 0.6;
   text-decoration: line-through;
 }
@@ -2914,26 +2834,12 @@ body.is-program-mode .program-portfolio-bar {
   color: var(--accent-blue);
 }
 
-.card-footer button.git-status-chip.chip-kind-roadmap:not(.tone-error):hover:not(:disabled),
-.card-footer button.git-status-chip.chip-kind-roadmap:not(.tone-error):focus-visible:not(:disabled),
-.card-footer .git-chip-wrap.is-open .git-status-chip.chip-kind-roadmap:not(.tone-error) {
-  border-color: rgba(168, 85, 247, 0.55);
-  background: rgba(168, 85, 247, 0.14);
-  color: #d8b4fe;
-}
-
 .card-footer button.git-status-chip.chip-kind-issues:not(.tone-error):hover:not(:disabled) .git-chip-branch,
 .card-footer .git-chip-wrap.is-open .git-status-chip.chip-kind-issues:not(.tone-error) .git-chip-branch {
   color: var(--accent-blue);
 }
 
-.card-footer button.git-status-chip.chip-kind-roadmap:not(.tone-error):hover:not(:disabled) .git-chip-branch,
-.card-footer .git-chip-wrap.is-open .git-status-chip.chip-kind-roadmap:not(.tone-error) .git-chip-branch {
-  color: #d8b4fe;
-}
-
-.card-footer .git-status-chip.chip-kind-issues.tone-error .git-chip-branch,
-.card-footer .git-status-chip.chip-kind-roadmap.tone-error .git-chip-branch {
+.card-footer .git-status-chip.chip-kind-issues.tone-error .git-chip-branch {
   color: #fca5a5;
 }
 
@@ -3020,56 +2926,6 @@ a.chip-issue-link:hover {
   text-decoration: line-through;
 }
 
-.chip-roadmap-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.chip-roadmap-row {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-}
-
-.chip-roadmap-row > * {
-  min-width: 0;
-}
-
-.chip-roadmap-check.is-unknown {
-  color: var(--text-muted);
-  cursor: default;
-  opacity: 0.6;
-}
-
-.chip-roadmap-id {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: #d8b4fe;
-  background: rgba(168, 85, 247, 0.14);
-  border: 1px solid rgba(168, 85, 247, 0.28);
-  border-radius: 4px;
-  padding: 1px 5px;
-  white-space: nowrap;
-}
-
-.chip-roadmap-title {
-  color: #e2e8f0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chip-roadmap-row.status-shipped .chip-roadmap-title {
-  opacity: 0.6;
-  text-decoration: line-through;
-}
-
 /* R66 (#108): Workspace Issues Tab */
 .issue-repo-link {
   color: var(--text-muted);
@@ -3112,11 +2968,6 @@ a.chip-issue-link:hover {
   background: rgba(148, 163, 184, 0.12);
   border: 1px solid rgba(148, 163, 184, 0.24);
   color: #cbd5e1;
-  flex-shrink: 0;
-}
-
-.issue-roadmap-badge {
-  opacity: 0.85;
   flex-shrink: 0;
 }
 

@@ -13,7 +13,6 @@ import {
   initWorkspace,
   readJsonSafe,
   updateSessionInline,
-  upsertRoadmapItem,
   writeFileAtomic,
   writeJsonAtomic,
   writeScratchSession
@@ -140,7 +139,7 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
 
       // Corrupt again and test elevateSession recovery
       writeFileSync(sessFile, '{"conversationId": "1111', 'utf8');
-      const elevated = elevateSession(tempDir, convId, { title: 'Recovered Atomic', roadmapItemId: 'R3' });
+      const elevated = elevateSession(tempDir, convId, { title: 'Recovered Atomic', issue: '#3' });
       assert.equal(elevated.tier, 'ATOMIC');
       assert.equal(elevated.title, 'Recovered Atomic');
 
@@ -159,16 +158,12 @@ describe('R3 Crash Resilience & Atomic I/O', () => {
       writeFileSync(join(projectsDir, 'c1.json'), '\u0000\u0000', 'utf8');
       writeFileSync(join(projectsDir, '.orphan.123.tmp.json'), '{"clusterId":"ghost"}', 'utf8');
 
-      // 3. Corrupt workspace.json and verify getWorkspaceBoardState and upsertRoadmapItem self-heal
+      // 3. Corrupt workspace.json and verify getWorkspaceBoardState self-heals
       const wsFile = join(tempDir, '.solony', 'workspace.json');
       writeFileSync(wsFile, '\u0000\u0000\u0000', 'utf8');
       const board = getWorkspaceBoardState(tempDir);
       assert.equal(board.mode, 'WORKSPACE');
       assert.equal(board.atomicProjects.some((s) => s.conversationId === 'ghost'), false);
-
-      writeFileSync(wsFile, '{truncated', 'utf8');
-      const updatedWs = upsertRoadmapItem(tempDir, { id: 'R3', title: 'Crash resilience', status: 'SHIPPED' });
-      assert.ok(Array.isArray(updatedWs.roadmap));
 
       // 4. Corrupt artifact .metadata.json in brain dir and verify harvestArtifactMetadata skips it
       const brainDir = join(tempDir, 'mock-brain');

@@ -20,7 +20,6 @@ export const MCP_PROGRESS_SOURCE = 'AGENT_MCP';
 export const MCP_SETTABLE_TIERS = Object.freeze(['ATOMIC', 'SCRATCH_LOCKED']);
 
 const CONVERSATION_ID_REGEX = /^[A-Za-z0-9._-]+$/;
-const ROADMAP_ID_REGEX = /^R\d+(?:\.\d+)*$/;
 
 /**
  * @typedef {Object} SessionTarget
@@ -112,7 +111,7 @@ function requireIssueList(issues) {
 }
 
 /**
- * Rewrites the `.pbtxt` sidebar title (`[R20][#50] Title`) and persists `annotationTitle`.
+ * Rewrites the `.pbtxt` sidebar title (`[#50] Title`) and persists `annotationTitle`.
  * @param {SessionTarget} target
  * @param {Record<string, unknown>} session
  * @param {string|null} annotationsDir
@@ -124,7 +123,6 @@ function syncSessionTitle(target, session, annotationsDir) {
     : `Session ${target.conversationId.slice(0, 8)}`;
   const formatted = formatWorkerSessionTitle({
     title: baseTitle,
-    roadmapItemId: typeof session.roadmapItemId === 'string' && session.roadmapItemId.trim() ? session.roadmapItemId : null,
     issues: Array.isArray(session.issues) ? session.issues : []
   });
   const { annotationTitle } = syncAnnotationTitle(target.conversationId, formatted, annotationsDir);
@@ -196,13 +194,12 @@ export function detachSessionIssues(workspacePath, conversationId, issues, optio
 
 /**
  * @typedef {Object} SessionUpdatePatch
- * @property {string} [title] - New human title (without `[R..][#..]` tags).
- * @property {string|null} [roadmapItemId] - Roadmap milestone (`R20`, `R3.1`) or null to unlink.
+ * @property {string} [title] - New human title (without `[#..]` tags).
  * @property {'ATOMIC'|'SCRATCH_LOCKED'} [tier] - Promote to Atomic Project or demote to locked scratch.
  */
 
 /**
- * Updates session title, roadmap link, and/or tier through `session-manager.mjs`.
+ * Updates session title and/or tier through `session-manager.mjs`.
  * @param {string} workspacePath
  * @param {string} conversationId
  * @param {SessionUpdatePatch} patch
@@ -214,22 +211,18 @@ export function updateSessionFields(workspacePath, conversationId, patch, option
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     throw new TypeError('CRITICAL: patch must be a non-null plain object.');
   }
-  const allowed = new Set(['title', 'roadmapItemId', 'tier']);
+  const allowed = new Set(['title', 'tier']);
   const unknownKeys = Object.keys(patch).filter((k) => !allowed.has(k));
   if (unknownKeys.length > 0) {
     throw new TypeError(`CRITICAL: Unsupported session field(s): ${unknownKeys.join(', ')}.`);
   }
   const hasTitle = patch.title !== undefined;
-  const hasRoadmap = patch.roadmapItemId !== undefined;
   const hasTier = patch.tier !== undefined;
-  if (!hasTitle && !hasRoadmap && !hasTier) {
-    throw new TypeError('CRITICAL: patch must include at least one of title, roadmapItemId, or tier.');
+  if (!hasTitle && !hasTier) {
+    throw new TypeError('CRITICAL: patch must include at least one of title or tier.');
   }
   if (hasTitle && (typeof patch.title !== 'string' || !patch.title.trim())) {
     throw new TypeError('CRITICAL: title must be a non-empty string.');
-  }
-  if (hasRoadmap && patch.roadmapItemId !== null && (typeof patch.roadmapItemId !== 'string' || !ROADMAP_ID_REGEX.test(patch.roadmapItemId.trim()))) {
-    throw new TypeError(`CRITICAL: roadmapItemId must match 'R<n>' or 'R<n>.<m>' (or be null), received '${patch.roadmapItemId}'.`);
   }
   if (hasTier && !MCP_SETTABLE_TIERS.includes(patch.tier)) {
     throw new TypeError(`CRITICAL: tier must be one of ${MCP_SETTABLE_TIERS.join(', ')}.`);
@@ -245,13 +238,12 @@ export function updateSessionFields(workspacePath, conversationId, patch, option
     }
   }
   const inlinePatch = {
-    ...(hasTitle ? { title: patch.title.trim() } : {}),
-    ...(hasRoadmap ? { roadmapItemId: patch.roadmapItemId === null ? null : patch.roadmapItemId.trim() } : {})
+    ...(hasTitle ? { title: patch.title.trim() } : {})
   };
   const updated = Object.keys(inlinePatch).length > 0
     ? updateSessionInline(target.canonicalRoot, target.conversationId, inlinePatch)
     : readSessionStrict(target.sessionFile);
-  return opts.syncTitle && (hasTitle || hasRoadmap) ? syncSessionTitle(target, updated, opts.annotationsDir) : updated;
+  return opts.syncTitle && hasTitle ? syncSessionTitle(target, updated, opts.annotationsDir) : updated;
 }
 
 /**

@@ -59,7 +59,6 @@ const {
   buildActiveWorkerSparkleTooltip,
   renderActiveWorkerButton,
   renderRecommendedModelIcon,
-  renderRoadmapRow,
   renderIssuesWaveSubsection,
   renderIssuesSection,
   renderWorkspaceTabs,
@@ -300,7 +299,7 @@ test('categorizeIssue (R66 / #108) - Happy Path: parses structured labels withou
   assert.deepEqual(parent.subIssues[1].subIssuesSummary, { total: 1, completed: 1, percent: 100 });
 });
 
-test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Path: correlates active workers, progress rollups, and roadmap cross-links', async () => {
+test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Path: correlates active workers and progress rollups', async () => {
   clearGitHubIssuesCache();
   const tmp = mkdtempSync(join(tmpdir(), 'solony-r66-board-'));
   try {
@@ -310,11 +309,6 @@ test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Pat
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmp, stdio: 'ignore' });
 
     initWorkspace(tmp, { workspaceId: 'r66-ws', name: 'R66 Workspace', description: '' });
-    writeFileSync(
-      join(tmp, '.solony', 'ROADMAP.md'),
-      '# Roadmap\n\n- [/] **[R66]** Add Issues Tab [#108] [model:carbon]\n',
-      'utf8'
-    );
     writeFileSync(
       join(tmp, '.solony', 'issues.json'),
       JSON.stringify([
@@ -361,7 +355,7 @@ test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Pat
     assert.equal(iss108.isWorking, true);
     assert.equal(iss108.effectiveStatus, 'IN_PROGRESS');
     assert.equal(iss108.progress.percent, 60);
-    assert.deepEqual(iss108.linkedRoadmapIds, ['R66']);
+    assert.equal('linkedRoadmapIds' in iss108, false);
 
     assert.ok(iss109);
     assert.equal(iss109.effectiveStatus, 'CLOSED');
@@ -381,10 +375,6 @@ test('enrichIssuesWithSessions (R66 / #108) - Failure Path 1 & 2: invalid argume
   assert.throws(() => enrichIssuesWithSessions([], /** @type {any} */ ('bad')), {
     name: 'TypeError',
     message: /CRITICAL: atomicProjects must be an Array\./
-  });
-  assert.throws(() => enrichIssuesWithSessions([], [], /** @type {any} */ ({})), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmapItems must be an Array\./
   });
   assert.throws(() => enrichIssuesWithSessions([/** @type {any} */ (null)], []), {
     name: 'TypeError',
@@ -440,7 +430,7 @@ test('prepareWorkerLaunch, prepareWorkerLaunchAsync & evaluateAutoElevation (R66
     assert.match(singleLaunch.worktree.branchName, /^feat\/issue-108-add-issues-tab/);
     assert.equal(singleLaunch.worktree.isLinkedWorktree, true);
     assert.ok(existsSync(singleLaunch.worktree.worktreePath));
-    assert.equal(singleLaunch.launchConfig.milestoneId, null);
+    assert.equal('milestoneId' in singleLaunch.launchConfig, false);
     assert.equal(singleLaunch.launchConfig.issue, '#108');
     assert.deepEqual(singleLaunch.launchConfig.issues, ['#108']);
 
@@ -508,7 +498,6 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
   assert.deepEqual(details, {
     sourceKind: 'issue',
     issueId: '#108',
-    milestoneId: '#108',
     tag: 'gemini_neon_medium',
     modelId: 'gemini-4-neon-medium',
     modelLabel: 'Gemini 4 Neon (Medium)'
@@ -530,11 +519,9 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
   let capturedPayload = null;
   const confirmFn = promptLaunchWorkerSession({
     doc,
-    roadmap: [{ id: 'R1', title: 'No model milestone', status: 'PLANNED', subTasks: [] }],
     issues: rawIssues,
     availableModels: neonModels,
     activeModelId: 'gemini-4-hydrogen-medium',
-    preselectedMilestoneId: '',
     preselectedIssues: ['#108'],
     preselectedTitle: 'Add Issues tab',
     apiCall: async (_path, _method, body) => {
@@ -561,7 +548,7 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
   assert.equal(doc.getElementById('inp-lw-model').value, 'gemini-4-neon-medium');
 
   await confirmFn();
-  assert.equal(capturedPayload.milestoneId, null);
+  assert.equal('milestoneId' in capturedPayload, false);
   assert.deepEqual(capturedPayload.issues, ['#108']);
   assert.equal(capturedPayload.model, 'gemini-4-neon-medium');
   assert.equal(capturedPayload.executionMode, 'plan');
@@ -605,7 +592,6 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.deepEqual(resolveInitialIssuesSectionState(storage, 'solony'), { openExpanded: false, completedExpanded: true });
 
   const tabsHtml = renderWorkspaceTabs('issues', {
-    roadmapCount: 10,
     issuesCount: 3,
     workersCount: 2,
     hasActiveWorking: true
@@ -618,7 +604,6 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
     workspace: {
       name: 'Solony',
       repoWebUrl: 'https://github.com/lukasiewycz/solony',
-      roadmap: [{ id: 'R66', title: 'Add Issues Tab [#108]', status: 'IN_PROGRESS', subTasks: [] }],
       issues: [
         {
           number: 108,
@@ -707,7 +692,7 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
 });
 
 test('Issues Tab UI helpers (R66 / #108) - Failure Path 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
-  assert.throws(() => renderWorkspaceTabs('issues', { roadmapCount: 1, workersCount: 1, issuesCount: -2 }), {
+  assert.throws(() => renderWorkspaceTabs('issues', { workersCount: 1, issuesCount: -2 }), {
     name: 'TypeError',
     message: /CRITICAL: counts\.issuesCount must be a non-negative number/
   });
@@ -938,7 +923,6 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
     workspace: {
       name: 'Solony',
       repoWebUrl: 'https://github.com/lukasiewycz/solony',
-      roadmap: [],
       issues: mockIssues
     },
     atomicProjects: [],
@@ -974,11 +958,9 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
   let capturedPayload = null;
   const confirmFn = promptLaunchWorkerSession({
     doc,
-    roadmap: [],
     issues: mockIssues,
     availableModels: DEFAULT_AGY_MODELS,
     activeModelId: 'gemini-4-hydrogen-medium',
-    preselectedMilestoneId: '',
     preselectedIssues: ['#121', '#122'],
     preselectedBundle: 'when-ui',
     preselectedTitle: 'Bundle When UI (#121, #122)',
@@ -1008,7 +990,7 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
   assert.throws(() => renderIssueBundleRow({ bundle: '', items: [{}] }), /CRITICAL: bundleGroup\.bundle must be a non-empty string/);
   assert.throws(() => renderIssueBundleRow({ bundle: 'when-ui', items: [] }), /CRITICAL: bundleGroup\.items must be a non-empty Array/);
   assert.throws(
-    () => promptLaunchWorkerSession({ doc, roadmap: [], issues: [], preselectedBundle: /** @type {any} */ (99), apiCall: async () => ({}) }),
+    () => promptLaunchWorkerSession({ doc, issues: [], preselectedBundle: /** @type {any} */ (99), apiCall: async () => ({}) }),
     /CRITICAL: ctx\.preselectedBundle must be a string or null/
   );
 });
@@ -1247,7 +1229,7 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
 // 8. Unified Active-Worker Button (Spark AI + Progress Ring) & Focus (#124)
 // ===========================================================================
 
-test('Unified Active-Worker Button (#124) - Happy Path: combined button, split tooltips, backend model enrichment, roadmap rows, and Workers-tab focus', async () => {
+test('Unified Active-Worker Button (#124) - Happy Path: combined button, split tooltips, backend model enrichment, and Workers-tab focus', async () => {
   const { readFileSync } = await import('node:fs');
 
   // 1. Backend enrichIssuesWithSessions preserves model & modelLabel on activeAtomicProjects
@@ -1264,8 +1246,7 @@ test('Unified Active-Worker Button (#124) - Happy Path: combined button, split t
         modelLabel: 'Gemini 4 Neon (Medium)',
         progress: { percent: 72, source: 'AGENT_MCP' }
       }
-    ],
-    []
+    ]
   );
   assert.equal(enriched[0].activeAtomicProjects.length, 1);
   assert.equal(enriched[0].activeAtomicProjects[0].model, 'gemini-4-neon-medium');
@@ -1317,54 +1298,7 @@ test('Unified Active-Worker Button (#124) - Happy Path: combined button, split t
   assert.match(staticBtnHtml, /^<span class="active-worker-btn is-static"/);
   assert.match(staticBtnHtml, /class="active-worker-ring" title="40%"/);
 
-  // 4. Roadmap parent & subtask rows render the unified active-worker button when an active worker is linked
-  const roadmapHtml = renderRoadmapRow(
-    {
-      id: 'R70',
-      title: 'Roadmap active milestone',
-      status: 'IN_PROGRESS',
-      isWorking: true,
-      progress: { percent: 55 },
-      activeAtomicProjects: [
-        {
-          conversationId: 'conv-rm-70',
-          title: 'R70 Worker Session',
-          modelLabel: 'Gemini 4 Carbon (Medium)',
-          isWorking: true,
-          progress: { percent: 55 }
-        }
-      ],
-      subTasks: [
-        {
-          id: 'R70.1',
-          title: 'Active subtask',
-          status: 'IN_PROGRESS',
-          progressPercent: 80,
-          isWorking: true,
-          activeAtomicProjects: [
-            {
-              conversationId: 'conv-rm-70-1',
-              title: 'R70.1 Sub Worker',
-              modelLabel: 'Gemini 4 Hydrogen (Medium)',
-              isWorking: true,
-              progress: { percent: 80 }
-            }
-          ]
-        }
-      ]
-    },
-    true,
-    new Set(),
-    DEFAULT_AGY_MODELS
-  );
-  assert.match(roadmapHtml, /class="active-worker-btn is-working" data-focus-worker="conv-rm-70"/);
-  assert.match(roadmapHtml, /title="Model: Gemini 4 Carbon \(Medium\)\nSession: R70 Worker Session"/);
-  assert.match(roadmapHtml, /class="active-worker-ring" title="55%"/);
-  assert.match(roadmapHtml, /class="active-worker-btn is-working" data-focus-worker="conv-rm-70-1"/);
-  assert.match(roadmapHtml, /title="Model: Gemini 4 Hydrogen \(Medium\)\nSession: R70\.1 Sub Worker"/);
-  assert.match(roadmapHtml, /class="active-worker-ring" title="80%"/);
-
-  // 5. CSS, app.js, and reconciler.js wiring for unified button, Workers-tab focus, and highlight animation
+  // 4. CSS, app.js, and reconciler.js wiring for unified button, Workers-tab focus, and highlight animation
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
   assert.match(css, /\.active-worker-btn\s*\{/);
   assert.match(css, /\.active-worker-sparkle\.is-working\s*\{[^}]*animation:\s*solony-sparkle-opacity-blink/s);

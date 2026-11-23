@@ -1,8 +1,8 @@
 /**
- * Solony Worker-Card Footer Chip Popovers (R23 / #53, #54).
+ * Solony Worker-Card Footer Chip Popovers.
  *
- * Renders the consolidated GitHub Issue chip and the Roadmap Item chip in the worker card footer,
- * each with a hover/click popover that reuses the Git chip popover contract:
+ * Renders the consolidated GitHub Issue chip in the worker card footer,
+ * with a hover/click popover that reuses the Git chip popover contract:
  *   - `.git-chip-wrap` / `.git-status-chip` / `.git-chip-dropdown` CSS (z-index, hover bridge, edge flipping),
  *   - `data-git-chip-wrap` / `data-git-chip-toggle` / `data-git-dropdown` attributes, so `app.js` hover timers,
  *     click-to-pin, outside-click dismissal, and `adjustGitDropdownPlacement` work unchanged.
@@ -14,15 +14,9 @@
 (function () {
   const root = typeof window !== 'undefined' ? window : globalThis;
 
-  const CHIP_POPOVER_KINDS = Object.freeze(['issues', 'roadmap']);
+  const CHIP_POPOVER_KINDS = Object.freeze(['issues']);
   const ISSUE_CHIP_MAX_LABELS = 2;
-  const ROADMAP_STATUS_ACTIONS = Object.freeze([
-    Object.freeze({ status: 'PLANNED', label: 'Open', symbol: '', mark: '[ ]' }),
-    Object.freeze({ status: 'IN_PROGRESS', label: 'In Progress', symbol: '•', mark: '[•]' }),
-    Object.freeze({ status: 'SHIPPED', label: 'Done', symbol: '✓', mark: '[✓]' })
-  ]);
   const ISSUE_ICON = '⊙';
-  const MILESTONE_SVG = '<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>';
   const LOADER_HTML = '<span class="working-dots" title="Updating..."><span></span><span></span><span></span><span></span></span>';
 
   function escapeHtml(str) {
@@ -48,7 +42,7 @@
 
   /**
    * Builds the popover registry key for a non-Git footer chip.
-   * @param {'issues'|'roadmap'} kind
+   * @param {'issues'} kind
    * @param {string} conversationId
    * @returns {string} `<kind>:<conversationId>`
    */
@@ -63,7 +57,7 @@
   /**
    * Parses a popover registry key. Plain Git chip keys (bare conversation ids) return `null`.
    * @param {string} key
-   * @returns {{ kind: 'issues'|'roadmap', conversationId: string } | null}
+   * @returns {{ kind: 'issues', conversationId: string } | null}
    */
   function parseChipPopoverKey(key) {
     if (typeof key !== 'string') {
@@ -92,22 +86,6 @@
     const shown = labels.slice(0, ISSUE_CHIP_MAX_LABELS).map((l) => l.trim()).join(', ');
     const hidden = labels.length - ISSUE_CHIP_MAX_LABELS;
     return hidden > 0 ? `${shown} (+${hidden})` : shown;
-  }
-
-  /**
-   * Formats the compact roadmap chip label: `R1` or `R1 (+N)` when several items are associated.
-   * @param {string[]} roadmapItemIds
-   * @returns {string}
-   */
-  function formatRoadmapChipLabel(roadmapItemIds) {
-    if (!Array.isArray(roadmapItemIds) || roadmapItemIds.length === 0) {
-      throw new TypeError('CRITICAL: roadmapItemIds must be a non-empty Array of strings.');
-    }
-    if (roadmapItemIds.some((id) => typeof id !== 'string' || !id.trim())) {
-      throw new TypeError('CRITICAL: every roadmap item id must be a non-empty string.');
-    }
-    const first = roadmapItemIds[0].trim();
-    return roadmapItemIds.length > 1 ? `${first} (+${roadmapItemIds.length - 1})` : first;
   }
 
   /**
@@ -381,128 +359,6 @@
   }
 
   /**
-   * Resolves a roadmap milestone or sub-task (`R1`, `R1.2`) into `{ id, title, status, isSubTask }`.
-   * Unknown ids resolve to `{ title: '', status: 'UNKNOWN' }`.
-   * @param {string} roadmapItemId
-   * @param {Array<object>} roadmap
-   * @returns {{ id: string, title: string, status: 'PLANNED'|'IN_PROGRESS'|'SHIPPED'|'UNKNOWN', isSubTask: boolean }}
-   */
-  function resolveRoadmapItemInfo(roadmapItemId, roadmap) {
-    assertNonEmptyString(roadmapItemId, 'roadmapItemId');
-    if (!Array.isArray(roadmap)) {
-      throw new TypeError('CRITICAL: roadmap must be an Array.');
-    }
-    const id = roadmapItemId.trim();
-    const normalize = (status, done) => {
-      if (done) return 'SHIPPED';
-      const s = typeof status === 'string' ? status.toUpperCase() : '';
-      return (s === 'SHIPPED' || s === 'IN_PROGRESS' || s === 'PLANNED') ? s : 'PLANNED';
-    };
-    for (const item of roadmap) {
-      if (!item || typeof item !== 'object') continue;
-      if (item.id === id) {
-        return { id, title: typeof item.title === 'string' ? item.title : '', status: normalize(item.status, false), isSubTask: false };
-      }
-      for (const st of Array.isArray(item.subTasks) ? item.subTasks : []) {
-        if (st && st.id === id) {
-          return { id, title: typeof st.title === 'string' ? st.title : '', status: normalize(st.status, Boolean(st.done)), isSubTask: true };
-        }
-      }
-    }
-    return { id, title: '', status: 'UNKNOWN', isSubTask: false };
-  }
-
-  /**
-   * Cycles a roadmap status through PLANNED -> IN_PROGRESS -> SHIPPED -> PLANNED.
-   * @param {'PLANNED'|'IN_PROGRESS'|'SHIPPED'} currentStatus
-   * @returns {'PLANNED'|'IN_PROGRESS'|'SHIPPED'}
-   */
-  function getNextRoadmapStatus(currentStatus) {
-    if (typeof currentStatus !== 'string' || !currentStatus.trim()) {
-      throw new TypeError('CRITICAL: currentStatus must be a non-empty string.');
-    }
-    const normalized = currentStatus.trim().toUpperCase();
-    const idx = ROADMAP_STATUS_ACTIONS.findIndex((a) => a.status === normalized);
-    if (idx === -1) {
-      throw new TypeError(`CRITICAL: currentStatus must be one of: ${ROADMAP_STATUS_ACTIONS.map((a) => a.status).join(', ')}.`);
-    }
-    return ROADMAP_STATUS_ACTIONS[(idx + 1) % ROADMAP_STATUS_ACTIONS.length].status;
-  }
-
-  /**
-   * Renders the Roadmap Item chip (with compact 3-state checkbox popover) for a worker card.
-   * @param {string} conversationId
-   * @param {string[]} roadmapItemIds First id is the primary item; extras surface as `(+N)`.
-   * @param {{ roadmap?: Array<object>, isOpen?: boolean, isLoading?: boolean, opensDown?: boolean, errorMessage?: string }} [options={}]
-   * @returns {string} HTML ('' when no roadmap item is linked)
-   */
-  function renderRoadmapChip(conversationId, roadmapItemIds, options = {}) {
-    assertNonEmptyString(conversationId, 'conversationId');
-    if (!Array.isArray(roadmapItemIds)) {
-      throw new TypeError('CRITICAL: roadmapItemIds must be an Array.');
-    }
-    validateChipRenderOptions(options);
-    if (options.roadmap !== undefined && options.roadmap !== null && !Array.isArray(options.roadmap)) {
-      throw new TypeError('CRITICAL: options.roadmap must be an Array when provided.');
-    }
-    if (roadmapItemIds.length === 0) return '';
-
-    const key = buildChipPopoverKey('roadmap', conversationId);
-    const roadmap = Array.isArray(options.roadmap) ? options.roadmap : [];
-    const label = formatRoadmapChipLabel(roadmapItemIds);
-    const infos = roadmapItemIds.map((id) => resolveRoadmapItemInfo(id, roadmap));
-    const primary = infos[0];
-    const isLoading = Boolean(options.isLoading);
-    const statusMeta = (status) => ROADMAP_STATUS_ACTIONS.find((a) => a.status === status) || null;
-    const statusLabel = (status) => {
-      const action = statusMeta(status);
-      return action ? action.label : 'Not in roadmap';
-    };
-    const tooltip = `Milestone ${primary.id}${primary.title ? `: ${primary.title}` : ''} (${statusLabel(primary.status)})`;
-
-    const rowsHtml = infos.map((info) => {
-      const meta = statusMeta(info.status);
-      if (!meta) {
-        return `
-          <li class="chip-roadmap-row is-unknown" data-roadmap-item="${escapeHtml(info.id)}">
-            <span class="roadmap-check chip-roadmap-check is-unknown" aria-hidden="true">?</span>
-            <code class="chip-roadmap-id">${escapeHtml(info.id)}</code>
-            <span class="chip-roadmap-title chip-popover-hint">This item is not in the workspace roadmap.</span>
-          </li>
-        `;
-      }
-      const nextStatus = getNextRoadmapStatus(info.status);
-      const checkCls = info.status === 'SHIPPED' ? 'checked' : (info.status === 'IN_PROGRESS' ? 'in-progress' : '');
-      const ariaChecked = info.status === 'SHIPPED' ? 'true' : (info.status === 'IN_PROGRESS' ? 'mixed' : 'false');
-      const checkTitle = `Status: ${meta.label} — click to cycle`;
-      const titleText = info.title || info.id;
-      return `
-        <li class="chip-roadmap-row status-${info.status.toLowerCase()}" data-roadmap-item="${escapeHtml(info.id)}">
-          <button type="button" role="checkbox" aria-checked="${ariaChecked}" aria-label="${escapeHtml(`${info.id}: ${checkTitle}`)}" class="roadmap-check chip-roadmap-check${checkCls ? ` ${checkCls}` : ''}" data-roadmap-status-set="${escapeHtml(info.id)}" data-roadmap-status="${nextStatus}" data-chip-key="${escapeHtml(key)}" title="${escapeHtml(checkTitle)}" ${isLoading ? 'disabled' : ''}>${meta.symbol}</button>
-          <code class="chip-roadmap-id">${escapeHtml(info.id)}</code>
-          <span class="chip-roadmap-title" title="${escapeHtml(titleText)}">${escapeHtml(titleText)}</span>
-        </li>
-      `;
-    }).join('');
-
-    const bodyHtml = `
-      <div class="chip-popover-header">Roadmap <span class="chip-popover-count">${infos.length}</span></div>
-      <ul class="chip-roadmap-list">${rowsHtml}</ul>
-    `;
-
-    return renderChipShell({
-      key,
-      kind: 'roadmap',
-      toneCls: ` status-${primary.status.toLowerCase()}${primary.status === 'SHIPPED' ? ' is-shipped' : ''}`,
-      tooltip,
-      labelHtml: `${MILESTONE_SVG}<span class="chip-label">${escapeHtml(label)}</span>`,
-      bodyHtml,
-      ariaLabel: `Roadmap item ${primary.id}`,
-      options
-    });
-  }
-
-  /**
    * Appends a workspace query string (e.g. `?workspaceUri=...`) onto an API path,
    * joining with `&` when the path already contains a `?` query delimiter.
    * @param {string} path
@@ -559,9 +415,6 @@
       }
       if (merged.linkedCount === undefined && typeof prev.linkedCount === 'number') {
         merged.linkedCount = prev.linkedCount;
-      }
-      if (merged.linkedRoadmapIds === undefined && Array.isArray(prev.linkedRoadmapIds)) {
-        merged.linkedRoadmapIds = prev.linkedRoadmapIds;
       }
       if (merged.isWorking === undefined && typeof prev.isWorking === 'boolean') {
         merged.isWorking = prev.isWorking;
@@ -631,72 +484,18 @@
     return updated;
   }
 
-  /**
-   * Collects and deduplicates all roadmap milestone/sub-task identifiers attached to a session,
-   * preserving selection order with `roadmapItemIds` / primary `roadmapItemId` first.
-   *
-   * @param {object} sess - Session payload containing `roadmapItemIds` and/or `roadmapItemId`.
-   * @returns {string[]} Normalized roadmap milestone identifiers.
-   */
-  function resolveSessionRoadmapItems(sess) {
-    assertPlainObject(sess, 'sess');
-    if (sess.roadmapItemIds !== undefined && sess.roadmapItemIds !== null && !Array.isArray(sess.roadmapItemIds)) {
-      throw new TypeError('CRITICAL: sess.roadmapItemIds must be an Array when provided.');
-    }
-    if (sess.roadmapItemId !== undefined && sess.roadmapItemId !== null && typeof sess.roadmapItemId !== 'string') {
-      throw new TypeError('CRITICAL: sess.roadmapItemId must be a string or null when provided.');
-    }
-
-    const seen = new Set();
-    const out = [];
-    const addToken = (raw) => {
-      if (typeof raw !== 'string') return;
-      for (const part of raw.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/)) {
-        const clean = part.replace(/^\[+|\]+$/g, '').trim();
-        if (!clean) continue;
-        const canonical = /^r\d/i.test(clean) ? `R${clean.slice(1)}` : clean;
-        const key = canonical.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push(canonical);
-        }
-      }
-    };
-
-    if (Array.isArray(sess.roadmapItemIds) && sess.roadmapItemIds.length > 0) {
-      for (const entry of sess.roadmapItemIds) {
-        if (entry === null || entry === undefined) continue;
-        if (typeof entry !== 'string') {
-          throw new TypeError('CRITICAL: every entry in sess.roadmapItemIds must be a string.');
-        }
-        addToken(entry);
-      }
-    }
-    if (typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()) {
-      addToken(sess.roadmapItemId);
-    }
-    return out;
-  }
-
   root.SolonyChipPopovers = {
     CHIP_POPOVER_KINDS,
     ISSUE_CHIP_MAX_LABELS,
-    ROADMAP_STATUS_ACTIONS,
     ISSUE_ICON,
-    MILESTONE_SVG,
     buildChipPopoverKey,
     parseChipPopoverKey,
     formatIssueChipLabel,
-    formatRoadmapChipLabel,
     resolveIssueEntries,
-    resolveRoadmapItemInfo,
-    resolveSessionRoadmapItems,
-    getNextRoadmapStatus,
     appendWorkspaceQuery,
     applyFreshIssuesToState,
     parseFocusIssueNumbers,
     resolveIssueFocusPlan,
-    renderIssueChip,
-    renderRoadmapChip
+    renderIssueChip
   };
 })();

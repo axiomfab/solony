@@ -75,7 +75,7 @@ function readPersistedLinearConfig(rawLinear) {
 /**
  * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
- * @param {{ workspaceId: string, name: string, description: string, roadmap?: Array<object>, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} options
+ * @param {{ workspaceId: string, name: string, description: string, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} options
  * @returns {object} The created or updated workspace configuration.
  */
 export function initWorkspace(canonicalRoot, options) {
@@ -108,14 +108,10 @@ export function initWorkspace(canonicalRoot, options) {
   mkdirSync(sessionsDir, { recursive: true });
 
   const workspaceFile = join(solonyDir, 'workspace.json');
-  let existingRoadmap = [];
   let existingLinear = null;
   if (existsSync(workspaceFile)) {
     const prev = readJsonSafe(workspaceFile, null);
     if (prev && typeof prev === 'object') {
-      if (Array.isArray(prev.roadmap)) {
-        existingRoadmap = prev.roadmap;
-      }
       existingLinear = readPersistedLinearConfig(prev.linear);
     }
   }
@@ -128,8 +124,7 @@ export function initWorkspace(canonicalRoot, options) {
     name: options.name.trim(),
     enabled: true,
     description: options.description.trim(),
-    ...(effectiveLinear ? { linear: effectiveLinear } : {}),
-    roadmap: Array.isArray(options.roadmap) ? options.roadmap : existingRoadmap
+    ...(effectiveLinear ? { linear: effectiveLinear } : {})
   };
 
   writeJsonAtomic(workspaceFile, workspaceData);
@@ -156,9 +151,10 @@ export function getWorkspaceConfig(workspacePath) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`CRITICAL: Workspace config at '${workspaceFile}' is missing or corrupted.`);
   }
-  const linear = readPersistedLinearConfig(raw.linear);
+  const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...rest } = raw;
+  const linear = readPersistedLinearConfig(rest.linear);
   const workspace = {
-    ...raw,
+    ...rest,
     linear
   };
   return {

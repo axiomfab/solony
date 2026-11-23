@@ -9,7 +9,7 @@
  *      which is how Antigravity actually runs it (fresh process per call).
  *   3. `getWorkspaceBoardState()` (the work behind every 3s `/api/state` poll).
  *
- * Sessions carry no title/roadmapItemId so no `.pbtxt` is ever written to the
+ * Sessions carry no title/issues so no `.pbtxt` is ever written to the
  * real `~/.gemini/antigravity/annotations` directory.
  *
  * Usage: node scripts/bench-monitoring.mjs [--sessions 20] [--lines 2000] [--iterations 15]

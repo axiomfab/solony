@@ -217,20 +217,19 @@ test('elevateSession, demoteSessionToScratch & updateSessionInline - Happy Path 
 
     const atomic = elevateSession(tmpDir, 'conv-9999', {
       title: 'Implement Exporter',
-      roadmapItemId: 'R3',
       issue: '#99'
     });
     assert.equal(atomic.tier, 'ATOMIC');
     assert.equal(atomic.title, 'Implement Exporter');
+    assert.equal('roadmapItemId' in atomic, false);
 
     const inlineUpdated = updateSessionInline(tmpDir, 'conv-9999', {
       title: 'GLTF Exporter v2',
-      issue: '#105',
-      roadmapItemId: 'R1'
+      issue: '#105'
     });
     assert.equal(inlineUpdated.title, 'GLTF Exporter v2');
     assert.equal(inlineUpdated.issue, '#105');
-    assert.equal(inlineUpdated.roadmapItemId, 'R1');
+    assert.equal('roadmapItemId' in inlineUpdated, false);
 
     const demoted = demoteSessionToScratch(tmpDir, 'conv-9999');
     assert.equal(demoted.tier, 'SCRATCH_LOCKED');
@@ -496,13 +495,12 @@ test('archiveSession (R12 / #11) - Happy Path: updates .pbtxt annotation with ar
       git: { branch: 'feat/r12', uncommittedFiles: 0 }
     });
     elevateSession(tmpRoot, 'conv-r12-arch', {
-      title: '[R12] Archive worker session',
-      roadmapItemId: 'R12',
+      title: '[#11] Archive worker session',
       issue: '#11'
     });
     fs.writeFileSync(
       path.join(tmpAnnot, 'conv-r12-arch.pbtxt'),
-      'title:"[R12] Archive worker session" last_user_view_time:{seconds:1794170000 nanos:0}\n',
+      'title:"[#11] Archive worker session" last_user_view_time:{seconds:1794170000 nanos:0}\n',
       'utf8'
     );
 
@@ -522,7 +520,7 @@ test('archiveSession (R12 / #11) - Happy Path: updates .pbtxt annotation with ar
 
     const meta = readAnnotationMetadata('conv-r12-arch', tmpAnnot);
     assert.equal(meta.archived, true);
-    assert.equal(meta.annotationTitle, '[R12] Archive worker session');
+    assert.equal(meta.annotationTitle, '[#11] Archive worker session');
   } finally {
     clearBrainInspectorCache();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -891,7 +889,6 @@ test('evaluateAutoElevation & elevateSession (R13) - Happy Path: extracts multip
 
     const saved = elevateSession(tmpDir, 'conv-elev-multi', {
       title: 'Multi Issue Elevation',
-      roadmapItemId: 'R13',
       issues: ['#35', '#33', '#34']
     });
     assert.equal(saved.issue, '#33');
@@ -997,7 +994,6 @@ test('updateSessionInline (R13) - Happy Path & Failure Paths: persists multi-iss
   try {
     elevateSession(tmpDir, 'conv-inline-1', {
       title: 'Inline Test',
-      roadmapItemId: 'R13',
       issues: ['#33']
     });
 
@@ -1093,7 +1089,6 @@ test('R45 (#85) updateSessionInline isMinimized persistence - Happy Path & Failu
   try {
     elevateSession(tmpDir, 'conv-r45-1', {
       title: 'Minimized Persistence Test',
-      roadmapItemId: 'R45',
       issues: ['#85']
     });
 
