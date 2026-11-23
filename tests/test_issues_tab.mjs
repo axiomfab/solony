@@ -924,34 +924,29 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
     scratchSessions: []
   };
 
-  // Collapsed bundle row in Wave 1 with `+` launch button next to bundle name
-  const collapsedHtml = renderWorkspaceTabPanel(mockState, {
+  // Always-expanded bundle row in Wave 1 without checkbox or collapse toggle (#116)
+  const bundleHtml = renderWorkspaceTabPanel(mockState, {
     activeTab: 'issues',
     scratchExpanded: false,
     issuesSortMode: 'wave',
-    expandedBundles: new Set(),
     issuesSections: { openExpanded: true, completedExpanded: true }
   });
-  assert.match(collapsedHtml, /Issues \(4\)/);
-  assert.match(collapsedHtml, /<span class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(3\)<\/span>/);
-  assert.match(collapsedHtml, /data-issue-bundle-group="when-ui"/);
-  assert.match(collapsedHtml, /bundle:when-ui/);
-  assert.match(collapsedHtml, /1\/3/);
-  assert.match(collapsedHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
-  assert.match(collapsedHtml, /data-new-sess-bundle="when-ui"[^>]*data-bundle-issues="121,122"/);
-  assert.doesNotMatch(collapsedHtml, /class="roadmap-sublist issue-bundle-sublist"/);
-
-  // Expanded bundle row reveals nested #121 and #122 subrows
-  const expandedHtml = renderWorkspaceTabPanel(mockState, {
-    activeTab: 'issues',
-    scratchExpanded: false,
-    issuesSortMode: 'wave',
-    expandedBundles: new Set(['when-ui']),
-    issuesSections: { openExpanded: true, completedExpanded: false }
-  });
-  assert.match(expandedHtml, /class="roadmap-sublist issue-bundle-sublist"/);
-  assert.match(expandedHtml, /data-issue-row-number="121"/);
-  assert.match(expandedHtml, /data-issue-row-number="122"/);
+  assert.match(bundleHtml, /Issues \(4\)/);
+  assert.match(bundleHtml, /<span class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(3\)<\/span>/);
+  assert.match(bundleHtml, /data-issue-bundle-group="when-ui"/);
+  assert.match(bundleHtml, /bundle:when-ui/);
+  assert.match(bundleHtml, /1\/3/);
+  assert.match(bundleHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
+  assert.match(bundleHtml, /data-new-sess-bundle="when-ui"[^>]*data-bundle-issues="121,122"/);
+  assert.match(bundleHtml, /class="roadmap-sublist issue-bundle-sublist"/);
+  assert.match(bundleHtml, /data-issue-row-number="121"/);
+  assert.match(bundleHtml, /data-issue-row-number="122"/);
+  assert.doesNotMatch(bundleHtml, /data-expand-bundle/);
+  assert.doesNotMatch(bundleHtml, /issue-bundle-status/);
+  const bundleHeaderMatch = bundleHtml.match(/<div class="roadmap-row issue-row issue-bundle-row"[\s\S]*?<div class="roadmap-sublist issue-bundle-sublist">/);
+  assert.ok(bundleHeaderMatch, 'Expected bundle header before sublist');
+  assert.doesNotMatch(bundleHeaderMatch[0], /roadmap-chevron/);
+  assert.doesNotMatch(bundleHeaderMatch[0], /roadmap-check/);
 
   // Clicking `+` on the bundle opens Launch Worker modal preselected with ['#121', '#122'], Carbon model, and bundle: 'when-ui'
   const doc = createModalDomHarness();
@@ -995,4 +990,63 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
     () => promptLaunchWorkerSession({ doc, roadmap: [], issues: [], preselectedBundle: /** @type {any} */ (99), apiCall: async () => ({}) }),
     /CRITICAL: ctx\.preselectedBundle must be a string or null/
   );
+});
+
+test('Bundle UI (#116, #117): always expanded without checkbox/toggle and deduplicates Linked worker badge', () => {
+  const sharedWorker = {
+    conversationId: 'conv-bundle-worker-116',
+    title: 'Bundle Bundle UI (#116, #117)',
+    progress: { percent: 45, status: 'IN_PROGRESS' },
+    isWorking: true
+  };
+  const bundledIssues = [
+    {
+      number: 116,
+      title: 'Remove checkbox and collapse toggle from issue bundle rows',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'bundle:bundle-ui', 'wave:1', 'model:hydrogen'],
+      activeAtomicProjects: [sharedWorker],
+      isWorking: true,
+      progress: { percent: 45 }
+    },
+    {
+      number: 117,
+      title: 'Deduplicate Linked worker badge on bundle header',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'bundle:bundle-ui', 'wave:1', 'model:hydrogen'],
+      activeAtomicProjects: [sharedWorker],
+      isWorking: true,
+      progress: { percent: 45 }
+    }
+  ];
+
+  const grouped = groupOpenIssuesIntoBundles(bundledIssues, bundledIssues);
+  assert.equal(grouped.length, 1);
+  const html = renderIssueBundleRow(grouped[0], { availableModels: DEFAULT_AGY_MODELS });
+
+  // #116: Always expanded, no checkbox, no collapse toggle
+  assert.match(html, /class="roadmap-sublist issue-bundle-sublist"/);
+  assert.doesNotMatch(html, /data-expand-bundle/);
+  assert.doesNotMatch(html, /issue-bundle-status/);
+
+  // #117: 'Linked: 1' appears exactly once (on the bundle header, not on member issues)
+  const linkedMatches = html.match(/Linked: 1/g) || [];
+  assert.equal(linkedMatches.length, 1, `Expected Linked: 1 once on bundle header, got ${linkedMatches.length}`);
+  const sublistStart = html.indexOf('class="roadmap-sublist issue-bundle-sublist"');
+  assert.ok(sublistStart > 0);
+  const headerHtml = html.slice(0, sublistStart);
+  const memberHtml = html.slice(sublistStart);
+  assert.match(headerHtml, /Linked: 1/);
+  assert.doesNotMatch(memberHtml, /Linked:/);
+  assert.doesNotMatch(memberHtml, /issue-worker-badge/);
+
+  // Standalone issue row still renders Linked: 1, while insideBundle suppresses it
+  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: false }), /Linked: 1/);
+  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: true }), /Linked:/);
+
+  // Failure paths
+  assert.throws(() => renderIssueRow(bundledIssues[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
+  assert.throws(() => renderIssueBundleRow(grouped[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
 });

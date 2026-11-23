@@ -2986,9 +2986,4 @@ button.issue-worker-badge.is-working:hover {
   background: rgba(251, 191, 36, 0.05);
 }
 
-.issue-bundle-status {
-  cursor: default;
-  pointer-events: none;
-}
-
 
