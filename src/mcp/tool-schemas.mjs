@@ -74,7 +74,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_get_session',
-    description: 'Read the stored Solony session record (tier, title, roadmapItemId, issues, progress, git state) for a conversation.',
+    description: 'Read the stored Solony session record (tier, title, issues, progress, git state) for a conversation.',
     inputSchema: {
       type: 'object',
       properties: { ...TARGET_PROPERTIES },
@@ -84,7 +84,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_attach_issue',
-    description: 'Attach one or more GitHub issues to a Solony session. Merges with existing issues, keeps issue/issues/issuesExplicit consistent, and syncs the sidebar title ([R..][#..] Title).',
+    description: 'Attach one or more GitHub issues to a Solony session. Merges with existing issues, keeps issue/issues/issuesExplicit consistent, and syncs the sidebar title ([#..] Title).',
     inputSchema: {
       type: 'object',
       properties: { ...TARGET_PROPERTIES, issues: ISSUES_PROPERTY },
@@ -104,13 +104,12 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_session',
-    description: 'Update a Solony session title, roadmap milestone link, and/or tier (ATOMIC to promote, SCRATCH_LOCKED to demote). Syncs the sidebar title.',
+    description: 'Update a Solony session title and/or tier (ATOMIC to promote, SCRATCH_LOCKED to demote). Syncs the sidebar title.',
     inputSchema: {
       type: 'object',
       properties: {
         ...TARGET_PROPERTIES,
-        title: { type: 'string', description: 'Plain human title without [R..]/[#..] tags (tags are added automatically).' },
-        roadmapItemId: { type: ['string', 'null'], description: 'Roadmap milestone id like "R20" or "R3.1"; null unlinks.' },
+        title: { type: 'string', description: 'Plain human title without [#..] tags (tags are added automatically).' },
         tier: { type: 'string', enum: ['ATOMIC', 'SCRATCH_LOCKED'] }
       },
       required: ['workspacePath', 'conversationId'],
@@ -133,99 +132,8 @@ export const TOOLS = Object.freeze([
     }
   },
   {
-    name: 'solony_get_roadmap',
-    description: 'Read the structured workspace roadmap (R# milestones, R#.# subtasks, statuses, execution waves, recommended models, target dates, and linked #N GitHub issues).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Optional milestone status filter.' },
-        wave: { type: ['string', 'number'], description: 'Optional execution wave filter (e.g. 1, "1", "1a", "2.1").' },
-        sortBy: { type: 'string', enum: ['default', 'wave'], description: 'Optional sort order ("wave" sorts naturally by [wave:N] with un-waved items last).' }
-      },
-      required: ['workspacePath'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'solony_set_roadmap_status',
-    description: 'Set a roadmap milestone (R#) or subtask (R#.#) status to PLANNED ([ ]), IN_PROGRESS ([/]), or SHIPPED ([x]) with parent-child rollup.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        id: { type: 'string', description: 'Roadmap milestone or subtask id (e.g. "R25" or "R25.1").' },
-        status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'] },
-        cascadeSubTasks: { type: 'boolean', description: 'When true on a top-level milestone, apply the status to all child subtasks too.' }
-      },
-      required: ['workspacePath', 'id', 'status'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'solony_add_roadmap_item',
-    description: 'Add a new milestone (R#) or subtask (R#.#) to .solony/ROADMAP.md without disturbing existing markdown prose.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        title: { type: 'string', description: 'Single-line title for the new milestone or subtask.' },
-        id: { type: ['string', 'null'], description: 'Optional explicit id ("R26" or "R25.3"); auto-assigned when omitted.' },
-        parentId: { type: ['string', 'null'], description: 'Parent milestone id (e.g. "R25") when adding a subtask with an auto-assigned id.' },
-        status: { type: 'string', enum: ['PLANNED', 'IN_PROGRESS', 'SHIPPED'], description: 'Initial status (default PLANNED).' },
-        issues: ISSUES_PROPERTY,
-        wave: {
-          type: ['string', 'number', 'null'],
-          description: 'Optional sortable execution wave identifier (e.g. 1, "1", "1a", "2.1"); saved inline as [wave:<N>].'
-        },
-        recommendedModel: {
-          type: ['string', 'null'],
-          description: 'Optional recommended execution model tag or id (e.g. "hydrogen", "carbon", "carbon-high", or "gemini-4-carbon-medium"); saved inline as [model:<tag>].'
-        },
-        targetDate: { type: ['string', 'null'], description: 'Optional target date (YYYY-MM or YYYY-MM-DD) for top-level milestones.' },
-        timeframe: { type: ['string', 'null'], description: 'Optional timeframe label (e.g. "Q4 2026") for top-level milestones.' }
-      },
-      required: ['workspacePath', 'title'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'solony_set_roadmap_wave',
-    description: 'Set, update, or clear (null) the inline [wave:<N>] execution wave tag on an existing roadmap milestone (R#) or subtask (R#.#).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        id: { type: 'string', description: 'Roadmap milestone or subtask id (e.g. "R51" or "R51.1").' },
-        wave: {
-          type: ['string', 'number', 'null'],
-          description: 'Sortable wave identifier (e.g. 1, "2", "1a", "2.1"), or null to clear.'
-        }
-      },
-      required: ['workspacePath', 'id', 'wave'],
-      additionalProperties: false
-    }
-  },
-  {
-    name: 'solony_set_roadmap_model',
-    description: 'Set, update, or clear (null) the inline [model:<tag>] execution model recommendation on an existing roadmap milestone (R#) or subtask (R#.#).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        id: { type: 'string', description: 'Roadmap milestone or subtask id (e.g. "R40" or "R40.1").' },
-        recommendedModel: {
-          type: ['string', 'null'],
-          description: 'Canonical model tag (e.g. "hydrogen", "carbon", "argon", "flash", "hydrogen-high"), exact model id, or null to clear.'
-        }
-      },
-      required: ['workspacePath', 'id', 'recommendedModel'],
-      additionalProperties: false
-    }
-  },
-  {
     name: 'solony_get_available_models',
-    description: 'List available Antigravity execution models, canonical [model:<tag>] shorthand tags, and the currently active model id (30s cached unless refresh=true).',
+    description: 'List available Antigravity execution models, canonical model:<tag> shorthand tags, and the currently active model id (30s cached unless refresh=true).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -243,23 +151,8 @@ export const TOOLS = Object.freeze([
     }
   },
   {
-    name: 'solony_link_roadmap_issue',
-    description: 'Link or unlink GitHub [#N] issue tags on an existing roadmap milestone or subtask.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        ...WORKSPACE_PROPERTY,
-        id: { type: 'string', description: 'Target milestone or subtask id (e.g. "R25" or "R25.1").' },
-        issues: ISSUES_PROPERTY,
-        action: { type: 'string', enum: ['add', 'remove'], description: 'Whether to add (default) or remove the issue tag(s).' }
-      },
-      required: ['workspacePath', 'id', 'issues'],
-      additionalProperties: false
-    }
-  },
-  {
     name: 'solony_list_issues',
-    description: 'List GitHub issues and bundle summaries for the workspace from Solony GitHub integration, optionally filtered by state, category, wave, or bundle, and optionally sorted by execution wave.',
+    description: 'List GitHub issues and bundle summaries for the workspace from Solony GitHub integration, optionally filtered by state, category, wave, bundle, or priority, and optionally sorted by execution wave.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -278,7 +171,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_create_issue',
-    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (plus optional wave:<INTEGER> and bundle:<slug> labels, auto-creating missing labels in GitHub) and immediately refresh .solony/issues.json.',
+    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (plus optional P0-P4, wave:<INTEGER>, and bundle:<slug> labels, auto-creating missing labels in GitHub) and immediately refresh .solony/issues.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -313,7 +206,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_issue',
-    description: 'Update an existing GitHub issue via gh (title, body, labels, modelTag, wave, and/or bundle). Validates modelTag/wave/bundle, auto-creates missing labels in GitHub, and swaps or clears (null) old model:*, wave:*, and bundle:* labels so at most one of each remains.',
+    description: 'Update an existing GitHub issue via gh (title, body, labels, modelTag, wave, bundle, and/or priority). Validates modelTag/wave/bundle/priority, auto-creates missing labels in GitHub, and swaps or clears (null) old model:*, wave:*, bundle:*, and P0-P4 labels so at most one of each remains.',
     inputSchema: {
       type: 'object',
       properties: {

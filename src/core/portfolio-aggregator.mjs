@@ -2,7 +2,6 @@ import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
-import { isRoadmapItemShipped, loadWorkspaceRoadmap, readRoadmapItemInDir, resolveRoadmapFilePath } from './roadmap-markdown.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
@@ -11,10 +10,9 @@ import {
   extractSessionSummaryFromBrain,
   isMergeConflictResolutionCompleted,
   isSessionAlertSilenced,
-  normalizeSessionRoadmapIds,
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
-import { enrichIssuesWithSessions, enrichMilestonesWithIssues, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues, normalizeSessionIssues } from './github-issues.mjs';
+import { enrichIssuesWithSessions, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -270,7 +268,7 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
 }
 
 /**
- * Aggregates the complete Workspace Board State (Mode 1), including reverse-indexed Roadmap,
+ * Aggregates the complete Workspace Board State (Mode 1), including GitHub Issues,
  * Atomic Projects, and Scratch Sessions.
  * Automatically filters out child subagent sessions and removes stale subagent files.
  * Gracefully ignores any legacy `.solony/projects/*.json` files and treats legacy `clusterId`
@@ -300,39 +298,18 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       workspaceId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'workspace',
       name: folderName,
       enabled: true,
-      description: '',
-      roadmap: []
+      description: ''
     };
     writeJsonAtomic(workspaceFile, workspace);
   }
+  const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
+
   const sessionsDir = join(root, '.solony', 'sessions');
   const gitStateCache = new Map();
   const hydrationTracker = { cold: false };
   recoverOrphanedArchiveWrapUpJobs(root);
   const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
   const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, root));
-
-  const { displayPath: roadmapFileDisplay } = resolveRoadmapFilePath(root, workspace);
-  const rawRoadmap = loadWorkspaceRoadmap(root, workspace);
-  const milestoneIssuesMap = new Map();
-  for (const item of rawRoadmap) {
-    const itemIssues = extractIssueReferences(item.title || '').map((n) => `#${n}`);
-    if (itemIssues.length > 0) {
-      milestoneIssuesMap.set(item.id, itemIssues);
-    }
-    for (const st of item.subTasks || []) {
-      const subIssues = extractIssueReferences(`${st.title || ''} ${st.description || ''}`).map((n) => `#${n}`);
-      if (subIssues.length > 0) {
-        milestoneIssuesMap.set(st.id, subIssues);
-        if (itemIssues.length === 0) {
-          const combinedParent = normalizeSessionIssues([...(milestoneIssuesMap.get(item.id) || []), ...subIssues]);
-          milestoneIssuesMap.set(item.id, combinedParent);
-        }
-      } else if (itemIssues.length > 0) {
-        milestoneIssuesMap.set(st.id, itemIssues);
-      }
-    }
-  }
 
   const collectSafeIssues = (values) => {
     const nums = new Set();
@@ -354,7 +331,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   };
 
   // Filter out child subagents and archived conversations
-  const worktreeRoadmapCache = new Map();
   const rawSessions = [];
   for (const sess of enrichedAll) {
     if (sess.isSubagent) {
@@ -372,21 +348,6 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       continue;
     }
     const normalizedTier = sess.tier === 'CLUSTER' ? 'ATOMIC' : sess.tier;
-    let finalRoadmapIds = [];
-    try {
-      const fromArr = Array.isArray(sess.roadmapItemIds) ? normalizeSessionRoadmapIds(sess.roadmapItemIds) : [];
-      const fromPrimary = typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()
-        ? normalizeSessionRoadmapIds([sess.roadmapItemId.trim()])
-        : [];
-      finalRoadmapIds = fromArr.length > 0
-        ? normalizeSessionRoadmapIds([...fromArr, ...fromPrimary])
-        : fromPrimary;
-    } catch {
-      finalRoadmapIds = typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()
-        ? [sess.roadmapItemId.trim()]
-        : [];
-    }
-    const finalPrimaryRoadmap = finalRoadmapIds.length > 0 ? finalRoadmapIds[0] : null;
 
     const storedIssues = collectSafeIssues([
       ...(Array.isArray(sess.issues) ? sess.issues : []),
@@ -395,28 +356,17 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     const legacyTitleIssues = (!sess.issuesExplicit && !Array.isArray(sess.issues))
       ? collectSafeIssues([sess.annotationTitle || '', sess.title || ''])
       : [];
-    let finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
-    if (finalIssues.length === 0 && !sess.issuesExplicit && normalizedTier === 'ATOMIC' && finalRoadmapIds.length > 0) {
-      finalIssues = collectSafeIssues(finalRoadmapIds.flatMap((rmId) => milestoneIssuesMap.get(rmId) || []));
-    }
+    const finalIssues = collectSafeIssues([...storedIssues, ...legacyTitleIssues]);
     const finalPrimaryIssue = finalIssues.length > 0 ? finalIssues[0] : null;
-    const hasActiveWorktree = Boolean(
-      sess.isLinkedWorktree
-      && !sess.git?.worktreeCleaned
-      && typeof sess.worktreePath === 'string'
-      && sess.worktreePath.trim()
-      && finalPrimaryRoadmap
-    );
-    const worktreeRoadmapShipped = hasActiveWorktree
-      ? isRoadmapItemShipped(readRoadmapItemInDir(sess.worktreePath.trim(), finalPrimaryRoadmap, worktreeRoadmapCache))
-      : false;
-    const { clusterId: _legacyClusterId, ...cleanSess } = sess;
+    const {
+      clusterId: _legacyClusterId,
+      roadmapItemId: _legacyRoadmapItemId,
+      roadmapItemIds: _legacyRoadmapItemIds,
+      ...cleanSess
+    } = sess;
     rawSessions.push({
       ...cleanSess,
       tier: normalizedTier,
-      roadmapItemId: finalPrimaryRoadmap,
-      roadmapItemIds: finalRoadmapIds,
-      worktreeRoadmapShipped,
       issue: finalPrimaryIssue,
       issues: finalIssues,
       isMinimized: Boolean(cleanSess.isMinimized)
@@ -467,98 +417,17 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   ), { customOrderMap: scratchOrderMap });
 
-  const sessionMatchesRoadmap = (proj, predicate) => {
-    const ids = Array.isArray(proj.roadmapItemIds) && proj.roadmapItemIds.length > 0
-      ? proj.roadmapItemIds
-      : (proj.roadmapItemId ? [proj.roadmapItemId] : []);
-    return ids.some(predicate);
-  };
-
-  const roadmap = rawRoadmap.map((item) => {
-    const matchesItemOrChild = (rmId) => rmId === item.id || (typeof rmId === 'string' && rmId.startsWith(`${item.id}.`));
-    const linkedAtomics = atomicProjects.filter((a) => sessionMatchesRoadmap(a, matchesItemOrChild));
-
-    const enrichedSubTasks = (item.subTasks || []).map((st) => {
-      const subLinked = atomicProjects.filter((a) => sessionMatchesRoadmap(a, (rmId) => rmId === st.id));
-      let subPct = st.done ? 100 : 0;
-      if (!st.done && subLinked.length > 0) {
-        subPct = Math.round(subLinked.reduce((s, p) => s + (p.progress?.percent || 0), 0) / subLinked.length);
-      }
-      return {
-        ...st,
-        issues: collectSafeIssues(subLinked.flatMap((p) => [
-          ...(Array.isArray(p.issues) ? p.issues : []),
-          ...(p.issue ? [p.issue] : [])
-        ])),
-        progressPercent: subPct,
-        linkedCount: subLinked.length,
-        isWorking: subLinked.some((a) => Boolean(a.isWorking)),
-        activeAtomicProjects: subLinked.map((a) => ({
-          conversationId: a.conversationId,
-          title: a.title,
-          issue: a.issue,
-          issues: Array.isArray(a.issues) ? a.issues : (a.issue ? [a.issue] : []),
-          isWorking: Boolean(a.isWorking),
-          ...(typeof a.model === 'string' && a.model.trim() ? { model: a.model.trim() } : {}),
-          ...(typeof a.modelLabel === 'string' && a.modelLabel.trim() ? { modelLabel: a.modelLabel.trim() } : {}),
-          progress: a.progress
-        }))
-      };
-    });
-
-    let derivedPercent = item.status === 'SHIPPED' ? 100 : 0;
-    let subProgress = item.subProgress;
-
-    if (enrichedSubTasks.length > 0) {
-      const doneCount = enrichedSubTasks.filter((t) => t.done || t.progressPercent === 100).length;
-      const total = enrichedSubTasks.length;
-      const weightedSum = enrichedSubTasks.reduce((sum, t) => sum + (t.progressPercent || 0), 0);
-      derivedPercent = item.status === 'SHIPPED' ? 100 : Math.round(weightedSum / total);
-      subProgress = { percent: derivedPercent, done: doneCount, total };
-    } else if (item.status !== 'SHIPPED' && linkedAtomics.length > 0) {
-      derivedPercent = Math.round(
-        linkedAtomics.reduce((sum, p) => sum + (p.progress?.percent || 0), 0) / linkedAtomics.length
-      );
-    }
-
-    const effectiveStatus = item.status === 'SHIPPED'
-      ? 'SHIPPED'
-      : (derivedPercent > 0 || linkedAtomics.length > 0 ? 'IN_PROGRESS' : item.status);
-
-    return {
-      ...item,
-      status: effectiveStatus,
-      subTasks: enrichedSubTasks,
-      subProgress,
-      progress: { percent: derivedPercent, source: 'DERIVED' },
-      isWorking: linkedAtomics.some((a) => Boolean(a.isWorking)),
-      activeAtomicProjects: linkedAtomics.map((a) => ({
-        conversationId: a.conversationId,
-        title: a.title,
-        issue: a.issue,
-        issues: Array.isArray(a.issues) ? a.issues : (a.issue ? [a.issue] : []),
-        isWorking: Boolean(a.isWorking),
-        ...(typeof a.model === 'string' && a.model.trim() ? { model: a.model.trim() } : {}),
-        ...(typeof a.modelLabel === 'string' && a.modelLabel.trim() ? { modelLabel: a.modelLabel.trim() } : {}),
-        progress: a.progress
-      }))
-    };
-  });
-
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
   const rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
-  const enrichedRoadmap = enrichMilestonesWithIssues(roadmap, rawIssues, remoteInfo);
-  const issues = enrichIssuesWithSessions(rawIssues, atomicProjects, enrichedRoadmap);
+  const issues = enrichIssuesWithSessions(rawIssues, atomicProjects);
 
   return {
     mode: 'WORKSPACE',
     canonicalRoot: root,
     workspace: {
-      ...workspace,
-      roadmapFile: roadmapFileDisplay,
-      roadmap: enrichedRoadmap,
+      ...cleanWorkspace,
       issues,
       repoWebUrl: remoteInfo?.webUrl || null
     },

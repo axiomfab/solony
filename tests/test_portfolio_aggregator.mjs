@@ -17,7 +17,7 @@ import {
   reorderProgramWorkspaces
 } from '../src/core/solony-core.mjs';
 
-test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reverse-indexed roadmap, atomics, scratch, and ignores legacy cluster data', () => {
+test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates issues, atomics, scratch, and ignores legacy cluster/roadmap data', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-board-'));
   try {
     assert.equal(detectWorkspaceMode(tmpDir).mode, 'UNINITIALIZED');
@@ -25,17 +25,7 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reve
     initWorkspace(tmpDir, {
       workspaceId: 'r3f-diorama',
       name: '3D Diorama Builder',
-      description: 'WebGPU 3D tool',
-      roadmap: [
-        {
-          id: 'R2',
-          title: 'WebGPU Rendering Pipeline',
-          status: 'IN_PROGRESS',
-          targetDate: '2026-12-31',
-          timeframe: 'Q4 2026',
-          horizon: 'NOW'
-        }
-      ]
+      description: 'WebGPU 3D tool'
     });
 
     assert.equal(detectWorkspaceMode(tmpDir).mode, 'WORKSPACE');
@@ -47,10 +37,9 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reve
       git: { branch: 'main', uncommittedFiles: 0 }
     });
 
-    // 1 Standalone Atomic project linked to R2
+    // 1 Standalone Atomic project linked to #50
     elevateSession(tmpDir, 'atomic-1', {
       title: 'Lighting Buffer Fix',
-      roadmapItemId: 'R2',
       issue: '#50',
       progress: { percent: 80, source: 'DERIVED' }
     });
@@ -101,14 +90,11 @@ test('detectWorkspaceMode & getWorkspaceBoardState - Happy Path: aggregates reve
     const board = getWorkspaceBoardState(tmpDir);
     assert.equal(board.mode, 'WORKSPACE');
     assert.equal('clusters' in board, false);
+    assert.equal('roadmap' in board.workspace, false);
+    assert.equal('roadmapFile' in board.workspace, false);
     assert.equal(board.atomicProjects.length, 3);
-    assert.equal(board.atomicProjects.every((s) => s.tier === 'ATOMIC' && !('clusterId' in s)), true);
+    assert.equal(board.atomicProjects.every((s) => s.tier === 'ATOMIC' && !('clusterId' in s) && !('roadmapItemId' in s)), true);
     assert.equal(board.scratchSessions.length, 1);
-
-    const r2 = board.workspace.roadmap[0];
-    assert.equal('activeClusters' in r2, false);
-    assert.equal(r2.activeAtomicProjects.length, 2);
-    assert.equal(r2.progress.percent, 65); // average of 80% and 50% atomic sessions
     assert.equal('repoWebUrl' in board.workspace, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -259,59 +245,7 @@ test('getWorkspaceBoardState (R11 / #10) - Happy Path: exposes session artifacts
   }
 });
 
-test('getWorkspaceBoardState (R13 / #12) - Happy Path: ATOMIC session with null issue falls back to milestone linked issue', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-r13-board-'));
-  try {
-    initWorkspace(tmpDir, {
-      workspaceId: 'r13-ws',
-      name: 'R13 Workspace',
-      description: 'Testing milestone issue inheritance on read',
-      roadmap: [
-        {
-          id: 'R12',
-          title: 'Archive worker session from card close button [#11]',
-          status: 'SHIPPED',
-          horizon: 'NOW'
-        },
-        {
-          id: 'R13',
-          title: 'Inherit milestone linked issues on worker session launch [#12]',
-          status: 'IN_PROGRESS',
-          horizon: 'NOW'
-        }
-      ]
-    });
-
-    elevateSession(tmpDir, 'sess-r12-legacy', {
-      title: '[R12] Archive worker session',
-      roadmapItemId: 'R12',
-      issue: null,
-      progress: { percent: 100, source: 'DERIVED' }
-    });
-
-    elevateSession(tmpDir, 'sess-r13-explicit', {
-      title: '[R13][#99] Explicit override',
-      roadmapItemId: 'R13',
-      issue: '#99',
-      progress: { percent: 50, source: 'DERIVED' }
-    });
-
-    const board = getWorkspaceBoardState(tmpDir);
-    const r12Sess = board.atomicProjects.find((s) => s.conversationId === 'sess-r12-legacy');
-    const r13Sess = board.atomicProjects.find((s) => s.conversationId === 'sess-r13-explicit');
-    assert.ok(r12Sess);
-    assert.equal(r12Sess.issue, '#11');
-    assert.ok(r13Sess);
-    assert.equal(r13Sess.issue, '#99');
-
-    const r12Milestone = board.workspace.roadmap.find((m) => m.id === 'R12');
-    assert.equal(r12Milestone.activeAtomicProjects[0].issue, '#11');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('getWorkspaceBoardState (R13 / #12) - Failure Paths 1 & 2: non-string canonicalRoot throws TypeError; unlinked milestone leaves issue null', () => {
+test('getWorkspaceBoardState (#12) - Failure Paths 1 & 2: non-string canonicalRoot throws TypeError; unlinked session leaves issue null', () => {
   assert.throws(() => getWorkspaceBoardState(null), {
     name: 'TypeError',
     message: /CRITICAL: canonicalRoot must be a non-empty string\./
@@ -326,14 +260,10 @@ test('getWorkspaceBoardState (R13 / #12) - Failure Paths 1 & 2: non-string canon
     initWorkspace(tmpDir, {
       workspaceId: 'r13-null-ws',
       name: 'R13 Null Workspace',
-      description: 'Milestone without issue tag test',
-      roadmap: [
-        { id: 'R1', title: 'Milestone without issue tag', status: 'IN_PROGRESS', horizon: 'NOW' }
-      ]
+      description: 'Session without issue tag test'
     });
     elevateSession(tmpDir, 'sess-no-issue', {
       title: 'No issue session',
-      roadmapItemId: 'R1',
       issue: null
     });
     const board = getWorkspaceBoardState(tmpDir);
@@ -446,7 +376,7 @@ test('enrollWorkspaceInProgram & removeWorkspaceFromProgram (R1 / #15) - Failure
   }
 });
 
-test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, preserves issuesExplicit clearing, upgrades legacy titles, and rolls up subTasks', () => {
+test('getWorkspaceBoardState (#13) - Happy Path: preserves issuesExplicit clearing and upgrades legacy scalar/title issues', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-agg-multi-'));
   try {
     initWorkspace(tmpDir, {
@@ -455,32 +385,15 @@ test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, 
       description: 'Multi issue portfolio test',
       type: 'web'
     });
-    fs.writeFileSync(
-      path.join(tmpDir, '.solony', 'ROADMAP.md'),
-      [
-        '# Roadmap',
-        '- [ ] [R10] Multi-Issue Polish [#35][#33][#34]',
-        '  - [ ] [R10.1] Child task'
-      ].join('\n'),
-      'utf8'
-    );
 
-    // 1. Atomic session inheriting all issues from R10
-    elevateSession(tmpDir, 'sess-inherit', {
-      title: 'Polish Cards',
-      roadmapItemId: 'R10',
-      issue: null
-    });
-
-    // 2. Atomic session where user explicitly cleared issues inline
+    // 1. Atomic session where user explicitly cleared issues inline
     elevateSession(tmpDir, 'sess-cleared', {
       title: 'No Issues Session',
-      roadmapItemId: 'R10',
       issue: '#33'
     });
     updateSessionInline(tmpDir, 'sess-cleared', { issues: [], issue: null });
 
-    // 3. Legacy scalar-only session file on disk with multi-issue title
+    // 2. Legacy scalar-only session file on disk with multi-issue title
     fs.writeFileSync(
       path.join(tmpDir, '.solony', 'sessions', 'sess-legacy-scalar.json'),
       JSON.stringify({
@@ -488,9 +401,8 @@ test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, 
         conversationId: 'sess-legacy-scalar',
         workspaceRoot: tmpDir,
         tier: 'ATOMIC',
-        roadmapItemId: 'R10.1',
         issue: '#33',
-        title: '[R10.1][#33][#36] Legacy Task',
+        title: '[#33][#36] Legacy Task',
         progress: { percent: 40, status: 'IN_PROGRESS' },
         git: { branch: 'feat/legacy', uncommittedFiles: 0 }
       }),
@@ -500,21 +412,11 @@ test('getWorkspaceBoardState (R13) - Happy Path: inherits all milestone issues, 
     const board = getWorkspaceBoardState(tmpDir);
     const byId = new Map(board.atomicProjects.map((a) => [a.conversationId, a]));
 
-    assert.equal(byId.get('sess-inherit').issue, '#33');
-    assert.deepEqual(byId.get('sess-inherit').issues, ['#33', '#34', '#35']);
-
     assert.equal(byId.get('sess-cleared').issue, null);
     assert.deepEqual(byId.get('sess-cleared').issues, []);
 
     assert.equal(byId.get('sess-legacy-scalar').issue, '#33');
     assert.deepEqual(byId.get('sess-legacy-scalar').issues, ['#33', '#36']);
-
-    const r10 = board.workspace.roadmap.find((r) => r.id === 'R10');
-    assert.ok(r10);
-    assert.deepEqual(r10.subTasks[0].issues, ['#33', '#36']);
-    const inheritActive = r10.activeAtomicProjects.find((a) => a.conversationId === 'sess-inherit');
-    assert.deepEqual(inheritActive.issues, ['#33', '#34', '#35']);
-    assert.deepEqual(r10.linkedIssues.map((i) => i.number), [33, 34, 35, 36]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -599,7 +501,7 @@ test('reorderProgramWorkspaces (R18 / #46) - Failure Path 1 & 2: invalid argumen
   }
 });
 
-test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issues when issuesExplicit is true, while suppressing fallback when issuesExplicit is true and issues is empty', () => {
+test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issues when issuesExplicit is true, while suppressing title fallback when issuesExplicit is true and issues is empty', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-agg-r19-'));
   try {
     initWorkspace(tmpDir, {
@@ -608,14 +510,6 @@ test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issue
       description: 'Test issuesExplicit with empty and non-empty issues',
       type: 'web'
     });
-    fs.writeFileSync(
-      path.join(tmpDir, '.solony', 'ROADMAP.md'),
-      [
-        '# Roadmap',
-        '- [ ] [R1] Milestone One [#99]'
-      ].join('\n'),
-      'utf8'
-    );
 
     // 1. Session with issuesExplicit: true AND non-empty issues -> must preserve #1 and #8
     fs.writeFileSync(
@@ -625,18 +519,17 @@ test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issue
         conversationId: 'sess-explicit-nonempty',
         workspaceRoot: tmpDir,
         tier: 'ATOMIC',
-        roadmapItemId: 'R1',
         issue: null,
         issues: ['#8', '#1'],
         issuesExplicit: true,
-        title: '[R1][#1][#8] Fix Persistence',
+        title: '[#1][#8] Fix Persistence',
         progress: { percent: 25, status: 'IN_PROGRESS' },
         git: { branch: 'feat/r1', uncommittedFiles: 0 }
       }),
       'utf8'
     );
 
-    // 2. Session with issuesExplicit: true AND empty issues -> must suppress #99 milestone fallback
+    // 2. Session with issuesExplicit: true AND empty issues -> must suppress #77 title fallback
     fs.writeFileSync(
       path.join(tmpDir, '.solony', 'sessions', 'sess-explicit-empty.json'),
       JSON.stringify({
@@ -644,11 +537,10 @@ test('getWorkspaceBoardState (R19 / #49) - Happy Path: preserves non-empty issue
         conversationId: 'sess-explicit-empty',
         workspaceRoot: tmpDir,
         tier: 'ATOMIC',
-        roadmapItemId: 'R1',
         issue: null,
         issues: [],
         issuesExplicit: true,
-        title: '[R1][#77] Explicitly Cleared',
+        title: '[#77] Explicitly Cleared',
         progress: { percent: 10, status: 'IN_PROGRESS' },
         git: { branch: 'feat/r1-cleared', uncommittedFiles: 0 }
       }),

@@ -16,7 +16,6 @@ import {
   formatWorkerSessionTitle,
   getWorkspaceBoardState,
   initWorkspace,
-  normalizeSessionRoadmapIds,
   prepareWorkerLaunch,
   updateSessionInline,
   writeScratchSession,
@@ -24,18 +23,17 @@ import {
 } from '../src/core/solony-core.mjs';
 
 const {
-  ISSUE_ICON,
-  MILESTONE_SVG,
-  resolveSessionRoadmapItems
+  ISSUE_ICON
 } = globalThis.SolonyChipPopovers;
+
+const {
+  resolveSessionIssues
+} = globalThis.SolonyCards;
 
 const {
   AI_MODEL_SVG,
   parseDirectIssueToken,
   normalizePickerValues,
-  buildRoadmapPickerCatalog,
-  extractMilestoneLinkedIssueRefs,
-  filterRoadmapPickerItems,
   buildIssuePickerCatalog,
   filterIssuePickerItems,
   renderSelectedChipsHtml,
@@ -52,33 +50,6 @@ const {
   promptLaunchWorkerSession
 } = globalThis.SolonyModals;
 
-const SAMPLE_ROADMAP = [
-  {
-    id: 'R36',
-    title: 'Redesign Edit & Launch Worker Modals [#74] [#75]',
-    status: 'IN_PROGRESS',
-    linkedIssues: [{ number: 74 }, { number: 75 }],
-    subTasks: [
-      { id: 'R36.1', title: 'Reusable chip picker & Edit Worker Details modal [#74]', status: 'IN_PROGRESS', done: false, linkedIssues: [{ number: 74 }] },
-      { id: 'R36.2', title: 'Redesign Launch Worker Session modal [#75]', status: 'PLANNED', done: false, linkedIssues: [{ number: 75 }] }
-    ]
-  },
-  {
-    id: 'R37',
-    title: 'Polish Worker Card Wrap-Up Progress [#76]',
-    status: 'PLANNED',
-    linkedIssues: [{ number: 76 }],
-    subTasks: []
-  },
-  {
-    id: 'R1',
-    title: 'Implement Portfolio prototype [#15]',
-    status: 'SHIPPED',
-    linkedIssues: [{ number: 15 }],
-    subTasks: []
-  }
-];
-
 const SAMPLE_ISSUES = [
   { number: 74, title: 'Redesign Edit Worker Details modal with card icons and chips', state: 'OPEN', type: 'bug', url: 'https://github.com/org/solony/issues/74' },
   { number: 75, title: 'Redesign Launch Worker Session modal with Git/AI sections', state: 'OPEN', type: 'feature', url: 'https://github.com/org/solony/issues/75' },
@@ -86,11 +57,6 @@ const SAMPLE_ISSUES = [
   { number: 15, title: 'Portfolio prototype', state: 'CLOSED', type: 'feature', url: 'https://github.com/org/solony/issues/15' }
 ];
 
-/**
- * Builds an interactive mini-DOM harness that parses rendered picker/modal HTML elements
- * (`#picker-*`, `#chips-*`, `#dropdown-*`, inputs, selects, buttons) so `mountChipPicker`,
- * `promptEditSession`, and `promptLaunchWorkerSession` can be exercised end-to-end in Node.
- */
 function createInteractiveModalHarness() {
   const makeClassList = (initial = []) => {
     const set = new Set(initial);
@@ -161,7 +127,6 @@ function createInteractiveModalHarness() {
     get: () => bodyHtml,
     set: (html) => {
       bodyHtml = String(html || '');
-      // Materialize elements by id from rendered modal HTML
       const tagRe = /<(input|select|textarea|div|span)\b([^>]*)>/gi;
       let m;
       while ((m = tagRe.exec(bodyHtml)) !== null) {
@@ -207,7 +172,6 @@ function createInteractiveModalHarness() {
 
         if (id.startsWith('chips-') || id.startsWith('dropdown-') || id === 'lw-git-strategy-icon') {
           registerDynamicContainer(el);
-          // Populate initial innerHTML slice for chips-* so initial remove buttons are bound
           if (id.startsWith('chips-')) {
             const openEnd = m.index + m[0].length;
             const searchMarker = bodyHtml.indexOf('<input type="text" class="chip-picker-search"', openEnd);
@@ -245,7 +209,7 @@ function createInteractiveModalHarness() {
     querySelector: (sel) => {
       if (sel === '.modal-card') return cardEl;
       for (const el of elements.values()) {
-        if (el.tagName === 'INPUT' && el.id && !el.id.startsWith('inp-ed-rm') && !el.id.startsWith('inp-lw-rm')) {
+        if (el.tagName === 'INPUT' && el.id) {
           return el;
         }
       }
@@ -258,132 +222,81 @@ function createInteractiveModalHarness() {
 }
 
 // ===========================================================================
-// 1. Core Multi-Milestone Normalization & Persistence
+// 1. Core Multi-Issue Persistence & Worker Launch
 // ===========================================================================
 
-test('normalizeSessionRoadmapIds - Happy Path: normalizes strings, bracket tags, and arrays while preserving primary order', () => {
-  assert.deepEqual(normalizeSessionRoadmapIds(undefined), []);
-  assert.deepEqual(normalizeSessionRoadmapIds(null), []);
-  assert.deepEqual(normalizeSessionRoadmapIds('   '), []);
-  assert.deepEqual(normalizeSessionRoadmapIds('r36, [R37] R36.1, r36'), ['R36', 'R37', 'R36.1']);
-  assert.deepEqual(normalizeSessionRoadmapIds(['R14', 'r15.2', 'R14', 'M1']), ['R14', 'R15.2', 'M1']);
-});
-
-test('normalizeSessionRoadmapIds - Failure Path 1: non-string / non-array or non-string entry throws TypeError', () => {
-  assert.throws(() => normalizeSessionRoadmapIds(42), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmapInput must be a string, Array of strings/
-  });
-  assert.throws(() => normalizeSessionRoadmapIds(['R1', 99]), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmapInput\[1\] must be a string\./
-  });
-});
-
-test('normalizeSessionRoadmapIds - Failure Path 2: malformed milestone token throws Error', () => {
-  assert.throws(() => normalizeSessionRoadmapIds('#74'), {
-    name: 'Error',
-    message: /CRITICAL: Invalid roadmap milestone ID '#74'/
-  });
-  assert.throws(() => normalizeSessionRoadmapIds(['R36', 'bad/token']), {
-    name: 'Error',
-    message: /CRITICAL: Invalid roadmap milestone ID 'bad\/token'/
-  });
-});
-
-test('updateSessionInline, elevateSession & getWorkspaceBoardState (#74) - Happy Path & Failure Paths: persists multi-milestone links and rolls up across all attached milestones', () => {
+test('updateSessionInline, elevateSession & getWorkspaceBoardState (#74) - Happy Path & Failure Paths: persists multi-issue links and rolls up across all attached issues', () => {
   const root = mkdtempSync(join(tmpdir(), 'solony-r36-core-'));
   try {
     initWorkspace(root, { workspaceId: 'solony-r36', name: 'Solony R36', description: '' });
     writeFileSync(
-      join(root, '.solony', 'ROADMAP.md'),
-      [
-        '# Roadmap',
-        '- [ ] **[R36]** Redesign Modals [#74]',
-        '  - [ ] **[R36.1]** Chip Picker [#74]',
-        '  - [ ] **[R36.2]** Launch Modal [#75]',
-        '- [ ] **[R37]** Card Minimize [#72]',
-        ''
-      ].join('\n')
+      join(root, '.solony', 'issues.json'),
+      JSON.stringify([
+        { number: 72, title: 'Card Minimize', state: 'OPEN', labels: ['enhancement'] },
+        { number: 74, title: 'Chip Picker', state: 'OPEN', labels: ['bug'] }
+      ])
     );
 
     writeScratchSession(root, {
-      conversationId: 'conv-multi-rm',
-      git: { branch: 'feat/r36-multi', uncommittedFiles: 0 }
+      conversationId: 'conv-multi-iss',
+      git: { branch: 'feat/issue-74-multi', uncommittedFiles: 0 }
     });
 
-    const elevated = elevateSession(root, 'conv-multi-rm', {
+    const elevated = elevateSession(root, 'conv-multi-iss', {
       title: 'Unified Modal Overhaul',
-      roadmapItemIds: ['R36.1', 'R37'],
+      issues: ['#74', '#72'],
       progress: { percent: 50, status: 'IN_PROGRESS', source: 'USER_MANUAL', updatedAtMs: Date.now() }
     });
-    assert.equal(elevated.roadmapItemId, 'R36.1');
-    assert.deepEqual(elevated.roadmapItemIds, ['R36.1', 'R37']);
+    assert.equal(elevated.issue, '#72');
+    assert.deepEqual(elevated.issues, ['#72', '#74']);
 
     const board = getWorkspaceBoardState(root);
-    const atomic = board.atomicProjects.find((a) => a.conversationId === 'conv-multi-rm');
+    const atomic = board.atomicProjects.find((a) => a.conversationId === 'conv-multi-iss');
     assert.ok(atomic);
-    assert.equal(atomic.roadmapItemId, 'R36.1');
-    assert.deepEqual(atomic.roadmapItemIds, ['R36.1', 'R37']);
-    // Inherits linked issues across both R36.1 (#74) and R37 (#72)
     assert.deepEqual(atomic.issues, ['#72', '#74']);
 
-    const r36 = board.workspace.roadmap.find((r) => r.id === 'R36');
-    const r37 = board.workspace.roadmap.find((r) => r.id === 'R37');
-    assert.equal(r36.activeAtomicProjects.length, 1);
-    assert.equal(r37.activeAtomicProjects.length, 1);
-
-    // Clear milestones cleanly
-    const cleared = updateSessionInline(root, 'conv-multi-rm', { roadmapItemIds: [] });
-    assert.equal(cleared.roadmapItemId, null);
-    assert.deepEqual(cleared.roadmapItemIds, []);
+    // Clear issues cleanly
+    const cleared = updateSessionInline(root, 'conv-multi-iss', { issues: [] });
+    assert.equal(cleared.issue, null);
+    assert.deepEqual(cleared.issues, []);
 
     // Failure paths
-    assert.throws(() => updateSessionInline(root, 'conv-multi-rm', { roadmapItemIds: 123 }), {
+    assert.throws(() => updateSessionInline(root, 'conv-multi-iss', { issues: {} }), {
       name: 'TypeError',
-      message: /CRITICAL: roadmapInput/
+      message: /CRITICAL: issues/
     });
-    assert.throws(() => elevateSession(root, 'conv-multi-rm', { roadmapItemIds: ['#12'] }), {
+    assert.throws(() => elevateSession(root, 'conv-multi-iss', { issues: ['bad-ref'] }), {
       name: 'Error',
-      message: /CRITICAL: Invalid roadmap milestone ID/
+      message: /CRITICAL: Invalid GitHub issue reference/
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('formatWorkerSessionTitle, prepareWorkerLaunch & buildLaunchRequestSignature (#75) - Happy Path & Failure Paths: multi-milestone tags and issuesExplicit', () => {
+test('formatWorkerSessionTitle, prepareWorkerLaunch & buildLaunchRequestSignature (#75) - Happy Path & Failure Paths: multi-issue tags and issuesExplicit', () => {
   const root = mkdtempSync(join(tmpdir(), 'solony-r36-launch-'));
   try {
     mkdirSync(join(root, '.solony'), { recursive: true });
-    writeFileSync(join(root, '.solony', 'workspace.json'), JSON.stringify({ workspaceId: 'ws', name: 'WS', roadmap: [] }));
-    writeFileSync(
-      join(root, '.solony', 'ROADMAP.md'),
-      '- [ ] **[R36]** Modals [#74]\n- [ ] **[R37]** Minimize [#72]\n'
-    );
+    writeFileSync(join(root, '.solony', 'workspace.json'), JSON.stringify({ workspaceId: 'ws', name: 'WS' }));
 
     const formatted = formatWorkerSessionTitle({
-      title: '[R36][R37][#74] Redesign Modals',
-      roadmapItemIds: ['R36', 'R37'],
+      title: '[#74] Redesign Modals',
       issues: ['#74', '#75']
     });
-    assert.equal(formatted, '[R36][R37][#74][#75] Redesign Modals');
+    assert.equal(formatted, '[#74][#75] Redesign Modals');
 
-    const prepInherited = prepareWorkerLaunch(root, {
+    const prepMulti = prepareWorkerLaunch(root, {
       title: 'Redesign Modals',
-      roadmapItemIds: ['R36', 'R37'],
+      issues: ['#74', '#75'],
       branchStrategy: 'current_branch',
       model: 'gemini-4-carbon-medium'
     });
-    assert.equal(prepInherited.launchConfig.milestoneId, 'R36');
-    assert.deepEqual(prepInherited.launchConfig.roadmapItemIds, ['R36', 'R37']);
-    assert.deepEqual(prepInherited.launchConfig.issues, ['#72', '#74']);
-    assert.match(prepInherited.prompt, /Roadmap Milestones \[R36\] \[R37\] Redesign Modals/);
+    assert.deepEqual(prepMulti.launchConfig.issues, ['#74', '#75']);
+    assert.match(prepMulti.prompt, /GitHub Issues \[#74\] \[#75\] Redesign Modals/);
 
-    // Explicit removal of pre-populated issues suppresses milestone issue inheritance
     const prepExplicitEmpty = prepareWorkerLaunch(root, {
       title: 'Redesign Modals Without Issues',
-      roadmapItemIds: ['R36'],
       issues: [],
       issuesExplicit: true,
       branchStrategy: 'current_branch'
@@ -391,8 +304,8 @@ test('formatWorkerSessionTitle, prepareWorkerLaunch & buildLaunchRequestSignatur
     assert.deepEqual(prepExplicitEmpty.launchConfig.issues, []);
     assert.equal(prepExplicitEmpty.launchConfig.issuesExplicit, true);
 
-    const sig1 = buildLaunchRequestSignature(root, { title: 'Work', roadmapItemIds: ['R36', 'R37'] });
-    const sig2 = buildLaunchRequestSignature(root, { title: 'Work', roadmapItemIds: ['R36'] });
+    const sig1 = buildLaunchRequestSignature(root, { title: 'Work', issues: ['#74', '#75'] });
+    const sig2 = buildLaunchRequestSignature(root, { title: 'Work', issues: ['#74'] });
     assert.notEqual(sig1, sig2);
 
     // Failure paths
@@ -400,9 +313,9 @@ test('formatWorkerSessionTitle, prepareWorkerLaunch & buildLaunchRequestSignatur
       name: 'TypeError',
       message: /CRITICAL: options\.issuesExplicit must be a boolean/
     });
-    assert.throws(() => formatWorkerSessionTitle({ title: 'Work', roadmapItemIds: ['#99'] }), {
+    assert.throws(() => formatWorkerSessionTitle({ title: 'Work', issues: ['bad-token'] }), {
       name: 'Error',
-      message: /CRITICAL: Invalid roadmap milestone ID/
+      message: /CRITICAL: Invalid GitHub issue reference/
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -410,44 +323,32 @@ test('formatWorkerSessionTitle, prepareWorkerLaunch & buildLaunchRequestSignatur
 });
 
 // ===========================================================================
-// 2. Card Footer Multi-Milestone Chip Rendering (`chip-popovers.js` & `cards.js`)
+// 2. Card Footer Multi-Issue Chip Rendering (`chip-popovers.js` & `cards.js`)
 // ===========================================================================
 
-test('resolveSessionRoadmapItems & renderSessionCard (#74) - Happy Path & Failure Paths: renders R36 (+1) roadmap chip and strips all milestone brackets', () => {
-  assert.deepEqual(resolveSessionRoadmapItems({ roadmapItemId: 'R36', roadmapItemIds: ['R36', 'R37'] }), ['R36', 'R37']);
-  assert.deepEqual(resolveSessionRoadmapItems({ roadmapItemId: 'r36' }), ['R36']);
-  assert.deepEqual(resolveSessionRoadmapItems({}), []);
+test('resolveSessionIssues & renderSessionCard (#74) - Happy Path & Failure Paths: renders #74 (+1) issue chip and strips issue brackets', () => {
+  assert.deepEqual(resolveSessionIssues({ issue: '#74', issues: ['#74', '#75'] }), ['#74', '#75']);
+  assert.deepEqual(resolveSessionIssues({ issue: '#74' }), ['#74']);
+  assert.deepEqual(resolveSessionIssues({}), []);
 
   const cardHtml = renderSessionCard(
     {
-      conversationId: 'conv-card-multi-rm',
+      conversationId: 'conv-card-multi-iss',
       tier: 'ATOMIC',
-      title: '[R36][R37][#74] Modal Redesign',
-      roadmapItemId: 'R36',
-      roadmapItemIds: ['R36', 'R37'],
-      issues: ['#74'],
+      title: '[#74][#75] Modal Redesign',
+      issues: ['#74', '#75'],
       progress: { percent: 45, status: 'IN_PROGRESS' }
     },
     false,
-    { roadmap: SAMPLE_ROADMAP, issues: SAMPLE_ISSUES, openGitDropdownId: 'roadmap:conv-card-multi-rm' }
+    { issues: SAMPLE_ISSUES, openGitDropdownId: 'issues:conv-card-multi-iss' }
   );
   assert.match(cardHtml, /<span>Modal Redesign<\/span>/);
-  assert.match(cardHtml, /<span class="chip-label">R36 \(\+1\)<\/span>/);
-  assert.match(cardHtml, /data-roadmap-item="R36"/);
-  assert.match(cardHtml, /data-roadmap-item="R37"/);
+  assert.match(cardHtml, /<span class="chip-label">#74, #75<\/span>/);
 
   // Failure paths
-  assert.throws(() => resolveSessionRoadmapItems(null), {
+  assert.throws(() => resolveSessionIssues(null), {
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null plain object/
-  });
-  assert.throws(() => resolveSessionRoadmapItems({ roadmapItemIds: 'R36' }), {
-    name: 'TypeError',
-    message: /CRITICAL: sess\.roadmapItemIds must be an Array/
-  });
-  assert.throws(() => resolveSessionRoadmapItems({ roadmapItemIds: [123] }), {
-    name: 'TypeError',
-    message: /CRITICAL: every entry in sess\.roadmapItemIds must be a string/
   });
 });
 
@@ -455,24 +356,13 @@ test('resolveSessionRoadmapItems & renderSessionCard (#74) - Happy Path & Failur
 // 3. Reusable SolonyChipPicker Unit & Interactive DOM Tests
 // ===========================================================================
 
-test('SolonyChipPicker catalog & search helpers - Happy Path & Failure Paths: filters by R#/title, #number/title, and supports direct #123 entry', () => {
+test('SolonyChipPicker catalog & search helpers - Happy Path & Failure Paths: filters by #number/title and supports direct #123 entry', () => {
   assert.deepEqual(parseDirectIssueToken('#123'), { id: '#123', number: 123 });
   assert.deepEqual(parseDirectIssueToken('GH-45'), { id: '#45', number: 45 });
   assert.deepEqual(parseDirectIssueToken('https://github.com/org/repo/issues/88'), { id: '#88', number: 88 });
   assert.equal(parseDirectIssueToken('modal redesign'), null);
 
-  assert.deepEqual(normalizePickerValues('roadmap', 'r36, R37'), ['R36', 'R37']);
   assert.deepEqual(normalizePickerValues('issues', ['#75', 74, 'GH-75']), ['#74', '#75']);
-
-  const rmCat = buildRoadmapPickerCatalog(SAMPLE_ROADMAP);
-  assert.equal(rmCat.length, 5); // R36, R36.1, R36.2, R37, R1
-  assert.deepEqual(extractMilestoneLinkedIssueRefs(SAMPLE_ROADMAP, ['R36', 'R37']), ['#74', '#75', '#76']);
-
-  const rmBySub = filterRoadmapPickerItems(rmCat, '36.2', ['R36']);
-  assert.equal(rmBySub[0].id, 'R36.2');
-  const rmByTitle = filterRoadmapPickerItems(rmCat, 'wrap-up', []);
-  assert.equal(rmByTitle.length, 1);
-  assert.equal(rmByTitle[0].id, 'R37');
 
   const issCat = buildIssuePickerCatalog(SAMPLE_ISSUES);
   assert.equal(issCat.length, 4);
@@ -489,16 +379,15 @@ test('SolonyChipPicker catalog & search helpers - Happy Path & Failure Paths: fi
   // Failure paths across picker helpers
   assert.throws(() => parseDirectIssueToken(null), TypeError);
   assert.throws(() => normalizePickerValues('unknown', []), TypeError);
+  assert.throws(() => normalizePickerValues('roadmap', []), TypeError);
   assert.throws(() => normalizePickerValues('issues', ['#0']), /CRITICAL: Invalid GitHub issue reference/);
-  assert.throws(() => buildRoadmapPickerCatalog('not-array'), TypeError);
-  assert.throws(() => filterRoadmapPickerItems([], 123, []), TypeError);
   assert.throws(() => buildIssuePickerCatalog(null), TypeError);
   assert.throws(() => filterIssuePickerItems([], 'q', 'bad'), TypeError);
   assert.throws(() => renderSelectedChipsHtml('bad', []), TypeError);
-  assert.throws(() => renderDropdownOptionsHtml('roadmap', 'bad'), TypeError);
-  assert.throws(() => renderChipPickerHtml({ kind: 'roadmap', pickerId: '', valueInputId: 'x' }), TypeError);
-  assert.throws(() => mountChipPicker(null, { kind: 'roadmap', pickerId: 'p', valueInputId: 'v' }), TypeError);
-  assert.throws(() => mountChipPicker({ getElementById: () => null }, { kind: 'roadmap', pickerId: 'p', valueInputId: 'v', onChange: 'bad' }), TypeError);
+  assert.throws(() => renderDropdownOptionsHtml('issues', 'bad'), TypeError);
+  assert.throws(() => renderChipPickerHtml({ kind: 'issues', pickerId: '', valueInputId: 'x' }), TypeError);
+  assert.throws(() => mountChipPicker(null, { kind: 'issues', pickerId: 'p', valueInputId: 'v' }), TypeError);
+  assert.throws(() => mountChipPicker({ getElementById: () => null }, { kind: 'issues', pickerId: 'p', valueInputId: 'v', onChange: 'bad' }), TypeError);
 });
 
 // ===========================================================================
@@ -514,17 +403,13 @@ test('Edit Worker Details modal (#74) - Happy Path & Failure Paths: card icons, 
     doc,
     sess: {
       conversationId: 'conv-edit-74',
-      title: '[R36][#74] Redesign Edit Worker Modal',
-      roadmapItemId: 'R36',
-      roadmapItemIds: ['R36'],
+      title: '[#74] Redesign Edit Worker Modal',
       issue: '#74',
       issues: ['#74'],
       progress: { percent: 35, reason: 'In progress' }
     },
-    roadmap: SAMPLE_ROADMAP,
     issues: SAMPLE_ISSUES,
     escapeHtml: (s) => String(s || ''),
-    buildRoadmapOptions: () => '',
     loadIssues: async () => [
       ...SAMPLE_ISSUES,
       { number: 88, title: 'Freshly loaded GitHub issue', state: 'OPEN', type: 'bug' }
@@ -539,22 +424,11 @@ test('Edit Worker Details modal (#74) - Happy Path & Failure Paths: card icons, 
   // Uses wide modal & matching card icons
   assert.equal(doc.titleEl.textContent, 'Edit Worker Details');
   assert.equal(doc.cardEl.classList.contains('is-wide-modal'), true);
-  assert.equal(doc.bodyEl.innerHTML.includes(MILESTONE_SVG), true);
   assert.equal(doc.bodyEl.innerHTML.includes(ISSUE_ICON), true);
   assert.equal(doc.getElementById('inp-ed-title').value, 'Redesign Edit Worker Modal');
 
   // Wait a tick for loadIssues hydration
   await new Promise((r) => setTimeout(r, 0));
-
-  // Search roadmap for "Wrap-Up" -> selects R37 via dropdown click
-  const rmSearch = doc.getElementById('inp-ed-rm-search');
-  rmSearch.value = 'Wrap-Up';
-  rmSearch.oninput();
-  const rmOpts = doc.getElementById('dropdown-ed-rm').querySelectorAll('[data-picker-option]');
-  assert.equal(rmOpts.length, 1);
-  assert.equal(rmOpts[0].val, 'R37');
-  rmOpts[0].onclick({});
-  assert.deepEqual(confirmEdit.pickers.roadmap.getSelected(), ['R36', 'R37']);
 
   // Search hydrated GitHub issues for "Freshly" -> selects #88
   const issSearch = doc.getElementById('inp-ed-issue-search');
@@ -581,10 +455,9 @@ test('Edit Worker Details modal (#74) - Happy Path & Failure Paths: card icons, 
   await confirmEdit();
   assert.equal(capturedCalls.length, 1);
   assert.equal(capturedCalls[0].url, '/api/session-update');
-  assert.equal(capturedCalls[0].body.roadmapItemId, 'R36');
-  assert.deepEqual(capturedCalls[0].body.roadmapItemIds, ['R36', 'R37']);
   assert.equal(capturedCalls[0].body.issue, '#88');
   assert.deepEqual(capturedCalls[0].body.issues, ['#88', '#205']);
+  assert.equal('roadmapItemId' in capturedCalls[0].body, false);
   assert.equal(completedState.updated, true);
   assert.equal(doc.cardEl.classList.contains('is-wide-modal'), false);
 
@@ -597,7 +470,7 @@ test('Edit Worker Details modal (#74) - Happy Path & Failure Paths: card icons, 
     name: 'TypeError',
     message: /CRITICAL: ctx\.sess with a valid conversationId is required/
   });
-  assert.throws(() => buildEditSessionForm({ title: 'X', issue: '', roadmapOptionsHtml: '', progressPercent: 10, errorMessage: 99 }), {
+  assert.throws(() => buildEditSessionForm({ title: 'X', issue: '', progressPercent: 10, errorMessage: 99 }), {
     name: 'TypeError',
     message: /CRITICAL: params\.errorMessage must be a string/
   });
@@ -607,26 +480,24 @@ test('Edit Worker Details modal (#74) - Happy Path & Failure Paths: card icons, 
 // 5. Redesigned Launch Worker Session Modal (#75)
 // ===========================================================================
 
-test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned layout, card icons, milestone issue auto-prepopulation, and multi-milestone launch', async () => {
+test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned layout, card icons, and multi-issue launch', async () => {
   const doc = createInteractiveModalHarness();
   const preparePayloads = [];
   let startedArgs = null;
 
   const confirmLaunch = promptLaunchWorkerSession({
     doc,
-    roadmap: SAMPLE_ROADMAP,
     issues: SAMPLE_ISSUES,
     availableModels: [{ id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }],
     activeModelId: 'gemini-4-carbon-medium',
-    preselectedMilestoneId: 'R36',
+    preselectedIssues: ['#74', '#75'],
     preselectedTitle: 'Redesign Modals',
     escapeHtml: (s) => String(s || ''),
-    buildRoadmapOptions: () => '',
     apiCall: async (_url, _method, body) => {
       preparePayloads.push(body);
       return {
         launchId: 'lw-75-1',
-        formattedTitle: '[R36][R37][#74][#75][#76] Redesign Modals',
+        formattedTitle: '[#74][#75][#76] Redesign Modals',
         prompt: 'Start an Atomic Project...'
       };
     },
@@ -638,27 +509,23 @@ test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned 
   });
 
   const html = doc.bodyEl.innerHTML;
-  // Verifies sectioned order: Title at top -> Roadmap -> Issues -> Git -> AI Model & Instructions
+  // Verifies sectioned order: Title at top -> Issues -> Git -> AI Model & Instructions
   const titleIdx = html.indexOf('id="inp-lw-title"');
-  const rmSecIdx = html.indexOf('section-roadmap');
   const issSecIdx = html.indexOf('section-issues');
   const gitSecIdx = html.indexOf('section-git');
   const aiSecIdx = html.indexOf('section-ai');
-  assert.ok(titleIdx > 0 && rmSecIdx > titleIdx && issSecIdx > rmSecIdx && gitSecIdx > issSecIdx && aiSecIdx > gitSecIdx);
+  assert.ok(titleIdx > 0 && issSecIdx > titleIdx && gitSecIdx > issSecIdx && aiSecIdx > gitSecIdx);
+  assert.equal(html.includes('section-roadmap'), false);
 
   // Verifies matching worker-card icons across sections
-  assert.equal(html.includes(MILESTONE_SVG), true);
   assert.equal(html.includes(ISSUE_ICON), true);
   assert.equal(html.includes(GIT_WORKTREE_SVG), true);
   assert.equal(html.includes(AI_MODEL_SVG), true);
 
-  // Pre-populated from R36 linked issues (#74, #75) automatically
-  assert.deepEqual(confirmLaunch.pickers.roadmap.getSelected(), ['R36']);
   assert.deepEqual(confirmLaunch.pickers.issues.getSelected(), ['#74', '#75']);
 
-  // Adding R37 automatically merges R37's linked issue (#76) into the issue picker
-  confirmLaunch.pickers.roadmap.addValue('R37');
-  assert.deepEqual(confirmLaunch.pickers.roadmap.getSelected(), ['R36', 'R37']);
+  // Adding #76 merges into the issue picker
+  confirmLaunch.pickers.issues.addValue('#76');
   assert.deepEqual(confirmLaunch.pickers.issues.getSelected(), ['#74', '#75', '#76']);
 
   // Switching branch strategy updates Git icon between worktree and canonical branch
@@ -675,24 +542,21 @@ test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned 
 
   await confirmLaunch();
   assert.equal(preparePayloads.length, 1);
-  assert.equal(preparePayloads[0].milestoneId, 'R36');
-  assert.deepEqual(preparePayloads[0].roadmapItemIds, ['R36', 'R37']);
+  assert.equal('milestoneId' in preparePayloads[0], false);
   assert.deepEqual(preparePayloads[0].issues, ['#74', '#75', '#76']);
-  assert.equal(startedArgs.title, '[R36][R37][#74][#75][#76] Redesign Modals');
+  assert.equal(startedArgs.title, '[#74][#75][#76] Redesign Modals');
 
   // Removing all pre-populated issues explicitly sends issues: [] + issuesExplicit: true
   const clearedPayloads = [];
   const confirmClearedIssues = promptLaunchWorkerSession({
     doc,
-    roadmap: SAMPLE_ROADMAP,
     issues: SAMPLE_ISSUES,
-    preselectedMilestoneId: 'R36',
+    preselectedIssues: ['#74', '#75'],
     preselectedTitle: 'Redesign Modals Clean',
     escapeHtml: (s) => String(s || ''),
-    buildRoadmapOptions: () => '',
     apiCall: async (_url, _method, body) => {
       clearedPayloads.push(body);
-      return { formattedTitle: '[R36] Redesign Modals Clean', prompt: 'Start...' };
+      return { formattedTitle: 'Redesign Modals Clean', prompt: 'Start...' };
     },
     startConversation: async () => ({ conversationId: 'conv-clean' }),
     onCompleted: () => {}
@@ -711,11 +575,9 @@ test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned 
   let caughtErr = null;
   const confirmInvalid = promptLaunchWorkerSession({
     doc,
-    roadmap: SAMPLE_ROADMAP,
     issues: SAMPLE_ISSUES,
-    preselectedMilestoneId: 'R36',
+    preselectedIssue: '#74',
     escapeHtml: (s) => String(s || ''),
-    buildRoadmapOptions: () => '',
     apiCall: async () => ({}),
     onError: (err) => { caughtErr = err; }
   });
@@ -728,7 +590,6 @@ test('Launch Worker Session modal (#75) - Happy Path & Failure Paths: sectioned 
   // Failure Path 2: invalid loadIssues option throws TypeError
   assert.throws(() => promptLaunchWorkerSession({
     doc,
-    roadmap: [],
     loadIssues: 'not-a-fn',
     apiCall: async () => ({})
   }), {
@@ -749,7 +610,6 @@ test('R36 static wiring: index.html, server.mjs, and styles.css serve and style 
   assert.match(serverMjs, /app\.page\('\/ui\/chip-picker\.js'/);
   assert.match(stylesCss, /\.modal-card\.is-wide-modal\s*\{/);
   assert.match(stylesCss, /\.solony-chip-picker\s*\{/);
-  assert.match(stylesCss, /\.modal-picker-chip\.chip-kind-roadmap\s*\{/);
   assert.match(stylesCss, /\.modal-picker-chip\.chip-kind-issues\s*\{/);
 });
 
@@ -762,27 +622,22 @@ test('R42 (#81) flat modal sections: Edit & Launch modals use .modal-section hor
     title: 'Edit Flat Sections',
     issue: '#81',
     issues: ['#81'],
-    roadmapItemId: 'R42',
-    roadmap: SAMPLE_ROADMAP,
     issueCatalog: SAMPLE_ISSUES,
     progressPercent: 40
   });
   assert.doesNotMatch(editHtml, /modal-section-card/);
-  assert.match(editHtml, /class="modal-section section-roadmap"/);
+  assert.doesNotMatch(editHtml, /section-roadmap/);
   assert.match(editHtml, /class="modal-section section-issues"/);
-  assert.match(editHtml, /class="modal-section-header tone-roadmap"/);
   assert.match(editHtml, /class="modal-section-header tone-issues"/);
 
   const launchHtml = buildLaunchWorkerForm({
     title: 'Launch Flat Sections',
-    roadmap: SAMPLE_ROADMAP,
     issues: ['#81'],
     issueCatalog: SAMPLE_ISSUES,
-    roadmapItemId: 'R42',
     availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
   });
   assert.doesNotMatch(launchHtml, /modal-section-card/);
-  assert.match(launchHtml, /class="modal-section section-roadmap"/);
+  assert.doesNotMatch(launchHtml, /section-roadmap/);
   assert.match(launchHtml, /class="modal-section section-issues"/);
   assert.match(launchHtml, /class="modal-section section-git"/);
   assert.match(launchHtml, /class="modal-section section-ai"/);
@@ -793,10 +648,8 @@ test('R42 (#81) flat modal sections: Edit & Launch modals use .modal-section hor
 test('R55 (#88) Launch Worker modal: Execution Mode lives in AI Model & Instructions 2-col grid, not Git section', () => {
   const html = buildLaunchWorkerForm({
     title: 'Launch R55 Modal',
-    roadmap: SAMPLE_ROADMAP,
     issues: ['#88'],
     issueCatalog: SAMPLE_ISSUES,
-    roadmapItemId: 'R42',
     availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
   });
 

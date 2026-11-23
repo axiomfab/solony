@@ -7,7 +7,6 @@ import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssueAsync } from './github-issues.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
-import { isRoadmapItemShipped, readRoadmapItemInDir } from './roadmap-markdown.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
   archiveSession,
@@ -16,7 +15,6 @@ import {
   isMergeConflictResolutionCompleted,
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
-import { upsertRoadmapItem } from './roadmap-updater.mjs';
 import {
   ARCHIVE_WRAP_UP_STEP_IDS,
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
@@ -27,9 +25,7 @@ import {
   isSubprocessTimeoutError,
   refreshSessionGitAfterCommitAsync,
   resolveArchiveCommitTarget,
-  resolveArchiveShipMilestoneTarget,
   resolveArchiveSubprocessTimeoutMs,
-  resolveTargetMilestoneId,
   sanitizeArchiveWrapUpOptions,
   writeSessionArchiveProgress
 } from './archive-pipeline.mjs';
@@ -53,7 +49,6 @@ const OPTIONAL_DEP_FUNCTIONS = [
   'mergeFn',
   'cleanupFn',
   'closeIssueFn',
-  'upsertRoadmapFn',
   'archiveFn',
   'sendMessageAsyncFn',
   'agentApiExecFileFn',
@@ -313,8 +308,8 @@ async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
   invalidateSessionGitStateCache({ workspaceRoot: root });
 }
 
-async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMilestoneId, deps, timeoutMs) {
-  const issueNums = collectIssueNumbersForClose(root, cleanData, existingSession, targetMilestoneId);
+async function runCloseIssueStepAsync(root, cleanData, existingSession, deps, timeoutMs) {
+  const issueNums = collectIssueNumbersForClose(root, cleanData, existingSession);
   const comment = cleanData.issueComment || '';
   for (const num of issueNums) {
     const res = deps.closeIssueFn
@@ -331,75 +326,6 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMi
       const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${num}${detail}`);
       closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
       throw closeErr;
-    }
-  }
-}
-
-async function runShipMilestoneStepAsync(
-  root,
-  convId,
-  cleanData,
-  existingSession,
-  targetMilestoneId,
-  upsertRoadmapFn,
-  execRunner,
-  { timeoutMs, signal },
-  hasCustomExec
-) {
-  const shipTarget = resolveArchiveShipMilestoneTarget(
-    root,
-    convId,
-    { ...cleanData, milestoneId: targetMilestoneId },
-    existingSession
-  );
-  if (isRoadmapItemShipped(readRoadmapItemInDir(shipTarget.targetDir, targetMilestoneId))) {
-    return;
-  }
-  await upsertRoadmapFn(shipTarget.targetDir, shipTarget.roadmapItem);
-  if (!shipTarget.shouldAutoCommit || !existsSync(join(shipTarget.targetDir, '.git'))) {
-    return;
-  }
-
-  const execOpts = { encoding: 'utf8', timeout: timeoutMs, ...(signal ? { signal } : {}) };
-  const wsFile = join(shipTarget.targetDir, '.solony', 'workspace.json');
-  const wsConfig = existsSync(wsFile) ? readJsonSafe(wsFile, {}) : {};
-  const roadmapRel = (typeof wsConfig?.roadmapFile === 'string' && wsConfig.roadmapFile.trim())
-    ? wsConfig.roadmapFile.trim()
-    : '.solony/ROADMAP.md';
-  const dirtyTracked = [];
-  try {
-    for (const rel of [roadmapRel, '.solony/workspace.json']) {
-      const tracked = String((await execRunner('git', ['-C', shipTarget.targetDir, 'ls-files', '--', rel], execOpts)) || '').trim();
-      if (!tracked) continue;
-      const dirty = String((await execRunner('git', ['-C', shipTarget.targetDir, 'status', '--porcelain', '--', rel], execOpts)) || '').trim();
-      if (dirty) dirtyTracked.push(rel);
-    }
-  } catch (err) {
-    if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
-      throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
-    }
-    return;
-  }
-
-  if (dirtyTracked.length > 0) {
-    try {
-      await execRunner('git', ['-C', shipTarget.targetDir, 'add', '--', ...dirtyTracked], execOpts);
-      await execRunner('git', ['-C', shipTarget.targetDir, 'commit', '-m', `chore(solony): ship milestone ${targetMilestoneId}`, '--', ...dirtyTracked], execOpts);
-    } catch (err) {
-      if (err && typeof err === 'object' && !Array.isArray(err) && isSubprocessTimeoutError(err)) {
-        throw createSubprocessTimeoutError(`shipping milestone ${targetMilestoneId}`, timeoutMs);
-      }
-      const detail = (err?.stderr || err?.stdout || err?.message || 'git commit failed').toString().trim().split(/\r?\n/)[0];
-      throw new Error(`CRITICAL: Failed to commit shipped milestone '${targetMilestoneId}' in '${shipTarget.targetDir}': ${detail}`);
-    }
-    if (shipTarget.isWorktreeTarget) {
-      await refreshSessionGitAfterCommitAsync(
-        shipTarget.sessionFile,
-        shipTarget.targetDir,
-        buildRefreshGitOptions(execRunner, hasCustomExec)
-      );
-    } else {
-      invalidateSessionGitStateCache({ workspaceRoot: root });
     }
   }
 }
@@ -425,16 +351,14 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   const execRunner = resolveExecRunner(deps);
   const mergeFn = deps.mergeFn || mergeSessionBranchAsync;
   const cleanupFn = deps.cleanupFn || cleanupSessionWorktreeAsync;
-  const upsertRoadmapFn = deps.upsertRoadmapFn || upsertRoadmapItem;
   const archiveFn = deps.archiveFn || archiveSession;
   const yieldFn = deps.yieldFn || defaultYieldTurn;
   const onStepProgress = typeof deps.onStepProgress === 'function' ? deps.onStepProgress : null;
 
   const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
-  const targetMilestoneId = resolveTargetMilestoneId(cleanData, existingSession);
   const plan = buildArchiveWrapUpPlan(cleanData, existingSession);
-  const { startIdx, stepsToRun, seededCompletedSteps } = resolvePlanSlice(
+  const { stepsToRun, seededCompletedSteps } = resolvePlanSlice(
     plan,
     deps.resumeFromStepId,
     deps.initialCompletedSteps
@@ -521,43 +445,9 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
 
       const hasCustomExec = typeof deps.execAsyncFn === 'function' || typeof deps.execFn === 'function';
       try {
-        if (stepMeta.id === 'ship_milestone') {
-          await runShipMilestoneStepAsync(
-            root,
-            convId,
-            cleanData,
-            existingSession,
-            targetMilestoneId,
-            upsertRoadmapFn,
-            execRunner,
-            stepExecOpts,
-            hasCustomExec
-          );
-        } else if (stepMeta.id === 'commit') {
+        if (stepMeta.id === 'commit') {
           await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
-          if (startIdx > 0 && cleanData.shipMilestone && targetMilestoneId) {
-            const resumeShipTarget = resolveArchiveShipMilestoneTarget(
-              root,
-              convId,
-              { ...cleanData, commitChanges: false, milestoneId: targetMilestoneId },
-              existingSession
-            );
-            const currentRm = readRoadmapItemInDir(resumeShipTarget.targetDir, targetMilestoneId);
-            if (currentRm && !isRoadmapItemShipped(currentRm)) {
-              await runShipMilestoneStepAsync(
-                root,
-                convId,
-                { ...cleanData, commitChanges: false },
-                existingSession,
-                targetMilestoneId,
-                upsertRoadmapFn,
-                execRunner,
-                stepExecOpts,
-                hasCustomExec
-              );
-            }
-          }
           await mergeFn(root, convId);
           invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'prune') {
@@ -567,7 +457,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
           await runPushStepAsync(root, execRunner, stepExecOpts);
         } else if (stepMeta.id === 'close_issue') {
           const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-          await runCloseIssueStepAsync(root, cleanData, latestSession, targetMilestoneId, deps, timeoutMs);
+          await runCloseIssueStepAsync(root, cleanData, latestSession, deps, timeoutMs);
         } else if (stepMeta.id === 'archive') {
           if (isAborted()) throw makeAbortedError();
           const archiveRes = await archiveFn(root, convId);

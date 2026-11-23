@@ -287,7 +287,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
         workspaceId: 'ws-1',
         reachable: true,
         board: {
-          workspace: { workspaceId: 'ws-1', roadmap: [] },
+          workspace: { workspaceId: 'ws-1' },
           clusters: [],
           atomicProjects: [{ conversationId: 'a1', title: 'Updated Worker Title' }]
         }
@@ -296,7 +296,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
         workspaceId: 'ws-2',
         reachable: true,
         board: {
-          workspace: { workspaceId: 'ws-2', roadmap: [] },
+          workspace: { workspaceId: 'ws-2' },
           atomicProjects: [{ conversationId: 'a2', title: 'Worker 2' }]
         }
       },
@@ -304,7 +304,7 @@ test('reconcileProgramPortfolioBoard (R1 / #15 & R2 / #17) - Happy Path: reconci
         workspaceId: 'ws-idle',
         reachable: true,
         board: {
-          workspace: { workspaceId: 'ws-idle', roadmap: [] },
+          workspace: { workspaceId: 'ws-idle' },
           atomicProjects: []
         }
       }
@@ -401,7 +401,7 @@ test('reconcileProgramPortfolioBoard (R10 / #33) - Happy Path: toggles .has-open
         workspaceId: 'ws-1',
         reachable: true,
         board: {
-          workspace: { workspaceId: 'ws-1', roadmap: [] },
+          workspace: { workspaceId: 'ws-1' },
           clusters: [],
           atomicProjects: [{ conversationId: 'a1', title: 'Worker 1' }]
         }

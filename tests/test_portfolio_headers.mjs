@@ -53,14 +53,7 @@ test('formatWorkspaceWorkerBadge (R14 / #38) - Failure Paths 1 & 2: rejects nega
   });
 });
 
-test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone chip, renders quiet unboxed worker count, and keeps child card roadmap tooltips', () => {
-  const longRoadmap = Array.from({ length: 10 }, (_, idx) => ({
-    id: `R${idx + 1}`,
-    title: idx === 0 ? 'Singer-Songwriters Long Milestone Title' : `Milestone ${idx + 1}`,
-    status: idx === 0 ? 'IN_PROGRESS' : 'PLANNED',
-    subTasks: []
-  }));
-
+test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: renders quiet unboxed worker count and keeps child card issue tooltips', () => {
   const activeHtml = renderProgramWorkspaceSection({
     workspaceId: 'ws-music',
     name: 'Music Studio',
@@ -72,14 +65,12 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
       workspace: {
         workspaceId: 'ws-music',
         name: 'Music Studio',
-        roadmap: longRoadmap,
         issues: [{ number: 38, title: 'Declutter headers', state: 'OPEN', type: 'bug' }]
       },
       atomicProjects: [
         {
           conversationId: 's-1',
-          title: '[R1][#38] Build mixer',
-          roadmapItemId: 'R1',
+          title: '[#38] Build mixer',
           issue: '#38',
           isWorking: true,
           progress: { percent: 50 },
@@ -87,8 +78,7 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
         },
         {
           conversationId: 's-2',
-          title: '[R1] Synth engine',
-          roadmapItemId: 'R1',
+          title: 'Synth engine',
           isWorking: false,
           progress: { percent: 40 },
           git: { branch: 'feat/r1-synth', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
@@ -104,8 +94,6 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
   // Header must omit milestone summary chip, priority badge, and boxed worker count pill
   assert.doesNotMatch(headerSlice, /data-program-ws-milestone/);
   assert.doesNotMatch(headerSlice, /<span class="badge">/);
-  assert.doesNotMatch(headerSlice, /Singer-Songwriters/);
-  assert.doesNotMatch(headerSlice, /\(\+8 more\)/);
   assert.doesNotMatch(headerSlice, /\batomic\b/i);
   assert.doesNotMatch(headerSlice, /class="inline-pill[^"]*"[^>]*data-program-ws-counts/);
   assert.match(
@@ -114,9 +102,9 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
   );
   assert.match(headerSlice, /class="program-ws-path" title="C:\/Users\/lukas\/Documents\/Projects\/music-studio"><code>\.\.\.\/Projects\/music-studio<\/code>/);
 
-  // Child cards inside the grid still receive workspace roadmap metadata
+  // Child cards inside the grid still receive workspace issue metadata
   const gridSlice = activeHtml.slice(headerEnd);
-  assert.match(gridSlice, /title="Milestone R1: Singer-Songwriters Long Milestone Title \(In Progress\)"/);
+  assert.match(gridSlice, /Declutter headers/);
 
   // Idle workspace renders muted unboxed Idle indicator
   const idleHtml = renderProgramWorkspaceSection({
@@ -129,8 +117,7 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: removes milestone 
       canonicalRoot: 'C:/projects/idle',
       workspace: {
         workspaceId: 'ws-idle',
-        name: 'Idle Workspace',
-        roadmap: [{ id: 'R1', title: 'Done', status: 'SHIPPED' }]
+        name: 'Idle Workspace'
       },
       clusters: [],
       atomicProjects: []

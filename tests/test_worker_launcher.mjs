@@ -46,8 +46,6 @@ import {
   formatWorkerSessionTitle,
   prepareWorkerLaunch,
   prepareWorkerLaunchAsync,
-  resolveMilestoneLinkedIssue,
-  resolveMilestoneLinkedIssues,
   syncAnnotationTitle
 } from '../src/core/worker-launcher.mjs';
 
@@ -103,39 +101,38 @@ test('discoverAvailableModels - Failure Path 1 & 2: invalid options or non-strin
   });
 });
 
-test('formatWorkerSessionTitle - Happy Path: formats milestone, sub-milestone, and issue titles', () => {
+test('formatWorkerSessionTitle - Happy Path: formats single issue, multi-issue, prompt-cleaned, and truncated titles', () => {
   const title1 = formatWorkerSessionTitle({
     title: 'Worker session launch & naming improvements',
-    roadmapItemId: 'R5'
+    issue: '#5'
   });
-  assert.equal(title1, '[R5] Worker session launch & naming improvements');
+  assert.equal(title1, '[#5] Worker session launch & naming improvements');
 
-  const titleSub = formatWorkerSessionTitle({
+  const titleMulti = formatWorkerSessionTitle({
     title: 'Meaningful worker session naming in the AGY sidebar',
-    roadmapItemId: 'R5.1'
+    issues: ['#51', '#52']
   });
-  assert.equal(titleSub, '[R5.1] Meaningful worker session naming in the AGY sidebar');
+  assert.equal(titleMulti, '[#51][#52] Meaningful worker session naming in the AGY sidebar');
 
   const titleIssue = formatWorkerSessionTitle({
     title: 'Crash on corrupted pbtxt',
-    roadmapItemId: 'R3',
     issue: '42'
   });
-  assert.equal(titleIssue, '[R3][#42] Crash on corrupted pbtxt');
+  assert.equal(titleIssue, '[#42] Crash on corrupted pbtxt');
 
   const titlePromptCleaned = formatWorkerSessionTitle({
-    title: 'Start an Atomic Project addressing Roadmap Milestone [R5] Worker session launch & naming improvements.',
-    roadmapItemId: 'R5'
+    title: 'Start an Atomic Project addressing GitHub Issue [#5] Worker session launch & naming improvements.',
+    issue: '#5'
   });
-  assert.equal(titlePromptCleaned, '[R5] Worker session launch & naming improvements.');
+  assert.equal(titlePromptCleaned, '[#5] Worker session launch & naming improvements.');
 
   const titleTruncated = formatWorkerSessionTitle({
     title: 'A very long title describing intricate engineering work that exceeds eighty characters easily',
-    roadmapItemId: 'R1.1',
+    issue: '#11',
     maxLen: 40
   });
   assert.ok(titleTruncated.length <= 40);
-  assert.ok(titleTruncated.startsWith('[R1.1]'));
+  assert.ok(titleTruncated.startsWith('[#11]'));
   assert.ok(titleTruncated.endsWith('…'));
 });
 
@@ -224,7 +221,7 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpRepo, stdio: 'ignore' });
 
     const launchPlan = prepareWorkerLaunch(tmpRepo, {
-      milestoneId: 'R5.1',
+      issue: '#51',
       title: 'Meaningful worker session naming in the AGY sidebar',
       executionMode: 'plan',
       model: 'gemini-4-argon-medium',
@@ -232,8 +229,8 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
       customInstructions: 'Ensure zero regressions.'
     });
 
-    assert.equal(launchPlan.formattedTitle, '[R5.1] Meaningful worker session naming in the AGY sidebar');
-    assert.ok(launchPlan.prompt.startsWith('/plan Start an Atomic Project addressing Roadmap Milestone [R5.1]'));
+    assert.equal(launchPlan.formattedTitle, '[#51] Meaningful worker session naming in the AGY sidebar');
+    assert.ok(launchPlan.prompt.startsWith('/plan Start an Atomic Project addressing GitHub Issue [#51]'));
     assert.match(launchPlan.prompt, /\[Execution Model Preference: gemini-4-argon-medium\]/);
     assert.match(launchPlan.prompt, /\[Worktree Isolation:.*leave merging into main to the user via the Solony UI\]/);
     assert.match(launchPlan.prompt, /\[Solony Progress Reporting:.*solony_set_progress.*10–20%.*100.*COMPLETED.*\]/);
@@ -318,16 +315,16 @@ test('executeAgentApiNewConversation - Happy Path: recovers missing project_id o
     };
 
     const res = executeAgentApiNewConversation({
-      message: 'Start R7',
+      message: 'Start #7',
       model: 'gemini-3.8-flash-medium',
-      title: '[R7] Git management [#1] [#2]',
+      title: '[#7] Git management',
       projectId: '',
       annotationsDir: annotDir,
       preparedLaunch: {
         canonicalRoot: repoDir,
         rawTitle: 'Git management [#1] [#2]',
-        worktree: { worktreePath: repoDir, branchName: 'feat/r7-git', isLinkedWorktree: true },
-        launchConfig: { milestoneId: 'R7' }
+        worktree: { worktreePath: repoDir, branchName: 'feat/issue-7-git', isLinkedWorktree: true },
+        launchConfig: { issue: '#7' }
       },
       execFn: mockExec
     });
@@ -340,7 +337,8 @@ test('executeAgentApiNewConversation - Happy Path: recovers missing project_id o
     assert.ok(existsSync(sessPath));
     const sessRecord = JSON.parse(readFileSync(sessPath, 'utf8'));
     assert.equal(sessRecord.tier, 'ATOMIC');
-    assert.equal(sessRecord.roadmapItemId, 'R7');
+    assert.equal(sessRecord.issue, '#7');
+    assert.equal('roadmapItemId' in sessRecord, false);
     assert.equal(sessRecord.isWorking, true);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -429,47 +427,26 @@ test('syncAnnotationTitle (R8.3) - Happy Path: identical title is a no-op (no re
   }
 });
 
-test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Happy Path: inherits milestone linked issue into formattedTitle, launchConfig, and pre-seeded session', () => {
+test('prepareWorkerLaunch (#12) - Happy Path & Failure Path: carries explicit issue into formattedTitle, launchConfig, and pre-seeded session, and validates issue type', () => {
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r13-launch-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
-    writeFileSync(join(tmpRepo, 'README.md'), '# R13 Repo\n', 'utf8');
+    writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
     mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
     writeFileSync(
       join(tmpRepo, '.solony', 'workspace.json'),
       JSON.stringify({ schemaVersion: '0.2.0', workspaceId: 'r13', name: 'R13', enabled: true }),
       'utf8'
     );
-    writeFileSync(
-      join(tmpRepo, '.solony', 'ROADMAP.md'),
-      [
-        '# R13 — Workspace Roadmap',
-        '',
-        '- [ ] **[R13]** Inherit milestone linked issues on worker session launch [#12]',
-        '  - [ ] **[R13.1]** Sub-item without direct tag',
-        '- [ ] **[R14]** Milestone with sub-item issue',
-        '  - [ ] **[R14.1]** Sub-item with direct tag [#99]',
-        ''
-      ].join('\n'),
-      'utf8'
-    );
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'Init R13'], { cwd: tmpRepo, stdio: 'ignore' });
-
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R13'), '#12');
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R13.1'), '#12');
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R14'), '#99');
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R14.1'), '#99');
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R999'), null);
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, null), null);
+    execFileSync('git', ['commit', '-m', 'Init'], { cwd: tmpRepo, stdio: 'ignore' });
 
     const prep = prepareWorkerLaunch(tmpRepo, {
-      milestoneId: 'R13',
-      title: 'Inherit milestone linked issues on worker session launch [#12]',
+      issue: '#12',
+      title: 'Carry issue on worker session launch [#12]',
       branchStrategy: 'current_branch'
     });
-    assert.equal(prep.formattedTitle, '[R13][#12] Inherit milestone linked issues on worker session launch');
-    assert.equal(prep.launchConfig.milestoneId, 'R13');
+    assert.equal(prep.formattedTitle, '[#12] Carry issue on worker session launch');
     assert.equal(prep.launchConfig.issue, '#12');
     assert.doesNotMatch(prep.prompt, /\[#12\]\./);
 
@@ -481,7 +458,7 @@ test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Happy Path
       annotationsDir: annotDir,
       preparedLaunch: {
         canonicalRoot: tmpRepo,
-        rawTitle: 'Inherit milestone linked issues on worker session launch',
+        rawTitle: 'Carry issue on worker session launch',
         worktree: prep.worktree,
         launchConfig: prep.launchConfig
       },
@@ -489,29 +466,9 @@ test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Happy Path
     });
 
     const sessRecord = JSON.parse(readFileSync(join(tmpRepo, '.solony', 'sessions', 'conv-r13-inherited.json'), 'utf8'));
-    assert.equal(sessRecord.roadmapItemId, 'R13');
     assert.equal(sessRecord.issue, '#12');
-    assert.equal(sessRecord.annotationTitle, '[R13][#12] Inherit milestone linked issues on worker session launch');
-  } finally {
-    rmSync(tmpRepo, { recursive: true, force: true });
-  }
-});
+    assert.equal(sessRecord.annotationTitle, '[#12] Carry issue on worker session launch');
 
-test('resolveMilestoneLinkedIssue & prepareWorkerLaunch (R13 / #12) - Failure Paths 1 & 2: invalid canonicalRoot, milestoneId, or issue types throw', () => {
-  assert.throws(() => resolveMilestoneLinkedIssue('', 'R13'), {
-    name: 'TypeError',
-    message: /CRITICAL: canonicalRoot must be a non-empty string\./
-  });
-  assert.throws(() => resolveMilestoneLinkedIssue('C:/nonexistent_r13_root_99999', 'R13'), {
-    name: 'Error',
-    message: /CRITICAL: canonicalRoot does not exist/
-  });
-  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r13-fail-'));
-  try {
-    assert.throws(() => resolveMilestoneLinkedIssue(tmpRepo, 123), {
-      name: 'TypeError',
-      message: /CRITICAL: milestoneId must be a string or null when provided\./
-    });
     assert.throws(() => prepareWorkerLaunch(tmpRepo, { title: 'Test R13', issue: 42 }), {
       name: 'TypeError',
       message: /CRITICAL: options\.issue must be a string or null when provided\./
@@ -734,7 +691,7 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
 
     const multiLine = '- Check "quotes" and \'single quotes\'\n- Avoid --flag misparsing\n- Run `npm test`';
     const prep1 = prepareWorkerLaunch(repoDir, {
-      milestoneId: 'R11',
+      issue: '#18',
       title: 'Polish Launch Modal',
       executionMode: 'plan',
       model: 'gemini-4-argon-medium',
@@ -749,7 +706,7 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
     // Simulate stale worktree directory manually deleted before retry without running manual prune
     rmSync(prep1.worktree.worktreePath, { recursive: true, force: true });
     const prepRetry = prepareWorkerLaunch(repoDir, {
-      milestoneId: 'R11',
+      issue: '#18',
       title: 'Polish Launch Modal',
       executionMode: 'plan',
       model: 'gemini-4-argon-medium',
@@ -764,7 +721,7 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
     const res = executeAgentApiNewConversation({
       message: '- Start with markdown bullet',
       model: 'gemini-4-argon-medium',
-      title: '[R11] Polish Launch Modal',
+      title: '[#18] Polish Launch Modal',
       projectId: 'proj-r11',
       execFn: (file, args) => {
         calls.push({ file, args });
@@ -788,24 +745,23 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
       message: /^Model gemini-4-argon-medium not found in available models$/
     });
 
-    // Multi-tag [R16][#42] rawTitle does not leave orphaned '#42]' fragment, and pre-seeded session strips launcher tags
+    // [#42] rawTitle does not leave orphaned '#42]' fragment, and pre-seeded session strips launcher tags
     const cleanMultiTag = formatWorkerSessionTitle({
-      title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
-      roadmapItemId: 'R16',
+      title: '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
       issue: '#42'
     });
-    assert.equal(cleanMultiTag, '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives');
+    assert.equal(cleanMultiTag, '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives');
 
     const launchRes = executeAgentApiNewConversation({
-      message: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata.\n[Execution Model Preference: gemini-4-carbon-medium]\n[Worktree Isolation: C:/tmp/wt on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]\n\nAdditional Instructions:\nVerify truncated tags.',
+      message: 'Start an Atomic Project addressing GitHub Issue [#42] Strip Launcher Metadata.\n[Execution Model Preference: gemini-4-carbon-medium]\n[Worktree Isolation: C:/tmp/wt on branch feat/issue-42 — commit your changes to feat/issue-42; leave merging into main to the user via the Solony UI]\n\nAdditional Instructions:\nVerify truncated tags.',
       model: 'gemini-4-carbon-medium',
-      title: '[R16][#42] Strip Launcher Metadata',
+      title: '[#42] Strip Launcher Metadata',
       projectId: 'proj-r16',
       preparedLaunch: {
         canonicalRoot: repoDir,
         rawTitle: 'Strip Launcher Metadata',
-        worktree: { worktreePath: repoDir, branchName: 'feat/r16', isLinkedWorktree: false },
-        launchConfig: { milestoneId: 'R16', issue: '#42' }
+        worktree: { worktreePath: repoDir, branchName: 'feat/issue-42', isLinkedWorktree: false },
+        launchConfig: { issue: '#42' }
       },
       execFn: () => JSON.stringify({ response: { newConversation: { conversationId: 'conv-r16-preseed' } } })
     });
@@ -818,88 +774,37 @@ test('R11 (#18) prepareWorkerLaunch & executeAgentApiNewConversation: supports A
   }
 });
 
-test('resolveMilestoneLinkedIssues (R13) - Happy Path: collects parent, multiple sub-task, and inherited issue refs ascending', () => {
-  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-multi-rm-'));
-  try {
-    mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
-    writeFileSync(
-      join(tmpRepo, '.solony', 'ROADMAP.md'),
-      [
-        '# Roadmap',
-        '- [ ] [R10] Multi-issue Milestone [#35][#33][#34]',
-        '  - [ ] [R10.1] Child inherits parent refs',
-        '  - [ ] [R10.2] Child with own refs [#36][#34]',
-        '- [ ] [R11] Parent without header refs',
-        '  - [ ] [R11.1] Sub one [#20]',
-        '  - [ ] [R11.2] Sub two [#10]'
-      ].join('\n'),
-      'utf8'
-    );
-
-    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10'), ['#33', '#34', '#35']);
-    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10.1'), ['#33', '#34', '#35']);
-    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R10.2'), ['#34', '#36']);
-    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, 'R11'), ['#10', '#20']);
-    assert.equal(resolveMilestoneLinkedIssue(tmpRepo, 'R10'), '#33');
-    assert.deepEqual(resolveMilestoneLinkedIssues(tmpRepo, null), []);
-  } finally {
-    rmSync(tmpRepo, { recursive: true, force: true });
-  }
-});
-
-test('resolveMilestoneLinkedIssues (R13) - Failure Path 1 & 2: invalid canonicalRoot, milestoneId type, or missing root throw', () => {
-  assert.throws(() => resolveMilestoneLinkedIssues('', 'R10'), {
-    name: 'TypeError',
-    message: /CRITICAL: canonicalRoot must be a non-empty string\./
-  });
-  assert.throws(() => resolveMilestoneLinkedIssues('C:/tmp', 123), {
-    name: 'TypeError',
-    message: /CRITICAL: milestoneId must be a string or null when provided\./
-  });
-  assert.throws(() => resolveMilestoneLinkedIssues('C:/non_existent_solony_rm_issues_999', 'R10'), {
-    name: 'Error',
-    message: /CRITICAL: canonicalRoot does not exist/
-  });
-});
-
 test('formatWorkerSessionTitle & prepareWorkerLaunch (R13) - Happy Path: formats multi-issue brackets without re-sync duplication and preserves issues in launchConfig', () => {
   const formatted = formatWorkerSessionTitle({
-    title: '[R10][#33][#34] [webgpu] Polish Panel',
-    roadmapItemId: 'R10',
+    title: '[#33][#34] [webgpu] Polish Panel',
     issue: '#33',
     issues: ['#33', '#34', '#35', '#36']
   });
-  assert.equal(formatted, '[R10][#33][#34][#35][#36] [webgpu] Polish Panel');
+  assert.equal(formatted, '[#33][#34][#35][#36] [webgpu] Polish Panel');
 
   // Re-sync idempotency check
   const reSynced = formatWorkerSessionTitle({
     title: formatted,
-    roadmapItemId: 'R10',
     issues: ['#33', '#34', '#35', '#36']
   });
-  assert.equal(reSynced, '[R10][#33][#34][#35][#36] [webgpu] Polish Panel');
+  assert.equal(reSynced, '[#33][#34][#35][#36] [webgpu] Polish Panel');
 
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-launch-multi-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Test\n', 'utf8');
     mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
-    writeFileSync(
-      join(tmpRepo, '.solony', 'ROADMAP.md'),
-      '- [ ] [R10] Card & Footer Polish [#33][#34][#35][#36]\n',
-      'utf8'
-    );
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Init'], { cwd: tmpRepo, stdio: 'ignore' });
 
     const prep = prepareWorkerLaunch(tmpRepo, {
-      milestoneId: 'R10',
+      issues: ['#33', '#34', '#35', '#36'],
       title: 'Card & Footer Polish',
       executionMode: 'plan',
       model: 'gemini-4-argon-medium',
       branchStrategy: 'current_branch'
     });
-    assert.equal(prep.formattedTitle, '[R10][#33][#34][#35][#36] Card & Footer Polish');
+    assert.equal(prep.formattedTitle, '[#33][#34][#35][#36] Card & Footer Polish');
     assert.equal(prep.launchConfig.issue, '#33');
     assert.deepEqual(prep.launchConfig.issues, ['#33', '#34', '#35', '#36']);
   } finally {
@@ -941,7 +846,7 @@ test('prepareWorkerLaunchAsync & extractPromptExecutionModel (R31 / #63) - Happy
     let tickCount = 0;
     const interval = setInterval(() => { tickCount += 1; }, 2);
     const prep = await prepareWorkerLaunchAsync(tmpRepo, {
-      milestoneId: 'R31',
+      issue: '#63',
       title: 'Make Worker Launch Non-Blocking [#63]',
       executionMode: 'plan',
       model: 'gemini-4-carbon-medium',
@@ -950,7 +855,7 @@ test('prepareWorkerLaunchAsync & extractPromptExecutionModel (R31 / #63) - Happy
     clearInterval(interval);
 
     assert.ok(tickCount >= 1, 'event loop must stay unblocked during prepareWorkerLaunchAsync');
-    assert.equal(prep.formattedTitle, '[R31][#63] Make Worker Launch Non-Blocking');
+    assert.equal(prep.formattedTitle, '[#63] Make Worker Launch Non-Blocking');
     assert.equal(prep.worktree.isLinkedWorktree, true);
     assert.equal(prep.worktree.git.branch, prep.worktree.branchName);
     assert.equal(extractPromptExecutionModel(prep.prompt), 'gemini-4-carbon-medium');
@@ -1020,20 +925,20 @@ test('executeAgentApiGetConversationMetadataAsync, executeAgentApiNewConversatio
     const ticker = setInterval(() => { interleavedTicks += 1; }, 3);
     const launchCalls = [];
     const launchRes = await executeAgentApiNewConversationAsync({
-      message: 'Start an Atomic Project addressing [R31] Non-blocking launch.\n[Execution Model Preference: gemini-4-carbon-high]',
+      message: 'Start an Atomic Project addressing [#63] Non-blocking launch.\n[Execution Model Preference: gemini-4-carbon-high]',
       model: 'default', // recovers gemini-4-carbon-high from prompt tag!
-      title: '[R31][#63] Non-blocking launch',
+      title: '[#63] Non-blocking launch',
       annotationsDir: annotDir,
       preparedLaunch: {
         canonicalRoot: repoDir,
         rawTitle: 'Non-blocking launch',
         worktree: {
           worktreePath: repoDir,
-          branchName: 'feat/r31-non-blocking',
+          branchName: 'feat/issue-63-non-blocking',
           isLinkedWorktree: true,
-          git: { branch: 'feat/r31-non-blocking', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc1234 init', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
+          git: { branch: 'feat/issue-63-non-blocking', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc1234 init', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
         },
-        launchConfig: { milestoneId: 'R31', issue: '#63', issues: ['#63'] }
+        launchConfig: { issue: '#63', issues: ['#63'] }
       },
       execFileFn: (_file, args, opts, cb) => {
         launchCalls.push({ args, projectId: opts.env.ANTIGRAVITY_PROJECT_ID || '' });
@@ -1051,8 +956,9 @@ test('executeAgentApiGetConversationMetadataAsync, executeAgentApiNewConversatio
     assert.equal(launchRes.response.newConversation.conversationId, 'conv-r31-ok');
     assert.ok(existsSync(join(annotDir, 'conv-r31-ok.pbtxt')));
     const preseeded = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r31-ok.json'), 'utf8'));
-    assert.equal(preseeded.roadmapItemId, 'R31');
-    assert.equal(preseeded.git.branch, 'feat/r31-non-blocking');
+    assert.equal(preseeded.issue, '#63');
+    assert.equal('roadmapItemId' in preseeded, false);
+    assert.equal(preseeded.git.branch, 'feat/issue-63-non-blocking');
 
     // 3. Async send-message updates existing session record and recovers project_id on mismatch
     clearCachedAgentApiProjectId();
@@ -1163,13 +1069,13 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
     });
 
     const sigA = buildLaunchRequestSignature(tmpRepo, {
-      milestoneId: 'R31',
+      issue: '#31',
       title: 'Launch Worker A',
       model: 'gemini-4-carbon-medium',
       branchStrategy: 'isolated_worktree'
     });
     const sigB = buildLaunchRequestSignature(tmpRepo, {
-      milestoneId: 'R32',
+      issue: '#32',
       title: 'Launch Worker B',
       model: 'claude-sonnet-5-5-medium',
       branchStrategy: 'current_branch'
@@ -1177,16 +1083,16 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
     assert.notEqual(sigA, sigB);
 
     const prepA = {
-      formattedTitle: '[R31] Launch Worker A',
+      formattedTitle: '[#31] Launch Worker A',
       prompt: 'Prompt for Worker A',
-      worktree: { worktreePath: wtDir, branchName: 'feat/r31-wt', isLinkedWorktree: true },
-      launchConfig: { milestoneId: 'R31', model: 'gemini-4-carbon-medium' }
+      worktree: { worktreePath: wtDir, branchName: 'feat/issue-31-wt', isLinkedWorktree: true },
+      launchConfig: { issue: '#31', model: 'gemini-4-carbon-medium' }
     };
     const prepB = {
-      formattedTitle: '[R32] Launch Worker B',
+      formattedTitle: '[#32] Launch Worker B',
       prompt: 'Prompt for Worker B',
       worktree: { worktreePath: tmpRepo, branchName: 'main', isLinkedWorktree: false },
-      launchConfig: { milestoneId: 'R32', model: 'claude-sonnet-5-5-medium' }
+      launchConfig: { issue: '#32', model: 'claude-sonnet-5-5-medium' }
     };
 
     const entryA = registry.register({
@@ -1204,7 +1110,7 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
     assert.equal(registry.size(), 2);
 
     // Out-of-order / concurrent claim matches Worker A by exact title+prompt fingerprint without touching Worker B!
-    const claimedA = registry.claim({ title: '[R31] Launch Worker A', message: 'Prompt for Worker A' });
+    const claimedA = registry.claim({ title: '[#31] Launch Worker A', message: 'Prompt for Worker A' });
     assert.equal(claimedA.launchId, entryA.launchId);
     assert.equal(claimedA.model, 'gemini-4-carbon-medium');
 
@@ -1217,7 +1123,7 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
 
     // Changing inputs before retry passes previousLaunchId, evicting entryA cleanly
     const sigAEdited = buildLaunchRequestSignature(tmpRepo, {
-      milestoneId: 'R31',
+      issue: '#31',
       title: 'Launch Worker A Edited',
       model: 'gemini-4-carbon-high',
       branchStrategy: 'isolated_worktree'
@@ -1229,16 +1135,16 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
       previousLaunchId: entryA.launchId,
       prep: {
         ...prepA,
-        formattedTitle: '[R31] Launch Worker A Edited',
+        formattedTitle: '[#31] Launch Worker A Edited',
         prompt: 'Prompt for Worker A Edited',
-        launchConfig: { milestoneId: 'R31', model: 'gemini-4-carbon-high' }
+        launchConfig: { issue: '#31', model: 'gemini-4-carbon-high' }
       }
     });
     assert.equal(registry.reuseIfValid(entryA.launchId, tmpRepo, sigA), null, 'previousLaunchId must be evicted');
 
     // Completing both launches empties the registry
     assert.equal(registry.complete(entryAEdited.launchId), true);
-    const claimedB = registry.claim({ title: '[R32] Launch Worker B', message: 'Prompt for Worker B' });
+    const claimedB = registry.claim({ title: '[#32] Launch Worker B', message: 'Prompt for Worker B' });
     assert.equal(claimedB.launchId, entryB.launchId);
     assert.equal(registry.complete(entryB.launchId), true);
     assert.equal(registry.size(), 0);
@@ -1299,19 +1205,19 @@ test('R37.3 (#79) Session model persistence, display formatting, and brain fallb
 
     // 2. executeAgentApiNewConversationAsync persists model & modelLabel on pre-seeded session
     await executeAgentApiNewConversationAsync({
-      message: 'Start R37 work.\n[Execution Model Preference: gemini-4-neon-medium]',
+      message: 'Start #79 work.\n[Execution Model Preference: gemini-4-neon-medium]',
       model: 'gemini-4-neon-medium',
-      title: '[R37][#79] Model Tooltip',
+      title: '[#79] Model Tooltip',
       preparedLaunch: {
         canonicalRoot: repoDir,
         rawTitle: 'Model Tooltip',
         worktree: {
           worktreePath: repoDir,
-          branchName: 'feat/r37',
+          branchName: 'feat/issue-79',
           isLinkedWorktree: true,
-          git: { branch: 'feat/r37', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc123', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
+          git: { branch: 'feat/issue-79', uncommittedFiles: 0, dirtyFiles: [], lastCommit: 'abc123', aheadCount: 0, isMerged: false, hasMergeConflict: false, conflictFiles: [] }
         },
-        launchConfig: { milestoneId: 'R37', issue: '#79', issues: ['#79'], model: 'gemini-4-neon-medium' }
+        launchConfig: { issue: '#79', issues: ['#79'], model: 'gemini-4-neon-medium' }
       },
       execFileFn: (_file, _args, _opts, cb) => {
         cb(null, JSON.stringify({ response: { newConversation: { conversationId: 'conv-r37-launch' } } }), '');
@@ -1411,8 +1317,8 @@ test('R53.1 (#93) buildConflictResolutionPrompt, dispatchMergeConflictResolution
       JSON.stringify({
         conversationId: 'conv-r53-1',
         tier: 'ATOMIC',
-        title: '[R53] Harden Merge Conflict Auto-Resolution',
-        roadmapItemId: 'R53',
+        title: '[#93] Harden Merge Conflict Auto-Resolution',
+        issue: '#93',
         isWorking: false,
         status: 'COMPLETED',
         progress: { percent: 100, status: 'COMPLETED', reason: 'Finished R53', source: 'AGENT_MCP', updatedAtMs: 1_000 },

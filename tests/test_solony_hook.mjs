@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { initWorkspace } from '../src/core/initializers.mjs';
-import { cleanupSessionWorktree, ensureRoadmapWorktree } from '../src/core/git-resolver.mjs';
+import { cleanupSessionWorktree, ensureWorktree } from '../src/core/git-resolver.mjs';
 import {
   buildActiveProjectContextMessage,
   buildPrunedWorktreeNotice,
@@ -24,8 +24,7 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     initWorkspace(tmpDir, {
       workspaceId: 'lighting-engine',
       name: 'Lighting Engine',
-      description: 'Real-time GI',
-      roadmap: [{ id: 'R1', title: 'GI Probe Core', status: 'IN_PROGRESS', targetDate: '2026-12-15' }]
+      description: 'Real-time GI'
     });
 
     const startRes = processHookEvent('SessionStart', {
@@ -61,17 +60,19 @@ test('processHookEvent - Happy Path: SessionStart injects context and Stop auto-
     assert.equal(sessionData.progress.status, 'IN_PROGRESS');
     assert.equal(sessionData.status, 'IN_PROGRESS');
 
-    // PreInvocation immediately registers a new session and auto-elevates Roadmap launches
+    // PreInvocation immediately registers a new session and auto-elevates Issue launches on main
+    execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/main'], { cwd: tmpDir, stdio: 'ignore' });
+    const launchConvId = `conv-iss-launch-${Date.now()}`;
     processHookEvent('PreInvocation', {
-      conversationId: 'conv-rm-launch',
+      conversationId: launchConvId,
       workspacePaths: [tmpDir],
-      lastUserInput: 'Start an Atomic Project addressing Roadmap Milestone [R7.1] Jimi Hendrix.'
+      lastUserInput: 'Start an Atomic Project addressing GitHub Issue [#71] Jimi Hendrix.'
     });
     const preData = JSON.parse(
-      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', 'conv-rm-launch.json'), 'utf8')
+      fs.readFileSync(path.join(tmpDir, '.solony', 'sessions', `${launchConvId}.json`), 'utf8')
     );
     assert.equal(preData.tier, 'ATOMIC');
-    assert.equal(preData.roadmapItemId, 'R7.1');
+    assert.equal(preData.issue, '#71');
     assert.equal(preData.isWorking, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -89,12 +90,11 @@ test('CHECKPOINT_RULE_MESSAGE & Stop Hook (R4 / #20) - Happy Path: injects statu
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-hook-r4-'));
   const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-brain-r4-'));
   try {
-    execFileSync('git', ['init', '-b', 'feat/r4-checkpoint-status'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['init', '-b', 'feat/issue-20-checkpoint-status'], { cwd: tmpDir, stdio: 'ignore' });
     initWorkspace(tmpDir, {
       workspaceId: 'solony-r4',
       name: 'Solony R4',
-      description: 'Checkpoint enum',
-      roadmap: [{ id: 'R4', title: 'Add High-Level Checkpoint Status Enum', status: 'IN_PROGRESS' }]
+      description: 'Checkpoint enum'
     });
 
     const logsDir = path.join(brainDir, '.system_generated', 'logs');
@@ -143,14 +143,13 @@ test('processHookEvent - Happy Path: injects one-time [Solony Git Notice] on nex
     initWorkspace(tmpDir, {
       workspaceId: 'solony-repo',
       name: 'Solony Repo',
-      description: 'Test repo',
-      roadmap: [{ id: 'R7', title: 'Git management', status: 'IN_PROGRESS' }]
+      description: 'Test repo'
     });
 
-    const wt = ensureRoadmapWorktree(tmpDir, 'R7', 'Worktree Prune Notice');
+    const wt = ensureWorktree(tmpDir, 'issue-7', 'Worktree Prune Notice');
     fs.writeFileSync(path.join(wt.worktreePath, 'work.txt'), 'done\n', 'utf8');
     execFileSync('git', ['add', 'work.txt'], { cwd: wt.worktreePath, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'feat(r7): work'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: work'], { cwd: wt.worktreePath, stdio: 'ignore' });
 
     const convId = 'conv-pruned-notice-1';
     const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
@@ -158,7 +157,7 @@ test('processHookEvent - Happy Path: injects one-time [Solony Git Notice] on nex
     fs.writeFileSync(sessionFile, JSON.stringify({
       conversationId: convId,
       tier: 'ATOMIC',
-      roadmapItemId: 'R7',
+      issue: '#7',
       title: 'Worktree Prune Notice',
       workspaceRoot: tmpDir.replace(/\\/g, '/'),
       worktreePath: wt.worktreePath,
@@ -178,7 +177,7 @@ test('processHookEvent - Happy Path: injects one-time [Solony Git Notice] on nex
     });
     const injectedMsg1 = firstTurn.injectSteps[0].systemMessage.systemMessage;
     assert.match(injectedMsg1, /\[Solony Git Notice\]/);
-    assert.match(injectedMsg1, /feat\/r7-worktree-prune-notice/);
+    assert.match(injectedMsg1, /feat\/issue-7-worktree-prune-notice/);
     assert.match(injectedMsg1, /"main"/);
     assert.doesNotMatch(injectedMsg1, /\[Solony Worktree Isolation\]/);
 
@@ -195,7 +194,7 @@ test('processHookEvent - Happy Path: injects one-time [Solony Git Notice] on nex
     const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
     assert.equal(afterStop.git.branch, 'main');
     assert.equal(afterStop.git.worktreeCleaned, true);
-    assert.equal(afterStop.git.cleanedBranch, 'feat/r7-worktree-prune-notice');
+    assert.equal(afterStop.git.cleanedBranch, 'feat/issue-7-worktree-prune-notice');
     assert.equal(afterStop.worktreePrunedNoticePending, false);
 
     // Subsequent PreInvocation turn should NOT re-inject [Solony Git Notice]
@@ -248,7 +247,7 @@ const systemMessagesOf = (res) => (res.injectSteps || []).filter((s) => s.system
 const ephemeralOf = (res) => (res.injectSteps || []).filter((s) => typeof s.ephemeralMessage === 'string').map((s) => s.ephemeralMessage);
 
 test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects context once, repeats send only the ephemeral reminder', () => {
-  const convId = 'conv-r8-promote';
+  const convId = `conv-r8-promote-${Date.now()}`;
   const ws = seedHookWorkspace({
     conversationId: convId,
     tier: 'SCRATCH',
@@ -273,7 +272,7 @@ test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects
     assert.match(firstSys[0], /\[Solony Worktree Isolation\].*C:\/wt\/r8.*feat\/r8/);
     assert.deepEqual(ephemeralOf(first), [CHECKPOINT_RULE_MESSAGE]);
     const afterFirst = ws.read();
-    assert.equal(afterFirst.injectedContextKey, 'ATOMIC||C:/wt/r8');
+    assert.equal(afterFirst.injectedContextKey, 'ATOMIC|#82|C:/wt/r8');
 
     // Subsequent tool steps: no persistent message, no rewrite within the heartbeat window
     for (let i = 0; i < 5; i += 1) {
@@ -299,17 +298,18 @@ test('PreInvocation (R8.1) - Happy Path: SCRATCH stays silent, promotion injects
   }
 });
 
-test('buildSessionContextKey - Happy Path & Failure Paths: keys on tier, milestone, and linked worktree only', () => {
-  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', isLinkedWorktree: true, worktreePath: 'C:/wt' }), 'ATOMIC|R8|C:/wt');
-  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', roadmapItemId: 'R8', isLinkedWorktree: false, worktreePath: 'C:/repo' }), 'ATOMIC|R8|');
+test('buildSessionContextKey - Happy Path & Failure Paths: keys on tier, issues, and linked worktree only', () => {
+  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', issue: '#8', isLinkedWorktree: true, worktreePath: 'C:/wt' }), 'ATOMIC|#8|C:/wt');
+  assert.equal(buildSessionContextKey({ tier: 'ATOMIC', issue: '#8', isLinkedWorktree: false, worktreePath: 'C:/repo' }), 'ATOMIC|#8|');
   assert.throws(() => buildSessionContextKey(null), { name: 'TypeError', message: /CRITICAL: session must be a non-null object\./ });
-  assert.throws(() => buildSessionContextKey({ roadmapItemId: 'R8' }), { name: 'TypeError', message: /CRITICAL: session\.tier must be a non-empty string\./ });
+  assert.throws(() => buildSessionContextKey({ issue: '#8' }), { name: 'TypeError', message: /CRITICAL: session\.tier must be a non-empty string\./ });
 });
 
 test('buildActiveProjectContextMessage - Happy Path & Failure Paths: renders assignment and validates inputs', () => {
-  const msg = buildActiveProjectContextMessage({ conversationId: 'conv-1', title: 'Monitoring', roadmapItemId: 'R8', issue: '#4' }, 'C:/repo');
+  const msg = buildActiveProjectContextMessage({ conversationId: 'conv-1', title: 'Monitoring', issue: '#4' }, 'C:/repo');
   assert.match(msg, /- Title: Monitoring/);
-  assert.match(msg, /Roadmap Milestone: R8 \| Issue: #4/);
+  assert.match(msg, /- Issue: #4/);
+  assert.doesNotMatch(msg, /Roadmap Milestone/);
   assert.match(msg, /C:\/repo\/\.solony\/sessions\/conv-1\.json/);
   assert.match(msg, /solony_set_progress/);
   assert.match(msg, /10–20%.*completed sub-step/);
@@ -335,8 +335,7 @@ test('processHookEvent - Subagent Exemption: child subagents receive zero inject
     initWorkspace(tmpDir, {
       workspaceId: 'subagent-exempt-ws',
       name: 'Subagent Exemption WS',
-      description: 'Testing subagent hook isolation',
-      roadmap: [{ id: 'R1', title: 'Test Feature', status: 'IN_PROGRESS' }]
+      description: 'Testing subagent hook isolation'
     });
 
     // Simulate Antigravity pre-startup message written by invoke_subagent before SessionStart
@@ -451,7 +450,7 @@ test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-
     initWorkspace(tmpDir, { workspaceId: 'hook-multi', name: 'Hook Multi', description: 'Hook multi-issue test', type: 'web' });
 
     fs.mkdirSync(path.dirname(pbtxtPath), { recursive: true });
-    fs.writeFileSync(pbtxtPath, 'title: "[R10][#33][#34] Card & Footer Polish"\npinned: true\n', 'utf8');
+    fs.writeFileSync(pbtxtPath, 'title: "[#33][#34] Card & Footer Polish"\npinned: true\n', 'utf8');
 
     const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
     fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
@@ -462,8 +461,7 @@ test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-
         conversationId: convId,
         workspaceRoot: tmpDir,
         tier: 'ATOMIC',
-        roadmapItemId: 'R10',
-        title: '[R10][#33][#34] Card & Footer Polish',
+        title: '[#33][#34] Card & Footer Polish',
         issue: '#33',
         git: { branch: 'main', uncommittedFiles: 0 }
       }),
@@ -478,7 +476,7 @@ test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-
     const afterStop = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
     assert.equal(afterStop.issue, '#33');
     assert.deepEqual(afterStop.issues, ['#33', '#34']);
-    assert.equal(afterStop.annotationTitle, '[R10][#33][#34] Card & Footer Polish');
+    assert.equal(afterStop.annotationTitle, '[#33][#34] Card & Footer Polish');
 
     processHookEvent('SessionStart', {
       conversationId: convId,
@@ -486,7 +484,7 @@ test('processHookEvent (R13) - Happy Path & Failure Paths: Stop preserves multi-
     });
 
     const syncedPbtxt = fs.readFileSync(pbtxtPath, 'utf8');
-    assert.match(syncedPbtxt, /title:\s*"\[R10\]\[#33\]\[#34\] Card & Footer Polish"/);
+    assert.match(syncedPbtxt, /title:\s*"\[#33\]\[#34\] Card & Footer Polish"/);
     assert.doesNotMatch(syncedPbtxt, /\[#33\]\[#34\]\s*\[#33\]/);
 
     assert.throws(() => processHookEvent('', { conversationId: convId }), {
@@ -532,7 +530,6 @@ test('R19 (#49) buildActiveProjectContextMessage & Stop hook - Happy Path & Fail
         conversationId: convId,
         workspaceRoot: tmpDir,
         tier: 'ATOMIC',
-        roadmapItemId: 'R1',
         title: 'Fix Persistence',
         issue: null,
         issues: ['#1', '#8'],

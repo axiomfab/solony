@@ -22,9 +22,6 @@ import {
   listBranchModifiedPathsSteps,
   listDirtyRepoPaths,
   listDirtyRepoPathsSteps,
-  listUnmergedPathsSteps,
-  reconcileSolonyRoadmapMergeConflict,
-  reconcileSolonyRoadmapMergeConflictSteps,
   resetAndCleanUntrackedFromStashSteps,
   runNonFatalPluginSync,
   scheduleNonFatalPluginSync
@@ -36,8 +33,7 @@ export {
   classifyGitActionError,
   isSolonyMetadataPath,
   listDirtyRepoPaths,
-  listBranchModifiedPaths,
-  reconcileSolonyRoadmapMergeConflict
+  listBranchModifiedPaths
 };
 
 function validateMergeInputs(canonicalRoot, conversationId, options) {
@@ -223,38 +219,26 @@ function* mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAs
       timeoutMs: 30_000
     };
   } catch (err) {
-    const unmergedPaths = yield* listUnmergedPathsSteps(root);
-    let reconciled = false;
-    if (unmergedPaths.length > 0) {
-      try {
-        reconciled = yield* reconcileSolonyRoadmapMergeConflictSteps(root, unmergedPaths);
-      } catch {
-        reconciled = false;
+    try {
+      yield { args: ['-C', root, 'merge', '--abort'], timeoutMs: 30_000 };
+    } catch {
+      // ignore if no merge state to abort
+    }
+    yield* resetAndCleanUntrackedFromStashSteps(root, headBeforeMerge, '');
+    if (createdStashSha) {
+      if (yield* applyStashSteps(root, createdStashSha)) {
+        yield* dropStashIfTopSteps(root, createdStashSha);
       }
     }
-
-    if (!reconciled) {
-      try {
-        yield { args: ['-C', root, 'merge', '--abort'], timeoutMs: 30_000 };
-      } catch {
-        // ignore if no merge state to abort
-      }
-      yield* resetAndCleanUntrackedFromStashSteps(root, headBeforeMerge, '');
-      if (createdStashSha) {
-        if (yield* applyStashSteps(root, createdStashSha)) {
-          yield* dropStashIfTopSteps(root, createdStashSha);
-        }
-      }
-      const rawOut = `${err?.stderr || ''}\n${err?.stdout || ''}\n${err?.message || ''}`.trim();
-      const lines = rawOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      const conflictLines = lines.filter((l) => /CONFLICT/i.test(l));
-      const detail = conflictLines.length > 0 ? conflictLines.join('; ') : (lines[0] || 'merge conflict');
-      throw createGitActionError(
-        GIT_ERROR_CODES.MERGE_CONFLICT,
-        `CRITICAL: Merge of '${branchName}' into '${baseBranch}' failed and was aborted: ${detail}`,
-        { baseBranch, branchName, conflictLines }
-      );
-    }
+    const rawOut = `${err?.stderr || ''}\n${err?.stdout || ''}\n${err?.message || ''}`.trim();
+    const lines = rawOut.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const conflictLines = lines.filter((l) => /CONFLICT/i.test(l));
+    const detail = conflictLines.length > 0 ? conflictLines.join('; ') : (lines[0] || 'merge conflict');
+    throw createGitActionError(
+      GIT_ERROR_CODES.MERGE_CONFLICT,
+      `CRITICAL: Merge of '${branchName}' into '${baseBranch}' failed and was aborted: ${detail}`,
+      { baseBranch, branchName, conflictLines }
+    );
   }
 
   if (createdStashSha) {

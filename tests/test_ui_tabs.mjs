@@ -36,7 +36,6 @@ const {
   formatNarrativeHtml,
   renderWorkspaceTabs,
   renderWorkspaceTabPanel,
-  summarizeWorkspaceMilestones,
   renderProgramWorkspaceSection,
   renderProgramPortfolioPanel,
   renderGitStatusPills,
@@ -46,14 +45,10 @@ const {
   renderSessionIssueLink,
   resolveSessionIssues,
   renderSessionIssueLinks,
-  resolveMilestoneTooltip,
   formatArtifactsTooltip,
-  resolveEffectiveItemRecommendedModel,
   resolveRecommendedModelTooltip,
   renderRecommendedModelIcon,
-  renderRoadmapRow,
   renderSessionCard,
-  isMilestoneShipped,
   resolveInitialScratchExpanded,
   persistScratchExpanded,
   resolveInitialHideIdleWorkspaces,
@@ -73,11 +68,6 @@ const {
   persistWorkersSortMode,
   renderWorkersSortSelect,
   sortBoardCards,
-  resolveInitialRoadmapSectionState,
-  persistRoadmapSectionState,
-  groupOpenMilestonesByWave,
-  renderRoadmapWaveSubsection,
-  renderRoadmapSection,
   classifyGitErrorForUi
 } = globalThis.SolonyCards;
 const { reconcileWorkersBoard } = globalThis.SolonyReconciler;
@@ -85,10 +75,9 @@ const {
   openModal,
   closeModal,
   formatLaunchErrorMessage,
-  buildAddMilestoneForm,
   buildEditSessionForm,
   buildModelOptionsHtml,
-  resolveRecommendedModelDetailsForMilestones,
+  resolveRecommendedModelDetailsForIssues,
   computeModelRecommendationBadgeState,
   buildLaunchWorkerForm,
   resolveArchiveWrapUpDefaults,
@@ -103,21 +92,22 @@ const {
 } = globalThis.SolonyModals;
 const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = globalThis.SolonyDragDrop;
 
-test('renderWorkspaceTabs - Happy Path: renders Roadmap and Workers tabs with active state and counts', () => {
-  const htmlRoadmap = renderWorkspaceTabs('roadmap', {
-    roadmapCount: 2,
+test('renderWorkspaceTabs - Happy Path: renders Issues and Workers tabs with active state and counts', () => {
+  const htmlIssues = renderWorkspaceTabs('issues', {
+    issuesCount: 2,
     workersCount: 4,
     hasActiveWorking: true
   });
-  assert.match(htmlRoadmap, /data-tab="roadmap"/);
-  assert.match(htmlRoadmap, /data-tab="workers"/);
-  assert.match(htmlRoadmap, /class="tab-btn active"[^>]*data-tab="roadmap"/);
-  assert.match(htmlRoadmap, /<span class="tab-count">2<\/span>/);
-  assert.match(htmlRoadmap, /<span class="tab-count">4<\/span>/);
-  assert.match(htmlRoadmap, /working-dots/);
+  assert.match(htmlIssues, /data-tab="issues"/);
+  assert.match(htmlIssues, /data-tab="workers"/);
+  assert.doesNotMatch(htmlIssues, /data-tab="roadmap"/);
+  assert.match(htmlIssues, /class="tab-btn active"[^>]*data-tab="issues"/);
+  assert.match(htmlIssues, /<span class="tab-count">2<\/span>/);
+  assert.match(htmlIssues, /<span class="tab-count">4<\/span>/);
+  assert.match(htmlIssues, /working-dots/);
 
   const htmlWorkers = renderWorkspaceTabs('workers', {
-    roadmapCount: 1,
+    issuesCount: 1,
     workersCount: 0,
     hasActiveWorking: false
   });
@@ -126,15 +116,15 @@ test('renderWorkspaceTabs - Happy Path: renders Roadmap and Workers tabs with ac
 });
 
 test('renderWorkspaceTabs - Failure Path 1 & 2: invalid activeTab or counts throws TypeError', () => {
-  assert.throws(() => renderWorkspaceTabs('invalid_tab', { roadmapCount: 1, workersCount: 1 }), {
+  assert.throws(() => renderWorkspaceTabs('invalid_tab', { issuesCount: 1, workersCount: 1 }), {
     name: 'TypeError',
-    message: /CRITICAL: activeTab must be "roadmap", "issues", or "workers"\./
+    message: /CRITICAL: activeTab must be "issues" or "workers"\./
   });
-  assert.throws(() => renderWorkspaceTabs('roadmap', null), {
+  assert.throws(() => renderWorkspaceTabs('issues', null), {
     name: 'TypeError',
     message: /CRITICAL: counts must be an object/
   });
-  assert.throws(() => renderWorkspaceTabs('roadmap', { roadmapCount: -1, workersCount: 0 }), {
+  assert.throws(() => renderWorkspaceTabs('issues', { issuesCount: 1, workersCount: -1 }), {
     name: 'TypeError',
     message: /CRITICAL: counts must be an object/
   });
@@ -276,39 +266,34 @@ test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws
   });
 });
 
-test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Workers tab content', () => {
+test('renderWorkspaceTabPanel - Happy Path: isolates Issues tab content from Workers tab content', () => {
   const mockState = {
     workspace: {
       name: 'Solony',
-      roadmapFile: '.solony/ROADMAP.md',
-      roadmap: [
-        { id: 'R1', title: 'Separate roadmap and workers tabs', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
+      issues: [
+        { number: 1, title: 'Separate issues and workers tabs', state: 'OPEN', type: 'feature', labels: [] }
       ]
     },
     atomicProjects: [
-      { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', roadmapItemId: 'R1', git: { branch: 'feat/tabs', uncommittedFiles: 2, aheadCount: 1, isMerged: false }, progress: { percent: 60 } }
+      { conversationId: 'abcdef123456', title: 'Tab Bar Implementation', issue: '#1', git: { branch: 'feat/tabs', uncommittedFiles: 2, aheadCount: 1, isMerged: false }, progress: { percent: 60 } }
     ],
     scratchSessions: [
       { conversationId: '999999991111', summary: 'Quick check', git: { branch: 'main', uncommittedFiles: 0 } }
     ]
   };
 
-  const roadmapPanel = renderWorkspaceTabPanel(mockState, {
-    activeTab: 'roadmap',
-    scratchExpanded: true,
-    expandedMilestones: new Set(),
-    pendingRoadmapIds: new Map()
+  const issuesPanel = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'issues',
+    scratchExpanded: true
   });
-  assert.match(roadmapPanel, /id="tab-panel-roadmap"/);
-  assert.match(roadmapPanel, /Separate roadmap and workers tabs/);
-  assert.doesNotMatch(roadmapPanel, /id="active-board-grid"/);
-  assert.doesNotMatch(roadmapPanel, /id="scratch-tray-grid"/);
+  assert.match(issuesPanel, /id="tab-panel-issues"/);
+  assert.match(issuesPanel, /Separate issues and workers tabs/);
+  assert.doesNotMatch(issuesPanel, /id="active-board-grid"/);
+  assert.doesNotMatch(issuesPanel, /id="scratch-tray-grid"/);
 
   const workersPanel = renderWorkspaceTabPanel(mockState, {
     activeTab: 'workers',
-    scratchExpanded: true,
-    expandedMilestones: new Set(),
-    pendingRoadmapIds: new Map()
+    scratchExpanded: true
   });
   assert.match(workersPanel, /id="tab-panel-workers"/);
   assert.match(workersPanel, /id="active-board-grid"/);
@@ -318,17 +303,17 @@ test('renderWorkspaceTabPanel - Happy Path: isolates Roadmap tab content from Wo
   assert.match(workersPanel, /Tab Bar Implementation/);
   assert.match(workersPanel, /● 2 uncommitted/);
   assert.match(workersPanel, /↑1 ahead/);
-  assert.doesNotMatch(workersPanel, /id="tab-panel-roadmap"/);
+  assert.doesNotMatch(workersPanel, /id="tab-panel-issues"/);
 });
 
 test('renderWorkspaceTabPanel - Failure Path 1 & 2: missing state or invalid viewOpts throws TypeError', () => {
-  assert.throws(() => renderWorkspaceTabPanel(null, { activeTab: 'roadmap', scratchExpanded: true }), {
+  assert.throws(() => renderWorkspaceTabPanel(null, { activeTab: 'issues', scratchExpanded: true }), {
     name: 'TypeError',
     message: /CRITICAL: state with a valid workspace object is required\./
   });
   assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'unknown', scratchExpanded: true }), {
     name: 'TypeError',
-    message: /CRITICAL: viewOpts\.activeTab must be "roadmap", "issues", or "workers"\./
+    message: /CRITICAL: viewOpts\.activeTab must be "issues" or "workers"\./
   });
   assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'workers', scratchExpanded: 'yes' }), {
     name: 'TypeError',
@@ -355,10 +340,10 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms 
   };
 
   const confirmFn = () => 'confirmed';
-  const returned = openModal(fakeDoc, 'New Milestone', buildAddMilestoneForm(3), confirmFn);
+  const returned = openModal(fakeDoc, 'Launch Worker', '<div class="form-group"><input value="Issue #3" /></div>', confirmFn);
   assert.equal(returned, confirmFn);
-  assert.equal(elements['modal-title'].textContent, 'New Milestone');
-  assert.match(elements['modal-body'].innerHTML, /value="R3"/);
+  assert.equal(elements['modal-title'].textContent, 'Launch Worker');
+  assert.match(elements['modal-body'].innerHTML, /value="Issue #3"/);
   assert.equal(classes.has('hidden'), false);
   assert.equal(focused, true);
 
@@ -366,7 +351,7 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms 
   assert.equal(afterClose, null);
   assert.equal(classes.has('hidden'), true);
 
-  const editFormHtml = buildEditSessionForm({ title: 'Proj', issue: '#1', roadmapOptionsHtml: '' });
+  const editFormHtml = buildEditSessionForm({ title: 'Proj', issue: '#1' });
   assert.match(editFormHtml, /id="inp-ed-title"\s+value="Proj"/);
   assert.doesNotMatch(editFormHtml, /inp-ed-prog/);
   assert.doesNotMatch(editFormHtml, /Progress \(%\)/);
@@ -380,7 +365,6 @@ test('SolonyModals - Happy Path: opens/closes modal and builds valid HTML forms 
 
   const launchFormHtml = buildLaunchWorkerForm({
     title: 'Worker Title',
-    roadmapOptionsHtml: '<option value="R5">R5</option>',
     availableModels: customModels,
     activeModelId: 'gemini-4-argon-medium'
   });
@@ -401,25 +385,21 @@ test('SolonyModals - Failure Path 1 & 2: invalid document, arguments, or missing
     name: 'TypeError',
     message: /CRITICAL: Modal title must be a non-empty string\./
   });
-  assert.throws(() => buildAddMilestoneForm(0), {
-    name: 'TypeError',
-    message: /CRITICAL: nextNum must be a positive integer\./
-  });
   assert.throws(() => buildEditSessionForm(null), {
     name: 'TypeError',
     message: /CRITICAL: params must be a non-null object\./
   });
-  assert.throws(() => buildEditSessionForm({ title: 123, issue: '', roadmapOptionsHtml: '' }), {
+  assert.throws(() => buildEditSessionForm({ title: 123, issue: '' }), {
     name: 'TypeError',
-    message: /CRITICAL: title, issue, and roadmapOptionsHtml must be strings\./
+    message: /CRITICAL: title and issue\/issues must be valid\./
   });
   assert.throws(() => buildLaunchWorkerForm(null), {
     name: 'TypeError',
     message: /CRITICAL: params must be a non-null object\./
   });
-  assert.throws(() => buildLaunchWorkerForm({ title: 123, roadmapOptionsHtml: '' }), {
+  assert.throws(() => buildLaunchWorkerForm({ title: 123 }), {
     name: 'TypeError',
-    message: /CRITICAL: title and roadmapOptionsHtml must be strings\./
+    message: /CRITICAL: params\.title must be a string\./
   });
 });
 
@@ -435,7 +415,7 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
         add: (c) => classes.add(c)
       }
     },
-    'inp-lw-rm': { value: 'R5.2' },
+    'inp-lw-issue': { value: '#52' },
     'inp-lw-title': { value: 'Configurable session launch' },
     'inp-lw-mode': { value: 'plan' },
     'inp-lw-model': { value: 'gemini-4-argon-medium' },
@@ -449,26 +429,25 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   };
 
   let completedResult = null;
-  let launchStartedMilestone = null;
+  let launchStartedIssues = null;
   const confirmAction = promptLaunchWorkerSession({
     doc: fakeDoc,
-    roadmap: [{ id: 'R5.2', title: 'Configurable session launch' }],
+    issues: [{ number: 52, title: 'Configurable session launch', state: 'OPEN' }],
     availableModels: [{ id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' }],
     activeModelId: 'gemini-4-argon-medium',
-    preselectedMilestoneId: 'R5.2',
+    preselectedIssue: '#52',
     preselectedTitle: 'Configurable session launch',
     escapeHtml: (s) => s,
-    buildRoadmapOptions: () => '<option value="R5.2">R5.2</option>',
     apiCall: async (path, method, body) => {
       requestedPayload = body;
       return {
-        formattedTitle: '[R5.2] Configurable session launch',
+        formattedTitle: '[#52] Configurable session launch',
         prompt: '/plan Start an Atomic Project...',
         worktree: { isLinkedWorktree: true }
       };
     },
-    onLaunchStart: (rmId) => {
-      launchStartedMilestone = rmId;
+    onLaunchStart: (selectedIssues) => {
+      launchStartedIssues = selectedIssues;
     },
     onCompleted: (res) => {
       completedResult = res;
@@ -481,34 +460,33 @@ test('promptLaunchWorkerSession - Happy Path: confirms configurable launch with 
   await confirmAction();
 
   assert.equal(classes.has('hidden'), true);
-  assert.equal(launchStartedMilestone, 'R5.2');
-  assert.equal(requestedPayload.milestoneId, 'R5.2');
+  assert.deepEqual(launchStartedIssues, ['#52']);
+  assert.deepEqual(requestedPayload.issues, ['#52']);
   assert.equal(requestedPayload.executionMode, 'plan');
   assert.equal(requestedPayload.model, 'gemini-4-argon-medium');
-  assert.equal(completedResult.formattedTitle, '[R5.2] Configurable session launch');
+  assert.equal(completedResult.formattedTitle, '[#52] Configurable session launch');
 
   let capturedError = null;
-  let capturedErrorRm = null;
+  let capturedErrorIssues = null;
   const failingConfirm = promptLaunchWorkerSession({
     doc: fakeDoc,
-    roadmap: [{ id: 'R7', title: 'Git management' }],
+    issues: [{ number: 7, title: 'Git management', state: 'OPEN' }],
     availableModels: [{ id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' }],
     activeModelId: 'gemini-3.8-flash-medium',
-    preselectedMilestoneId: 'R7',
+    preselectedIssue: '#7',
     preselectedTitle: 'Git management',
     escapeHtml: (s) => s,
-    buildRoadmapOptions: () => '<option value="R7">R7</option>',
     apiCall: async () => {
       throw new Error('Simulated launch error');
     },
-    onError: (err, rmId) => {
+    onError: (err, selectedIssues) => {
       capturedError = err;
-      capturedErrorRm = rmId;
+      capturedErrorIssues = selectedIssues;
     }
   });
   await failingConfirm();
   assert.ok(capturedError);
-  assert.equal(capturedErrorRm, 'R5.2');
+  assert.deepEqual(capturedErrorIssues, ['#52']);
 });
 
 test('SolonyDragDrop - Happy Path: initializes Sortable instances with forceFallback, promotes/demotes onAdd, and destroys cleanly', async () => {
@@ -725,16 +703,9 @@ test('renderSessionIssueLink (R9.2 / #7) - Failure Path 1 & 2: invalid issueValu
   });
 });
 
-test('renderRoadmapRow (R9.3 / #8) & Git status chip CSS (R9.1 / #6) - Happy Path: aligns milestones with chevron spacer and enforces transparent git chip segments', async () => {
+test('Git status chip CSS (R9.1 / #6) - Happy Path: enforces transparent git chip segments and chevron spacer', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
-
-  const rowWithoutSubs = renderRoadmapRow({ id: 'R3', title: 'Crash resilience', status: 'PLANNED', subTasks: [] }, false, new Set());
-  assert.match(rowWithoutSubs, /<span class="roadmap-chevron is-spacer" aria-hidden="true"><\/span>/);
-
-  const rowWithSubs = renderRoadmapRow({ id: 'R1', title: 'Tabs', status: 'SHIPPED', subTasks: [{ id: 'R1.1', title: 'Sub', done: true }] }, false, new Set());
-  assert.match(rowWithSubs, /<span class="roadmap-chevron">▸<\/span>/);
-  assert.doesNotMatch(rowWithSubs, /is-spacer/);
 
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.match(stylesCss, /\.git-chip-seg\s*\{\s*background:\s*transparent;\s*border:\s*none;/);
@@ -744,63 +715,33 @@ test('renderRoadmapRow (R9.3 / #8) & Git status chip CSS (R9.1 / #6) - Happy Pat
   assert.match(stylesCss, /\.roadmap-chevron\.is-spacer\s*\{\s*visibility:\s*hidden;/);
 });
 
-test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Happy Path: formats milestone and artifact document list tooltips on worker cards', () => {
-  const roadmap = [
-    {
-      id: 'R8',
-      title: 'Optimize worker/agent/session monitoring',
-      subTasks: [
-        { id: 'R8.1', title: 'Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path' }
-      ]
-    },
-    {
-      id: 'R11',
-      title: 'Worker card hover tooltips: full milestone titles and artifact document previews'
-    }
-  ];
-
-  assert.equal(
-    resolveMilestoneTooltip('R8.1', roadmap),
-    'Milestone R8.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path'
-  );
-  assert.equal(
-    resolveMilestoneTooltip('R11', roadmap),
-    'Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews'
-  );
-  assert.equal(resolveMilestoneTooltip('R99', roadmap), 'Milestone R99');
-
+test('formatArtifactsTooltip (R11 / #10) - Happy Path: formats artifact document list tooltips on worker cards', () => {
   const artTooltip = formatArtifactsTooltip(3, ['architecture_plan.md', 'benchmark_results.md', 'test_summary.md']);
-  assert.equal(
-    artTooltip,
-    'Artifacts (3):\n• architecture_plan.md\n• benchmark_results.md\n• test_summary.md'
-  );
+  assert.equal(artTooltip, 'Artifacts (3):\n• architecture_plan.md\n• benchmark_results.md\n• test_summary.md');
   assert.equal(formatArtifactsTooltip(2, []), 'Artifacts (2)');
 
   const cardHtml = renderSessionCard(
     {
       conversationId: 'sess-r11-card',
       title: 'R11 Worker Card',
-      roadmapItemId: 'R8.1',
+      issue: '#10',
       artifactCount: 3,
       artifacts: ['architecture_plan.md', 'benchmark_results.md', 'test_summary.md'],
       git: { branch: 'feat/r11', uncommittedFiles: 0 }
     },
-    false,
-    { roadmap }
+    false
   );
-  // R23 (#54): milestone tooltip now lives on the roadmap chip toggle (suffixed with its status label)
-  assert.match(cardHtml, /title="Milestone R8\.1: Hook de-pollution: one-time project context, ephemeral checkpoint reminder, fs-only PreInvocation fast path \(/);
   assert.match(cardHtml, /title="Artifacts \(3\):\n• architecture_plan\.md\n• benchmark_results\.md\n• test_summary\.md"/);
 
   const panelHtml = renderWorkspaceTabPanel(
     {
-      workspace: { name: 'Solony', roadmap },
+      workspace: { name: 'Solony' },
       clusters: [],
       atomicProjects: [
         {
           conversationId: 'sess-r11-panel',
           title: 'Panel Worker',
-          roadmapItemId: 'R11',
+          issue: '#10',
           artifactCount: 2,
           artifacts: ['implementation_plan.md', 'walkthrough.md'],
           git: { branch: 'feat/r11', uncommittedFiles: 0 }
@@ -810,19 +751,10 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Happy Path:
     },
     { activeTab: 'workers', scratchExpanded: false }
   );
-  assert.match(panelHtml, /title="Milestone R11: Worker card hover tooltips: full milestone titles and artifact document previews \(/);
   assert.match(panelHtml, /title="Artifacts \(2\):\n• implementation_plan\.md\n• walkthrough\.md"/);
 });
 
-test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
-  assert.throws(() => resolveMilestoneTooltip(''), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmapItemId must be a non-empty string\./
-  });
-  assert.throws(() => resolveMilestoneTooltip('R11', 'not-an-array'), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmap must be an Array when provided\./
-  });
+test('formatArtifactsTooltip (R11 / #10) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
   assert.throws(() => formatArtifactsTooltip(-1, []), {
     name: 'TypeError',
     message: /CRITICAL: artifactCount must be a non-negative integer\./
@@ -834,27 +766,15 @@ test('resolveMilestoneTooltip & formatArtifactsTooltip (R11 / #10) - Failure Pat
 });
 
 test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Happy Path: renders ⋯ menu actions, computes smart preselection heuristics, and submits /api/archive-session', async () => {
-  const roadmap = [
-    {
-      id: 'R12',
-      title: 'Archive worker session from card close (✕) button with wrap-up options [#11]',
-      status: 'IN_PROGRESS',
-      linkedIssues: [{ number: 11, title: '[Feature] Archive worker session', state: 'OPEN' }],
-      subTasks: []
-    }
-  ];
-
   const cardHtml = renderSessionCard(
     {
       conversationId: 'sess-r12-1',
-      title: '[R12][#11] Archive worker session',
-      roadmapItemId: 'R12',
+      title: '[#11] Archive worker session',
       issue: '#11',
       progress: { percent: 90, source: 'DERIVED' },
       git: { branch: 'feat/r12', uncommittedFiles: 0, isMerged: true }
     },
-    false,
-    { roadmap }
+    false
   );
   assert.match(cardHtml, /data-overflow-toggle="sess:sess-r12-1"/);
   assert.match(cardHtml, /data-edit-session="sess-r12-1"[^>]*>.*Edit worker details/s);
@@ -862,94 +782,49 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
   assert.match(cardHtml, /data-terminate-session="sess-r12-1"[^>]*><span>Terminate worker<\/span>/);
   assert.doesNotMatch(cardHtml, /class="icon-btn archive-btn"[^>]*>✕<\/button>/);
 
-  // Smart preselection heuristics: work completed (progress >= 80% or merged) -> pre-checked
-  const completedDefaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'sess-r12-1',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R12',
-      issue: '#11',
-      progress: { percent: 90 },
-      git: { branch: 'feat/r12', isMerged: true }
-    },
-    roadmap
-  );
+  const completedDefaults = resolveArchiveWrapUpDefaults({
+    conversationId: 'sess-r12-1',
+    tier: 'ATOMIC',
+    issue: '#11',
+    progress: { percent: 90 },
+    git: { branch: 'feat/r12', isMerged: true }
+  });
   assert.equal(completedDefaults.isWorkCompleted, true);
-  assert.equal(completedDefaults.defaultShipMilestone, true);
   assert.equal(completedDefaults.defaultCloseIssue, true);
   assert.deepEqual(completedDefaults.issueNumbers, [11]);
 
-  // Already-shipped milestone must NOT be pre-checked
-  const shippedRoadmap = [
-    {
-      id: 'R12',
-      title: 'Archive worker session from card close (✕) button [#11]',
-      status: 'SHIPPED',
-      linkedIssues: [{ number: 11, state: 'CLOSED' }]
-    }
-  ];
-  const alreadyShippedDefaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'sess-r12-shipped',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R12',
-      issue: '#11',
-      progress: { percent: 100 },
-      git: { branch: 'main', isMerged: true }
-    },
-    shippedRoadmap
-  );
-  assert.equal(alreadyShippedDefaults.milestoneAlreadyShipped, true);
-  assert.equal(alreadyShippedDefaults.defaultShipMilestone, false);
-
-  // Smart preselection heuristics: early discard (0% progress, not merged) -> unchecked
-  const earlyDiscardDefaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'sess-r12-2',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R12',
-      issue: '#11',
-      progress: { percent: 0 },
-      git: { branch: 'feat/r12', isMerged: false, aheadCount: 0 }
-    },
-    roadmap
-  );
+  const earlyDiscardDefaults = resolveArchiveWrapUpDefaults({
+    conversationId: 'sess-r12-2',
+    tier: 'ATOMIC',
+    issue: '#11',
+    progress: { percent: 0 },
+    git: { branch: 'feat/r12', isMerged: false, aheadCount: 0 }
+  });
   assert.equal(earlyDiscardDefaults.isWorkCompleted, false);
-  assert.equal(earlyDiscardDefaults.defaultShipMilestone, false);
   assert.equal(earlyDiscardDefaults.defaultCloseIssue, false);
 
   const formHtml = buildArchiveSessionForm({
-    sessionTitle: '[R12] Archive worker session',
+    sessionTitle: '[#11] Archive worker session',
     isWorking: true,
-    milestoneId: 'R12',
-    milestoneTitle: 'Archive worker session from card close (✕) button',
     issueNumbers: [11],
-    defaultShipMilestone: true,
     defaultCloseIssue: true
   });
   assert.match(formHtml, /This worker is currently executing turns\. Are you sure you want to archive it\?/);
-  assert.match(formHtml, /id="inp-arch-ship-milestone"[^>]*checked/);
   assert.match(formHtml, /id="inp-arch-close-issue"[^>]*checked/);
+  assert.doesNotMatch(formHtml, /inp-arch-ship-milestone/);
 
-  // Modal execution test
   const elements = {
     'modal-title': { textContent: '' },
     'modal-body': { innerHTML: '' },
     'modal-overlay': { classList: { remove() {}, add() {} } },
-    'inp-arch-ship-milestone': { checked: true },
     'inp-arch-close-issue': { checked: true, onchange: null },
-    'inp-arch-issue-comment': { value: 'Shipped R12 and closed #11.' },
+    'inp-arch-issue-comment': { value: 'Closed #11.' },
     'grp-arch-issue-comment': { style: { display: '' } }
   };
   let modalClosed = false;
   let archiveStartedId = null;
   const mockDoc = {
-    getElementById: (id) => {
-      if (id === 'modal-overlay') {
-        return { classList: { add() { modalClosed = true; }, remove() {} } };
-      }
-      return elements[id] || null;
-    },
+    getElementById: (id) => (id === 'modal-overlay' ? { classList: { add() { modalClosed = true; }, remove() {} } } : (elements[id] || null)),
     querySelector: () => null
   };
 
@@ -960,13 +835,11 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
     sess: {
       conversationId: 'sess-r12-1',
       tier: 'ATOMIC',
-      title: '[R12] Archive worker session',
-      roadmapItemId: 'R12',
+      title: '[#11] Archive worker session',
       issue: '#11',
       progress: { percent: 100 },
       git: { branch: 'feat/r12', isMerged: true }
     },
-    roadmap,
     onArchiveStart: (convId) => {
       archiveStartedId = convId;
       assert.equal(modalClosed, true, 'modal must close immediately before apiCall');
@@ -975,9 +848,7 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
       capturedApi = { url, method, body };
       return { mode: 'WORKSPACE', atomicProjects: [] };
     },
-    onCompleted: (st) => {
-      completedState = st;
-    }
+    onCompleted: (st) => { completedState = st; }
   });
 
   await confirmFn();
@@ -986,49 +857,29 @@ test('Archive Session Overflow Menu & Wrap-Up Modal (R12 / #11 & R2 / #17) - Hap
   assert.equal(capturedApi.url, '/api/archive-session');
   assert.equal(capturedApi.method, 'POST');
   assert.equal(capturedApi.body.conversationId, 'sess-r12-1');
-  assert.equal(capturedApi.body.shipMilestone, true);
+  assert.equal('shipMilestone' in capturedApi.body, false);
   assert.equal(capturedApi.body.closeIssue, true);
   assert.deepEqual(capturedApi.body.issueNumbers, [11]);
-  assert.equal(capturedApi.body.issueComment, 'Shipped R12 and closed #11.');
+  assert.equal(capturedApi.body.issueComment, 'Closed #11.');
   assert.deepEqual(completedState, { mode: 'WORKSPACE', atomicProjects: [] });
 
-  // Verification of grayed-out state and struck-through closed issues & shipped milestones
   const shippedCardHtml = renderSessionCard(
     {
       conversationId: 'sess-r12-1',
       title: 'Archived session',
-      roadmapItemId: 'R12',
       issue: '#11',
       progress: { percent: 100 },
       git: { branch: 'main', uncommittedFiles: 0 }
     },
     false,
     {
-      roadmap: [{ id: 'R12', title: 'Shipped R12', status: 'SHIPPED', subTasks: [] }],
       issues: [{ number: 11, state: 'CLOSED', title: 'Archive session' }],
       pendingArchiveIds: new Set(['sess-r12-1'])
     }
   );
   assert.match(shippedCardHtml, /class="[^"]*session-card[^"]*is-archiving[^"]*"/);
-  // R23 (#53, #54): shipped milestone / closed issue are reflected on the consolidated footer chips
-  assert.match(shippedCardHtml, /class="git-status-chip chip-kind-roadmap status-shipped is-shipped"/);
+  assert.doesNotMatch(shippedCardHtml, /chip-kind-roadmap/);
   assert.match(shippedCardHtml, /class="git-status-chip chip-kind-issues is-closed"/);
-
-  // isMilestoneShipped helper tests
-  assert.equal(isMilestoneShipped('R12', [{ id: 'R12', status: 'SHIPPED' }]), true);
-  assert.equal(isMilestoneShipped('R12.1', [{ id: 'R12', subTasks: [{ id: 'R12.1', done: true }] }]), true);
-  assert.equal(isMilestoneShipped('R12', [{ id: 'R12', status: 'PLANNED' }]), false);
-});
-
-test('isMilestoneShipped - Failure Path 1 & 2: invalid roadmapItemId or non-array roadmap throws TypeError', () => {
-  assert.throws(() => isMilestoneShipped(''), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmapItemId must be a non-empty string\./
-  });
-  assert.throws(() => isMilestoneShipped('R12', 'not-an-array'), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmap must be an Array when provided\./
-  });
 });
 
 test('resolveArchiveWrapUpDefaults, buildArchiveSessionForm & promptArchiveSession (R12 / #11) - Failure Path 1 & 2: invalid arguments throw TypeError', () => {
@@ -1036,9 +887,9 @@ test('resolveArchiveWrapUpDefaults, buildArchiveSessionForm & promptArchiveSessi
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null plain object\./
   });
-  assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 's1' }, 'not-an-array'), {
+  assert.throws(() => resolveArchiveWrapUpDefaults([]), {
     name: 'TypeError',
-    message: /CRITICAL: roadmap must be an Array when provided\./
+    message: /CRITICAL: sess must be a non-null plain object\./
   });
   assert.throws(() => buildArchiveSessionForm({ sessionTitle: '   ' }), {
     name: 'TypeError',
@@ -1116,21 +967,10 @@ test('Collapse Scratch Tray by default (R14 / #13) - Failure Path 1 & 2: invalid
 });
 
 test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git Lifecycle Actions, syncs merge/prune checkboxes, and dispatches full wrap-up payload to /api/archive-session', async () => {
-  const roadmap = [
-    {
-      id: 'R15',
-      title: 'Git lifecycle wrap-up in card close dialog [#14]',
-      status: 'IN_PROGRESS',
-      linkedIssues: [{ number: 14, title: '[Feature] Git lifecycle wrap-up actions', state: 'OPEN' }],
-      subTasks: []
-    }
-  ];
-
   const dirtyWorktreeSess = {
     conversationId: 'sess-issue-14',
     tier: 'ATOMIC',
-    title: '[R15][#14] Git lifecycle wrap-up',
-    roadmapItemId: 'R15',
+    title: '[#14] Git lifecycle wrap-up',
     issue: '#14',
     isLinkedWorktree: true,
     worktreePath: 'C:/repo/.solony/worktrees/feat-issue-14',
@@ -1143,17 +983,16 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     }
   };
 
-  const defaults = resolveArchiveWrapUpDefaults(dirtyWorktreeSess, roadmap);
+  const defaults = resolveArchiveWrapUpDefaults(dirtyWorktreeSess);
   assert.equal(defaults.uncommittedFiles, 2);
   assert.equal(defaults.isLinkedWorktree, true);
   assert.equal(defaults.isMerged, false);
   assert.equal(defaults.defaultCommitChanges, true);
-  assert.equal(defaults.defaultCommitMessage, 'feat(r15): wrap up Git lifecycle wrap-up');
+  assert.equal(defaults.defaultCommitMessage, 'feat: wrap up Git lifecycle wrap-up');
   assert.equal(defaults.defaultMergeWorktree, true);
   assert.equal(defaults.defaultPruneWorktree, true);
   assert.equal(defaults.defaultPushRemote, true);
   assert.equal(defaults.defaultCloseIssue, true);
-  assert.equal(defaults.defaultShipMilestone, true);
 
   const formHtml = buildArchiveSessionForm({
     sessionTitle: dirtyWorktreeSess.title,
@@ -1166,22 +1005,17 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     defaultMergeWorktree: defaults.defaultMergeWorktree,
     defaultPruneWorktree: defaults.defaultPruneWorktree,
     defaultPushRemote: defaults.defaultPushRemote,
-    milestoneId: defaults.milestoneId,
-    milestoneTitle: defaults.milestoneTitle,
     issueNumbers: defaults.issueNumbers,
-    defaultShipMilestone: defaults.defaultShipMilestone,
     defaultCloseIssue: defaults.defaultCloseIssue
   });
 
   assert.doesNotMatch(formHtml, /archive-options-group/);
-  assert.match(formHtml, /class="modal-section section-roadmap"/);
-  assert.match(formHtml, /class="modal-section-header tone-roadmap"/);
-  assert.match(formHtml, /Roadmap Milestone/);
+  assert.doesNotMatch(formHtml, /section-roadmap/);
   assert.match(formHtml, /class="modal-section section-git"/);
   assert.match(formHtml, /class="modal-section-header tone-git"/);
   assert.match(formHtml, /Git Lifecycle/);
   assert.match(formHtml, /id="inp-arch-commit" checked/);
-  assert.match(formHtml, /id="inp-arch-commit-msg" value="feat\(r15\): wrap up Git lifecycle wrap-up"/);
+  assert.match(formHtml, /id="inp-arch-commit-msg" value="feat: wrap up Git lifecycle wrap-up"/);
   assert.match(formHtml, /id="inp-arch-merge" checked/);
   assert.match(formHtml, /id="inp-arch-prune" checked/);
   assert.match(formHtml, /id="inp-arch-push" checked/);
@@ -1189,11 +1023,10 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
   assert.match(formHtml, /class="modal-section-header tone-issues"/);
   assert.match(formHtml, /GitHub Issues/);
 
-  const rmIdx = formHtml.indexOf('section-roadmap');
   const gitIdx = formHtml.indexOf('section-git');
   const issIdx = formHtml.indexOf('section-issues');
-  assert.ok(rmIdx !== -1 && gitIdx !== -1 && issIdx !== -1 && rmIdx < gitIdx && gitIdx < issIdx,
-    'Archive modal sections must appear in pipeline order: Roadmap -> Git -> Issues');
+  assert.ok(gitIdx !== -1 && issIdx !== -1 && gitIdx < issIdx,
+    'Archive modal sections must appear in pipeline order: Git -> Issues');
 
   // Verify already-merged worktree renders disabled merge indicator and pre-checked prune
   const mergedFormHtml = buildArchiveSessionForm({
@@ -1219,11 +1052,10 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     'modal-overlay': { classList: { remove() {}, add() {} } },
     'inp-arch-commit': { checked: true, onchange: null },
     'grp-arch-commit-msg': { style: { display: '' } },
-    'inp-arch-commit-msg': { value: 'feat(r15): commit before wrap-up' },
+    'inp-arch-commit-msg': { value: 'feat: commit before wrap-up' },
     'inp-arch-merge': { checked: true, disabled: false, onchange: null },
     'inp-arch-prune': { checked: true, disabled: false },
     'inp-arch-push': { checked: true },
-    'inp-arch-ship-milestone': { checked: true },
     'inp-arch-close-issue': { checked: true, onchange: null },
     'inp-arch-issue-comment': { value: 'Completed issue #14.' },
     'grp-arch-issue-comment': { style: { display: '' } }
@@ -1237,7 +1069,6 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
   const confirmAction = promptArchiveSession({
     doc: mockDoc,
     sess: dirtyWorktreeSess,
-    roadmap,
     apiCall: async (_url, _method, body) => {
       capturedPayload = body;
       return { mode: 'WORKSPACE', atomicProjects: [] };
@@ -1260,12 +1091,10 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
   assert.deepEqual(capturedPayload, {
     conversationId: 'sess-issue-14',
     commitChanges: true,
-    commitMessage: 'feat(r15): commit before wrap-up',
+    commitMessage: 'feat: commit before wrap-up',
     mergeWorktree: true,
     pruneWorktree: true,
     pushRemote: true,
-    milestoneId: 'R15',
-    shipMilestone: true,
     closeIssue: true,
     issueNumbers: [14],
     issueComment: 'Completed issue #14.'
@@ -1285,7 +1114,6 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   const fs = await import('node:fs');
   const path = await import('node:path');
   const pipelineSource = fs.readFileSync(path.resolve('src/core/archive-pipeline.mjs'), 'utf8');
-  const shipIdx = pipelineSource.indexOf("shouldRun('ship_milestone', data.shipMilestone && targetMilestoneId)");
   const commitIdx = pipelineSource.indexOf("shouldRun('commit', data.commitChanges)");
   const mergeIdx = pipelineSource.indexOf("shouldRun('merge', data.mergeWorktree)");
   const pruneIdx = pipelineSource.indexOf("shouldRun('prune', data.pruneWorktree)");
@@ -1293,7 +1121,7 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   const closeIdx = pipelineSource.indexOf("shouldRun('close_issue', data.closeIssue)");
   const archiveIdx = pipelineSource.indexOf('return runTrackedStep(meta, () => archiveFn(root, convId))');
 
-  assert.ok(shipIdx > 0 && commitIdx > shipIdx, 'shipMilestone must run before commit');
+  assert.ok(commitIdx > 0, 'commit step must exist');
   assert.ok(mergeIdx > commitIdx, 'commit must run before mergeSessionBranch');
   assert.ok(pruneIdx > mergeIdx, 'mergeSessionBranch must run before cleanupSessionWorktree');
   assert.ok(pushIdx > pruneIdx, 'cleanupSessionWorktree must run before git push origin main');
@@ -1301,30 +1129,26 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Failure Path 1 & 2: invalid
   assert.ok(archiveIdx > closeIdx, 'closeIssue must run before archiveSession');
 });
 
-test('R44 (#83) Archive & Wrap-Up modal uses flat .modal-section dividers in Roadmap -> Git -> Issues order with Launch-style icons', async () => {
+test('R44 (#83) Archive & Wrap-Up modal uses flat .modal-section dividers in Git -> Issues order with Launch-style icons', async () => {
   const fs = await import('node:fs');
   const path = await import('node:path');
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.doesNotMatch(stylesCss, /\.archive-options-group\b/);
 
   const worktreeHtml = buildArchiveSessionForm({
-    sessionTitle: '[R44] Align Archive Modal',
+    sessionTitle: '[#83] Align Archive Modal',
     isLinkedWorktree: true,
-    milestoneId: 'R44',
-    milestoneTitle: 'Align Archive Modal',
     issueNumbers: [83],
-    defaultShipMilestone: true,
     defaultCloseIssue: true
   });
   assert.doesNotMatch(worktreeHtml, /archive-options-group/);
-  assert.match(worktreeHtml, /class="modal-section-header tone-roadmap"[\s\S]*?<svg class="meta-icon"/);
+  assert.doesNotMatch(worktreeHtml, /tone-roadmap/);
   assert.match(worktreeHtml, /class="modal-section-header tone-git"[\s\S]*?data-git-icon="worktree"/);
   assert.match(worktreeHtml, /class="modal-section-header tone-issues"[\s\S]*?⊙/);
 
   const repoHtml = buildArchiveSessionForm({
-    sessionTitle: '[R44] Align Archive Modal',
+    sessionTitle: '[#83] Align Archive Modal',
     isLinkedWorktree: false,
-    milestoneId: 'R44',
     issueNumbers: [83]
   });
   assert.match(repoHtml, /class="modal-section-header tone-git"[\s\S]*?data-git-icon="canonical"/);
@@ -1340,19 +1164,6 @@ test('R44 (#83) Archive & Wrap-Up modal uses flat .modal-section dividers in Roa
 });
 
 test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: renders flattened collapsible workspace sections, compact badges, shortened paths, idle workspace collapse/filtering, and ⋯ overflow menus', async () => {
-  assert.equal(summarizeWorkspaceMilestones([]), 'No milestones');
-  assert.equal(
-    summarizeWorkspaceMilestones([{ id: 'R1', title: 'Portfolio Prototype', status: 'SHIPPED' }]),
-    '✓ 1/1 milestones'
-  );
-  assert.equal(
-    summarizeWorkspaceMilestones([
-      { id: 'R1', title: 'Implement Portfolio prototype', status: 'IN_PROGRESS' },
-      { id: 'R2', title: 'Cross-workspace dependencies', status: 'PLANNED' }
-    ]),
-    '[R1] Implement Portfolio prototype • [R2] Cross-workspace dependencies'
-  );
-
   assert.equal(formatWorkspaceWorkerBadge(0), 'Idle');
   assert.equal(formatWorkspaceWorkerBadge(1), '1 worker');
   assert.equal(formatWorkspaceWorkerBadge(3), '3 workers');
@@ -1462,8 +1273,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers">2 workers<\/span>/);
   assert.doesNotMatch(panelHtml, /data-program-ws-milestone/);
   assert.doesNotMatch(panelHtml, /\b\d+\s+atomic\b/i);
-  assert.doesNotMatch(panelHtml, /\[R1\] Implement Portfolio prototype \[#15\]/);
-  assert.match(panelHtml, /title="Milestone R1: Implement Portfolio prototype \[#15\] \(In Progress\)"/);
+  assert.match(panelHtml, /Issue #15: Portfolio prototype/);
   assert.match(panelHtml, /Portfolio UI Polish/);
   assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
   assert.match(panelHtml, /data-overflow-toggle="ws:solony-core"/);
@@ -1550,10 +1360,6 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Failure Path 1 & 2
   assert.throws(() => persistHideIdleWorkspaces(null, 'true'), {
     name: 'TypeError',
     message: /CRITICAL: hideIdle must be a boolean\./
-  });
-  assert.throws(() => summarizeWorkspaceMilestones('not-an-array'), {
-    name: 'TypeError',
-    message: /CRITICAL: roadmap must be an Array\./
   });
   assert.throws(() => renderProgramWorkspaceSection(null), {
     name: 'TypeError',
@@ -1672,7 +1478,7 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
   await new Promise((r) => setImmediate(r));
 
   assert.equal(recordedTabsCounts.length, 1);
-  assert.equal(recordedTabsCounts[0].roadmapCount, 1);
+  assert.equal(recordedTabsCounts[0].activeTab, 'issues');
   assert.equal(recordedTabsCounts[0].workersCount, 2, 'workersCount must equal 2 atomics (excluding 3 scratch sessions)');
   assert.equal(recordedTabsCounts[0].hasActiveWorking, false, 'hasActiveWorking must be false when only scratch sessions are working (#115)');
   assert.match(mainEl.innerHTML, /<span class="tab-count">2<\/span>/);
@@ -1680,13 +1486,13 @@ test('Exclude scratch workers from Workers tab count (#16) - Happy Path: app.js 
 });
 
 test('Exclude scratch workers from Workers tab count (#16) - Failure Path 1 & 2: renderWorkspaceTabs rejects negative or non-numeric workersCount', () => {
-  assert.throws(() => renderWorkspaceTabs('workers', { roadmapCount: 1, workersCount: -1 }), {
+  assert.throws(() => renderWorkspaceTabs('workers', { issuesCount: 1, workersCount: -1 }), {
     name: 'TypeError',
-    message: /CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount\./
+    message: /CRITICAL: counts must be an object with non-negative numeric workersCount\./
   });
-  assert.throws(() => renderWorkspaceTabs('workers', { roadmapCount: 1, workersCount: '2' }), {
+  assert.throws(() => renderWorkspaceTabs('workers', { issuesCount: 1, workersCount: '2' }), {
     name: 'TypeError',
-    message: /CRITICAL: counts must be an object with non-negative numeric roadmapCount and workersCount\./
+    message: /CRITICAL: counts must be an object with non-negative numeric workersCount\./
   });
 });
 
@@ -1756,12 +1562,12 @@ test('Worker Card Visualization & Compact Git Popover (R3 / #19) - Happy Path: r
   assert.match(healthyCard, /<span class="card-meta-left">15m ago • <code>#e169c9b2<\/code><\/span>/);
   assert.match(healthyCard, /<span class="git-chip-branch">.*<span>Git<\/span><\/span>/);
 
-  // Verify standardized right-hand pill order: Git -> Artifacts -> Issue -> Milestone
+  // Verify standardized right-hand pill order: Git -> Artifacts -> Issue
   const gitIdx = healthyCard.indexOf('data-git-chip-wrap="e169c9b2-1111-2222-3333-444444444444"');
   const docIdx = healthyCard.indexOf('Artifacts (8)');
   const issIdx = healthyCard.indexOf('data-git-chip-wrap="issues:e169c9b2-1111-2222-3333-444444444444"');
-  const rmIdx = healthyCard.indexOf('data-git-chip-wrap="roadmap:e169c9b2-1111-2222-3333-444444444444"');
-  assert.ok(gitIdx > 0 && docIdx > gitIdx && issIdx > docIdx && rmIdx > issIdx, 'Bottom-right pills must be ordered: Git, Artifacts, Issue, Milestone');
+  assert.ok(gitIdx > 0 && docIdx > gitIdx && issIdx > docIdx, 'Bottom-right pills must be ordered: Git, Artifacts, Issue');
+  assert.doesNotMatch(healthyCard, /roadmap:e169c9b2/);
 
   const stalledCard = renderSessionCard(
     {
@@ -1881,12 +1687,12 @@ test('Active worker green progress tone & removal of 4-dot header loading spinne
 
 test('Git Popover Commit Workflow & Context-Aware Actions (#21) - Happy Path: surfaces Commit changes action, commit message input, and expandable dirty file list when uncommittedFiles > 0, and avoids Merge into main on base branch', () => {
   assert.equal(
-    resolveDefaultCommitMessage({ roadmapItemId: 'R4', title: '[R4][#20] Checkpoint Status Enum' }),
-    'feat(r4): update Checkpoint Status Enum'
+    resolveDefaultCommitMessage({ issue: '#20', title: '[#20] Checkpoint Status Enum' }),
+    'feat: update Checkpoint Status Enum'
   );
   assert.equal(
-    resolveDefaultCommitMessage({ roadmapItemId: 'R3', title: '' }),
-    'feat(r3): update deliverables'
+    resolveDefaultCommitMessage({ title: '' }),
+    'feat: update deliverables'
   );
   assert.equal(
     resolveDefaultCommitMessage({ branch: 'main' }),
@@ -2563,12 +2369,9 @@ test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Happy 
   // Global / other workspace still reflects 'triage' as fallback or recent
   assert.equal(resolveInitialWorkersSortMode(mockStorage), 'triage');
 
-  // 4. Progress and milestone modes
+  // 4. Progress modes
   persistWorkersSortMode(mockStorage, 'progress-desc', 'ws-prog');
   assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-prog'), 'progress-desc');
-
-  persistWorkersSortMode(mockStorage, 'milestone', 'ws-ms');
-  assert.equal(resolveInitialWorkersSortMode(mockStorage, 'ws-ms'), 'milestone');
 });
 
 test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Failure Path 1 & 2: invalid storage, workspaceId, or sortMode throws TypeError', () => {
@@ -2585,11 +2388,11 @@ test('resolveInitialWorkersSortMode & persistWorkersSortMode (R6 / #28) - Failur
   // Failure Path 2: invalid sortMode or workspaceId
   assert.throws(() => persistWorkersSortMode(null, 'invalid_mode'), {
     name: 'TypeError',
-    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
   assert.throws(() => persistWorkersSortMode(null, 12345), {
     name: 'TypeError',
-    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+    message: /CRITICAL: sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
   assert.throws(() => resolveInitialWorkersSortMode(null, 12345), {
     name: 'TypeError',
@@ -2607,7 +2410,7 @@ test('renderWorkersSortSelect (R6 / #28) - Happy Path: renders select dropdown w
   assert.match(htmlManual, /<option value="triage">/);
   assert.match(htmlManual, /<option value="progress-desc">/);
   assert.match(htmlManual, /<option value="progress-asc">/);
-  assert.match(htmlManual, /<option value="milestone">/);
+  assert.doesNotMatch(htmlManual, /<option value="milestone">/);
 
   const htmlTriage = renderWorkersSortSelect('triage');
   assert.match(htmlTriage, /<option value="triage" selected>/);
@@ -2671,7 +2474,7 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
     sortMode: 'not_a_valid_mode'
   }), {
     name: 'TypeError',
-    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
 
   assert.throws(() => renderWorkspaceTabPanel(mockState, {
@@ -2680,42 +2483,34 @@ test('renderWorkspaceTabPanel with configurable sorting (R6 / #28) - Happy Path 
     sortMode: 999
   }), {
     name: 'TypeError',
-    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc, milestone./
+    message: /CRITICAL: viewOpts.sortMode must be one of: manual, recent, triage, progress-desc, progress-asc\./
   });
 });
 
-test('formatCardDisplayTitle (#27 / R5) - Happy Path: strips redundant milestone and issue bracket prefixes when pills present, preserves user titles', () => {
-  // 1. Standard milestone + issue title with matching options
-  const title1 = '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
+test('formatCardDisplayTitle (#27 / R5) - Happy Path: strips redundant issue bracket prefixes when pills present, preserves user titles', () => {
+  const title1 = '[#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
   const clean1 = formatCardDisplayTitle(title1, {
-    stripMilestone: true,
-    roadmapItemId: 'R5',
     stripIssue: true,
     issue: '#27'
   });
   assert.equal(clean1, 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction');
 
-  // 2. Reversed order [#27][R5] and issue without hash
-  const title2 = '[#27][R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
+  const title2 = '[#27][#28] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction';
   const clean2 = formatCardDisplayTitle(title2, {
-    stripMilestone: true,
-    roadmapItemId: 'R5',
     stripIssue: true,
-    issue: 27
+    issues: ['#27', '#28']
   });
   assert.equal(clean2, 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction');
 
-  // 3. Milestone only with separator colon
-  const title3 = '[R8.1]: 1959: The Watershed Year of Jazz';
+  const title3 = '[#27]: 1959: The Watershed Year of Jazz';
   const clean3 = formatCardDisplayTitle(title3, {
-    stripMilestone: true,
-    roadmapItemId: 'R8.1'
+    stripIssue: true,
+    issue: 27
   });
   assert.equal(clean3, '1959: The Watershed Year of Jazz');
 
-  // 4. Custom title without tags or non-matching tags remains untouched
   const title4 = 'Custom User Title Without Tags';
-  assert.equal(formatCardDisplayTitle(title4, { stripMilestone: true, roadmapItemId: 'R5' }), 'Custom User Title Without Tags');
+  assert.equal(formatCardDisplayTitle(title4, { stripIssue: true, issue: '#27' }), 'Custom User Title Without Tags');
   assert.equal(formatCardDisplayTitle(title1, {}), title1);
   assert.equal(formatCardDisplayTitle('   '), '');
 });
@@ -2783,10 +2578,10 @@ test('formatRelativeTime (#27 / R5) - Failure Path 1 & 2: invalid options throw 
 
 test('Streamlined Narrative Prompt & Verbosity Reduction (#27 / R5) - Happy Path: suppresses redundant launcher prompts and worktree boilerplate matching title, extracts custom instructions', () => {
   const sessionWithBoilerplatePrompt = {
-    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
-    lastPrompt: `Start an Atomic Project addressing Roadmap Milestone [R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction.
+    title: '[#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    lastPrompt: `Start an Atomic Project addressing GitHub Issue [#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction.
 [Execution Model Preference: gemini-3.8-flash-medium]
-[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r5-r5-27-explore-workspace-workers-b on branch feat/r5-r5-27-explore-workspace-workers-b — commit your changes to feat/r5-r5-27-explore-workspace-workers-b; leave merging into main to the user via the Solony UI]`
+[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/issue-27-explore-workspace-workers-b on branch feat/issue-27-explore-workspace-workers-b — commit your changes to feat/issue-27-explore-workspace-workers-b; leave merging into main to the user via the Solony UI]`
   };
 
   // Redundant launcher prompt matching title must be suppressed to empty string
@@ -2795,8 +2590,8 @@ test('Streamlined Narrative Prompt & Verbosity Reduction (#27 / R5) - Happy Path
 
   // Prompt containing substantive instructions following launcher boilerplate must extract the instruction
   const sessionWithInstructions = {
-    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
-    lastPrompt: `Start an Atomic Project addressing Roadmap Milestone [R5] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction. Focus on removing redundant subheadings and shortening button labels.
+    title: '[#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    lastPrompt: `Start an Atomic Project addressing GitHub Issue [#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction. Focus on removing redundant subheadings and shortening button labels.
 [Execution Model Preference: gemini-3.8-flash-medium]`
   };
   const narrative2 = resolveSessionNarrative(sessionWithInstructions);
@@ -2804,7 +2599,7 @@ test('Streamlined Narrative Prompt & Verbosity Reduction (#27 / R5) - Happy Path
 
   // Explicit progress checkpoint reason always takes priority
   const sessionWithReason = {
-    title: '[R5][#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
+    title: '[#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
     lastPrompt: 'Some other text',
     progress: { percent: 50, reason: 'Streamlined headers and verified DOM reconciliation.' }
   };
@@ -2816,16 +2611,14 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   const mockState = {
     workspace: {
       name: 'Solony',
-      roadmapFile: '.solony/ROADMAP.md',
-      roadmap: [
-        { id: 'R5', title: 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction', status: 'IN_PROGRESS', progress: { percent: 50 }, subTasks: [] }
+      issues: [
+        { number: 27, title: 'Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction', state: 'OPEN' }
       ]
     },
     atomicProjects: [
       {
         conversationId: 'abcdef123456',
-        title: '[R5][#27] Tab Bar Implementation',
-        roadmapItemId: 'R5',
+        title: '[#27] Tab Bar Implementation',
         issue: '#27',
         git: { branch: 'feat/r5-tabs', uncommittedFiles: 0, aheadCount: 1, isMerged: false },
         progress: { percent: 60 }
@@ -2857,20 +2650,17 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
   assert.match(workersPanel, /data-empty-hint="No active workers"/);
   assert.match(workersPanel, /data-empty-hint="No scratch sessions"/);
 
-  // 5. Worker card title displays cleaned title without redundant [R5][#27] in span
+  // 5. Worker card title displays cleaned title without redundant [#27] in span
   assert.ok(workersPanel.includes('<span>Tab Bar Implementation</span>'));
-  assert.ok(workersPanel.includes('title="[R5][#27] Tab Bar Implementation"'));
+  assert.ok(workersPanel.includes('title="[#27] Tab Bar Implementation"'));
 
-  // 6. Roadmap panel clean header and empty state
-  const roadmapPanel = renderWorkspaceTabPanel(
-    { workspace: { name: 'Solony', roadmapFile: '.solony/ROADMAP.md', roadmap: [] }, clusters: [], atomicProjects: [], scratchSessions: [] },
-    { activeTab: 'roadmap', scratchExpanded: false }
+  // 6. Issues panel clean header and empty state
+  const issuesPanel = renderWorkspaceTabPanel(
+    { workspace: { name: 'Solony', issues: [] }, clusters: [], atomicProjects: [], scratchSessions: [] },
+    { activeTab: 'issues', scratchExpanded: false }
   );
-  assert.match(roadmapPanel, /<h4 class="section-title">Roadmap \(0\)<\/h4>/);
-  assert.doesNotMatch(roadmapPanel, /Click a milestone to expand sub-items/);
-  assert.match(roadmapPanel, /<div id="roadmap-list-open" class="roadmap-empty-text">No open or in-progress milestones<\/div>/);
-  assert.match(roadmapPanel, /<div id="roadmap-list-completed" class="roadmap-empty-text hidden">No completed milestones<\/div>/);
-  assert.doesNotMatch(roadmapPanel, /class="roadmap-list/);
+  assert.match(issuesPanel, /<h4 class="section-title">Issues \(0\)<\/h4>/);
+  assert.match(issuesPanel, /id="issues-list-open" class="roadmap-empty-text issues-empty-text">No open or in-progress issues<\/div>/);
 });
 
 test('classifyGitErrorForUi - Happy Path & Failure Paths', () => {
@@ -2988,7 +2778,7 @@ test('R9 sidecar server.mjs & app.js wiring: structured Git errors, recovery par
   assert.match(serverSrc, /checkoutBaseBranch:\s*Boolean\(data\.checkoutBaseBranch\)/);
   assert.match(serverSrc, /buildDirtyWorktreeCommitPrompt/);
   assert.match(serverSrc, /executeArchiveWrapUpPipeline/);
-  assert.match(pipelineSrc, /chore\(solony\): ship milestone/);
+  assert.doesNotMatch(pipelineSrc, /chore\(solony\): ship milestone/);
 
   assert.match(appSrc, /parsed\.errorCode/);
   assert.match(appSrc, /data-merge-stash-root/);
@@ -3377,20 +3167,18 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     mergeWorktree: true,
     pushRemote: true,
     closeIssue: true,
-    issueNumbers: [40],
-    shipMilestone: true,
-    milestoneId: 'R12'
+    issueNumbers: [40]
   });
-  assert.deepEqual(clientPlan.map((s) => s.id), ['ship_milestone', 'commit', 'merge', 'push', 'close_issue', 'archive']);
+  assert.deepEqual(clientPlan.map((s) => s.id), ['commit', 'merge', 'push', 'close_issue', 'archive']);
 
   const parsedJsonErr = extractArchiveErrorMessage(
     new Error(JSON.stringify({ error: 'CRITICAL: Push rejected', errorCode: 'GIT_ERROR' })),
-    { index: 3, total: 6, activeLabel: 'Pushing main to origin…' },
+    { index: 3, total: 5, activeLabel: 'Pushing main to origin…' },
     ['Committed changes', 'Merged into main']
   );
   assert.equal(
     parsedJsonErr.message,
-    '⚠️ Wrap-up failed (3/6 — Pushing main to origin): Push rejected • Completed: Committed changes, Merged into main'
+    '⚠️ Wrap-up failed (3/5 — Pushing main to origin): Push rejected • Completed: Committed changes, Merged into main'
   );
 
   // Test promptArchiveSession single-POST dispatch & failure callback
@@ -3404,7 +3192,6 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     'inp-arch-merge': { checked: true, disabled: false },
     'inp-arch-prune': { checked: false, disabled: false },
     'inp-arch-push': { checked: false },
-    'inp-arch-ship-milestone': { checked: true },
     'inp-arch-close-issue': { checked: false },
     'inp-arch-issue-comment': { value: 'Done' }
   };
@@ -3422,18 +3209,16 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
     doc: mockDoc,
     sess: {
       conversationId: 'conv-step-ui',
-      title: '[R12] Step UI',
-      roadmapItemId: 'R12',
+      title: '[#40] Step UI',
       isLinkedWorktree: true,
       git: { branch: 'feat/r12', isMerged: false, uncommittedFiles: 0 }
     },
-    roadmap: [{ id: 'R12', title: 'Live Progress', status: 'IN_PROGRESS', subTasks: [] }],
     apiCall: async (url, method, body) => {
       assert.equal(url, '/api/archive-session');
       assert.equal(method, 'POST');
       assert.equal(body.onlyStep, undefined);
       dispatchedPayloads.push(body);
-      throw new Error(JSON.stringify({ error: 'CRITICAL: Roadmap locked' }));
+      throw new Error(JSON.stringify({ error: 'CRITICAL: Merge locked' }));
     },
     onArchiveStart: (_id, initProg) => progressUpdates.push(initProg.message),
     onArchiveError: (err, _id, errInfo) => {
@@ -3448,12 +3233,11 @@ test('R12.1 (#40) Live Background Wrap-Up Progress & Error Feedback in .card-nar
   await confirmSinglePost();
   assert.equal(dispatchedPayloads.length, 1);
   assert.equal(dispatchedPayloads[0].mergeWorktree, true);
-  assert.equal(dispatchedPayloads[0].shipMilestone, true);
-  assert.ok(progressUpdates.some((m) => m.includes('1/3 - Shipping milestone R12…')));
+  assert.ok(progressUpdates.some((m) => m.includes('1/2 - Merging branch into main…')));
   assert.ok(capturedErr);
   assert.equal(
     capturedErrInfo.message,
-    '⚠️ Wrap-up failed (1/3 — Shipping milestone R12): Roadmap locked'
+    '⚠️ Wrap-up failed (1/2 — Merging branch into main): Merge locked'
   );
 
   // Failure paths for new helpers
@@ -3685,14 +3469,14 @@ test('R11 (#18) Sidecar app.js, server.mjs & styles.css wiring keeps Retry bound
   assert.ok(onErrorMatch);
   assert.doesNotMatch(onErrorMatch[0], /activeModalAction\s*=\s*null/);
 
-  const rmLaunchSection = appJs.match(/querySelectorAll\('\[data-new-sess-roadmap\]'\)[\s\S]*?^\s{4}\}\);/m);
-  assert.ok(rmLaunchSection);
-  const rmStartMatch = rmLaunchSection[0].match(/onLaunchStart:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\},/);
-  assert.ok(rmStartMatch);
-  assert.doesNotMatch(rmStartMatch[0], /activeModalAction\s*=\s*null/);
-  const rmErrMatch = rmLaunchSection[0].match(/onError:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\}/);
-  assert.ok(rmErrMatch);
-  assert.doesNotMatch(rmErrMatch[0], /activeModalAction\s*=\s*null/);
+  const issueLaunchSection = appJs.match(/querySelectorAll\('\[data-new-sess-issue\]'\)[\s\S]*?^\s{4}\}\);/m);
+  assert.ok(issueLaunchSection);
+  const issStartMatch = issueLaunchSection[0].match(/onLaunchStart:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\},/);
+  assert.ok(issStartMatch);
+  assert.doesNotMatch(issStartMatch[0], /activeModalAction\s*=\s*null/);
+  const issErrMatch = issueLaunchSection[0].match(/onError:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s{10}\}/);
+  assert.ok(issErrMatch);
+  assert.doesNotMatch(issErrMatch[0], /activeModalAction\s*=\s*null/);
 
   assert.match(appJs, /function isModalSubmittingLocked\(\)/);
   assert.match(serverMjs, /modeInfo\.mode === 'PROGRAM'[\s\S]*?availableModels: modelCatalog\.models/);
@@ -3743,17 +3527,16 @@ test('renderSessionCard & resolveSessionNarrative (R13) - Happy Path: renders al
     {
       conversationId: 'conv-r13-card',
       tier: 'ATOMIC',
-      title: '[R10][#33][#34][#35][webgpu] Polish Card Footer',
-      roadmapItemId: 'R10',
+      title: '[#33][#34][#35][webgpu] Polish Card Footer',
       issue: '#33',
       issues: ['#33', '#34', '#35'],
       artifactCount: 2,
       git: { branch: 'feat/r10-multi', uncommittedFiles: 1 },
       progress: { percent: 50, reason: 'Rendered footer badges', status: 'IN_PROGRESS' }
     },
+    false,
     {
       repoWebUrl: 'https://github.com/org/repo',
-      roadmap: [{ id: 'R10', title: 'UI Polish', status: 'IN_PROGRESS' }],
       issues: [
         { number: 33, title: 'Fix 33', state: 'OPEN' },
         { number: 34, title: 'Fix 34', state: 'CLOSED' },
@@ -3762,23 +3545,20 @@ test('renderSessionCard & resolveSessionNarrative (R13) - Happy Path: renders al
     }
   );
 
-  // Strips [R10][#33][#34][#35] cleanly while keeping [webgpu]
+  // Strips [#33][#34][#35] cleanly while keeping [webgpu]
   assert.match(html, /class="card-title-text"[^>]*>[\s\S]*?<span>\[webgpu\] Polish Card Footer<\/span>/);
   const footerMatch = html.match(/class="card-meta-right inline-controls-row">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>\s*$/);
   assert.ok(footerMatch);
   const footer = footerMatch[1];
   const gitIdx = footer.indexOf('feat/r10-multi');
-  const artIdx = footer.indexOf('> 2</span>') !== -1 ? footer.indexOf('> 2</span>') : footer.indexOf(' 2</span>');
-  const iss33Idx = footer.indexOf('#33');
-  const iss34Idx = footer.indexOf('#34');
-  const iss35Idx = footer.indexOf('#35');
-  const rmIdx = footer.indexOf('R10');
-  assert.ok(gitIdx >= 0 && artIdx > gitIdx && iss33Idx > artIdx && iss34Idx > iss33Idx && iss35Idx > iss34Idx && rmIdx > iss35Idx);
+  const artIdx = footer.indexOf('Artifacts (2)');
+  const issIdx = footer.indexOf('issues:conv-r13-card');
+  assert.ok(gitIdx >= 0 && artIdx > gitIdx && issIdx > artIdx);
 
-  // 5-bracket title echo in launcher prompt is stripped cleanly by resolveSessionNarrative
+  // Multi-bracket title echo in launcher prompt is stripped cleanly by resolveSessionNarrative
   const narrative = resolveSessionNarrative({
-    title: '[R10][#33][#34][#35][#36] Card & Footer Polish',
-    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R10] Card & Footer Polish [Worktree Isolation: feat/r10]'
+    title: '[#33][#34][#35][#36] Card & Footer Polish',
+    lastPrompt: 'Start an Atomic Project addressing GitHub Issues [#33] [#34] Card & Footer Polish [Worktree Isolation: feat/r10]'
   });
   assert.equal(narrative, '');
 });
@@ -3856,33 +3636,16 @@ test('promptEditSession (R13) - Happy Path & Failure Paths: prefills and parses 
 });
 
 test('resolveArchiveWrapUpDefaults & buildClientArchiveWrapUpPlan (R13) - Happy Path & Failure Paths: collects multi-issue sources and pluralizes step labels', () => {
-  const defaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'conv-wrap-multi',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R10.1',
-      issue: 'https://github.com/org/repo/issues/39',
-      issues: ['#33', '35'],
-      annotationTitle: '[R10.1][#36] Card Polish',
-      progress: { percent: 100 },
-      git: { branch: 'feat/r10', uncommittedFiles: 0 }
-    },
-    [
-      {
-        id: 'R10',
-        title: 'Parent [#40]',
-        subTasks: [{ id: 'R10.1', title: 'Subtask', linkedIssues: [{ number: 34 }] }]
-      }
-    ]
-  );
-  assert.deepEqual(defaults.issueNumbers, [33, 34, 35, 36, 39]);
-
-  // Sub-task inheriting parent milestone issues when child has none
-  const subInherit = resolveArchiveWrapUpDefaults(
-    { conversationId: 'conv-sub-inherit', tier: 'ATOMIC', roadmapItemId: 'R11.1', progress: { percent: 90 } },
-    [{ id: 'R11', title: 'Parent [#18][#19]', subTasks: [{ id: 'R11.1', title: 'No direct issue' }] }]
-  );
-  assert.deepEqual(subInherit.issueNumbers, [18, 19]);
+  const defaults = resolveArchiveWrapUpDefaults({
+    conversationId: 'conv-wrap-multi',
+    tier: 'ATOMIC',
+    issue: 'https://github.com/org/repo/issues/39',
+    issues: ['#33', '35'],
+    annotationTitle: '[#36] Card Polish',
+    progress: { percent: 100 },
+    git: { branch: 'feat/r10', uncommittedFiles: 0 }
+  });
+  assert.deepEqual(defaults.issueNumbers, [33, 35, 36, 39]);
 
   const planSingle = buildClientArchiveWrapUpPlan({ conversationId: 'c1', closeIssue: true, issueNumbers: [33] });
   assert.equal(planSingle[0].activeLabel, 'Closing GitHub issue #33…');
@@ -3895,9 +3658,9 @@ test('resolveArchiveWrapUpDefaults & buildClientArchiveWrapUpPlan (R13) - Happy 
     name: 'TypeError',
     message: /CRITICAL: sess must be a non-null plain object\./
   });
-  assert.throws(() => resolveArchiveWrapUpDefaults({}, 'bad-roadmap'), {
+  assert.throws(() => resolveArchiveWrapUpDefaults('bad'), {
     name: 'TypeError',
-    message: /CRITICAL: roadmap must be an Array when provided\./
+    message: /CRITICAL: sess must be a non-null plain object\./
   });
   assert.throws(() => buildClientArchiveWrapUpPlan(null), {
     name: 'TypeError',
@@ -4065,31 +3828,28 @@ test('R16 (#42) Strip Launcher Metadata Brackets from Worker Card Narratives - H
     'Fix #42'
   );
 
-  // Truncated '[Execution Mo…' after boilerplate title no longer leaks onto worker card
   const truncatedExecutionCard = {
     conversationId: 'conv-r16-trunc-1',
-    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
-    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Mo…'
+    title: '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    lastPrompt: 'Start an Atomic Project addressing GitHub Issue [#42] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Mo…'
   };
   assert.equal(resolveSessionNarrative(truncatedExecutionCard), '');
 
-  // Truncated '[Worktree I…' after closed Execution Model tag is suppressed cleanly
   const truncatedWorktreeCard = {
     conversationId: 'conv-r16-trunc-2',
-    title: '[R16][#42] Fix #25',
+    title: '[#42] Fix #25',
     lastPrompt: 'Start an Atomic Project addressing Fix #25. [Execution Model Preference: gemini-3.8-flash-medium] [Worktree I…'
   };
   assert.equal(resolveSessionNarrative(truncatedWorktreeCard), '');
 
-  // Slash-mode (/plan, /goal, /boost) + Additional Instructions extracts clean instructions
   const planWorkerWithInstructions = {
     conversationId: 'conv-r16-plan-1',
-    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    title: '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
     isWorking: true,
     lastEvent: 'Launched',
-    lastPrompt: `/plan Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.
+    lastPrompt: `/plan Start an Atomic Project addressing GitHub Issue [#42] Strip Launcher Metadata Brackets from Worker Card Narratives.
 [Execution Model Preference: gemini-4-carbon-medium]
-[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r16 on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]
+[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/issue-42 on branch feat/issue-42 — commit your changes to feat/issue-42; leave merging into main to the user via the Solony UI]
 
 Additional Instructions:
 Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncation.`
@@ -4099,15 +3859,14 @@ Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncatio
     'Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncation.'
   );
 
-  // Newly launched roadmap worker without custom instructions shows clean initial status
   const freshlyLaunchedWorker = {
     conversationId: 'conv-r16-fresh-1',
-    title: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
-    summary: '[R16][#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    title: '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
+    summary: '[#42] Strip Launcher Metadata Brackets from Worker Card Narratives',
     isWorking: true,
     lastEvent: 'Launched',
     progress: { percent: 0, source: 'DERIVED' },
-    lastPrompt: 'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Model Preference: gemini-4-carbon-medium]'
+    lastPrompt: 'Start an Atomic Project addressing GitHub Issue [#42] Strip Launcher Metadata Brackets from Worker Card Narratives. [Execution Model Preference: gemini-4-carbon-medium]'
   };
   assert.equal(resolveSessionNarrative(freshlyLaunchedWorker), 'Starting worker session…');
 
@@ -4412,11 +4171,10 @@ test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry
       }
     }
   };
-  const retryDefaults = resolveArchiveWrapUpDefaults(retrySess, [{ id: 'R21', title: 'Async Job [#51]', status: 'IN_PROGRESS', subTasks: [] }]);
+  const retryDefaults = resolveArchiveWrapUpDefaults(retrySess);
   assert.equal(retryDefaults.defaultCommitChanges, false);
   assert.equal(retryDefaults.defaultMergeWorktree, false);
   assert.equal(retryDefaults.defaultPushRemote, true);
-  assert.equal(retryDefaults.defaultShipMilestone, false);
   assert.equal(retryDefaults.defaultCloseIssue, true);
   assert.equal(retryDefaults.defaultComment, 'Preserved closing note');
 
@@ -4431,7 +4189,6 @@ test('R21 (#51) hasActiveArchiveWrapUpInState, server-driven card progress/retry
       querySelector: () => null
     },
     sess: retrySess,
-    roadmap: [{ id: 'R21', title: 'Async Job [#51]', status: 'IN_PROGRESS', subTasks: [] }],
     apiCall: async () => ({}),
     onCompleted: () => {}
   });
@@ -5459,22 +5216,23 @@ test('R43 (#82) Remove unused worker session clustering UI and backend routes - 
   });
 });
 
-test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highlight, and override/reset - Happy Path & Failure Paths', () => {
+test('R46 (#84) Launch Worker Session issue-preselected AI model badge, highlight, and override/reset - Happy Path & Failure Paths', () => {
   const models = [
     { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
     { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
     { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }
   ];
-  const roadmap = [
-    { id: 'R44', title: 'Align Modal', status: 'PLANNED', recommendedModel: 'hydrogen', linkedIssues: [{ number: 83 }], subTasks: [] },
-    { id: 'R45', title: 'Persist State', status: 'PLANNED', recommendedModel: null, linkedIssues: [{ number: 85 }], subTasks: [] },
-    { id: 'R46', title: 'Model Badge', status: 'PLANNED', recommendedModel: 'carbon', linkedIssues: [{ number: 84 }], subTasks: [] }
+  const issues = [
+    { number: 83, title: 'Align Modal', state: 'OPEN', labels: ['model:hydrogen'] },
+    { number: 85, title: 'Persist State', state: 'OPEN', labels: [] },
+    { number: 84, title: 'Model Badge', state: 'OPEN', labels: ['model:carbon'] }
   ];
 
   // 1. Helper unit checks (preselected, overridden, none)
-  const details = resolveRecommendedModelDetailsForMilestones(roadmap, ['R44'], models);
+  const details = resolveRecommendedModelDetailsForIssues(issues, ['#83'], models);
   assert.deepEqual(details, {
-    milestoneId: 'R44',
+    sourceKind: 'issue',
+    issueId: '#83',
     tag: 'hydrogen',
     modelId: 'gemini-4-hydrogen-medium',
     modelLabel: 'Gemini 4 Hydrogen (Medium)'
@@ -5482,13 +5240,13 @@ test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highli
   const preselectedBadge = computeModelRecommendationBadgeState(details, 'gemini-4-hydrogen-medium');
   assert.equal(preselectedBadge.mode, 'preselected');
   assert.equal(preselectedBadge.isPreselected, true);
-  assert.equal(preselectedBadge.text, '\u2691 From R44');
-  assert.equal(preselectedBadge.tooltip, 'Preselected from R44 [model:hydrogen]');
+  assert.equal(preselectedBadge.text, '⊙ From #83');
+  assert.equal(preselectedBadge.tooltip, 'Preselected from #83 label model:hydrogen');
 
   const overriddenBadge = computeModelRecommendationBadgeState(details, 'gemini-4-carbon-medium');
   assert.equal(overriddenBadge.mode, 'overridden');
   assert.equal(overriddenBadge.isOverridden, true);
-  assert.equal(overriddenBadge.text, 'R44 recommends Gemini 4 Hydrogen (Medium)');
+  assert.equal(overriddenBadge.text, '#83 recommends Gemini 4 Hydrogen (Medium)');
 
   const emptyBadge = computeModelRecommendationBadgeState(null, 'gemini-4-argon-medium');
   assert.equal(emptyBadge.mode, 'none');
@@ -5498,23 +5256,23 @@ test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highli
   // 2. buildLaunchWorkerForm renders badge & select highlight when recommendedModel matches, and hides when untagged
   const taggedHtml = buildLaunchWorkerForm({
     title: 'Modal Polish',
-    roadmap,
-    roadmapItemIds: ['R44'],
+    issues: ['#83'],
+    issueCatalog: issues,
     availableModels: models,
     activeModelId: 'gemini-4-argon-medium'
   });
-  assert.match(taggedHtml, /id="lw-model-badge" class="lw-model-badge is-preselected" title="Preselected from R44 \[model:hydrogen\]">⚑ From R44<\/span>/);
-  assert.match(taggedHtml, /<select id="inp-lw-model" class="is-roadmap-preselected">/);
+  assert.match(taggedHtml, /id="lw-model-badge" class="lw-model-badge is-preselected" title="Preselected from #83 label model:hydrogen">⊙ From #83<\/span>/);
+  assert.match(taggedHtml, /<select id="inp-lw-model" class="is-model-preselected">/);
 
   const untaggedHtml = buildLaunchWorkerForm({
     title: 'Untagged',
-    roadmap,
-    roadmapItemIds: ['R45'],
+    issues: ['#85'],
+    issueCatalog: issues,
     availableModels: models,
     activeModelId: 'gemini-4-argon-medium'
   });
   assert.match(untaggedHtml, /id="lw-model-badge" class="lw-model-badge hidden"/);
-  assert.doesNotMatch(untaggedHtml, /<select id="inp-lw-model" class="is-roadmap-preselected">/);
+  assert.doesNotMatch(untaggedHtml, /<select id="inp-lw-model" class="is-model-preselected">/);
 
   // 3. promptLaunchWorkerSession interactive lifecycle: preselected -> manual override -> click reset -> remove chip
   const makeClassList = (initial = []) => {
@@ -5619,11 +5377,10 @@ test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highli
   const doc = createInteractiveDoc();
   const confirm = promptLaunchWorkerSession({
     doc,
-    roadmap,
-    issues: [],
+    issues,
     availableModels: models,
     activeModelId: 'gemini-4-argon-medium',
-    preselectedMilestoneId: 'R44',
+    preselectedIssues: ['#83'],
     preselectedTitle: 'Align Modal',
     apiCall: async () => ({ formattedTitle: 'T', prompt: 'P' }),
     startConversation: async () => ({ conversationId: 'conv-1' }),
@@ -5633,49 +5390,49 @@ test('R46 (#84) Launch Worker Session roadmap-preselected AI model badge, highli
   const modelSelect = doc.getElementById('inp-lw-model');
   const badgeEl = doc.getElementById('lw-model-badge');
   assert.equal(modelSelect.value, 'gemini-4-hydrogen-medium');
-  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), true);
+  assert.equal(modelSelect.classList.contains('is-model-preselected'), true);
   assert.equal(badgeEl.classList.contains('is-preselected'), true);
   assert.equal(badgeEl.classList.contains('hidden'), false);
-  assert.equal(badgeEl.textContent, '\u2691 From R44');
-  assert.equal(badgeEl.title, 'Preselected from R44 [model:hydrogen]');
+  assert.equal(badgeEl.textContent, '⊙ From #83');
+  assert.equal(badgeEl.title, 'Preselected from #83 label model:hydrogen');
 
   // User overrides dropdown to Carbon -> badge becomes muted override indicator, highlight removed
   modelSelect.value = 'gemini-4-carbon-medium';
   modelSelect.onchange();
-  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), false);
+  assert.equal(modelSelect.classList.contains('is-model-preselected'), false);
   assert.equal(badgeEl.classList.contains('is-overridden'), true);
   assert.equal(badgeEl.classList.contains('is-preselected'), false);
-  assert.equal(badgeEl.textContent, 'R44 recommends Gemini 4 Hydrogen (Medium)');
+  assert.equal(badgeEl.textContent, '#83 recommends Gemini 4 Hydrogen (Medium)');
   assert.equal(typeof badgeEl.onclick, 'function');
 
   // Clicking override badge re-applies Hydrogen and restores preselected highlight
   badgeEl.onclick();
   assert.equal(modelSelect.value, 'gemini-4-hydrogen-medium');
-  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), true);
+  assert.equal(modelSelect.classList.contains('is-model-preselected'), true);
   assert.equal(badgeEl.classList.contains('is-preselected'), true);
-  assert.equal(badgeEl.textContent, '\u2691 From R44');
+  assert.equal(badgeEl.textContent, '⊙ From #83');
 
-  // Switching roadmap chip to R46 ([model:carbon]) updates badge & model
-  confirm.pickers.roadmap.setSelected(['R46']);
+  // Switching issue chip to #84 (model:carbon) updates badge & model
+  confirm.pickers.issues.setSelected(['#84']);
   assert.equal(modelSelect.value, 'gemini-4-carbon-medium');
-  assert.equal(badgeEl.textContent, '\u2691 From R46');
-  assert.equal(badgeEl.title, 'Preselected from R46 [model:carbon]');
+  assert.equal(badgeEl.textContent, '⊙ From #84');
+  assert.equal(badgeEl.title, 'Preselected from #84 label model:carbon');
 
-  // Removing roadmap chips clears badge and highlight
-  confirm.pickers.roadmap.setSelected([]);
+  // Removing issue chips clears badge and highlight
+  confirm.pickers.issues.setSelected([]);
   assert.equal(modelSelect.value, 'gemini-4-argon-medium');
-  assert.equal(modelSelect.classList.contains('is-roadmap-preselected'), false);
+  assert.equal(modelSelect.classList.contains('is-model-preselected'), false);
   assert.equal(badgeEl.classList.contains('hidden'), true);
   assert.equal(badgeEl.textContent, '');
 
   // 4. Failure Paths (strict input validation)
-  assert.throws(() => resolveRecommendedModelDetailsForMilestones(/** @type {any} */ ('bad'), ['R44']), {
+  assert.throws(() => resolveRecommendedModelDetailsForIssues(/** @type {any} */ ('bad'), ['#83']), {
     name: 'TypeError',
-    message: /CRITICAL: roadmapOrCatalog must be an Array\./
+    message: /CRITICAL: issuesOrCatalog must be an Array\./
   });
-  assert.throws(() => resolveRecommendedModelDetailsForMilestones([], /** @type {any} */ ('R44')), {
+  assert.throws(() => resolveRecommendedModelDetailsForIssues([], /** @type {any} */ ('#83')), {
     name: 'TypeError',
-    message: /CRITICAL: milestoneIds must be an Array\./
+    message: /CRITICAL: issueRefs must be an Array\./
   });
   assert.throws(() => computeModelRecommendationBadgeState(/** @type {any} */ ('bad'), 'gemini-4-argon-medium'), {
     name: 'TypeError',
@@ -5764,173 +5521,23 @@ test('R45 (#85) Persist Minimized / Maximized Worker Card State via Backend Stat
 });
 
 
-test('R48 (#87) Linked worktree ROADMAP.md shipped state in Archive modal - Happy Path & Failure Paths', async () => {
-  const unshippedMainRoadmap = [
-    { id: 'R48', title: 'Check Linked Worktree ROADMAP.md [#87]', status: 'IN_PROGRESS' }
-  ];
-
-  // Happy Path 1: worktreeRoadmapShipped=true marks milestoneAlreadyShipped=true and defaultShipMilestone=false even when main is still IN_PROGRESS
-  const wtShippedDefaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'sess-r48-wt',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R48',
-      isLinkedWorktree: true,
-      worktreePath: '/tmp/wt/r48',
-      worktreeRoadmapShipped: true,
-      progress: { percent: 100 },
-      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
-    },
-    unshippedMainRoadmap
-  );
-  assert.equal(wtShippedDefaults.milestoneAlreadyShipped, true);
-  assert.equal(wtShippedDefaults.defaultShipMilestone, false);
-
-  // Happy Path 2: worktreeRoadmapShipped=false keeps defaultShipMilestone=true when work is completed
-  const wtUnshippedDefaults = resolveArchiveWrapUpDefaults(
-    {
-      conversationId: 'sess-r48-wt-open',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R48',
-      isLinkedWorktree: true,
-      worktreePath: '/tmp/wt/r48',
-      worktreeRoadmapShipped: false,
-      progress: { percent: 100 },
-      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
-    },
-    unshippedMainRoadmap
-  );
-  assert.equal(wtUnshippedDefaults.milestoneAlreadyShipped, false);
-  assert.equal(wtUnshippedDefaults.defaultShipMilestone, true);
-
-  // Happy Path 3: buildArchiveSessionForm renders disabled already-shipped row and promptArchiveSession submits shipMilestone: false
-  const shippedFormHtml = buildArchiveSessionForm({
-    sessionTitle: '[R48] Check Linked Worktree ROADMAP.md',
-    isLinkedWorktree: true,
-    milestoneId: 'R48',
-    milestoneTitle: 'Check Linked Worktree ROADMAP.md',
-    milestoneAlreadyShipped: true,
-    defaultShipMilestone: false
-  });
-  assert.match(shippedFormHtml, /id="inp-arch-ship-milestone"[^>]*disabled/);
-  assert.doesNotMatch(shippedFormHtml, /id="inp-arch-ship-milestone"[^>]*checked/);
-  assert.match(shippedFormHtml, /already marked Shipped/);
-
-  let submittedPayload = null;
-  const mockElements = {
-    'modal-title': { textContent: '' },
-    'modal-body': { innerHTML: '' },
-    'modal-overlay': { classList: { remove() {}, add() {} } },
-    'inp-arch-ship-milestone': { disabled: true, checked: true },
-    'inp-arch-push': { checked: true },
-    'modal-confirm': { onclick: null, disabled: false, textContent: 'Confirm' },
-    'modal-cancel': { onclick: null },
-    'modal-close': { onclick: null }
-  };
-  const mockDoc = { getElementById: (id) => mockElements[id] || null };
-  const confirmAction = promptArchiveSession({
-    doc: mockDoc,
-    sess: {
-      conversationId: 'sess-r48-wt',
-      tier: 'ATOMIC',
-      roadmapItemId: 'R48',
-      isLinkedWorktree: true,
-      worktreeRoadmapShipped: true,
-      progress: { percent: 100 },
-      git: { branch: 'feat/r48', isMerged: false, uncommittedFiles: 0 }
-    },
-    roadmap: unshippedMainRoadmap,
-    apiCall: async (_url, _method, body) => {
-      submittedPayload = body;
-      return {};
-    },
-    onCompleted: () => {}
-  });
-  await confirmAction();
-  assert.equal(submittedPayload.shipMilestone, false);
-
-  // Failure Path 1 & 2: invalid inputs to resolveArchiveWrapUpDefaults throw TypeError
-  assert.throws(() => resolveArchiveWrapUpDefaults(null, unshippedMainRoadmap), { name: 'TypeError' });
-  assert.throws(() => resolveArchiveWrapUpDefaults({ conversationId: 'x' }, 'bad'), { name: 'TypeError' });
-});
-
-test('R50 (#90) Roadmap AI sparkle icon and recommended model tooltip - Happy Path & Failure Paths', () => {
+test('R50 (#90) AI sparkle icon and recommended model tooltip - Happy Path & Failure Paths', () => {
   const models = [
     { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
     { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
     { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' }
   ];
 
-  // 1. resolveEffectiveItemRecommendedModel & resolveRecommendedModelTooltip
-  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50', recommendedModel: 'hydrogen' }), 'hydrogen');
-  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50.1', title: 'Subtask [model:flash-high]' }), 'flash-high');
-  assert.equal(resolveEffectiveItemRecommendedModel({ id: 'R50.2', title: 'Untagged subtask' }), null);
-
-  assert.equal(
-    resolveRecommendedModelTooltip('hydrogen', models),
-    'Recommended model: Gemini 4 Hydrogen (Medium)'
-  );
-  assert.equal(
-    resolveRecommendedModelTooltip('custom-tag', []),
-    'Recommended model: custom-tag'
-  );
+  assert.equal(resolveRecommendedModelTooltip('hydrogen', models), 'Recommended model: Gemini 4 Hydrogen (Medium)');
+  assert.equal(resolveRecommendedModelTooltip('custom-tag', []), 'Recommended model: custom-tag');
   assert.equal(resolveRecommendedModelTooltip(null, models), '');
 
-  // 2. renderRecommendedModelIcon renders AI_MODEL_SVG + tooltip when present, empty when absent
   const iconHtml = renderRecommendedModelIcon('hydrogen', models);
   assert.match(iconHtml, /class="roadmap-model-icon"/);
   assert.match(iconHtml, /class="meta-icon ai-model-icon"/);
   assert.match(iconHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
   assert.equal(renderRecommendedModelIcon(null, models), '');
 
-  // 3. renderRoadmapRow renders sparkle icon on tagged milestones & subtasks and omits on untagged items
-  const taggedMilestone = {
-    id: 'R50',
-    title: 'Show AI Sparkle Icon',
-    status: 'PLANNED',
-    recommendedModel: 'hydrogen',
-    subTasks: [
-      { id: 'R50.1', title: 'Tagged subtask', done: false, recommendedModel: 'flash-high' },
-      { id: 'R50.2', title: 'Untagged subtask', done: false, recommendedModel: null }
-    ]
-  };
-  const expandedHtml = renderRoadmapRow(taggedMilestone, true, new Set(), models);
-  assert.match(expandedHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
-  assert.match(expandedHtml, /title="Recommended model: Gemini 3\.8 Flash \(High\)"/);
-  assert.equal((expandedHtml.match(/class="roadmap-model-icon"/g) || []).length, 2);
-
-  const untaggedMilestone = {
-    id: 'R49',
-    title: 'Untagged milestone',
-    status: 'PLANNED',
-    recommendedModel: null,
-    subTasks: []
-  };
-  const untaggedHtml = renderRoadmapRow(untaggedMilestone, false, new Set(), models);
-  assert.doesNotMatch(untaggedHtml, /roadmap-model-icon/);
-  assert.doesNotMatch(untaggedHtml, /ai-model-icon/);
-
-  // 4. renderWorkspaceTabPanel forwards availableModels to renderRoadmapRow
-  const panelHtml = renderWorkspaceTabPanel(
-    {
-      availableModels: models,
-      workspace: {
-        name: 'Solony',
-        roadmap: [taggedMilestone, untaggedMilestone],
-        atomicProjects: [],
-        scratchSessions: []
-      }
-    },
-    {
-      activeTab: 'roadmap',
-      scratchExpanded: false,
-      expandedMilestones: new Set(['R50'])
-    }
-  );
-  assert.match(panelHtml, /title="Recommended model: Gemini 4 Hydrogen \(Medium\)"/);
-  assert.match(panelHtml, /title="Recommended model: Gemini 3\.8 Flash \(High\)"/);
-
-  // 5. Failure Paths: invalid inputs throw TypeError with CRITICAL prefix
   assert.throws(() => resolveRecommendedModelTooltip(123, models), {
     name: 'TypeError',
     message: /CRITICAL: recommendedModel must be a string, null, or undefined\./
@@ -5938,129 +5545,6 @@ test('R50 (#90) Roadmap AI sparkle icon and recommended model tooltip - Happy Pa
   assert.throws(() => resolveRecommendedModelTooltip('hydrogen', 'not-an-array'), {
     name: 'TypeError',
     message: /CRITICAL: availableModels must be an Array when provided\./
-  });
-  assert.throws(() => renderRoadmapRow(taggedMilestone, false, new Set(), 'bad-models'), {
-    name: 'TypeError',
-    message: /CRITICAL: availableModels must be an Array when provided\./
-  });
-});
-
-test('R49 (#89) Collapsible Roadmap Sections (Open/In-Progress vs Completed) - Happy Path & Failure Paths', () => {
-  // Happy Path 1: Default section state & localStorage persistence (global + workspace-scoped)
-  const store = new Map();
-  const mockStorage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => { store.set(k, v); }
-  };
-  assert.deepEqual(resolveInitialRoadmapSectionState(null), { openExpanded: true, completedExpanded: false });
-  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: true, completedExpanded: false });
-
-  // Corrupted JSON falls back cleanly to defaults
-  store.set('solony.roadmapSectionsState:solony', '{bad-json');
-  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: true, completedExpanded: false });
-
-  const saved = persistRoadmapSectionState(mockStorage, { openExpanded: false, completedExpanded: true }, 'solony');
-  assert.deepEqual(saved, { openExpanded: false, completedExpanded: true });
-  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), { openExpanded: false, completedExpanded: true });
-  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage), { openExpanded: false, completedExpanded: true });
-
-  // Happy Path 2: renderWorkspaceTabPanel splits Open/In-Progress (expanded) and Completed (collapsed by default)
-  const mockState = {
-    workspace: {
-      name: 'Solony',
-      roadmapFile: '.solony/ROADMAP.md',
-      roadmap: [
-        { id: 'R1', title: 'Shipped Foundation', status: 'SHIPPED', progress: { percent: 100 }, subTasks: [] },
-        { id: 'R2', title: 'Active Feature', status: 'IN_PROGRESS', progress: { percent: 45 }, subTasks: [{ id: 'R2.1', title: 'Subtask A', done: false }] },
-        { id: 'R3', title: 'Planned Feature', status: 'PLANNED', progress: { percent: 0 }, subTasks: [] }
-      ]
-    }
-  };
-
-  const defaultHtml = renderWorkspaceTabPanel(mockState, {
-    activeTab: 'roadmap',
-    scratchExpanded: false,
-    expandedMilestones: new Set(['R2']),
-    pendingRoadmapIds: new Set()
-  });
-
-  // Open / In Progress section (count 2) is expanded by default
-  assert.match(defaultHtml, /data-roadmap-section="open"/);
-  assert.match(defaultHtml, /data-toggle-roadmap-section="open" aria-expanded="true" aria-controls="roadmap-list-open"/);
-  assert.match(defaultHtml, /Open \/ In Progress[\s\S]*?\(2\)/);
-  assert.match(defaultHtml, /<div id="roadmap-list-open" class="roadmap-list"/);
-  assert.doesNotMatch(defaultHtml, /<div id="roadmap-list-open" class="roadmap-list hidden"/);
-
-  // Completed section (count 1) is collapsed by default
-  assert.match(defaultHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
-  assert.match(defaultHtml, /data-toggle-roadmap-section="completed" aria-expanded="false" aria-controls="roadmap-list-completed"/);
-  assert.match(defaultHtml, /Completed[\s\S]*?\(1\)/);
-  assert.match(defaultHtml, /<div id="roadmap-list-completed" class="roadmap-list hidden"/);
-
-  // Verify items are placed in their respective sections and subtasks / + Worker / + Milestone are preserved
-  const openListIdx = defaultHtml.indexOf('id="roadmap-list-open"');
-  const completedListIdx = defaultHtml.indexOf('id="roadmap-list-completed"');
-  const r2Idx = defaultHtml.indexOf('>R2<');
-  const r3Idx = defaultHtml.indexOf('>R3<');
-  const r1Idx = defaultHtml.indexOf('>R1<');
-  assert.ok(openListIdx > 0 && r2Idx > openListIdx && r3Idx > openListIdx && r2Idx < completedListIdx && r3Idx < completedListIdx);
-  assert.ok(r1Idx > completedListIdx);
-  assert.match(defaultHtml, /Subtask A/);
-  assert.match(defaultHtml, /data-new-sess-roadmap="R2"/);
-  assert.match(defaultHtml, /id="btn-add-roadmap"/);
-
-  // Happy Path 3: Toggled section state expands Completed and collapses Open/In-Progress
-  const toggledHtml = renderWorkspaceTabPanel(mockState, {
-    activeTab: 'roadmap',
-    scratchExpanded: false,
-    roadmapSections: { openExpanded: false, completedExpanded: true }
-  });
-  assert.match(toggledHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="open">/);
-  assert.match(toggledHtml, /data-toggle-roadmap-section="open" aria-expanded="false"/);
-  assert.match(toggledHtml, /<div id="roadmap-list-open" class="roadmap-list hidden"/);
-  assert.match(toggledHtml, /<section class="roadmap-section" data-roadmap-section="completed">/);
-  assert.match(toggledHtml, /data-toggle-roadmap-section="completed" aria-expanded="true"/);
-  assert.match(toggledHtml, /<div id="roadmap-list-completed" class="roadmap-list"/);
-
-  // Verify app.js wiring and styles.css classes
-  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
-  assert.match(appJs, /resolveInitialRoadmapSectionState/);
-  assert.match(appJs, /persistRoadmapSectionState/);
-  assert.match(appJs, /data-toggle-roadmap-section/);
-  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(stylesCss, /\.roadmap-sections\s*\{/);
-  assert.match(stylesCss, /\.roadmap-section-header\s*\{/);
-
-  // Failure Path 1: Invalid inputs to resolveInitialRoadmapSectionState / persistRoadmapSectionState throw TypeError
-  assert.throws(() => resolveInitialRoadmapSectionState(/** @type {any} */ ({})), {
-    name: 'TypeError',
-    message: /CRITICAL: storage must be null, undefined, or a Storage-like object/
-  });
-  assert.throws(() => persistRoadmapSectionState(mockStorage, /** @type {any} */ ({ openExpanded: 'yes', completedExpanded: false })), {
-    name: 'TypeError',
-    message: /CRITICAL: sectionState\.openExpanded must be a boolean\./
-  });
-  assert.throws(() => persistRoadmapSectionState(mockStorage, { openExpanded: true, completedExpanded: /** @type {any} */ (1) }), {
-    name: 'TypeError',
-    message: /CRITICAL: sectionState\.completedExpanded must be a boolean\./
-  });
-
-  // Failure Path 2: Invalid inputs to renderRoadmapSection / renderWorkspaceTabPanel roadmapSections throw TypeError
-  assert.throws(() => renderRoadmapSection(/** @type {any} */ (null)), {
-    name: 'TypeError',
-    message: /CRITICAL: opts must be a non-null plain object\./
-  });
-  assert.throws(() => renderRoadmapSection({ sectionKey: '', title: 'Open', items: [], isExpanded: true, expandedMilestones: new Set(), emptyHint: '' }), {
-    name: 'TypeError',
-    message: /CRITICAL: opts\.sectionKey must be a non-empty string\./
-  });
-  assert.throws(() => renderWorkspaceTabPanel(mockState, {
-    activeTab: 'roadmap',
-    scratchExpanded: false,
-    roadmapSections: /** @type {any} */ ('bad')
-  }), {
-    name: 'TypeError',
-    message: /CRITICAL: viewOpts\.roadmapSections must be a non-null plain object\./
   });
 });
 
@@ -6314,194 +5798,6 @@ test('R54 (#96) Animated AI sparkle icon and smooth bar shimmer for active worke
   });
 });
 
-test('R56 (#97) Separate Wave-Grouped Sections in Roadmap View - Happy Path & Failure Paths', () => {
-  // Happy Path 1: groupOpenMilestonesByWave returns hasWaves: false when no open items have waves
-  const unwaved = [
-    { id: 'R1', title: 'Alpha', status: 'PLANNED', subTasks: [] },
-    { id: 'R2', title: 'Beta', status: 'IN_PROGRESS', subTasks: [] }
-  ];
-  assert.deepEqual(groupOpenMilestonesByWave(unwaved), { hasWaves: false, groups: [] });
-
-  // Happy Path 2: groupOpenMilestonesByWave groups naturally by wave and places Unassigned last
-  const waved = [
-    { id: 'R10', title: 'Later [wave:10]', status: 'PLANNED', wave: '10', subTasks: [] },
-    { id: 'R11', title: 'No wave yet', status: 'PLANNED', subTasks: [] },
-    { id: 'R12', title: 'First [wave:1]', status: 'IN_PROGRESS', wave: '1', subTasks: [] },
-    { id: 'R13', title: 'Subwave [wave:1a]', status: 'PLANNED', wave: '1a', subTasks: [] },
-    { id: 'R14', title: 'Also Wave 1', status: 'PLANNED', wave: '1', subTasks: [] }
-  ];
-  const grouped = groupOpenMilestonesByWave(waved);
-  assert.equal(grouped.hasWaves, true);
-  assert.deepEqual(
-    grouped.groups.map((g) => ({ sectionKey: g.sectionKey, title: g.title, ids: g.items.map((i) => i.id) })),
-    [
-      { sectionKey: 'wave-1', title: 'Wave 1', ids: ['R12', 'R14'] },
-      { sectionKey: 'wave-1a', title: 'Wave 1a', ids: ['R13'] },
-      { sectionKey: 'wave-10', title: 'Wave 10', ids: ['R10'] },
-      { sectionKey: 'wave-unassigned', title: 'Unassigned', ids: ['R11'] }
-    ]
-  );
-
-  // Happy Path 3: renderRoadmapRow omits inline wave-pill on both parent and subtask rows
-  const rowWithSubHtml = renderRoadmapRow({
-    id: 'R20',
-    title: 'Parent [wave:2]',
-    status: 'IN_PROGRESS',
-    wave: '2',
-    subTasks: [{ id: 'R20.1', title: 'Child [wave:2a]', wave: '2a', done: false }]
-  }, true, new Set());
-  assert.doesNotMatch(rowWithSubHtml, /wave-pill/);
-  assert.doesNotMatch(rowWithSubHtml, /\[wave:2\]/);
-  assert.doesNotMatch(rowWithSubHtml, /\[wave:2a\]/);
-  assert.match(rowWithSubHtml, /Parent/);
-  assert.match(rowWithSubHtml, /Child/);
-
-  // Happy Path 4: renderWorkspaceTabPanel renders Open / In Progress as top-level collapsible section
-  // with wave-grouped plain non-collapsible subsections inside it + collapsed Completed section
-  const wavedState = {
-    workspace: {
-      name: 'Solony',
-      roadmapFile: '.solony/ROADMAP.md',
-      roadmap: [
-        { id: 'R1', title: 'Done Item', status: 'SHIPPED', wave: '1', progress: { percent: 100 }, subTasks: [] },
-        ...waved
-      ]
-    }
-  };
-  const wavedPanelHtml = renderWorkspaceTabPanel(wavedState, {
-    activeTab: 'roadmap',
-    scratchExpanded: false,
-    roadmapSections: { openExpanded: true, completedExpanded: false }
-  });
-  assert.match(wavedPanelHtml, /<section class="roadmap-section" data-roadmap-section="open">/);
-  assert.match(wavedPanelHtml, /data-toggle-roadmap-section="open" aria-expanded="true"/);
-  assert.match(wavedPanelHtml, /Open \/ In Progress[\s\S]*?\(5\)/);
-  assert.match(wavedPanelHtml, /<div id="roadmap-list-open" class="roadmap-subsections">/);
-  assert.doesNotMatch(wavedPanelHtml, /wave-pill/);
-  assert.doesNotMatch(wavedPanelHtml, /is-wave-group/);
-  assert.doesNotMatch(wavedPanelHtml, /data-toggle-roadmap-section="wave-/);
-  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
-  assert.match(wavedPanelHtml, /<span class="roadmap-subsection-title">Wave 1<\/span>/);
-  assert.doesNotMatch(wavedPanelHtml, /<div class="roadmap-subsection-header">(?:(?!<\/div>)[\s\S])*?(?:roadmap-section-count|\(\d+\))/);
-  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1a">/);
-  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-10">/);
-  assert.match(wavedPanelHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-unassigned">/);
-  assert.match(wavedPanelHtml, /<span class="roadmap-subsection-title">Unassigned<\/span>/);
-  assert.match(wavedPanelHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="completed">/);
-  assert.match(wavedPanelHtml, /Completed[\s\S]*?\(1\)/);
-
-  const collapsedOpenWavedHtml = renderWorkspaceTabPanel(wavedState, {
-    activeTab: 'roadmap',
-    scratchExpanded: false,
-    roadmapSections: { openExpanded: false, completedExpanded: false }
-  });
-  assert.match(collapsedOpenWavedHtml, /<section class="roadmap-section is-collapsed" data-roadmap-section="open">/);
-  assert.match(collapsedOpenWavedHtml, /<div id="roadmap-list-open" class="roadmap-subsections hidden">/);
-
-  const store = new Map();
-  const mockStorage = {
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => { store.set(k, v); }
-  };
-  const savedWaveSections = persistRoadmapSectionState(mockStorage, {
-    openExpanded: true,
-    completedExpanded: false,
-    waveSections: { 'wave-1': false }
-  }, 'solony');
-  assert.deepEqual(savedWaveSections, {
-    openExpanded: true,
-    completedExpanded: false,
-    waveSections: { 'wave-1': false }
-  });
-  assert.deepEqual(resolveInitialRoadmapSectionState(mockStorage, 'solony'), savedWaveSections);
-
-  // Verify styles.css and app.js support plain non-collapsible wave subsections inside Open / In Progress
-  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(css, /\.roadmap-subsections\s*\{/);
-  assert.match(css, /\.roadmap-subsection-header\s*\{/);
-  assert.doesNotMatch(css, /\.roadmap-section\.is-wave-group/);
-
-  // Failure Path 1 & 2: Invalid inputs throw CRITICAL TypeError
-  assert.throws(() => groupOpenMilestonesByWave(/** @type {any} */ (null)), {
-    name: 'TypeError',
-    message: /CRITICAL: openMilestones must be an Array\./
-  });
-  assert.throws(() => groupOpenMilestonesByWave(/** @type {any} */ (['bad'])), {
-    name: 'TypeError',
-    message: /CRITICAL: openMilestones\[0\] must be a non-null plain object\./
-  });
-  assert.throws(() => persistRoadmapSectionState(mockStorage, /** @type {any} */ ({
-    openExpanded: true,
-    completedExpanded: false,
-    waveSections: 'bad'
-  })), {
-    name: 'TypeError',
-    message: /CRITICAL: sectionState\.waveSections must be a non-null plain object when provided\./
-  });
-});
-
-test('R57 (#98, #101) - 3-state roadmap checkbox cycling (milestones & sub-tasks) and plain-text empty state', () => {
-  const { getNextRoadmapStatus } = globalThis.SolonyChipPopovers;
-
-  // Happy Path 1: Parent milestone and sub-task rows expose PLANNED, IN_PROGRESS, and SHIPPED states
-  const milestone = {
-    id: 'R57',
-    title: 'Fix Roadmap Tab 3-State Checkbox Cycling',
-    status: 'IN_PROGRESS',
-    subTasks: [
-      { id: 'R57.1', title: 'Subtask Planned', status: 'PLANNED', done: false },
-      { id: 'R57.2', title: 'Subtask In Progress', status: 'IN_PROGRESS', done: false },
-      { id: 'R57.3', title: 'Subtask Shipped', status: 'SHIPPED', done: true }
-    ]
-  };
-  const html = renderRoadmapRow(milestone, true, new Set());
-  assert.match(html, /data-toggle-roadmap="R57" data-current-status="IN_PROGRESS" title="Status: In Progress — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>•<\/button>/);
-  assert.match(html, /data-toggle-roadmap="R57\.1" data-current-status="PLANNED" title="Status: Planned — click to cycle \(Planned → In Progress → Shipped\)"[^>]*><\/button>/);
-  assert.match(html, /data-toggle-roadmap="R57\.2" data-current-status="IN_PROGRESS" title="Status: In Progress — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>•<\/button>/);
-  assert.match(html, /data-toggle-roadmap="R57\.3" data-current-status="SHIPPED" title="Status: Shipped — click to cycle \(Planned → In Progress → Shipped\)"[^>]*>✓<\/button>/);
-
-  // Verify 3-state cycling transitions for both milestones and sub-tasks
-  assert.equal(getNextRoadmapStatus('PLANNED'), 'IN_PROGRESS');
-  assert.equal(getNextRoadmapStatus('IN_PROGRESS'), 'SHIPPED');
-  assert.equal(getNextRoadmapStatus('SHIPPED'), 'PLANNED');
-
-  // Verify app.js wires [data-toggle-roadmap] through getNextRoadmapStatus and /api/roadmap-status
-  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
-  assert.match(appJs, /\[data-toggle-roadmap\][\s\S]*?getNextRoadmapStatus[\s\S]*?\/api\/roadmap-status/);
-
-  // Happy Path 2: Empty roadmap section renders plain muted text without bordered .roadmap-list card
-  const emptySectionHtml = renderRoadmapSection({
-    sectionKey: 'open',
-    title: 'Open / In Progress',
-    items: [],
-    isExpanded: true,
-    expandedMilestones: new Set(),
-    emptyHint: 'No open or in-progress milestones'
-  });
-  assert.match(emptySectionHtml, /<div id="roadmap-list-open" class="roadmap-empty-text">No open or in-progress milestones<\/div>/);
-  assert.doesNotMatch(emptySectionHtml, /class="roadmap-list/);
-
-  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(css, /\.roadmap-empty-text\s*\{[^}]*color:\s*var\(--text-muted\)/);
-
-  // Failure Path 1 & 2: Invalid inputs throw CRITICAL TypeError
-  assert.throws(() => renderRoadmapRow(/** @type {any} */ (null), false, new Set()), {
-    name: 'TypeError',
-    message: /CRITICAL: r must be a non-null plain object\./
-  });
-  assert.throws(() => renderRoadmapSection({
-    sectionKey: '',
-    title: 'Open / In Progress',
-    items: [],
-    isExpanded: true,
-    expandedMilestones: new Set(),
-    emptyHint: 'No open or in-progress milestones'
-  }), {
-    name: 'TypeError',
-    message: /CRITICAL: opts\.sectionKey must be a non-empty string\./
-  });
-});
-
 test('R58 (#99) Cap worker card width at minimum width + 20% across CSS Grid and Masonry - Happy Path & Failure Paths', () => {
   const { DEFAULT_MIN_COL_WIDTH_PX, DEFAULT_MAX_COL_WIDTH_FACTOR, DEFAULT_MAX_COL_WIDTH_PX, layoutCardGrid } = globalThis.SolonyMasonry;
   assert.equal(DEFAULT_MIN_COL_WIDTH_PX, 384);
@@ -6557,47 +5853,6 @@ test('R58 (#99) Cap worker card width at minimum width + 20% across CSS Grid and
   });
 });
 
-test('R60 (#103) renderRoadmapWaveSubsection & nested subsections - Happy Path & Failure Paths', () => {
-  // Happy Path: renders plain non-collapsible wave subsection without toggle button, chevron, or wave-group styling
-  const subHtml = renderRoadmapWaveSubsection({
-    sectionKey: 'wave-1',
-    title: 'Wave 1',
-    items: [{ id: 'R10', title: 'First Item', status: 'PLANNED', subTasks: [] }]
-  });
-  assert.match(subHtml, /<div class="roadmap-subsection" data-roadmap-section="wave-1">/);
-  assert.match(subHtml, /<div class="roadmap-subsection-header">/);
-  assert.match(subHtml, /<span class="roadmap-subsection-title">Wave 1<\/span>/);
-  assert.doesNotMatch(subHtml, /roadmap-section-count/);
-  assert.doesNotMatch(subHtml, /\(1\)/);
-  assert.match(subHtml, /<div id="roadmap-list-wave-1" class="roadmap-list">/);
-  assert.doesNotMatch(subHtml, /<button[^>]*roadmap-section-header/);
-  assert.doesNotMatch(subHtml, /data-toggle-roadmap-section/);
-  assert.doesNotMatch(subHtml, /roadmap-section-chevron/);
-  assert.doesNotMatch(subHtml, /is-wave-group/);
-
-  // Failure Path 1: invalid group object throws CRITICAL TypeError
-  assert.throws(() => renderRoadmapWaveSubsection(/** @type {any} */ (null)), {
-    name: 'TypeError',
-    message: /CRITICAL: group must be a non-null plain object\./
-  });
-
-  // Failure Path 2: invalid group.items or opts.subsections throws CRITICAL TypeError
-  assert.throws(() => renderRoadmapWaveSubsection({ sectionKey: 'wave-1', title: 'Wave 1', items: /** @type {any} */ ('bad') }), {
-    name: 'TypeError',
-    message: /CRITICAL: group\.items must be an Array\./
-  });
-  assert.throws(() => renderRoadmapSection({
-    sectionKey: 'open',
-    title: 'Open / In Progress',
-    items: [],
-    subsections: /** @type {any} */ ('bad'),
-    isExpanded: true
-  }), {
-    name: 'TypeError',
-    message: /CRITICAL: opts\.subsections must be an Array when provided\./
-  });
-});
-
 test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual Progress - Happy Path & Failure Paths', async () => {
   // 1. Portfolio workspace headers omit P0/P1/P2 priority badges for reachable and unreachable workspaces
   const reachableHtml = renderProgramWorkspaceSection({
@@ -6635,9 +5890,7 @@ test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual 
   const editHtml = buildEditSessionForm({
     title: 'R59 Worker',
     issue: '#102',
-    issues: ['#102'],
-    roadmapItemId: 'R59',
-    roadmap: [{ id: 'R59', title: 'Remove Unused Portfolio Priorities', status: 'IN_PROGRESS' }]
+    issues: ['#102']
   });
   assert.match(editHtml, /class="form-group modal-top-title-group"/);
   assert.doesNotMatch(editHtml, /inp-ed-prog/);
@@ -6650,15 +5903,12 @@ test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual 
     'modal-body': { innerHTML: '' },
     'modal-overlay': { classList: { remove() {}, add() {} } },
     'inp-ed-title': { value: 'R59 Worker Updated' },
-    'inp-ed-rm': { value: 'R59' },
     'inp-ed-issue': { value: '#102' }
   };
   const confirmEdit = promptEditSession({
     doc: { getElementById: (id) => editElements[id] || null, querySelector: () => null },
-    sess: { conversationId: 'conv-r59', title: 'R59 Worker', roadmapItemId: 'R59', issues: ['#102'], progress: { percent: 45 } },
-    roadmap: [{ id: 'R59', title: 'Remove Unused Portfolio Priorities' }],
+    sess: { conversationId: 'conv-r59', title: 'R59 Worker', issues: ['#102'], progress: { percent: 45 } },
     escapeHtml: (s) => String(s || ''),
-    buildRoadmapOptions: () => '<option value="R59" selected>R59</option>',
     apiCall: async (_url, _method, body) => { editPayload = body; return { ok: true }; },
     onCompleted: () => {}
   });

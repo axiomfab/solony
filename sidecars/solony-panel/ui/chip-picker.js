@@ -1,30 +1,24 @@
 /**
- * Solony Reusable Multi-Select Chip & Searchable Picker Service (R36 / #74, #75).
+ * Solony Reusable Multi-Select Chip & Searchable Picker Service.
  *
  * Shared by both the Edit Worker Details modal (#74) and the Launch Worker Session modal (#75)
- * for selecting multiple Roadmap Milestones (`[⚑ R14 ×]`) and GitHub Issues (`[⊙ #12 ×]`)
- * with live search filtering, keyboard navigation, and direct `#123` entry.
+ * for selecting multiple GitHub Issues (`[⊙ #12 ×]`) with live search filtering,
+ * keyboard navigation, and direct `#123` entry.
  *
  * Pure HTML/filter functions + DOM controller, Node-testable via the `globalThis` IIFE pattern.
  */
 (function () {
   const root = typeof window !== 'undefined' ? window : globalThis;
 
-  const PICKER_KINDS = Object.freeze(['roadmap', 'issues']);
-  const ROADMAP_ID_RE = /^[A-Za-z][A-Za-z0-9._-]*$/;
+  const PICKER_KINDS = Object.freeze(['issues']);
 
   const FALLBACK_ISSUE_ICON = '⊙';
-  const FALLBACK_MILESTONE_SVG = '<svg class="meta-icon" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>';
   const FALLBACK_GIT_BRANCH_SVG = '<svg class="meta-icon git-icon-repo" data-git-icon="canonical" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
   const FALLBACK_GIT_WORKTREE_SVG = '<svg class="meta-icon git-icon-worktree" data-git-icon="worktree" viewBox="0 0 24 24"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><path d="M18 19c-2.8 0-5-2.2-5-5v8"/><circle cx="20" cy="19" r="2"/></svg>';
   const AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
 
   function getIssueIcon() {
     return (root.SolonyChipPopovers && root.SolonyChipPopovers.ISSUE_ICON) || FALLBACK_ISSUE_ICON;
-  }
-
-  function getMilestoneSvg() {
-    return (root.SolonyChipPopovers && root.SolonyChipPopovers.MILESTONE_SVG) || FALLBACK_MILESTONE_SVG;
   }
 
   function getGitBranchSvg() {
@@ -79,9 +73,9 @@
   }
 
   /**
-   * Normalizes picker values for `'roadmap'` (preserving selection order) or `'issues'` (sorted `#N`).
+   * Normalizes picker values for `'issues'` into sorted `#N` references.
    *
-   * @param {'roadmap'|'issues'} kind
+   * @param {'issues'} kind
    * @param {string|Array<string|number>|null|undefined} values
    * @returns {string[]}
    */
@@ -101,7 +95,7 @@
       for (let i = 0; i < values.length; i += 1) {
         const entry = values[i];
         if (entry === null || entry === undefined) continue;
-        if (kind === 'issues' && typeof entry === 'number') {
+        if (typeof entry === 'number') {
           if (!Number.isInteger(entry) || entry <= 0) {
             throw new Error(`CRITICAL: Invalid GitHub issue reference '${entry}'. Expected positive '#N' values.`);
           }
@@ -109,7 +103,7 @@
           continue;
         }
         if (typeof entry !== 'string') {
-          throw new TypeError(`CRITICAL: values[${i}] must be a string${kind === 'issues' ? ' or positive integer' : ''}.`);
+          throw new TypeError(`CRITICAL: values[${i}] must be a string or positive integer.`);
         }
         const trimmed = entry.trim();
         if (!trimmed) continue;
@@ -117,78 +111,23 @@
       }
     }
 
-    if (kind === 'issues') {
-      const nums = new Set();
-      for (const raw of rawParts) {
-        const parsed = parseDirectIssueToken(raw);
-        if (!parsed) {
-          throw new Error(`CRITICAL: Invalid GitHub issue reference '${raw.replace(/^\[+|\]+$/g, '')}'. Expected '#N' values.`);
-        }
-        nums.add(parsed.number);
-      }
-      return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
-    }
-
-    const seen = new Set();
-    const out = [];
-    for (const raw of rawParts) {
-      const cleaned = raw.replace(/^\[+|\]+$/g, '').trim();
-      if (!cleaned || !ROADMAP_ID_RE.test(cleaned)) {
-        throw new Error(`CRITICAL: Invalid roadmap milestone ID '${raw}'. Expected 'R<n>' or 'R<n>.<m>'.`);
-      }
-      const canonical = /^r\d/i.test(cleaned) ? `R${cleaned.slice(1)}` : cleaned;
-      const key = canonical.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push(canonical);
-      }
-    }
-    return out;
-  }
-
-  function extractInlineIssueNums(text) {
-    if (typeof text !== 'string' || !text.trim()) return [];
     const nums = new Set();
-    const re = /(?:https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/|(?:^|[^\w])(?:#|GH-|issue-))([1-9]\d*)\b/gi;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      const n = parseInt(m[1], 10);
-      if (Number.isInteger(n) && n > 0) nums.add(n);
+    for (const raw of rawParts) {
+      const parsed = parseDirectIssueToken(raw);
+      if (!parsed) {
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${raw.replace(/^\[+|\]+$/g, '')}'. Expected '#N' values.`);
+      }
+      nums.add(parsed.number);
     }
-    return [...nums].sort((a, b) => a - b);
+    return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
   }
 
-  function normalizeMilestoneStatus(rawStatus, done) {
-    if (done) return 'SHIPPED';
-    const s = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
-    if (s === 'SHIPPED' || s === 'IN_PROGRESS' || s === 'PLANNED') return s;
-    return 'PLANNED';
-  }
-
-  function extractInlineModelTag(rawText) {
+  function extractInlineBundleTag(rawText) {
     if (typeof rawText !== 'string') {
-      return { cleanText: '', recommendedModel: null, wave: null, bundle: null };
+      return { cleanText: '', bundle: null };
     }
-    let recommendedModel = null;
-    let wave = null;
     let bundle = null;
-    const strippedModel = rawText.replace(
-      /(`[^`]*`)|(\[\s*model:\s*([A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?)\s*\])/gi,
-      (_full, codeSpan, _modelToken, tag) => {
-        if (codeSpan !== undefined) return codeSpan;
-        recommendedModel = tag.trim().toLowerCase();
-        return '';
-      }
-    );
-    const strippedWave = strippedModel.replace(
-      /(`[^`]*`)|(\[\s*wave:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
-      (_full, codeSpan, _waveToken, tag) => {
-        if (codeSpan !== undefined) return codeSpan;
-        wave = tag.trim();
-        return '';
-      }
-    );
-    const stripped = strippedWave.replace(
+    const stripped = rawText.replace(
       /(`[^`]*`)|(\[\s*bundle:\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*\])/gi,
       (_full, codeSpan, _bundleToken, slug) => {
         if (codeSpan !== undefined) return codeSpan;
@@ -201,177 +140,7 @@
       .map((part) => (part.startsWith('`') && part.endsWith('`') ? part : part.replace(/[ \t]{2,}/g, ' ')))
       .join('')
       .trim();
-    return { cleanText, recommendedModel, wave, bundle };
-  }
-
-  /**
-   * Builds a flat searchable catalog of Roadmap Milestones and nested Sub-tasks.
-   *
-   * @param {Array<object>} roadmap
-   * @returns {Array<{ id: string, label: string, title: string, status: 'PLANNED'|'IN_PROGRESS'|'SHIPPED', isSubTask: boolean, parentId: string|null, linkedIssues: string[], recommendedModel: string|null }>}
-   */
-  function buildRoadmapPickerCatalog(roadmap) {
-    if (!Array.isArray(roadmap)) {
-      throw new TypeError('CRITICAL: roadmap must be an Array.');
-    }
-    const items = [];
-    const seen = new Set();
-
-    const collectLinked = (entry, fallbackNums = []) => {
-      const nums = new Set(fallbackNums);
-      for (const n of extractInlineIssueNums(`${entry.title || ''} ${entry.description || ''}`)) {
-        nums.add(n);
-      }
-      for (const li of Array.isArray(entry.linkedIssues) ? entry.linkedIssues : []) {
-        if (li && Number.isInteger(li.number) && li.number > 0) {
-          nums.add(li.number);
-        }
-      }
-      return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
-    };
-
-    for (const r of roadmap) {
-      if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id.trim()) continue;
-      const id = r.id.trim();
-      const key = id.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const directIssues = collectLinked(r);
-      const subTasks = Array.isArray(r.subTasks) ? r.subTasks : [];
-      let parentLinked = directIssues;
-      if (parentLinked.length === 0 && subTasks.length > 0) {
-        const subNums = new Set();
-        for (const st of subTasks) {
-          if (!st || typeof st !== 'object') continue;
-          for (const ref of collectLinked(st)) {
-            subNums.add(parseInt(ref.slice(1), 10));
-          }
-        }
-        parentLinked = [...subNums].sort((a, b) => a - b).map((n) => `#${n}`);
-      }
-
-      const parsedParentModel = extractInlineModelTag(String(r.title || ''));
-      const parentRecommendedModel = (typeof r.recommendedModel === 'string' && r.recommendedModel.trim())
-        ? r.recommendedModel.trim().toLowerCase()
-        : parsedParentModel.recommendedModel;
-      const cleanTitle = parsedParentModel.cleanText
-        .replace(/(?:\s*\[#\d+\])+\s*$/g, '')
-        .trim();
-
-      items.push({
-        id,
-        label: id,
-        title: cleanTitle || parsedParentModel.cleanText,
-        status: normalizeMilestoneStatus(r.status, false),
-        isSubTask: false,
-        parentId: null,
-        linkedIssues: parentLinked,
-        recommendedModel: parentRecommendedModel || null
-      });
-
-      const directParentNums = directIssues.map((ref) => parseInt(ref.slice(1), 10));
-      for (const st of subTasks) {
-        if (!st || typeof st !== 'object' || typeof st.id !== 'string' || !st.id.trim()) continue;
-        const stId = st.id.trim();
-        const stKey = stId.toLowerCase();
-        if (seen.has(stKey)) continue;
-        seen.add(stKey);
-        const stOwn = collectLinked(st);
-        const stLinked = stOwn.length > 0 ? stOwn : directParentNums.map((n) => `#${n}`);
-        const parsedSubTitleModel = extractInlineModelTag(String(st.title || ''));
-        const parsedSubDescModel = extractInlineModelTag(String(st.description || ''));
-        const stOwnModel = (typeof st.recommendedModel === 'string' && st.recommendedModel.trim())
-          ? st.recommendedModel.trim().toLowerCase()
-          : (parsedSubTitleModel.recommendedModel || parsedSubDescModel.recommendedModel);
-        const stTitle = parsedSubTitleModel.cleanText
-          .replace(/(?:\s*\[#\d+\])+\s*$/g, '')
-          .trim();
-        items.push({
-          id: stId,
-          label: stId,
-          title: stTitle || parsedSubTitleModel.cleanText,
-          status: normalizeMilestoneStatus(st.status, Boolean(st.done || st.progressPercent === 100)),
-          isSubTask: true,
-          parentId: id,
-          linkedIssues: stLinked,
-          recommendedModel: stOwnModel || parentRecommendedModel || null
-        });
-      }
-    }
-    return items;
-  }
-
-  /**
-   * Resolves all deduplicated `#N` GitHub issues linked to one or more roadmap milestone/sub-task IDs.
-   *
-   * @param {Array<object>} roadmap
-   * @param {Array<string>|string|null|undefined} milestoneIds
-   * @returns {string[]}
-   */
-  function extractMilestoneLinkedIssueRefs(roadmap, milestoneIds) {
-    const catalog = buildRoadmapPickerCatalog(roadmap);
-    const ids = normalizePickerValues('roadmap', milestoneIds);
-    if (ids.length === 0) return [];
-    const byId = new Map(catalog.map((item) => [item.id.toLowerCase(), item]));
-    const nums = new Set();
-    for (const id of ids) {
-      const hit = byId.get(id.toLowerCase());
-      if (!hit) continue;
-      for (const ref of hit.linkedIssues || []) {
-        const parsed = parseDirectIssueToken(ref);
-        if (parsed) nums.add(parsed.number);
-      }
-    }
-    return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
-  }
-
-  /**
-   * Filters roadmap catalog entries by search query (`R#` ID or title), excluding already-selected IDs.
-   *
-   * @param {Array<object>} catalog
-   * @param {string} query
-   * @param {Array<string>} [selectedIds=[]]
-   * @returns {Array<object>}
-   */
-  function filterRoadmapPickerItems(catalog, query, selectedIds = []) {
-    if (!Array.isArray(catalog)) {
-      throw new TypeError('CRITICAL: catalog must be an Array.');
-    }
-    if (typeof query !== 'string') {
-      throw new TypeError('CRITICAL: query must be a string.');
-    }
-    if (!Array.isArray(selectedIds)) {
-      throw new TypeError('CRITICAL: selectedIds must be an Array.');
-    }
-
-    const selectedSet = new Set(selectedIds.filter((s) => typeof s === 'string').map((s) => s.trim().toLowerCase()));
-    const q = query.trim().toLowerCase().replace(/^\[+|\]+$/g, '');
-    const qWithR = /^\d+(?:\.\d+)*$/.test(q) ? `r${q}` : q;
-
-    const candidates = catalog.filter((item) => {
-      if (!item || typeof item.id !== 'string') return false;
-      const idLower = item.id.toLowerCase();
-      if (selectedSet.has(idLower)) return false;
-      if (!q) return true;
-      const titleLower = String(item.title || '').toLowerCase();
-      return idLower.includes(q) || idLower.includes(qWithR) || titleLower.includes(q);
-    });
-
-    return [...candidates].sort((a, b) => {
-      if (q) {
-        const aExact = a.id.toLowerCase() === q || a.id.toLowerCase() === qWithR;
-        const bExact = b.id.toLowerCase() === q || b.id.toLowerCase() === qWithR;
-        if (aExact !== bExact) return aExact ? -1 : 1;
-        const aPrefix = a.id.toLowerCase().startsWith(qWithR);
-        const bPrefix = b.id.toLowerCase().startsWith(qWithR);
-        if (aPrefix !== bPrefix) return aPrefix ? -1 : 1;
-      }
-      const aShipped = a.status === 'SHIPPED';
-      const bShipped = b.status === 'SHIPPED';
-      if (aShipped !== bShipped) return aShipped ? 1 : -1;
-      return 0;
-    });
+    return { cleanText, bundle };
   }
 
   const ISSUE_MODEL_TAG_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
@@ -439,7 +208,7 @@
       const rawState = typeof iss.state === 'string' ? iss.state.trim().toUpperCase() : 'OPEN';
       const state = rawState === 'CLOSED' ? 'CLOSED' : 'OPEN';
       const rawTitle = typeof iss.title === 'string' && iss.title.trim() !== `#${num}` ? iss.title.trim() : '';
-      const parsedInline = extractInlineModelTag(rawTitle);
+      const parsedInline = extractInlineBundleTag(rawTitle);
       const parsedLabels = extractIssueLabelsMeta(iss.labels);
       const explicitModel = (typeof iss.recommendedModel === 'string' && ISSUE_MODEL_TAG_SYNTAX_RE.test(iss.recommendedModel.trim().toLowerCase()))
         ? iss.recommendedModel.trim().toLowerCase()
@@ -463,8 +232,8 @@
         state,
         type,
         url,
-        recommendedModel: parsedLabels.recommendedModel || explicitModel || parsedInline.recommendedModel || null,
-        wave: parsedLabels.wave || explicitWave || parsedInline.wave || null,
+        recommendedModel: parsedLabels.recommendedModel || explicitModel || null,
+        wave: parsedLabels.wave || explicitWave || null,
         bundle: parsedLabels.bundle || explicitBundle || parsedInline.bundle || null,
         executionMode: parsedLabels.executionMode || explicitMode || null
       });
@@ -556,9 +325,9 @@
   }
 
   /**
-   * Renders removable chip pills (`[⚑ R14 ×]`, `[⊙ #12 ×]`) for the currently selected items.
+   * Renders removable chip pills (`[⊙ #12 ×]`) for the currently selected items.
    *
-   * @param {'roadmap'|'issues'} kind
+   * @param {'issues'} kind
    * @param {string[]} selectedValues
    * @param {Array<object>} [catalog=[]]
    * @returns {string}
@@ -572,7 +341,6 @@
       throw new TypeError('CRITICAL: catalog must be an Array.');
     }
 
-    const milestoneSvg = getMilestoneSvg();
     const issueIcon = getIssueIcon();
     const byId = new Map(catalog.map((c) => [String(c.id || '').toLowerCase(), c]));
 
@@ -580,11 +348,6 @@
       const val = String(rawVal || '').trim();
       if (!val) return '';
       const meta = byId.get(val.toLowerCase()) || null;
-      if (kind === 'roadmap') {
-        const isShipped = Boolean(meta && meta.status === 'SHIPPED');
-        const tooltip = meta && meta.title ? `${val}: ${meta.title}` : `Milestone ${val}`;
-        return `<span class="modal-picker-chip chip-kind-roadmap${isShipped ? ' is-shipped' : ''}" data-picker-chip="${escapeHtml(val)}" title="${escapeHtml(tooltip)}">${milestoneSvg}<span class="modal-chip-label">${escapeHtml(val)}</span><button type="button" class="modal-chip-remove" data-chip-remove="${escapeHtml(val)}" aria-label="Remove ${escapeHtml(val)}" title="Remove ${escapeHtml(val)}">×</button></span>`;
-      }
       const isClosed = Boolean(meta && meta.state === 'CLOSED');
       const tooltip = meta && meta.title && !meta.isDirectEntry
         ? `${val}${isClosed ? ' [CLOSED]' : ''}: ${meta.title}`
@@ -596,7 +359,7 @@
   /**
    * Renders the searchable autocomplete dropdown option list HTML.
    *
-   * @param {'roadmap'|'issues'} kind
+   * @param {'issues'} kind
    * @param {Array<object>} items
    * @param {number} [activeIndex=0]
    * @param {string} [emptyHint='No matching items']
@@ -611,20 +374,11 @@
       return `<div class="chip-picker-empty">${escapeHtml(emptyHint)}</div>`;
     }
 
-    const milestoneSvg = getMilestoneSvg();
     const issueIcon = getIssueIcon();
     const clampedIdx = Math.max(0, Math.min(items.length - 1, Number(activeIndex) || 0));
 
     return items.slice(0, 40).map((item, idx) => {
       const isFocused = idx === clampedIdx;
-      if (kind === 'roadmap') {
-        const isShipped = item.status === 'SHIPPED';
-        const isInProg = item.status === 'IN_PROGRESS';
-        const statusDotCls = isShipped ? 'is-shipped' : (isInProg ? 'is-in-progress' : 'is-planned');
-        const subPrefix = item.isSubTask ? '<span class="picker-subtask-indent" aria-hidden="true">↳</span>' : '';
-        return `<button type="button" role="option" aria-selected="${isFocused ? 'true' : 'false'}" class="chip-picker-option kind-roadmap${isFocused ? ' is-active' : ''}${isShipped ? ' is-shipped' : ''}${item.isSubTask ? ' is-subtask' : ''}" data-picker-option="${escapeHtml(item.id)}">${subPrefix}<span class="picker-opt-icon">${milestoneSvg}</span><code class="picker-opt-code">${escapeHtml(item.id)}</code><span class="picker-opt-title" title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || item.id)}</span><span class="picker-opt-status ${statusDotCls}">${isShipped ? 'Shipped' : (isInProg ? 'Active' : '')}</span></button>`;
-      }
-
       const isClosed = item.state === 'CLOSED';
       const badgeHtml = item.isDirectEntry
         ? '<span class="picker-opt-badge is-direct">+ Add</span>'
@@ -640,7 +394,7 @@
    * Builds the HTML markup for a multi-select chip + searchable picker field.
    *
    * @param {{
-   *   kind: 'roadmap'|'issues',
+   *   kind: 'issues',
    *   pickerId: string,
    *   valueInputId: string,
    *   searchInputId?: string,
@@ -667,9 +421,7 @@
       : `${valueInputId}-search`;
     const selected = normalizePickerValues(config.kind, config.selectedValues || []);
     const catalog = Array.isArray(config.catalog) ? config.catalog : [];
-    const defaultPlaceholder = config.kind === 'roadmap'
-      ? 'Search R# or milestone title…'
-      : 'Search #issue, title, or type #123…';
+    const defaultPlaceholder = 'Search #issue, title, or type #123…';
     const placeholder = typeof config.placeholder === 'string' ? config.placeholder : defaultPlaceholder;
     const joinedVal = selected.join(', ');
     const chipsHtml = renderSelectedChipsHtml(config.kind, selected, catalog);
@@ -692,7 +444,7 @@
    *
    * @param {object} doc
    * @param {{
-   *   kind: 'roadmap'|'issues',
+   *   kind: 'issues',
    *   pickerId: string,
    *   valueInputId: string,
    *   searchInputId?: string,
@@ -700,17 +452,6 @@
    *   catalog?: Array<object>,
    *   onChange?: (selected: string[], meta: { action: string, value?: string }) => void
    * }} config
-   * @returns {{
-   *   getSelected: () => string[],
-   *   setSelected: (nextValues: string[]|string, meta?: { action?: string, silent?: boolean }) => string[],
-   *   addValue: (val: string) => string[],
-   *   removeValue: (val: string) => string[],
-   *   updateCatalog: (nextCatalog: Array<object>) => void,
-   *   setQuery: (query: string) => Array<object>,
-   *   commitPendingInput: () => string[],
-   *   openDropdown: () => void,
-   *   closeDropdown: () => void
-   * }}
    */
   function mountChipPicker(doc, config) {
     if (!doc || typeof doc.getElementById !== 'function') {
@@ -750,9 +491,7 @@
       dropdownEl: doc.getElementById(`dropdown-${pickerId}`)
     });
 
-    const getFiltered = () => (kind === 'roadmap'
-      ? filterRoadmapPickerItems(catalog, query, selected)
-      : filterIssuePickerItems(catalog, query, selected));
+    const getFiltered = () => filterIssuePickerItems(catalog, query, selected);
 
     const bindRemoveButtons = (chipsEl) => {
       if (!chipsEl || typeof chipsEl.querySelectorAll !== 'function') return;
@@ -808,9 +547,9 @@
       if (!dropdownEl) return [];
       const items = getFiltered();
       if (activeIndex >= items.length) activeIndex = Math.max(0, items.length - 1);
-      const emptyHint = kind === 'roadmap'
-        ? (catalog.length === 0 ? 'No roadmap milestones defined' : 'No matching roadmap items')
-        : (query.trim() ? 'No matching issues — type #123 to link directly' : 'No cached open issues — type #123 to link directly');
+      const emptyHint = query.trim()
+        ? 'No matching issues — type #123 to link directly'
+        : 'No cached open issues — type #123 to link directly';
       dropdownEl.innerHTML = renderDropdownOptionsHtml(kind, items, activeIndex, emptyHint);
       if (dropdownEl.classList) {
         if (isOpen && typeof dropdownEl.classList.remove === 'function') dropdownEl.classList.remove('hidden');
@@ -913,25 +652,7 @@
       const rawPending = searchEl && typeof searchEl.value === 'string' ? searchEl.value.trim() : query.trim();
       if (!rawPending) return getSelected();
 
-      if (kind === 'issues') {
-        const merged = normalizePickerValues('issues', [...getSelected(), rawPending]);
-        selected = merged;
-        interactivelyMutated = true;
-        if (searchEl) searchEl.value = '';
-        query = '';
-        renderChips();
-        return [...selected];
-      }
-
-      const items = filterRoadmapPickerItems(catalog, rawPending, getSelected());
-      const exact = items.find((i) => i.id.toLowerCase() === rawPending.toLowerCase() || i.id.toLowerCase() === `r${rawPending.toLowerCase()}`);
-      if (exact) {
-        addValue(exact.id);
-        if (searchEl) searchEl.value = '';
-        query = '';
-        return [...selected];
-      }
-      const merged = normalizePickerValues('roadmap', [...getSelected(), rawPending]);
+      const merged = normalizePickerValues('issues', [...getSelected(), rawPending]);
       selected = merged;
       interactivelyMutated = true;
       if (searchEl) searchEl.value = '';
@@ -1031,14 +752,10 @@
     PICKER_KINDS,
     AI_MODEL_SVG,
     getIssueIcon,
-    getMilestoneSvg,
     getGitBranchSvg,
     getGitWorktreeSvg,
     parseDirectIssueToken,
     normalizePickerValues,
-    buildRoadmapPickerCatalog,
-    extractMilestoneLinkedIssueRefs,
-    filterRoadmapPickerItems,
     buildIssuePickerCatalog,
     filterIssuePickerItems,
     renderSelectedChipsHtml,

@@ -183,26 +183,9 @@
     return null;
   }
 
-  function buildAddMilestoneForm(nextNum) {
-    if (typeof nextNum !== 'number' || !Number.isInteger(nextNum) || nextNum < 1) {
-      throw new TypeError('CRITICAL: nextNum must be a positive integer.');
-    }
-    return `<div class="form-group"><label>ID</label><input id="inp-rm-id" value="R${nextNum}" /></div>
-            <div class="form-group"><label>Title</label><input id="inp-rm-title" placeholder="Milestone title" /></div>
-            <div class="form-group"><label>Target Date / Window</label><input id="inp-rm-date" placeholder="2026-12-31 or Q4 2026" /></div>`;
-  }
-
-  function extractSelectedFromOptionsHtml(roadmapOptionsHtml) {
-    if (typeof roadmapOptionsHtml !== 'string' || !roadmapOptionsHtml.trim()) return [];
-    const match = roadmapOptionsHtml.match(/<option[^>]*value="([^"]+)"[^>]*\bselected\b/i)
-      || roadmapOptionsHtml.match(/<option[^>]*\bselected\b[^>]*value="([^"]+)"/i);
-    return match && match[1] && match[1].trim() ? [match[1].trim()] : [];
-  }
-
   /**
-   * Builds the redesigned Edit Worker Details modal HTML (#74) with matching worker-card
-   * Roadmap (`MILESTONE_SVG`) and Issue (`ISSUE_ICON`) icons, removable multi-select chips,
-   * and searchable autocomplete pickers.
+   * Builds the Edit Worker Details modal HTML (#74) with matching worker-card
+   * Issue (`ISSUE_ICON`) icon, removable multi-select chips, and searchable autocomplete picker.
    *
    * @param {object} params
    * @returns {string}
@@ -214,32 +197,21 @@
     if (
       typeof params.title !== 'string' ||
       (params.issue !== undefined && typeof params.issue !== 'string') ||
-      (params.roadmapOptionsHtml !== undefined && typeof params.roadmapOptionsHtml !== 'string') ||
-      (params.issue === undefined && !Array.isArray(params.issues)) ||
-      (params.roadmapOptionsHtml === undefined && !Array.isArray(params.roadmap))
+      (params.issues !== undefined && !Array.isArray(params.issues)) ||
+      (params.issue === undefined && !Array.isArray(params.issues))
     ) {
-      throw new TypeError('CRITICAL: title, issue, and roadmapOptionsHtml must be strings.');
+      throw new TypeError('CRITICAL: title and issue/issues must be valid.');
     }
     if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
       throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
     }
 
     const chipPicker = requireChipPicker();
-    const milestoneSvg = chipPicker.getMilestoneSvg();
     const issueIcon = chipPicker.getIssueIcon();
 
-    const roadmapCatalog = Array.isArray(params.roadmapCatalog)
-      ? params.roadmapCatalog
-      : chipPicker.buildRoadmapPickerCatalog(Array.isArray(params.roadmap) ? params.roadmap : []);
     const issueCatalog = Array.isArray(params.issueCatalog)
       ? params.issueCatalog
       : chipPicker.buildIssuePickerCatalog(Array.isArray(params.issuesCatalog) ? params.issuesCatalog : []);
-
-    const selectedRoadmapIds = Array.isArray(params.roadmapItemIds)
-      ? chipPicker.normalizePickerValues('roadmap', params.roadmapItemIds)
-      : (typeof params.roadmapItemId === 'string' && params.roadmapItemId.trim()
-          ? chipPicker.normalizePickerValues('roadmap', [params.roadmapItemId])
-          : extractSelectedFromOptionsHtml(params.roadmapOptionsHtml));
 
     const selectedIssues = Array.isArray(params.issues)
       ? chipPicker.normalizePickerValues('issues', params.issues)
@@ -249,16 +221,6 @@
     const errorHtml = errMsg
       ? `<div class="git-dropdown-error" id="edit-session-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
       : `<div class="git-dropdown-error hidden" id="edit-session-error" role="alert" style="margin-bottom:10px"></div>`;
-
-    const roadmapPickerHtml = chipPicker.renderChipPickerHtml({
-      kind: 'roadmap',
-      pickerId: 'ed-rm',
-      valueInputId: 'inp-ed-rm',
-      searchInputId: 'inp-ed-rm-search',
-      selectedValues: selectedRoadmapIds,
-      catalog: roadmapCatalog,
-      placeholder: 'Search R# or milestone title…'
-    });
 
     const issuePickerHtml = chipPicker.renderChipPickerHtml({
       kind: 'issues',
@@ -275,13 +237,6 @@
       <div class="form-group modal-top-title-group">
         <label for="inp-ed-title">Worker Title</label>
         <input id="inp-ed-title" value="${params.title}" placeholder="Worker session title" />
-      </div>
-      <div class="modal-section section-roadmap">
-        <div class="modal-section-header tone-roadmap">
-          <span class="modal-section-icon">${milestoneSvg}</span>
-          <span>Roadmap Milestones</span>
-        </div>
-        ${roadmapPickerHtml}
       </div>
       <div class="modal-section section-issues">
         <div class="modal-section-header tone-issues">
@@ -372,7 +327,7 @@
   }
 
   /**
-   * Resolves a roadmap `[model:<tag>]` shorthand alias or exact model ID against `availableModels`,
+   * Resolves a `model:<tag>` shorthand alias or exact model ID against `availableModels`,
    * defaulting family-only tags (`hydrogen`, `carbon`, `argon`, `flash`, `opus`, `sonnet`) to `Medium`
    * in the latest discovered family version.
    *
@@ -473,77 +428,6 @@
     return latestPool[0].id;
   }
 
-  /**
-   * Resolves the first matching `recommendedModel` details (milestoneId, tag, modelId, modelLabel)
-   * across selected roadmap milestone/subtask IDs.
-   *
-   * @param {Array<object>} roadmapOrCatalog
-   * @param {Array<string>} milestoneIds
-   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
-   * @returns {{ milestoneId: string, tag: string, modelId: string, modelLabel: string }|null}
-   */
-  function resolveRecommendedModelDetailsForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
-    if (!Array.isArray(roadmapOrCatalog)) {
-      throw new TypeError('CRITICAL: roadmapOrCatalog must be an Array.');
-    }
-    if (!Array.isArray(milestoneIds)) {
-      throw new TypeError('CRITICAL: milestoneIds must be an Array.');
-    }
-    if (!Array.isArray(availableModels)) {
-      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
-    }
-    if (milestoneIds.length === 0 || roadmapOrCatalog.length === 0) return null;
-
-    const effectiveModels = availableModels.length > 0 ? availableModels : FALLBACK_AGY_MODELS;
-    const hasNestedSubs = roadmapOrCatalog.some((entry) => entry && Array.isArray(entry.subTasks));
-    const catalog = hasNestedSubs
-      ? requireChipPicker().buildRoadmapPickerCatalog(roadmapOrCatalog)
-      : roadmapOrCatalog;
-    const byId = new Map();
-    for (const entry of catalog) {
-      if (entry && typeof entry.id === 'string' && entry.id.trim()) {
-        byId.set(entry.id.trim().toLowerCase(), entry);
-      }
-    }
-
-    for (const rawId of milestoneIds) {
-      if (typeof rawId !== 'string' || !rawId.trim()) continue;
-      const entry = byId.get(rawId.trim().toLowerCase());
-      if (!entry) continue;
-      const recTag = typeof entry.recommendedModel === 'string' ? entry.recommendedModel.trim() : '';
-      if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
-      const resolved = resolveModelIdForTag(recTag, effectiveModels);
-      if (resolved) {
-        const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
-        const modelLabel = resolved === 'default'
-          ? 'Workspace Default'
-          : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
-              ? matchedModel.label.trim()
-              : resolved);
-        return {
-          milestoneId: entry.id.trim(),
-          tag: recTag.toLowerCase(),
-          modelId: resolved,
-          modelLabel
-        };
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Resolves the first matching `recommendedModel` ID across selected roadmap milestone/subtask IDs.
-   *
-   * @param {Array<object>} roadmapOrCatalog
-   * @param {Array<string>} milestoneIds
-   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
-   * @returns {string|null}
-   */
-  function resolveRecommendedModelForMilestones(roadmapOrCatalog, milestoneIds, availableModels = FALLBACK_AGY_MODELS) {
-    const details = resolveRecommendedModelDetailsForMilestones(roadmapOrCatalog, milestoneIds, availableModels);
-    return details ? details.modelId : null;
-  }
-
   function rankModalModelComplexity(modelTagOrId) {
     if (typeof modelTagOrId !== 'string' || !modelTagOrId.trim()) return 0;
     const clean = modelTagOrId.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
@@ -568,13 +452,13 @@
   }
 
   /**
-   * Resolves the highest-complexity matching `recommendedModel` details (from GitHub `model:<tag>` label
-   * or inline `[model:<tag>]` tag) across selected GitHub issue references (`#108`, `108`).
+   * Resolves the highest-complexity matching `recommendedModel` details (from GitHub `model:<tag>` label)
+   * across selected GitHub issue references (`#108`, `108`).
    *
    * @param {Array<object>} issuesOrCatalog
    * @param {Array<string|number>} issueRefs
    * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
-   * @returns {{ sourceKind: 'issue', issueId: string, milestoneId: string, tag: string, modelId: string, modelLabel: string }|null}
+   * @returns {{ sourceKind: 'issue', issueId: string, tag: string, modelId: string, modelLabel: string }|null}
    */
   function resolveRecommendedModelDetailsForIssues(issuesOrCatalog, issueRefs, availableModels = FALLBACK_AGY_MODELS) {
     if (!Array.isArray(issuesOrCatalog)) {
@@ -629,7 +513,6 @@
           bestDetails = {
             sourceKind: 'issue',
             issueId,
-            milestoneId: issueId,
             tag: recTag.toLowerCase(),
             modelId: resolved,
             modelLabel
@@ -641,7 +524,7 @@
   }
 
   /**
-   * Resolves the first matching `recommendedModel` ID across selected GitHub issue references.
+   * Resolves the recommended `modelId` across selected GitHub issue references.
    *
    * @param {Array<object>} issuesOrCatalog
    * @param {Array<string|number>} issueRefs
@@ -698,9 +581,9 @@
   }
 
   /**
-   * Computes the visual badge and select-highlight state for a roadmap- or issue-recommended AI model.
+   * Computes the visual badge and select-highlight state for an issue-recommended AI model.
    *
-   * @param {{ sourceKind?: 'roadmap'|'issue', issueId?: string, milestoneId: string, tag: string, modelId: string, modelLabel?: string }|null} recommendedInfo
+   * @param {{ sourceKind?: 'issue', issueId: string, tag: string, modelId: string, modelLabel?: string }|null} recommendedInfo
    * @param {string} currentModelId
    * @returns {{ mode: 'none'|'preselected'|'overridden', isPreselected: boolean, isOverridden: boolean, text: string, tooltip: string, className: string }}
    */
@@ -721,10 +604,9 @@
         className: 'lw-model-badge hidden'
       };
     }
-    const sourceRef = recommendedInfo.issueId || recommendedInfo.milestoneId;
-    const isIssueSource = recommendedInfo.sourceKind === 'issue' || String(sourceRef || '').startsWith('#');
-    const iconPrefix = isIssueSource ? '\u2299' : '\u2691';
-    const tagDisplay = isIssueSource ? `label model:${recommendedInfo.tag}` : `[model:${recommendedInfo.tag}]`;
+    const sourceRef = recommendedInfo.issueId;
+    const iconPrefix = '\u2299';
+    const tagDisplay = `label model:${recommendedInfo.tag}`;
     const normalizedCurrent = typeof currentModelId === 'string' ? currentModelId.trim() : '';
     const isMatch = normalizedCurrent === recommendedInfo.modelId.trim();
     if (isMatch) {
@@ -766,9 +648,9 @@
   }
 
   /**
-   * Builds the redesigned Launch Worker Session modal HTML (#75) with matching worker-card
-   * icons (`MILESTONE_SVG`, `ISSUE_ICON`, `GIT_WORKTREE_SVG` / `GIT_BRANCH_SVG`, `AI_MODEL_SVG`),
-   * reusable Roadmap & Issues chip pickers, Git section, and AI Model & Instructions section.
+   * Builds the Launch Worker Session modal HTML (#75) with matching worker-card
+   * icons (`ISSUE_ICON`, `GIT_WORKTREE_SVG` / `GIT_BRANCH_SVG`, `AI_MODEL_SVG`),
+   * reusable Issues chip picker, Git section, and AI Model & Instructions section.
    *
    * @param {object} params
    * @returns {string}
@@ -777,36 +659,25 @@
     if (!params || typeof params !== 'object' || Array.isArray(params)) {
       throw new TypeError('CRITICAL: params must be a non-null object.');
     }
-    if (
-      typeof params.title !== 'string' ||
-      (params.roadmapOptionsHtml !== undefined && typeof params.roadmapOptionsHtml !== 'string') ||
-      (params.roadmapOptionsHtml === undefined && !Array.isArray(params.roadmap))
-    ) {
-      throw new TypeError('CRITICAL: title and roadmapOptionsHtml must be strings.');
+    if (typeof params.title !== 'string') {
+      throw new TypeError('CRITICAL: params.title must be a string.');
+    }
+    if (params.issues !== undefined && !Array.isArray(params.issues)) {
+      throw new TypeError('CRITICAL: params.issues must be an Array when provided.');
     }
     if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
       throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
     }
 
     const chipPicker = requireChipPicker();
-    const milestoneSvg = chipPicker.getMilestoneSvg();
     const issueIcon = chipPicker.getIssueIcon();
     const gitWorktreeSvg = chipPicker.getGitWorktreeSvg();
     const gitBranchSvg = chipPicker.getGitBranchSvg();
     const aiModelSvg = chipPicker.AI_MODEL_SVG;
 
-    const roadmapCatalog = Array.isArray(params.roadmapCatalog)
-      ? params.roadmapCatalog
-      : chipPicker.buildRoadmapPickerCatalog(Array.isArray(params.roadmap) ? params.roadmap : []);
     const issueCatalog = Array.isArray(params.issueCatalog)
       ? params.issueCatalog
       : chipPicker.buildIssuePickerCatalog(Array.isArray(params.issuesCatalog) ? params.issuesCatalog : []);
-
-    const selectedRoadmapIds = Array.isArray(params.roadmapItemIds)
-      ? chipPicker.normalizePickerValues('roadmap', params.roadmapItemIds)
-      : (typeof params.roadmapItemId === 'string' && params.roadmapItemId.trim()
-          ? chipPicker.normalizePickerValues('roadmap', [params.roadmapItemId])
-          : extractSelectedFromOptionsHtml(params.roadmapOptionsHtml));
 
     const selectedIssues = Array.isArray(params.issues)
       ? chipPicker.normalizePickerValues('issues', params.issues)
@@ -820,8 +691,7 @@
     const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
       ? params.availableModels
       : FALLBACK_AGY_MODELS;
-    const recommendedModelInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels)
-      || resolveRecommendedModelDetailsForIssues(issueCatalog, selectedIssues, effectiveModels);
+    const recommendedModelInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, selectedIssues, effectiveModels);
     const recommendedModelId = recommendedModelInfo ? recommendedModelInfo.modelId : null;
     const selectedModelId = recommendedModelId || params.activeModelId || effectiveModels[0].id;
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
@@ -839,16 +709,6 @@
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
       : `<div class="git-dropdown-error hidden" id="launch-worker-error" role="alert" style="margin-bottom:10px"></div>`;
 
-    const roadmapPickerHtml = chipPicker.renderChipPickerHtml({
-      kind: 'roadmap',
-      pickerId: 'lw-rm',
-      valueInputId: 'inp-lw-rm',
-      searchInputId: 'inp-lw-rm-search',
-      selectedValues: selectedRoadmapIds,
-      catalog: roadmapCatalog,
-      placeholder: 'Search R# or milestone title…'
-    });
-
     const issuePickerHtml = chipPicker.renderChipPickerHtml({
       kind: 'issues',
       pickerId: 'lw-issue',
@@ -864,13 +724,6 @@
       <div class="form-group modal-top-title-group">
         <label for="inp-lw-title">Worker Session Title / Focus</label>
         <input id="inp-lw-title" value="${params.title}" placeholder="Worker session title" />
-      </div>
-      <div class="modal-section section-roadmap">
-        <div class="modal-section-header tone-roadmap">
-          <span class="modal-section-icon">${milestoneSvg}</span>
-          <span>Roadmap Items</span>
-        </div>
-        ${roadmapPickerHtml}
       </div>
       <div class="modal-section section-issues">
         <div class="modal-section-header tone-issues">
@@ -908,7 +761,7 @@
               <label for="inp-lw-model">AI Model</label>
               <span id="lw-model-badge" class="${badgeState.className}" title="${escapeAttrHtml(badgeState.tooltip)}"${badgeActionAttrs}>${escapeAttrHtml(badgeState.text)}</span>
             </div>
-            <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-roadmap-preselected"' : ''}>${modelOptionsHtml}</select>
+            <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-model-preselected"' : ''}>${modelOptionsHtml}</select>
           </div>
           <div class="form-group" style="min-width:0;margin-bottom:0">
             <label for="inp-lw-mode">Execution Mode</label>
@@ -928,21 +781,8 @@
     `;
   }
 
-  function promptAddMilestone(ctx) {
-    const { doc, roadmap, apiCall, onCompleted } = ctx;
-    return openModal(doc, 'Add Roadmap Milestone', buildAddMilestoneForm((roadmap || []).length + 1), async () => {
-      const id = doc.getElementById('inp-rm-id').value;
-      const title = doc.getElementById('inp-rm-title').value;
-      const targetDate = doc.getElementById('inp-rm-date').value;
-      const nextState = await apiCall('/api/roadmap', 'POST', { id, title, status: 'IN_PROGRESS', targetDate });
-      closeModal(doc);
-      onCompleted(nextState);
-    });
-  }
-
   /**
-   * Opens the redesigned Edit Worker Details modal (#74) with multi-select Roadmap & Issue
-   * chips, live search pickers, and multi-milestone persistence (`roadmapItemIds` + `roadmapItemId`).
+   * Opens the Edit Worker Details modal (#74) with multi-select Issue chips and live search picker.
    *
    * @param {object} ctx
    * @returns {Function}
@@ -951,7 +791,7 @@
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
     }
-    const { doc, sess, roadmap, issues: workspaceIssues, escapeHtml, buildRoadmapOptions, apiCall, loadIssues, onCompleted, onError } = ctx;
+    const { doc, sess, issues: workspaceIssues, escapeHtml, apiCall, loadIssues, onCompleted, onError } = ctx;
     assertDocument(doc);
     if (!sess || typeof sess !== 'object' || typeof sess.conversationId !== 'string' || !sess.conversationId.trim()) {
       throw new TypeError('CRITICAL: ctx.sess with a valid conversationId is required.');
@@ -963,17 +803,11 @@
     const chipPicker = requireChipPicker();
     const convId = sess.conversationId;
     const rawCurrentTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
-    const initialRoadmapIds = (root.SolonyChipPopovers && typeof root.SolonyChipPopovers.resolveSessionRoadmapItems === 'function')
-      ? root.SolonyChipPopovers.resolveSessionRoadmapItems(sess)
-      : chipPicker.normalizePickerValues('roadmap', sess.roadmapItemIds || sess.roadmapItemId || []);
     const prefillIssueList = (Array.isArray(sess.issues) && sess.issues.length > 0)
       ? chipPicker.normalizePickerValues('issues', sess.issues)
       : chipPicker.normalizePickerValues('issues', sess.issue || '');
     const currentTitle = (root.SolonyCards && typeof root.SolonyCards.formatCardDisplayTitle === 'function')
       ? root.SolonyCards.formatCardDisplayTitle(rawCurrentTitle, {
-          stripMilestone: initialRoadmapIds.length > 0,
-          roadmapItemId: initialRoadmapIds[0] || sess.roadmapItemId || null,
-          roadmapItemIds: initialRoadmapIds,
           stripIssue: prefillIssueList.length > 0,
           issue: sess.issue,
           issues: prefillIssueList
@@ -981,22 +815,16 @@
       : rawCurrentTitle;
     const prefillIssue = prefillIssueList.join(', ');
 
-    const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(Array.isArray(roadmap) ? roadmap : []);
     const issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
     const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
-    const rmOptsHtml = typeof buildRoadmapOptions === 'function' ? buildRoadmapOptions(roadmap, initialRoadmapIds[0] || '') : '';
 
     const html = buildEditSessionForm({
       title: escFn(currentTitle),
-      roadmapOptionsHtml: rmOptsHtml,
-      roadmapCatalog,
       issueCatalog,
-      roadmapItemIds: initialRoadmapIds,
       issues: prefillIssueList,
       issue: escFn(prefillIssue)
     });
 
-    let rmPicker = null;
     let issuePicker = null;
 
     const confirmAction = openModal(
@@ -1015,15 +843,6 @@
         try {
           const titleEl = doc.getElementById('inp-ed-title');
           const title = titleEl ? titleEl.value.trim() : currentTitle;
-
-          let roadmapItemIds = [];
-          if (rmPicker) {
-            roadmapItemIds = rmPicker.commitPendingInput();
-          } else {
-            const rawRm = doc.getElementById('inp-ed-rm')?.value || '';
-            roadmapItemIds = chipPicker.normalizePickerValues('roadmap', rawRm);
-          }
-          const roadmapItemId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
 
           let issues = [];
           const searchIssueEl = doc.getElementById('inp-ed-issue-search');
@@ -1045,8 +864,6 @@
           const nextState = await apiCall('/api/session-update', 'POST', {
             conversationId: convId,
             title,
-            roadmapItemId,
-            roadmapItemIds,
             issue,
             issues
           });
@@ -1070,15 +887,6 @@
       { wide: true }
     );
 
-    rmPicker = chipPicker.mountChipPicker(doc, {
-      kind: 'roadmap',
-      pickerId: 'ed-rm',
-      valueInputId: 'inp-ed-rm',
-      searchInputId: 'inp-ed-rm-search',
-      initialValues: initialRoadmapIds,
-      catalog: roadmapCatalog
-    });
-
     issuePicker = chipPicker.mountChipPicker(doc, {
       kind: 'issues',
       pickerId: 'ed-issue',
@@ -1098,13 +906,13 @@
         .catch(() => { /* best-effort issue catalog hydration */ });
     }
 
-    confirmAction.pickers = { roadmap: rmPicker, issues: issuePicker };
+    confirmAction.pickers = { issues: issuePicker };
     return confirmAction;
   }
 
   /**
-   * Opens the configurable Launch Worker Session modal (#75) and handles multi-milestone &
-   * multi-issue chip selection, milestone issue auto-prepopulation, preparation, conversation
+   * Opens the configurable Launch Worker Session modal (#75) and handles multi-issue
+   * chip selection, model/mode preselection from issue labels, preparation, conversation
    * launch, loading state, in-modal error reporting, and Retry recovery.
    *
    * @param {object} ctx
@@ -1116,17 +924,13 @@
     }
     const {
       doc,
-      roadmap,
       issues: workspaceIssues,
       availableModels,
       activeModelId,
-      preselectedMilestoneId,
-      preselectedMilestoneIds,
       preselectedIssues,
       preselectedBundle,
       preselectedTitle,
       escapeHtml,
-      buildRoadmapOptions,
       apiCall,
       loadIssues,
       startConversation,
@@ -1148,18 +952,11 @@
     const chipPicker = requireChipPicker();
     const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
     const initialTitle = preselectedTitle ? escFn(preselectedTitle) : '';
-    const roadmapList = Array.isArray(roadmap) ? roadmap : [];
-    const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(roadmapList);
     let issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
-
-    const initialRoadmapIds = Array.isArray(preselectedMilestoneIds)
-      ? chipPicker.normalizePickerValues('roadmap', preselectedMilestoneIds)
-      : (preselectedMilestoneId ? chipPicker.normalizePickerValues('roadmap', [preselectedMilestoneId]) : []);
-    const initialRmId = initialRoadmapIds[0] || '';
 
     const initialIssues = preselectedIssues !== undefined
       ? chipPicker.normalizePickerValues('issues', preselectedIssues)
-      : chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, initialRoadmapIds);
+      : [];
     if (preselectedBundle !== undefined && preselectedBundle !== null && typeof preselectedBundle !== 'string') {
       throw new TypeError('CRITICAL: ctx.preselectedBundle must be a string or null when provided.');
     }
@@ -1173,21 +970,13 @@
     const defaultModelId = (typeof activeModelId === 'string' && activeModelId.trim())
       ? activeModelId.trim()
       : effectiveModels[0].id;
-    const initialModelId = resolveRecommendedModelForMilestones(roadmapCatalog, initialRoadmapIds, effectiveModels)
-      || resolveRecommendedModelForIssues(issueCatalog, initialIssues, effectiveModels)
+    const initialModelId = resolveRecommendedModelForIssues(issueCatalog, initialIssues, effectiveModels)
       || defaultModelId;
     const initialExecMode = resolveRecommendedExecutionModeForIssues(issueCatalog, initialIssues) || 'standard';
 
-    const rmOptsHtml = typeof buildRoadmapOptions === 'function'
-      ? buildRoadmapOptions(roadmapList, initialRmId)
-      : '';
-
     const html = buildLaunchWorkerForm({
       title: initialTitle,
-      roadmapOptionsHtml: rmOptsHtml,
-      roadmapCatalog,
       issueCatalog,
-      roadmapItemIds: initialRoadmapIds,
       issues: initialIssues,
       availableModels,
       activeModelId: initialModelId,
@@ -1201,9 +990,7 @@
     let userMutatedIssuesAfterOpen = false;
     let userEditedModel = false;
     let userEditedMode = false;
-    let latestRoadmapIds = initialRoadmapIds;
     let latestIssueRefs = initialIssues;
-    let lwRmPicker = null;
     let lwIssuePicker = null;
 
     const resolveEffectiveBundleForSelection = (selectedRefs) => {
@@ -1224,8 +1011,6 @@
     };
 
     const buildClientLaunchSignature = (fields) => JSON.stringify({
-      milestoneId: fields.milestoneId || null,
-      roadmapItemIds: fields.roadmapItemIds || [],
       issues: fields.issues || [],
       issuesExplicit: Boolean(fields.issuesExplicit),
       ...(fields.bundle ? { bundle: fields.bundle } : {}),
@@ -1248,17 +1033,9 @@
         }
       }
 
-      let roadmapItemIds = [];
       let selectedIssues = [];
       let pendingIssueTyped = false;
       try {
-        if (lwRmPicker) {
-          roadmapItemIds = lwRmPicker.commitPendingInput();
-        } else {
-          const rawRmVal = doc.getElementById('inp-lw-rm')?.value || '';
-          roadmapItemIds = chipPicker.normalizePickerValues('roadmap', rawRmVal);
-        }
-
         const issueSearchEl = doc.getElementById('inp-lw-issue-search');
         const rawPendingIssue = issueSearchEl && typeof issueSearchEl.value === 'string' ? issueSearchEl.value.trim() : '';
         if (rawPendingIssue) pendingIssueTyped = true;
@@ -1277,7 +1054,7 @@
           }
         }
         if (typeof onError === 'function') {
-          onError(validationErr, roadmapItemIds[0] || null);
+          onError(validationErr, selectedIssues);
           return;
         }
         throw validationErr;
@@ -1288,8 +1065,7 @@
         userMutatedIssuesAfterOpen = true;
       }
 
-      const milestoneId = roadmapItemIds.length > 0 ? roadmapItemIds[0] : null;
-      const effectiveBundle = milestoneId ? null : resolveEffectiveBundleForSelection(selectedIssues);
+      const effectiveBundle = resolveEffectiveBundleForSelection(selectedIssues);
       const rawTitle = doc.getElementById('inp-lw-title').value.trim();
       const executionMode = doc.getElementById('inp-lw-mode').value;
       const model = doc.getElementById('inp-lw-model').value;
@@ -1301,11 +1077,9 @@
       const customInstructionsEl = doc.getElementById('inp-lw-instructions');
       const customInstructions = customInstructionsEl ? customInstructionsEl.value.trim() : '';
 
-      const fallbackTitle = milestoneId
-        ? `Milestone ${milestoneId} Execution`
-        : (effectiveBundle
-            ? `Bundle ${effectiveBundle} (${selectedIssues.join(', ')})`
-            : (selectedIssues.length > 0 ? `Issue ${selectedIssues[0]} Execution` : 'New Worker Initiative'));
+      const fallbackTitle = effectiveBundle
+        ? `Bundle ${effectiveBundle} (${selectedIssues.join(', ')})`
+        : (selectedIssues.length > 0 ? `Issue ${selectedIssues[0]} Execution` : 'New Worker Initiative');
       const title = rawTitle || fallbackTitle;
       const issuesExplicit = Boolean(userEditedIssues && selectedIssues.length === 0);
 
@@ -1315,8 +1089,6 @@
       const startedAtMs = Date.now();
       let stage = 'prepare-launch';
       const requestSignature = buildClientLaunchSignature({
-        milestoneId,
-        roadmapItemIds,
         issues: selectedIssues,
         issuesExplicit,
         bundle: effectiveBundle,
@@ -1334,13 +1106,11 @@
 
       setModalSubmittingState(doc, true, 'Launching…');
       if (typeof onLaunchStart === 'function') {
-        onLaunchStart(milestoneId, selectedIssues);
+        onLaunchStart(selectedIssues);
       }
 
       try {
         const preparePayload = {
-          milestoneId,
-          ...(roadmapItemIds.length > 1 ? { roadmapItemIds } : {}),
           ...(selectedIssues.length > 0 || userEditedIssues ? { issues: selectedIssues } : {}),
           ...(issuesExplicit ? { issuesExplicit: true } : {}),
           ...(effectiveBundle ? { bundle: effectiveBundle } : {}),
@@ -1397,7 +1167,7 @@
             stage,
             attempt,
             durationMs,
-            milestoneId,
+            issues: selectedIssues,
             model,
             branchStrategy,
             launchId: cachedLaunch ? cachedLaunch.launchId : null,
@@ -1412,30 +1182,25 @@
         }
         setModalSubmittingState(doc, false, 'Retry');
         if (typeof onError === 'function') {
-          onError(err, milestoneId, selectedIssues);
+          onError(err, selectedIssues);
         } else {
           throw err;
         }
       }
     }, { wide: true });
 
-    const resolveCombinedRecommendedInfo = (rmIds, issRefs) => (
-      resolveRecommendedModelDetailsForMilestones(roadmapCatalog, rmIds, effectiveModels)
-      || resolveRecommendedModelDetailsForIssues(issueCatalog, issRefs, effectiveModels)
-    );
-
-    const syncModelRecommendationUi = (rmIds, issRefs = latestIssueRefs) => {
+    const syncModelRecommendationUi = (issRefs = latestIssueRefs) => {
       const currentModelSelect = doc.getElementById('inp-lw-model');
       const badgeEl = doc.getElementById('lw-model-badge');
-      const recommendedInfo = resolveCombinedRecommendedInfo(rmIds, issRefs);
+      const recommendedInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, issRefs, effectiveModels);
       const currentModelId = currentModelSelect ? currentModelSelect.value : '';
       const badgeState = computeModelRecommendationBadgeState(recommendedInfo, currentModelId);
 
       if (currentModelSelect && currentModelSelect.classList) {
         if (badgeState.isPreselected) {
-          currentModelSelect.classList.add('is-roadmap-preselected');
+          currentModelSelect.classList.add('is-model-preselected');
         } else {
-          currentModelSelect.classList.remove('is-roadmap-preselected');
+          currentModelSelect.classList.remove('is-model-preselected');
         }
       }
 
@@ -1458,7 +1223,7 @@
               currentModelSelect.value = recommendedInfo.modelId;
             }
             userEditedModel = false;
-            syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
+            syncModelRecommendationUi(latestIssueRefs);
           };
           badgeEl.onclick = reapplyRecommendedModel;
           badgeEl.onkeydown = (ev) => {
@@ -1496,7 +1261,7 @@
         if (!userEditedModel) {
           const currentModelSelect = doc.getElementById('inp-lw-model');
           if (currentModelSelect) {
-            const nextInfo = resolveCombinedRecommendedInfo(latestRoadmapIds, nextIssueRefs);
+            const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, nextIssueRefs, effectiveModels);
             currentModelSelect.value = nextInfo ? nextInfo.modelId : defaultModelId;
           }
         }
@@ -1506,7 +1271,7 @@
             modeSelectEl.value = resolveRecommendedExecutionModeForIssues(issueCatalog, nextIssueRefs) || 'standard';
           }
         }
-        syncModelRecommendationUi(latestRoadmapIds, nextIssueRefs);
+        syncModelRecommendationUi(nextIssueRefs);
         if (meta && meta.action === 'add' && meta.value) {
           const titleInputEl = doc.getElementById('inp-lw-title');
           if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
@@ -1519,53 +1284,11 @@
       }
     });
 
-    lwRmPicker = chipPicker.mountChipPicker(doc, {
-      kind: 'roadmap',
-      pickerId: 'lw-rm',
-      valueInputId: 'inp-lw-rm',
-      searchInputId: 'inp-lw-rm-search',
-      initialValues: initialRoadmapIds,
-      catalog: roadmapCatalog,
-      onChange: (nextRmIds, meta) => {
-        latestRoadmapIds = nextRmIds;
-        if (lwIssuePicker) {
-          if (!userEditedIssues) {
-            const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
-            latestIssueRefs = linked;
-            lwIssuePicker.setSelected(linked, { silent: true });
-          } else if (meta && meta.action === 'add' && meta.value) {
-            const addedLinked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, [meta.value]);
-            if (addedLinked.length > 0) {
-              const mergedIssues = lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
-              latestIssueRefs = mergedIssues;
-            }
-          }
-        }
-        if (!userEditedModel) {
-          const currentModelSelect = doc.getElementById('inp-lw-model');
-          if (currentModelSelect) {
-            const nextInfo = resolveCombinedRecommendedInfo(nextRmIds, latestIssueRefs);
-            currentModelSelect.value = nextInfo ? nextInfo.modelId : defaultModelId;
-          }
-        }
-        syncModelRecommendationUi(nextRmIds, latestIssueRefs);
-        if (meta && meta.action === 'add' && meta.value) {
-          const titleInputEl = doc.getElementById('inp-lw-title');
-          if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
-            const matchedRm = roadmapCatalog.find((c) => c.id.toLowerCase() === String(meta.value).toLowerCase());
-            if (matchedRm && matchedRm.title) {
-              titleInputEl.value = matchedRm.title;
-            }
-          }
-        }
-      }
-    });
-
     const modelSelect = doc.getElementById('inp-lw-model');
     if (modelSelect) {
       modelSelect.onchange = () => {
         userEditedModel = true;
-        syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
+        syncModelRecommendationUi(latestIssueRefs);
       };
     }
     const modeSelect = doc.getElementById('inp-lw-mode');
@@ -1574,7 +1297,7 @@
         userEditedMode = true;
       };
     }
-    syncModelRecommendationUi(initialRoadmapIds, initialIssues);
+    syncModelRecommendationUi(initialIssues);
 
     if (typeof loadIssues === 'function') {
       Promise.resolve(loadIssues())
@@ -1585,7 +1308,7 @@
             if (!userEditedModel) {
               const currentModelSelect = doc.getElementById('inp-lw-model');
               if (currentModelSelect) {
-                const nextInfo = resolveCombinedRecommendedInfo(latestRoadmapIds, latestIssueRefs);
+                const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, latestIssueRefs, effectiveModels);
                 if (nextInfo) currentModelSelect.value = nextInfo.modelId;
               }
             }
@@ -1594,7 +1317,7 @@
               const recMode = resolveRecommendedExecutionModeForIssues(issueCatalog, latestIssueRefs);
               if (modeSelectEl && recMode) modeSelectEl.value = recMode;
             }
-            syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
+            syncModelRecommendationUi(latestIssueRefs);
           }
         })
         .catch(() => { /* best-effort issue catalog hydration */ });
@@ -1616,7 +1339,7 @@
       };
     }
 
-    confirmAction.pickers = { roadmap: lwRmPicker, issues: lwIssuePicker };
+    confirmAction.pickers = { issues: lwIssuePicker };
     return confirmAction;
   }
 
@@ -1625,35 +1348,10 @@
    * Pre-checked when actual work was completed (`progress >= 80%`, `isMerged`, or `worktreeCleaned`);
    * unchecked when discarding early (`progress === 0%`, 0 commits ahead, or scratch session).
    * @param {object} sess
-   * @param {Array<object>} [roadmap=[]]
-   * @returns {{
-   *   isScratch: boolean,
-   *   isWorkCompleted: boolean,
-   *   uncommittedFiles: number,
-   *   isLinkedWorktree: boolean,
-   *   isMerged: boolean,
-   *   worktreeCleaned: boolean,
-   *   branch: string,
-   *   aheadCount: number,
-   *   defaultCommitChanges: boolean,
-   *   defaultCommitMessage: string,
-   *   defaultMergeWorktree: boolean,
-   *   defaultPruneWorktree: boolean,
-   *   defaultPushRemote: boolean,
-   *   milestoneId: string | null,
-   *   milestoneTitle: string,
-   *   milestoneAlreadyShipped: boolean,
-   *   issueNumbers: Array<number>,
-   *   defaultShipMilestone: boolean,
-   *   defaultCloseIssue: boolean
-   * }}
    */
-  function resolveArchiveWrapUpDefaults(sess, roadmap = []) {
+  function resolveArchiveWrapUpDefaults(sess) {
     if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
       throw new TypeError('CRITICAL: sess must be a non-null plain object.');
-    }
-    if (roadmap !== undefined && roadmap !== null && !Array.isArray(roadmap)) {
-      throw new TypeError('CRITICAL: roadmap must be an Array when provided.');
     }
 
     const isScratch = sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED';
@@ -1662,16 +1360,7 @@
     const worktreeCleaned = Boolean(sess.git?.worktreeCleaned);
     const isWorkCompleted = !isScratch && (pct >= 80 || isMerged || worktreeCleaned);
 
-    const allRoadmapIds = Array.isArray(sess.roadmapItemIds) && sess.roadmapItemIds.length > 0
-      ? sess.roadmapItemIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim())
-      : ((typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim()) ? [sess.roadmapItemId.trim()] : []);
-    const milestoneId = (typeof sess.roadmapItemId === 'string' && sess.roadmapItemId.trim())
-      ? sess.roadmapItemId.trim()
-      : (allRoadmapIds[0] || null);
-    let milestoneTitle = '';
-    let milestoneAlreadyShipped = false;
     const issueNums = new Set();
-
     const extractNums = (text) => {
       if (typeof text !== 'string' || !text.trim()) return;
       const trimmed = text.trim();
@@ -1700,66 +1389,15 @@
     extractNums(sess.title || '');
     extractNums(sess.annotationTitle || '');
 
-    if (allRoadmapIds.length > 0 && Array.isArray(roadmap)) {
-      for (const targetRmId of allRoadmapIds) {
-        for (const item of roadmap) {
-          if (item && item.id === targetRmId) {
-            if (targetRmId === milestoneId) {
-              milestoneTitle = typeof item.title === 'string' ? item.title : '';
-              milestoneAlreadyShipped = Boolean(item.status === 'SHIPPED' || Number(item.progress) === 100 || Number(item.subProgress?.percent) === 100);
-            }
-            extractNums(item.title || '');
-            for (const li of item.linkedIssues || []) {
-              if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
-            }
-            if (issueNums.size === 0) {
-              for (const st of item.subTasks || []) {
-                if (!st) continue;
-                extractNums(`${st.title || ''} ${st.description || ''}`);
-                for (const li of st.linkedIssues || []) {
-                  if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
-                }
-              }
-            }
-            break;
-          }
-          for (const st of item?.subTasks || []) {
-            if (st && st.id === targetRmId) {
-              if (targetRmId === milestoneId) {
-                milestoneTitle = typeof st.title === 'string' ? st.title : '';
-                milestoneAlreadyShipped = Boolean(st.done || st.status === 'SHIPPED' || Number(st.progress) === 100);
-              }
-              extractNums(`${st.title || ''} ${st.description || ''}`);
-              for (const li of st.linkedIssues || []) {
-                if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
-              }
-              if (issueNums.size === 0) {
-                extractNums(item.title || '');
-                for (const li of item.linkedIssues || []) {
-                  if (li && Number.isInteger(li.number) && li.number > 0) issueNums.add(li.number);
-                }
-              }
-              break;
-            }
-          }
-        }
-      }
-    }
-
     const savedOpts = (sess.archiveWrapUp && sess.archiveWrapUp.requestOptions && typeof sess.archiveWrapUp.requestOptions === 'object' && !Array.isArray(sess.archiveWrapUp.requestOptions))
       ? sess.archiveWrapUp.requestOptions
       : null;
-
-    if (sess.worktreeRoadmapShipped === true) {
-      milestoneAlreadyShipped = true;
-    }
 
     const issueNumbers = [...issueNums].sort((a, b) => a - b);
     const rawTitle = (sess.title || sess.annotationTitle || sess.summary || `Session ${String(sess.conversationId || '').slice(0, 8)}`)
       .replace(/^(?:\[[^\]]+\]\s*)+/, '')
       .trim() || 'session changes';
-    const scopePrefix = milestoneId ? `feat(${milestoneId.toLowerCase()})` : 'feat';
-    const computedCommitMessage = `${scopePrefix}: wrap up ${rawTitle}`;
+    const computedCommitMessage = `feat: wrap up ${rawTitle}`;
     const defaultCommitMessage = (savedOpts && typeof savedOpts.commitMessage === 'string' && savedOpts.commitMessage.trim())
       ? savedOpts.commitMessage.trim()
       : computedCommitMessage;
@@ -1783,9 +1421,6 @@
     const defaultPushRemote = (savedOpts && typeof savedOpts.pushRemote === 'boolean')
       ? savedOpts.pushRemote
       : computedPushRemote;
-    const defaultShipMilestone = (milestoneId && !isScratch && !milestoneAlreadyShipped)
-      ? (savedOpts && typeof savedOpts.shipMilestone === 'boolean' ? savedOpts.shipMilestone : Boolean(isWorkCompleted))
-      : false;
     const defaultCloseIssue = issueNumbers.length > 0
       ? (savedOpts && typeof savedOpts.closeIssue === 'boolean' ? savedOpts.closeIssue : Boolean(isWorkCompleted))
       : false;
@@ -1807,11 +1442,7 @@
       defaultMergeWorktree,
       defaultPruneWorktree,
       defaultPushRemote,
-      milestoneId,
-      milestoneTitle,
-      milestoneAlreadyShipped,
       issueNumbers,
-      defaultShipMilestone,
       defaultCloseIssue,
       ...(defaultComment ? { defaultComment } : {})
     };
@@ -1819,28 +1450,7 @@
 
   /**
    * Builds the HTML form for the Archive & Wrap-Up modal.
-   * @param {{
-   *   sessionTitle: string,
-   *   isWorking?: boolean,
-   *   uncommittedFiles?: number,
-   *   isLinkedWorktree?: boolean,
-   *   isMerged?: boolean,
-   *   worktreeCleaned?: boolean,
-   *   branch?: string,
-   *   defaultCommitChanges?: boolean,
-   *   defaultCommitMessage?: string,
-   *   defaultMergeWorktree?: boolean,
-   *   defaultPruneWorktree?: boolean,
-   *   defaultPushRemote?: boolean,
-   *   milestoneId?: string | null,
-   *   milestoneTitle?: string,
-   *   milestoneAlreadyShipped?: boolean,
-   *   issueNumbers?: Array<number>,
-   *   defaultShipMilestone?: boolean,
-   *   defaultCloseIssue?: boolean,
-   *   defaultComment?: string,
-   *   errorMessage?: string
-   * }} params
+   * @param {object} params
    * @returns {string}
    */
   function buildArchiveSessionForm(params) {
@@ -1877,17 +1487,12 @@
       : Boolean(isLinkedWorktree && pruneEnabled);
     const pushChecked = params.defaultPushRemote !== undefined ? Boolean(params.defaultPushRemote) : true;
 
-    const milestoneId = typeof params.milestoneId === 'string' && params.milestoneId.trim() ? params.milestoneId.trim() : null;
-    const milestoneTitle = typeof params.milestoneTitle === 'string' && params.milestoneTitle.trim() ? params.milestoneTitle.trim() : '';
-    const milestoneAlreadyShipped = Boolean(params.milestoneAlreadyShipped);
     const issueNumbers = Array.isArray(params.issueNumbers) ? params.issueNumbers.filter((n) => Number.isInteger(n) && n > 0) : [];
-    const shipChecked = params.defaultShipMilestone ? ' checked' : '';
     const closeChecked = params.defaultCloseIssue ? ' checked' : '';
     const defaultComment = typeof params.defaultComment === 'string' ? params.defaultComment : '';
     const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim() ? params.errorMessage.trim() : '';
 
     const chipPicker = requireChipPicker();
-    const milestoneSvg = chipPicker.getMilestoneSvg();
     const issueIcon = chipPicker.getIssueIcon();
     const gitIconHtml = isLinkedWorktree ? chipPicker.getGitWorktreeSvg() : chipPicker.getGitBranchSvg();
 
@@ -1931,24 +1536,6 @@
       <span>Push <code>main</code> to <code>origin</code></span>
     </label>`;
 
-    const roadmapSectionHtml = milestoneId
-      ? `<div class="modal-section section-roadmap">
-           <div class="modal-section-header tone-roadmap">
-             <span class="modal-section-icon">${milestoneSvg}</span>
-             <span>Roadmap Milestone</span>
-           </div>
-           ${milestoneAlreadyShipped
-             ? `<label class="archive-option-row" style="opacity:0.75;cursor:default">
-                  <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}" disabled />
-                  <span>✓ Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} already marked Shipped (<code>[x]</code>)</span>
-                </label>`
-             : `<label class="archive-option-row">
-                  <input type="checkbox" id="inp-arch-ship-milestone" value="${esc(milestoneId)}"${shipChecked} />
-                  <span>Mark Roadmap Milestone <strong>[${esc(milestoneId)}]</strong>${milestoneTitle ? ` (${esc(milestoneTitle)})` : ''} as Shipped (<code>[x]</code>)</span>
-                </label>`}
-         </div>`
-      : '';
-
     const gitLifecycleHtml = `<div class="modal-section section-git">
       <div class="modal-section-header tone-git">
         <span class="modal-section-icon">${gitIconHtml}</span>
@@ -1979,7 +1566,6 @@
       ${workingBanner}
       ${errorBanner}
       <div class="archive-session-summary">Archive <strong>${esc(params.sessionTitle.trim())}</strong> and move it to Antigravity's Archived list.</div>
-      ${roadmapSectionHtml}
       ${gitLifecycleHtml}
       ${issuesSectionHtml}
     `;
@@ -2003,18 +1589,8 @@
       ? payload.issueNumbers.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
       : [];
     const issueTag = issueNums.length > 0 ? issueNums.map((n) => `#${n}`).join(', ') : '';
-    const milestoneId = typeof payload.milestoneId === 'string' && payload.milestoneId.trim()
-      ? payload.milestoneId.trim()
-      : '';
 
     const steps = [];
-    if (payload.shipMilestone && milestoneId) {
-      steps.push({
-        id: 'ship_milestone',
-        activeLabel: `Shipping milestone ${milestoneId}…`,
-        doneLabel: `Shipped ${milestoneId}`
-      });
-    }
     if (payload.commitChanges) {
       steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
     }
@@ -2117,7 +1693,7 @@
     if (!ctx || typeof ctx !== 'object') {
       throw new TypeError('CRITICAL: ctx must be a non-null object.');
     }
-    const { doc, sess, roadmap, apiCall, onCompleted } = ctx;
+    const { doc, sess, apiCall, onCompleted } = ctx;
     assertDocument(doc);
     if (!sess || typeof sess !== 'object' || typeof sess.conversationId !== 'string' || !sess.conversationId.trim()) {
       throw new TypeError('CRITICAL: ctx.sess with a valid conversationId is required.');
@@ -2133,7 +1709,7 @@
 
     const convId = sess.conversationId.trim();
     const sessionTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
-    const defaults = resolveArchiveWrapUpDefaults(sess, roadmap || []);
+    const defaults = resolveArchiveWrapUpDefaults(sess);
     const retryErrorMessage = (sess.archiveWrapUp && sess.archiveWrapUp.active !== true && typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())
       ? ((typeof sess.archiveWrapUp.message === 'string' && sess.archiveWrapUp.message.trim()) ? sess.archiveWrapUp.message.trim() : sess.archiveWrapUp.error.trim())
       : '';
@@ -2150,11 +1726,7 @@
       defaultMergeWorktree: defaults.defaultMergeWorktree,
       defaultPruneWorktree: defaults.defaultPruneWorktree,
       defaultPushRemote: defaults.defaultPushRemote,
-      milestoneId: defaults.milestoneId,
-      milestoneTitle: defaults.milestoneTitle,
-      milestoneAlreadyShipped: defaults.milestoneAlreadyShipped,
       issueNumbers: defaults.issueNumbers,
-      defaultShipMilestone: defaults.defaultShipMilestone,
       defaultCloseIssue: defaults.defaultCloseIssue,
       ...(defaults.defaultComment ? { defaultComment: defaults.defaultComment } : {}),
       ...(retryErrorMessage ? { errorMessage: retryErrorMessage } : {})
@@ -2166,7 +1738,6 @@
       const mergeEl = doc.getElementById('inp-arch-merge');
       const pruneEl = doc.getElementById('inp-arch-prune');
       const pushEl = doc.getElementById('inp-arch-push');
-      const shipEl = doc.getElementById('inp-arch-ship-milestone');
       const closeEl = doc.getElementById('inp-arch-close-issue');
       const commentEl = doc.getElementById('inp-arch-issue-comment');
 
@@ -2177,7 +1748,6 @@
       const mergeWorktree = Boolean(mergeEl && !mergeEl.disabled && mergeEl.checked);
       const pruneWorktree = Boolean(pruneEl && !pruneEl.disabled && pruneEl.checked);
       const pushRemote = Boolean(pushEl && pushEl.checked);
-      const shipMilestone = Boolean(shipEl && !shipEl.disabled && shipEl.checked);
       const closeIssue = Boolean(closeEl && closeEl.checked);
       const issueComment = (commentEl && typeof commentEl.value === 'string' && commentEl.value.trim())
         ? commentEl.value.trim()
@@ -2190,8 +1760,6 @@
         mergeWorktree,
         pruneWorktree,
         pushRemote,
-        milestoneId: defaults.milestoneId,
-        shipMilestone,
         closeIssue,
         issueNumbers: defaults.issueNumbers,
         issueComment
@@ -2457,12 +2025,9 @@
     openModal,
     closeModal,
     formatLaunchErrorMessage,
-    buildAddMilestoneForm,
     buildEditSessionForm,
     parseEditSessionIssuesInput,
     resolveModelIdForTag,
-    resolveRecommendedModelDetailsForMilestones,
-    resolveRecommendedModelForMilestones,
     resolveRecommendedModelDetailsForIssues,
     resolveRecommendedModelForIssues,
     resolveRecommendedExecutionModeForIssues,
@@ -2475,7 +2040,6 @@
     buildArchiveSessionForm,
     buildEnrollWorkspaceForm,
     buildWorkspaceSettingsForm,
-    promptAddMilestone,
     promptEditSession,
     promptLaunchWorkerSession,
     promptArchiveSession,

@@ -345,119 +345,6 @@ function resolveExplicitIssuePatch(issuesInput, issueInput) {
   return normalizeSessionIssues([...fromArray, ...fromScalar]);
 }
 
-const ROADMAP_TOKEN_REGEX = /^[A-Za-z][A-Za-z0-9._-]*$/;
-
-/**
- * Validates and normalizes roadmap milestone/sub-task identifiers (`'R14'`, `'R14, R15.1'`, `['R14', 'R15']`),
- * preserving first-seen selection order so index `0` remains the primary `roadmapItemId`.
- *
- * @param {string|Array<string>|null|undefined} roadmapInput
- * @returns {string[]} Deduplicated ordered array of roadmap milestone IDs.
- */
-export function normalizeSessionRoadmapIds(roadmapInput) {
-  if (roadmapInput === undefined || roadmapInput === null) {
-    return [];
-  }
-  if (typeof roadmapInput !== 'string' && !Array.isArray(roadmapInput)) {
-    throw new TypeError('CRITICAL: roadmapInput must be a string, Array of strings, null, or undefined.');
-  }
-
-  const rawTokens = [];
-  if (typeof roadmapInput === 'string') {
-    const trimmed = roadmapInput.trim();
-    if (!trimmed) return [];
-    const parts = trimmed.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
-    rawTokens.push(...parts);
-  } else {
-    for (let i = 0; i < roadmapInput.length; i += 1) {
-      const entry = roadmapInput[i];
-      if (entry === null || entry === undefined) continue;
-      if (typeof entry !== 'string') {
-        throw new TypeError(`CRITICAL: roadmapInput[${i}] must be a string.`);
-      }
-      const trimmed = entry.trim();
-      if (!trimmed) continue;
-      const parts = trimmed.replace(/\]\s*\[/g, ' ').split(/[\s,;]+/).filter(Boolean);
-      rawTokens.push(...parts);
-    }
-  }
-
-  const seenLower = new Set();
-  const normalized = [];
-  for (const raw of rawTokens) {
-    const cleaned = raw.replace(/^\[+|\]+$/g, '').trim();
-    if (!cleaned || !ROADMAP_TOKEN_REGEX.test(cleaned)) {
-      throw new Error(`CRITICAL: Invalid roadmap milestone ID '${raw}'. Expected 'R<n>' or 'R<n>.<m>'.`);
-    }
-    const canonical = /^r\d/i.test(cleaned) ? `R${cleaned.slice(1)}` : cleaned;
-    const key = canonical.toLowerCase();
-    if (!seenLower.has(key)) {
-      seenLower.add(key);
-      normalized.push(canonical);
-    }
-  }
-  return normalized;
-}
-
-/**
- * Resolves explicit `roadmapItemIds` and scalar `roadmapItemId` inputs into a synchronized
- * `{ roadmapItemId, roadmapItemIds }` patch where `roadmapItemId` is always the primary (first) ID.
- *
- * @param {string|Array<string>|null|undefined} idsInput
- * @param {string|null|undefined} primaryInput
- * @returns {{ roadmapItemId: string|null, roadmapItemIds: string[] }}
- */
-function resolveExplicitRoadmapPatch(idsInput, primaryInput) {
-  if (idsInput !== undefined) {
-    const fromArray = normalizeSessionRoadmapIds(idsInput);
-    const fromPrimary = (primaryInput !== undefined && primaryInput !== null && String(primaryInput).trim())
-      ? normalizeSessionRoadmapIds(String(primaryInput))
-      : [];
-    const merged = normalizeSessionRoadmapIds([...fromPrimary, ...fromArray]);
-    // Preserve explicit idsInput ordering when primaryInput already matches its head or wasn't set
-    const ordered = (fromArray.length > 0 && (fromPrimary.length === 0 || fromArray[0].toLowerCase() === fromPrimary[0].toLowerCase()))
-      ? normalizeSessionRoadmapIds([...fromArray, ...fromPrimary])
-      : merged;
-    return {
-      roadmapItemId: ordered.length > 0 ? ordered[0] : null,
-      roadmapItemIds: ordered
-    };
-  }
-  const single = normalizeSessionRoadmapIds(primaryInput ? String(primaryInput) : null);
-  return {
-    roadmapItemId: single.length > 0 ? single[0] : null,
-    roadmapItemIds: single
-  };
-}
-
-function collectSafeRoadmapIds(sessionObj, fallbackPrimary = null) {
-  const candidates = [];
-  if (fallbackPrimary && typeof fallbackPrimary === 'string' && fallbackPrimary.trim()) {
-    candidates.push(fallbackPrimary.trim());
-  }
-  if (Array.isArray(sessionObj?.roadmapItemIds)) {
-    for (const item of sessionObj.roadmapItemIds) {
-      if (typeof item === 'string' && item.trim()) candidates.push(item.trim());
-    }
-  }
-  if (typeof sessionObj?.roadmapItemId === 'string' && sessionObj.roadmapItemId.trim()) {
-    candidates.push(sessionObj.roadmapItemId.trim());
-  }
-  const seen = new Set();
-  const out = [];
-  for (const raw of candidates) {
-    const clean = raw.replace(/^\[+|\]+$/g, '').trim();
-    if (!clean || !ROADMAP_TOKEN_REGEX.test(clean)) continue;
-    const canonical = /^r\d/i.test(clean) ? `R${clean.slice(1)}` : clean;
-    const key = canonical.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(canonical);
-    }
-  }
-  return out;
-}
-
 export function evaluateAutoElevation(sessionData) {
   if (!sessionData || typeof sessionData !== 'object' || Array.isArray(sessionData)) {
     throw new TypeError('CRITICAL: sessionData must be a non-null object.');
@@ -470,36 +357,27 @@ export function evaluateAutoElevation(sessionData) {
 
   let shouldElevate = false;
   let elevationReason = sessionData.elevationReason || null;
-  let extractedRoadmapId = sessionData.roadmapItemId || null;
   let extractedTitle = sessionData.title || null;
 
-  // Detect sessions launched via "+ New Session" on a Roadmap/Issue row or titled with [R...] / [#...]
+  // Detect sessions launched via "+ New Session" on an Issue row or titled with [#...]
   const promptText = String(sessionData.firstPrompt || sessionData.lastPrompt || sessionData.summary || '');
-  const rmPromptMatch = promptText.match(/Start an Atomic Project addressing Roadmap Milestone \[([A-Za-z0-9._-]+)\]\s*([^\r\n.]+)/i);
   const issPromptMatch = promptText.match(/Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+([^\r\n.]+)/i);
   const titleText = String(sessionData.annotationTitle || sessionData.title || sessionData.summary || '');
-  const titleMatch = titleText.match(/\[(R[0-9]+(?:\.[0-9]+)?)\]\s*([^\r\n.]+)/i);
+  const issTitleMatch = titleText.match(/^(?:\[(?:#|GH-|issue-)?\d+\]\s*)+([^\r\n.]+)/i);
 
-  if (rmPromptMatch) {
-    if (!extractedRoadmapId) extractedRoadmapId = rmPromptMatch[1].trim();
-    if (!extractedTitle) extractedTitle = rmPromptMatch[2].trim();
-  } else if (titleMatch) {
-    if (!extractedRoadmapId) extractedRoadmapId = titleMatch[1].trim();
-    if (!extractedTitle) extractedTitle = titleMatch[2].trim();
-  } else if (issPromptMatch) {
+  if (issPromptMatch) {
     if (!extractedTitle) extractedTitle = issPromptMatch[1].trim();
+  } else if (issTitleMatch) {
+    if (!extractedTitle) extractedTitle = issTitleMatch[1].trim();
   }
 
   if (!lockedTiers.has(sessionData.tier)) {
-    if (rmPromptMatch) {
-      shouldElevate = true;
-      elevationReason = 'roadmap_milestone_launch';
-    } else if (issPromptMatch) {
+    if (issPromptMatch) {
       shouldElevate = true;
       elevationReason = 'github_issue_launch';
-    } else if (titleMatch) {
+    } else if (issTitleMatch) {
       shouldElevate = true;
-      elevationReason = 'roadmap_milestone_title';
+      elevationReason = 'github_issue_title';
     } else if (branch && !DEFAULT_BRANCHES.has(branch)) {
       shouldElevate = true;
       elevationReason = 'feature_or_issue_branch';
@@ -525,7 +403,8 @@ export function evaluateAutoElevation(sessionData) {
     resolvedIssues = collectSafeIssuesFromMetadata([
       ...existingStoredIssues,
       ...extractIssueReferences(branch),
-      ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || '')
+      ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || ''),
+      ...(issPromptMatch ? extractIssueReferences(issPromptMatch[0]) : [])
     ]);
   } else if (existingStoredIssues.length > 0) {
     resolvedIssues = existingStoredIssues;
@@ -540,15 +419,12 @@ export function evaluateAutoElevation(sessionData) {
     ? normalizeCheckpointStatus(resolvedProgress.status, Number(resolvedProgress.percent) || 0)
     : (sessionData.status === 'IDLE' ? 'IN_PROGRESS' : (sessionData.status || 'IN_PROGRESS'));
 
-  const resolvedRoadmapIds = collectSafeRoadmapIds(sessionData, extractedRoadmapId);
-  const resolvedPrimaryRoadmap = extractedRoadmapId || (resolvedRoadmapIds.length > 0 ? resolvedRoadmapIds[0] : null);
+  const { roadmapItemId: _dropRmId, roadmapItemIds: _dropRmIds, ...cleanSessionData } = sessionData;
 
   return {
-    ...sessionData,
+    ...cleanSessionData,
     tier: 'ATOMIC',
     elevationReason: elevationReason || 'manual_promotion',
-    roadmapItemId: resolvedPrimaryRoadmap,
-    ...(resolvedRoadmapIds.length > 0 ? { roadmapItemIds: resolvedRoadmapIds } : {}),
     issue: extractedIssue,
     issues: resolvedIssues,
     ...(sessionData.issuesExplicit !== undefined || resolvedIssuesExplicit ? { issuesExplicit: resolvedIssuesExplicit } : {}),
@@ -591,25 +467,14 @@ export function elevateSession(canonicalRoot, conversationId, enrichment) {
       ]);
   const nextIssue = nextIssues.length > 0 ? nextIssues[0] : null;
 
-  const hasExplicitRoadmap = enrichment.roadmapItemIds !== undefined || enrichment.roadmapItemId !== undefined;
-  const roadmapPatch = hasExplicitRoadmap
-    ? resolveExplicitRoadmapPatch(enrichment.roadmapItemIds, enrichment.roadmapItemId)
-    : (() => {
-        const existingIds = collectSafeRoadmapIds(existing);
-        return {
-          roadmapItemId: existing.roadmapItemId || (existingIds.length > 0 ? existingIds[0] : null),
-          roadmapItemIds: existingIds
-        };
-      })();
+  const { roadmapItemId: _dropRmId, roadmapItemIds: _dropRmIds, ...cleanExisting } = existing;
 
   const updated = {
-    ...existing,
+    ...cleanExisting,
     tier: 'ATOMIC',
     createdAt: existing.createdAt || existing.updatedAt || new Date().toISOString(),
     summary: resolvedSummary,
     elevationReason: enrichment.elevationReason || existing.elevationReason || 'manual_promotion',
-    roadmapItemId: roadmapPatch.roadmapItemId,
-    roadmapItemIds: roadmapPatch.roadmapItemIds,
     issue: nextIssue,
     issues: nextIssues,
     ...(nextIssues.length > 0 ? { issuesExplicit: false } : {}),
@@ -853,11 +718,6 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     };
   }
 
-  let roadmapPatch = {};
-  if (patch.roadmapItemIds !== undefined || patch.roadmapItemId !== undefined) {
-    roadmapPatch = resolveExplicitRoadmapPatch(patch.roadmapItemIds, patch.roadmapItemId);
-  }
-
   if (patch.model !== undefined && patch.model !== null && typeof patch.model !== 'string') {
     throw new TypeError('CRITICAL: patch.model must be a string or null when provided.');
   }
@@ -927,12 +787,13 @@ export function updateSessionInline(canonicalRoot, conversationId, patch) {
     };
   }
 
+  const { roadmapItemId: _dropRmId, roadmapItemIds: _dropRmIds, ...cleanExisting } = existing;
+
   const updated = {
-    ...existing,
+    ...cleanExisting,
     createdAt: existing.createdAt || existing.updatedAt || nowIso,
     ...(patch.title !== undefined ? { title: String(patch.title).trim(), summary: String(patch.title).trim() } : {}),
     ...issuePatch,
-    ...roadmapPatch,
     ...modelPatch,
     ...(nextProgress !== undefined ? { progress: nextProgress } : {}),
     ...(nextStatus !== undefined ? { status: nextStatus } : {}),

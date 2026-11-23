@@ -8,6 +8,7 @@ import {
   ISSUE_PRIORITY_RE,
   ISSUE_PRIORITY_VALUES,
   ISSUE_WAVE_INT_RE,
+  WAVE_VALUE_REGEX,
   categorizeIssue,
   clearGitHubIssuesCache,
   fetchGitHubIssues,
@@ -16,13 +17,12 @@ import {
   sortIssuesByWave,
   summarizeIssueBundles
 } from './github-issues.mjs';
-import { WAVE_VALUE_REGEX } from './roadmap-parser.mjs';
+import { getWorkspaceConfig } from './initializers.mjs';
 import {
   buildCanonicalModelTags,
   discoverAvailableModels,
   resolveModelIdForTag
 } from './model-catalog.mjs';
-import { resolveSolonyWorkspace } from './roadmap-mutations.mjs';
 
 /**
  * Validated GitHub Issue reads and close/reopen mutations backing the Solony MCP service.
@@ -182,7 +182,7 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
     throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
   }
 
-  const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
+  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
   const fetchOpts = {
     forceRefresh: Boolean(opts.forceRefresh),
     ...(opts.execFn ? { execFn: /** @type {Function} */ (opts.execFn) } : {})
@@ -595,7 +595,7 @@ function mutateWorkspaceIssueState(workspacePath, params, targetState) {
     throw new TypeError('CRITICAL: params.execFn must be a function when provided.');
   }
 
-  const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
+  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
   const subcmd = targetState === 'CLOSED' ? 'close' : 'reopen';
   const cleanComment = typeof input.comment === 'string' ? input.comment.trim() : '';
   const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
@@ -710,7 +710,7 @@ export function createWorkspaceIssue(workspacePath, params) {
   ];
   const body = typeof input.body === 'string' ? input.body : '';
 
-  const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
+  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
   const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
 
@@ -919,7 +919,7 @@ export function updateWorkspaceIssue(workspacePath, params) {
     ? (input.priority !== null ? validateIssuePriority(input.priority) : null)
     : inferredPriorityInfo;
 
-  const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
+  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
   const remoteInfo = resolveOptionalGitHubRemote(canonicalRoot, input.remoteInfo);
   const currentSnapshot = readCurrentIssueSnapshot(canonicalRoot, issueNumber, exec, remoteInfo);

@@ -13,13 +13,11 @@ import {
   closeGitHubIssue,
   closeGitHubIssueAsync,
   refreshGitHubIssuesInBackground,
-  enrichMilestonesWithIssues,
   extractIssueReferences,
   fetchGitHubIssues,
   getRepoRemoteInfo,
   hasCachedGitHubIssues,
   isGitHubRateLimitError,
-  linkIssueToMilestone,
   normalizeIssueStateReason,
   normalizeSessionIssues,
   parseGitHubIssuesPayload,
@@ -178,129 +176,6 @@ test('fetchGitHubIssues - Failure Path 1: invalid canonicalRoot throws TypeError
 
 test('fetchGitHubIssues - Failure Path 2: non-existent directory throws Error', () => {
   assert.throws(() => fetchGitHubIssues('C:/non-existent-directory-solony-xyz'), /does not exist/);
-});
-
-test('linkIssueToMilestone - Happy Path: links and unlinks issue tags in .solony/ROADMAP.md', () => {
-  const tmp = createTempDir();
-  try {
-    const solonyDir = join(tmp, '.solony');
-    mkdirSync(solonyDir, { recursive: true });
-
-    const initialMd = [
-      '# Workspace Roadmap',
-      '',
-      '- [ ] **[R1]** Core UI improvement',
-      '  - [ ] **[R1.1]** Tab navigation',
-      '- [ ] **[R2]** Storage hardening',
-      ''
-    ].join('\n');
-    writeFileSync(join(solonyDir, 'ROADMAP.md'), initialMd, 'utf8');
-
-    // Add issue #42 to R1.1
-    linkIssueToMilestone(tmp, { milestoneId: 'R1.1', issueNumber: 42, action: 'add' });
-    let parsed = linkIssueToMilestone(tmp, { milestoneId: 'R2', issueNumber: 99, action: 'add' });
-
-    const r1 = parsed.find((p) => p.id === 'R1');
-    const r11 = r1.subTasks.find((s) => s.id === 'R1.1');
-    assert.ok(r11.title.includes('#42') || r11.description.includes('#42'));
-
-    const r2 = parsed.find((p) => p.id === 'R2');
-    assert.ok(r2.title.includes('#99'));
-
-    // Remove issue #42 from R1.1
-    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1.1', issueNumber: 42, action: 'remove' });
-    const r1After = parsed.find((p) => p.id === 'R1');
-    const r11After = r1After.subTasks.find((s) => s.id === 'R1.1');
-    assert.ok(!r11After.title.includes('#42'));
-
-    // Regression: #4 vs #42 prefix/substring collision & trailing date preservation
-    writeFileSync(
-      join(solonyDir, 'ROADMAP.md'),
-      '# Roadmap\n\n- [ ] **[R1]** Engine [#42] *(2026-12-31 | Q4 2026)*\n',
-      'utf8'
-    );
-    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1', issueNumber: 4, action: 'add' });
-    assert.ok(parsed[0].title.includes('#42') && parsed[0].title.includes('#4'));
-    assert.equal(parsed[0].targetDate, '2026-12-31');
-    assert.equal(parsed[0].timeframe, 'Q4 2026');
-
-    parsed = linkIssueToMilestone(tmp, { milestoneId: 'R1', issueNumber: 4, action: 'remove' });
-    assert.ok(parsed[0].title.includes('#42'));
-    assert.ok(!extractIssueReferences(parsed[0].title).includes(4));
-    assert.equal(parsed[0].targetDate, '2026-12-31');
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('linkIssueToMilestone - Failure Path 1: invalid arguments throw TypeError', () => {
-  assert.throws(() => linkIssueToMilestone(null, { milestoneId: 'R1', issueNumber: 42 }), TypeError);
-  assert.throws(() => linkIssueToMilestone('C:/test', { milestoneId: '', issueNumber: 42 }), TypeError);
-  assert.throws(() => linkIssueToMilestone('C:/test', { milestoneId: 'R1', issueNumber: -1 }), TypeError);
-});
-
-test('linkIssueToMilestone - Failure Path 2: milestone not found throws Error', () => {
-  const tmp = createTempDir();
-  try {
-    const solonyDir = join(tmp, '.solony');
-    mkdirSync(solonyDir, { recursive: true });
-    writeFileSync(join(solonyDir, 'ROADMAP.md'), '# Roadmap\n\n- [ ] **[R1]** Main\n', 'utf8');
-
-    assert.throws(
-      () => linkIssueToMilestone(tmp, { milestoneId: 'R999', issueNumber: 42 }),
-      /Milestone with id 'R999' not found/
-    );
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('enrichMilestonesWithIssues - Happy Path: correlates issues with roadmap items & computes stats', () => {
-  const items = [
-    {
-      id: 'R1',
-      title: 'Crash fix and memory bounds (#12)',
-      status: 'IN_PROGRESS',
-      subTasks: [
-        { id: 'R1.1', title: 'Resolve memory leak GH-15', description: '' }
-      ]
-    },
-    {
-      id: 'R2',
-      title: 'Documentation refresh',
-      status: 'PLANNED',
-      subTasks: []
-    }
-  ];
-
-  const issues = [
-    categorizeIssue({ number: 12, title: 'App crashes on exit', labels: ['bug'], state: 'OPEN' }),
-    categorizeIssue({ number: 15, title: 'Memory limit configuration', labels: ['feature'], state: 'CLOSED' })
-  ];
-
-  const enriched = enrichMilestonesWithIssues(items, issues, { webUrl: 'https://github.com/owner/repo' });
-  const r1 = enriched[0];
-  assert.equal(r1.linkedIssues.length, 2);
-  assert.equal(r1.issueStats.total, 2);
-  assert.equal(r1.issueStats.open, 1);
-  assert.equal(r1.issueStats.closed, 1);
-  assert.equal(r1.issueStats.bugs, 1);
-  assert.equal(r1.issueStats.features, 1);
-
-  const r11 = r1.subTasks[0];
-  assert.equal(r11.linkedIssues.length, 1);
-  assert.equal(r11.linkedIssues[0].number, 15);
-  assert.equal(r11.issueStats.features, 1);
-});
-
-test('enrichMilestonesWithIssues - Failure Path 1: non-array roadmapItems throws TypeError', () => {
-  assert.throws(() => enrichMilestonesWithIssues(null, []), TypeError);
-  assert.throws(() => enrichMilestonesWithIssues('not-array', []), TypeError);
-});
-
-test('enrichMilestonesWithIssues - Failure Path 2: non-array issues throws TypeError', () => {
-  assert.throws(() => enrichMilestonesWithIssues([], null), TypeError);
-  assert.throws(() => enrichMilestonesWithIssues([], {}), TypeError);
 });
 
 const fakeGh = (payload) => (_file, _args, _opts, cb) => setImmediate(() => cb(null, JSON.stringify(payload)));
@@ -490,51 +365,6 @@ test('normalizeSessionIssues (R13) - Failure Path 1 & 2: invalid container/eleme
   assert.throws(() => normalizeSessionIssues(['#12', '']), {
     name: 'Error',
     message: /CRITICAL: Issue list element at index 1 must not be empty\./
-  });
-});
-
-test('enrichMilestonesWithIssues (R13) - Happy Path & Failure Paths: flattens multi-issue activeAtomicProjects arrays on milestones and sub-tasks', () => {
-  const enriched = enrichMilestonesWithIssues(
-    [
-      {
-        id: 'R10',
-        title: 'UI Polish',
-        status: 'IN_PROGRESS',
-        activeAtomicProjects: [
-          { conversationId: 'c1', title: 'Task A', issue: '#33', issues: ['#33', '#34'] },
-          { conversationId: 'c2', title: 'Task B', issue: '#35' }
-        ],
-        subTasks: [
-          {
-            id: 'R10.1',
-            title: 'Popovers',
-            done: true,
-            activeAtomicProjects: [
-              { conversationId: 'c3', title: 'Popover fix', issues: ['#36', '#37'] }
-            ]
-          }
-        ]
-      }
-    ],
-    [
-      { number: 33, title: 'Z-index fix', state: 'OPEN', type: 'bug', url: 'https://github.com/o/r/issues/33', labels: ['bug'] },
-      { number: 34, title: 'Quiet footer', state: 'CLOSED', type: 'feature', url: 'https://github.com/o/r/issues/34', labels: ['enhancement'] },
-      { number: 35, title: 'Border tones', state: 'OPEN', type: 'feature', url: 'https://github.com/o/r/issues/35', labels: [] },
-      { number: 36, title: 'Pulse ring', state: 'OPEN', type: 'bug', url: 'https://github.com/o/r/issues/36', labels: ['bug'] }
-    ],
-    { webUrl: 'https://github.com/o/r' }
-  );
-
-  assert.deepEqual(enriched[0].linkedIssues.map((i) => i.number), [33, 34, 35, 36, 37]);
-  assert.deepEqual(enriched[0].subTasks[0].linkedIssues.map((i) => i.number), [36, 37]);
-
-  assert.throws(() => enrichMilestonesWithIssues(null, []), {
-    name: 'TypeError',
-    message: /CRITICAL:/
-  });
-  assert.throws(() => enrichMilestonesWithIssues([], null), {
-    name: 'TypeError',
-    message: /CRITICAL:/
   });
 });
 

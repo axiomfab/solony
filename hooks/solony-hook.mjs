@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { isArchiveOwnerProcessRunning } from '../src/core/archive-job-runner.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../src/core/fs-atomic.mjs';
 import {
-  ensureRoadmapWorktree,
   getGitMetadata,
   normalizePath,
   resolveCanonicalRootFast
@@ -21,7 +20,6 @@ import {
   resolveEffectiveSessionProgress,
   writeScratchSession
 } from '../src/core/session-manager.mjs';
-import { loadWorkspaceRoadmap } from '../src/core/roadmap-markdown.mjs';
 import { normalizeSessionIssues } from '../src/core/github-issues.mjs';
 import { formatWorkerSessionTitle, syncAnnotationTitle } from '../src/core/worker-launcher.mjs';
 
@@ -50,11 +48,11 @@ export function buildPrunedWorktreeNotice(session, canonicalRoot) {
 /**
  * Short per-invocation reminder delivered as an `ephemeralMessage` (never persisted in the transcript).
  */
-export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, milestone, or deliverable in this turn (or when asked to estimate progress), call `solony_set_progress` (preferred) or include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
+export const CHECKPOINT_RULE_MESSAGE = '[Solony Checkpoint Rule] Whenever you complete a stage, sub-step, or deliverable in this turn (or when asked to estimate progress), call `solony_set_progress` (preferred) or include a single line at the end of your response: [Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>].';
 
 /**
  * Builds the key describing which project context the agent has been told about.
- * A change in tier, milestone, or linked worktree changes the key and
+ * A change in tier, attached issues, or linked worktree changes the key and
  * triggers exactly one `[Solony Active Project Context]` injection.
  * @param {object} session
  * @returns {string}
@@ -67,7 +65,10 @@ export function buildSessionContextKey(session) {
     throw new TypeError('CRITICAL: session.tier must be a non-empty string.');
   }
   const worktree = session.isLinkedWorktree && typeof session.worktreePath === 'string' ? session.worktreePath : '';
-  return [session.tier, session.roadmapItemId || '', worktree].join('|');
+  const issuesKey = Array.isArray(session.issues) && session.issues.length > 0
+    ? session.issues.join(',')
+    : (session.issue || '');
+  return [session.tier, issuesKey, worktree].join('|');
 }
 
 /**
@@ -98,17 +99,12 @@ export function buildActiveProjectContextMessage(session, canonicalRoot) {
     ? `Issues: ${resolvedIssues.join(', ')}`
     : (resolvedIssues.length === 1 ? `Issue: ${resolvedIssues[0]}` : null);
 
-  const assignment = [
-    session.roadmapItemId ? `Roadmap Milestone: ${session.roadmapItemId}` : null,
-    issueAssignment
-  ].filter(Boolean).join(' | ');
-
   const lines = [
     '[Solony Active Project Context] This conversation is tracked as an Atomic Project on the Solony board.',
     `- Title: ${session.title || session.summary || `Session ${session.conversationId.slice(0, 8)}`}`,
-    assignment ? `- ${assignment}` : null,
+    issueAssignment ? `- ${issueAssignment}` : null,
     `- Session file: ${canonicalRoot}/.solony/sessions/${session.conversationId}.json`,
-    `- Mandatory Progress Reporting: Call \`solony_set_progress\` (workspacePath="${canonicalRoot}", conversationId="${session.conversationId}") when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED) before concluding.`
+    `- Mandatory Progress Reporting: Call \`solony_set_progress\` (workspacePath="${canonicalRoot}", conversationId="${session.conversationId}") when starting work (IN_PROGRESS), at meaningful intermediate checkpoints (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED) before concluding.`
   ];
   if (session.isLinkedWorktree && typeof session.worktreePath === 'string' && session.worktreePath) {
     const branch = session.git && typeof session.git.branch === 'string' ? session.git.branch : 'unknown';
@@ -129,15 +125,15 @@ function readSessionFile(sessionFile) {
 }
 
 /**
- * Syncs the sidebar `.pbtxt` title for sessions that carry a title or milestone.
+ * Syncs the sidebar `.pbtxt` title for sessions that carry a title or attached issues.
  * @param {string} conversationId
  * @param {object} session
  */
 function syncSidebarTitle(conversationId, session, fallbackTitle = null) {
-  if (!session.roadmapItemId && !session.title) return;
+  const hasIssues = Boolean(session.issue || (Array.isArray(session.issues) && session.issues.length > 0));
+  if (!hasIssues && !session.title) return;
   const sidebarTitle = formatWorkerSessionTitle({
     title: session.title || fallbackTitle || session.summary || `Session ${conversationId.slice(0, 8)}`,
-    roadmapItemId: session.roadmapItemId,
     issue: session.issue,
     issues: session.issues
   });
@@ -378,11 +374,6 @@ export function processHookEvent(eventName, payload) {
 
     syncSidebarTitle(conversationId, existingSession, initialBrainCheck.annotationTitle);
 
-    const roadmapItems = loadWorkspaceRoadmap(canonicalRoot, workspace);
-    const roadmapLines = roadmapItems
-      .map((r) => `  - [${r.id}] ${r.title} (${r.status}${r.targetDate ? `, Target: ${r.targetDate}` : ''}${r.wave ? `, Wave: ${r.wave}` : ''}${r.recommendedModel ? `, Model: ${r.recommendedModel}` : ''})`)
-      .join('\n');
-
     const linearCfg = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear) && (workspace.linear.team || workspace.linear.project))
       ? workspace.linear
       : null;
@@ -401,17 +392,15 @@ export function processHookEvent(eventName, payload) {
       `- Canonical Root: ${canonicalRoot}`,
       `- Session ID: ${conversationId} | Current Tier: ${existingSession.tier}`,
       linearBindingLine,
-      roadmapLines ? `- Roadmap Milestones:\n${roadmapLines}` : `- Roadmap Milestones: (none defined)`,
       `- Chat Project Management Paths:`,
       `  * Session file: ${canonicalRoot}/.solony/sessions/${conversationId}.json`,
-      `  * Workspace Roadmap file: ${canonicalRoot}/.solony/ROADMAP.md`,
       `  * Session Mutations: Use the Solony MCP tools (solony_get_session, solony_attach_issue, solony_detach_issue, solony_update_session, solony_set_progress) with workspacePath="${canonicalRoot}" and conversationId="${conversationId}" instead of editing the session JSON directly.`,
-      `  * Workspace, Roadmap & GitHub Issue Tools: Use solony_get_workspace_config, solony_update_workspace_config, solony_get_roadmap, solony_set_roadmap_status, solony_add_roadmap_item, solony_set_roadmap_model, solony_link_roadmap_issue, solony_get_available_models, solony_list_issues, solony_create_issue, solony_update_issue, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing workspace.json, ROADMAP.md, or issues.json.`,
+      `  * Workspace, Model & GitHub Issue Tools: Use solony_get_workspace_config, solony_update_workspace_config, solony_get_available_models, solony_list_issues, solony_create_issue, solony_update_issue, solony_close_issue, and solony_reopen_issue with workspacePath="${canonicalRoot}" instead of hand-editing workspace.json or issues.json.`,
       `  * Issue Labeling, Priority, Waves & Bundling Rule: Whenever filing or updating a GitHub issue in this Solony project, always attach and maintain a single \`model:<tag>\` label (validated against \`solony_get_available_models\`, e.g. \`model:hydrogen\`, \`model:neon\`, \`model:carbon\`) matching task complexity and a \`P0\`–\`P4\` priority label (default \`P2\`; \`P0\`/\`P1\` for security/data-loss/breaking core UX; \`P3\`/\`P4\` for minor polish/backlog). Use \`wave:<INTEGER>\` (execution ordering — ignore \`P3\`/\`P4\` issues by default unless the user explicitly asks) and \`bundle:<slug>\` (cohesive single-worker peer bundles) via \`solony_create_issue\` / \`solony_update_issue\` which auto-create missing labels and swap outdated \`model:*\` / \`wave:*\` / \`bundle:*\` / \`P0\`–\`P4\` labels.`,
       linearSyncEnabled
         ? `  * Linear + GitHub Sync Rule: Two-way Linear ↔ GitHub sync is active for this workspace. To avoid duplicate issues, either (A) create issues Linear-first via Linear \`save_issue\` with team/project/milestone + \`model:<tag>\` label and then call \`solony_list_issues(forceRefresh: true)\`, OR (B) if creating via \`solony_create_issue\`, NEVER call Linear \`save_issue\` without an \`id\` afterward — look up and update the auto-synced Linear issue instead.`
         : null,
-      `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
+      `  * Progress Checkpoints: Mandatory for Atomic Projects — call \`solony_set_progress\` (preferred) when starting work (IN_PROGRESS), at meaningful intermediate checkpoints (~every 10–20% or each completed sub-step) with a concise 1-sentence reason, and upon completion (100, COMPLETED); as fallback, output "[Solony Progress: <0-100>% | <IN_PROGRESS|WAITING_FOR_USER|BLOCKED|COMPLETED> — <1-sentence justification>]" in your response.`
     ].filter(Boolean).join('\n');
 
     return {
@@ -445,12 +434,7 @@ export function processHookEvent(eventName, payload) {
       return {};
     }
 
-    if (evaluated.roadmapItemId && !evaluated.isLinkedWorktree) {
-      const wt = ensureRoadmapWorktree(canonicalRoot, evaluated.roadmapItemId, evaluated.title || evaluated.summary || '');
-      evaluated.worktreePath = wt.worktreePath;
-      evaluated.isLinkedWorktree = wt.isLinkedWorktree;
-      evaluated.git = wt.git;
-    } else if (isLinkedWorktree && !evaluated.worktreePath) {
+    if (isLinkedWorktree && !evaluated.worktreePath) {
       evaluated.worktreePath = worktreePath;
       evaluated.isLinkedWorktree = true;
     }
