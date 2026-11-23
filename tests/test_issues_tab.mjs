@@ -1730,3 +1730,42 @@ test('Linear-style 5-State Circular Status Icons (#128) - Failure Paths 1 & 2: s
     message: /CRITICAL: opts must be a non-null plain object\./
   });
 });
+
+test('Inline Picker Popover Overflow & Z-Index Stacking (#130) - Happy Path: .roadmap-list allows overflow and elevates open picker ancestors', () => {
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  const listMatch = css.match(/\.roadmap-list\s*\{([^}]*)\}/);
+  assert.ok(listMatch, 'Expected .roadmap-list CSS rule');
+  assert.match(listMatch[1], /overflow:\s*visible\s*;/);
+  assert.doesNotMatch(listMatch[1], /overflow:\s*hidden\s*;/);
+
+  // Inner corner rounding preserved without overflow: hidden
+  assert.match(css, /\.roadmap-list\s*>\s*\.roadmap-group:first-child\s*>\s*\.roadmap-row:first-child/);
+  assert.match(css, /\.roadmap-list\s*>\s*\.roadmap-group:last-child\s*>\s*\.roadmap-row:last-child/);
+
+  // Ancestor containers elevate stacking when a child row has an open picker
+  assert.match(css, /\.roadmap-section:has\(\.has-open-picker\)/);
+  assert.match(css, /\.roadmap-list:has\(\.has-open-picker\)/);
+  assert.match(css, /\.roadmap-group:has\(\.has-open-picker\)/);
+  assert.match(css, /\.issue-row\.has-open-picker,\s*\.issue-subrow\.has-open-picker\s*\{[^}]*z-index:\s*40\s*;/);
+
+  // Single-row issues list renders .has-open-picker inside .roadmap-list for both priority and model pickers
+  const priorityPanel = renderIssuesSection({
+    sectionKey: 'open',
+    title: 'Open / In Progress',
+    items: [{ number: 130, title: 'Picker overflow bug', state: 'OPEN', labels: ['bug', 'P1'] }],
+    isExpanded: true,
+    availableModels: DEFAULT_AGY_MODELS,
+    openIssuePickerKey: 'priority:130'
+  });
+  assert.match(priorityPanel, /class="roadmap-list issues-list"[\s\S]*class="roadmap-row issue-row\s+has-open-picker"[\s\S]*data-issue-picker-menu="priority:130"/);
+
+  const modelPanel = renderIssuesSection({
+    sectionKey: 'open',
+    title: 'Open / In Progress',
+    items: [{ number: 130, title: 'Picker overflow bug', state: 'OPEN', labels: ['bug', 'P1', 'model:hydrogen'] }],
+    isExpanded: true,
+    availableModels: DEFAULT_AGY_MODELS,
+    openIssuePickerKey: 'model:130'
+  });
+  assert.match(modelPanel, /class="roadmap-list issues-list"[\s\S]*class="roadmap-row issue-row\s+has-open-picker"[\s\S]*data-issue-picker-menu="model:130"/);
+});
