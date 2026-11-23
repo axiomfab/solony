@@ -538,9 +538,8 @@
         const roadmap = ws.roadmap || [];
         const issuesCount = countOpenWorkspaceIssues(ws);
         const atomics = currentState.atomicProjects || [];
-        const scratchList = currentState.scratchSessions || [];
         const workersCount = atomics.length;
-        const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+        const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
           const temp = document.createElement('div');
@@ -563,12 +562,11 @@
     const ws = currentState.workspace;
     const roadmap = ws.roadmap || [];
     const atomics = currentState.atomicProjects || [];
-    const scratchList = currentState.scratchSessions || [];
     headerTitle.textContent = ws.name;
 
     const workersCount = atomics.length;
     const issuesCount = countOpenWorkspaceIssues(ws);
-    const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
+    const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
     const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
