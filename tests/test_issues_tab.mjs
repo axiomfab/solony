@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1391,6 +1391,92 @@ test('Unified Active-Worker Button (#124) - Failure Paths 1 & 2: strict input va
     message: /CRITICAL: linkedAtomics must be an Array\./
   });
   assert.throws(() => renderActiveWorkerButton(50, [], /** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+});
+
+// ============================================================================
+// 9. Completed Issue AI Sparkle & 1px Wider Circular Progress Ring (#125)
+// ============================================================================
+
+test('Completed Issue AI Sparkle & Progress Ring (#125) - Happy Path: dark green completed state and 3.5px stroke-width', () => {
+  const completedWorkers = [
+    {
+      conversationId: 'conv-done-125',
+      title: 'Finished issue #125',
+      model: 'gemini-4-hydrogen-medium',
+      modelLabel: 'Gemini 4 Hydrogen (Medium)',
+      status: 'COMPLETED',
+      isWorking: false,
+      progress: { percent: 100, status: 'COMPLETED' }
+    }
+  ];
+
+  // 1. renderActiveWorkerButton emits is-completed (not is-working) and 3.5px stroke-width
+  const completedBtn = renderActiveWorkerButton(100, completedWorkers, {
+    conversationId: 'conv-done-125',
+    isWorking: false,
+    availableModels: DEFAULT_AGY_MODELS
+  });
+  assert.match(completedBtn, /^<button type="button" class="active-worker-btn is-completed" data-focus-worker="conv-done-125"/);
+  assert.match(completedBtn, /class="active-worker-sparkle is-completed"/);
+  assert.match(completedBtn, /<svg class="issue-progress-ring is-completed" viewBox="0 0 24 24"/);
+  assert.match(completedBtn, /class="issue-progress-ring-track"[^>]*stroke-width="3\.5"/);
+  assert.match(completedBtn, /class="issue-progress-ring-fill"[^>]*stroke-width="3\.5"/);
+  assert.doesNotMatch(completedBtn, /is-working/);
+
+  // 2. renderIssueRow & renderIssueBundleRow render is-completed for 100% idle workers
+  const completedIssueHtml = renderIssueRow({
+    number: 125,
+    title: 'Completed open issue',
+    state: 'OPEN',
+    labels: ['bug', 'model:hydrogen'],
+    progress: { percent: 100 },
+    isWorking: false,
+    activeAtomicProjects: completedWorkers
+  }, { availableModels: DEFAULT_AGY_MODELS });
+  assert.match(completedIssueHtml, /class="active-worker-btn is-completed"/);
+  assert.match(completedIssueHtml, /class="active-worker-sparkle is-completed"/);
+  assert.match(completedIssueHtml, /class="issue-progress-ring is-completed"/);
+
+  const completedBundleHtml = renderIssueBundleRow({
+    bundle: 'ui-polish',
+    items: [{ number: 125, title: 'Completed open issue', state: 'OPEN', labels: [] }],
+    allItems: [{ number: 125, title: 'Completed open issue', state: 'OPEN', labels: [] }],
+    progress: { percent: 100 },
+    isWorking: false,
+    activeAtomicProjects: completedWorkers
+  }, { availableModels: DEFAULT_AGY_MODELS });
+  assert.match(completedBundleHtml, /class="active-worker-btn is-completed"/);
+  assert.match(completedBundleHtml, /class="active-worker-sparkle is-completed"/);
+  assert.match(completedBundleHtml, /class="issue-progress-ring is-completed"/);
+
+  // 3. renderIssueProgressRing also uses 3.5px stroke-width and is-completed when 100% & idle
+  const completedRingHtml = renderIssueProgressRing(100, 'Completed 100%', {
+    conversationId: 'conv-done-125',
+    isWorking: false
+  });
+  assert.match(completedRingHtml, /class="icon-btn issue-progress-ring-btn is-completed"/);
+  assert.match(completedRingHtml, /class="issue-progress-ring is-completed"/);
+  assert.match(completedRingHtml, /stroke-width="3\.5"/);
+
+  // 4. CSS defines dark green colors matching worker card (.tone-completed: #6b9e7e / #4d7c5f) without animation
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.active-worker-sparkle\.is-completed\s*\{[^}]*color:\s*#6b9e7e;/s);
+  assert.doesNotMatch(
+    css.match(/\.active-worker-sparkle\.is-completed\s*\{[^}]*\}/s)?.[0] || '',
+    /animation:/
+  );
+  assert.match(css, /\.issue-progress-ring\.is-completed\s+\.issue-progress-ring-fill\s*\{[^}]*stroke:\s*#4d7c5f;/s);
+});
+
+test('Completed Issue AI Sparkle & Progress Ring (#125) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => renderActiveWorkerButton(/** @type {any} */ (Infinity), []), {
+    name: 'TypeError',
+    message: /CRITICAL: percent must be a finite number\./
+  });
+  assert.throws(() => renderIssueProgressRing(100, 'Completed', /** @type {any} */ ('bad-opts')), {
     name: 'TypeError',
     message: /CRITICAL: opts must be a non-null plain object\./
   });

@@ -1300,6 +1300,10 @@ body {
   stroke: #34d399;
 }
 
+.issue-progress-ring.is-completed .issue-progress-ring-fill {
+  stroke: #4d7c5f;
+}
+
 /* Unified Active-Worker Button (Sparkle + Progress Ring) */
 .active-worker-btn {
   display: inline-flex;
@@ -1318,6 +1322,11 @@ body {
 .active-worker-btn:not(.is-static):hover {
   background: rgba(52, 211, 153, 0.12);
   border-color: rgba(52, 211, 153, 0.35);
+}
+
+.active-worker-btn.is-completed:not(.is-static):hover {
+  background: rgba(107, 158, 126, 0.14);
+  border-color: rgba(107, 158, 126, 0.42);
 }
 
 .active-worker-btn:not(.is-static):focus-visible {
@@ -1342,6 +1351,10 @@ body {
 .active-worker-sparkle.is-working {
   color: #34d399;
   animation: solony-sparkle-opacity-blink 1.8s ease-in-out infinite;
+}
+
+.active-worker-sparkle.is-completed {
+  color: #6b9e7e;
 }
 
 .active-worker-sparkle .meta-icon {
