@@ -37,7 +37,6 @@
   let hydrationPollTimer = null;
   const expandedMilestones = new Set();
   const expandedIssues = new Set();
-  const expandedBundles = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
     ? window.SolonyCards.resolveInitialWorkspaceCollapseState(storageRef)
     : { collapsedWorkspaceIds: new Set(), expandedIdleWorkspaceIds: new Set() };
@@ -607,7 +606,7 @@
     const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, expandedBundles, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1623,17 +1622,6 @@
         if (!Number.isInteger(rawNum) || rawNum <= 0) return;
         if (expandedIssues.has(rawNum)) expandedIssues.delete(rawNum);
         else expandedIssues.add(rawNum);
-        render();
-      };
-    });
-
-    document.querySelectorAll('[data-expand-bundle]').forEach((el) => {
-      el.onclick = (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button:not([data-expand-bundle]), a')) return;
-        const rawBundle = (el.getAttribute('data-expand-bundle') || '').trim().toLowerCase();
-        if (!rawBundle) return;
-        if (expandedBundles.has(rawBundle)) expandedBundles.delete(rawBundle);
-        else expandedBundles.add(rawBundle);
         render();
       };
     });

@@ -3637,7 +3637,7 @@
       : '';
 
     let workerIndicatorHtml = '';
-    if (linkedCount > 0) {
+    if (linkedCount > 0 && !opts.insideBundle) {
       const workerTooltipLines = linkedAtomics.map((a) => {
         const wTitle = String(a.title || a.conversationId || 'Worker').trim();
         const wPct = Math.max(0, Math.min(100, Number(a.progress?.percent) || 0));
@@ -3729,7 +3729,7 @@
   }
 
   /**
-   * Renders a collapsible Issue Bundle container row (`bundle:<slug>`) with member issue links,
+   * Renders an always-expanded Issue Bundle container row (`bundle:<slug>`) with member issue links,
    * rollup progress, recommended AI model icon, and a `+` button to launch a single worker
    * addressing all open issues in the bundle together.
    *
@@ -3756,9 +3756,7 @@
 
     const slug = bundleGroup.bundle.trim().toLowerCase();
     const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
-    const expandedBundlesSet = opts.expandedBundles instanceof Set ? opts.expandedBundles : new Set();
     const pendingLaunchSet = opts.pendingIssueNumbers || new Set();
-    const isExpanded = opts.isExpanded !== undefined ? Boolean(opts.isExpanded) : expandedBundlesSet.has(slug);
 
     const openMembers = bundleGroup.items;
     const allMembers = Array.isArray(bundleGroup.allItems) && bundleGroup.allItems.length > 0 ? bundleGroup.allItems : openMembers;
@@ -3776,7 +3774,6 @@
       : allMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED').length;
     const totalCount = typeof bundleGroup.totalCount === 'number' ? bundleGroup.totalCount : allMembers.length;
     const pct = Math.max(0, Math.min(100, Number(bundleGroup.progress?.percent) || 0));
-    const isInProgress = linkedCount > 0 || completedCount > 0 || pct > 0 || isAnyWorking;
 
     const displayTitle = typeof bundleGroup.title === 'string' && bundleGroup.title.trim()
       ? bundleGroup.title.trim()
@@ -3827,16 +3824,12 @@
       ? `<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`
       : `<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
 
-    const subRowsHtml = isExpanded
-      ? `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`
-      : '';
+    const subRowsHtml = `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;
 
     return `
       <div class="roadmap-group issue-group issue-bundle-group" data-issue-bundle-group="${escapeHtml(slug)}">
-        <div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${escapeHtml(slug)}" data-expand-bundle="${escapeHtml(slug)}" style="cursor:pointer">
+        <div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${escapeHtml(slug)}">
           <div class="roadmap-left">
-            <span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>
-            <span class="roadmap-check issue-bundle-status ${isInProgress ? 'in-progress' : ''}" title="${escapeHtml(isInProgress ? `In Progress (bundle:${slug})` : `Open bundle:${slug} (${openMembers.length} issues)`)}" aria-hidden="true">${isInProgress ? '•' : ''}</span>
             <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">bundle:${escapeHtml(slug)}</span>
             <span class="roadmap-title" title="${escapeHtml(bundleTooltip)}">${escapeHtml(displayTitle)}</span>
             ${memberLinksHtml}${overflowCount}
@@ -3942,7 +3935,6 @@
 
     const rowOpts = {
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
-      expandedBundles: opts.expandedBundles instanceof Set ? opts.expandedBundles : new Set(),
       pendingIssueNumbers: opts.pendingIssueNumbers,
       pendingIssueStateNums: opts.pendingIssueStateNums,
       availableModels: Array.isArray(opts.availableModels) ? opts.availableModels : [],
@@ -4254,7 +4246,6 @@
         ? viewOpts.availableModels
         : (Array.isArray(state.availableModels) ? state.availableModels : []);
       const expandedIssues = viewOpts.expandedIssues instanceof Set ? viewOpts.expandedIssues : new Set();
-      const expandedBundles = viewOpts.expandedBundles instanceof Set ? viewOpts.expandedBundles : new Set();
       const pendingIssueNumbers = viewOpts.pendingIssueNumbers;
       const pendingIssueStateNums = viewOpts.pendingIssueStateNums instanceof Set ? viewOpts.pendingIssueStateNums : new Set();
       const isRefreshingIssues = Boolean(viewOpts.isRefreshingIssues);
@@ -4278,7 +4269,6 @@
         subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
-        expandedBundles,
         pendingIssueNumbers,
         pendingIssueStateNums,
         availableModels,
