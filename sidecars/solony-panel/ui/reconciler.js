@@ -88,14 +88,19 @@
             existingNode.innerHTML = freshEl.innerHTML;
             didReplaceContent = true;
           }
-          if (existingNode.className !== freshEl.className) {
-            existingNode.className = freshEl.className;
+          const wasHighlighted = typeof existingNode.className === 'string' && /\bis-highlighted\b/.test(existingNode.className);
+          const nextClassName = wasHighlighted && !/\bis-highlighted\b/.test(freshEl.className || '')
+            ? `${freshEl.className || ''} is-highlighted`.trim()
+            : freshEl.className;
+          if (existingNode.className !== nextClassName) {
+            existingNode.className = nextClassName;
           }
           if (freshEl.attributes) {
             const freshAttrNames = new Set();
             for (let a = 0; a < freshEl.attributes.length; a += 1) {
               const attr = freshEl.attributes[a];
               freshAttrNames.add(attr.name);
+              if (attr.name === 'class') continue;
               if (existingNode.getAttribute(attr.name) !== attr.value) {
                 existingNode.setAttribute(attr.name, attr.value);
               }

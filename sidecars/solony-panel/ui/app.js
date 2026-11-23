@@ -35,6 +35,7 @@
   let latestAppliedStateSeq = 0;
   let archivePollTimer = null;
   let hydrationPollTimer = null;
+  let highlightWorkerTimer = null;
   const expandedMilestones = new Set();
   const expandedIssues = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
@@ -1374,6 +1375,40 @@
         const convId = btn.getAttribute('data-open-chat');
         if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
           window.sidecar.ui.toggleConversation(convId);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-focus-worker]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const convId = btn.getAttribute('data-focus-worker');
+        if (!convId) return;
+        activeTab = 'workers';
+        openGitDropdownId = null;
+        openOverflowMenuId = null;
+        render();
+        const escapedId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+          ? CSS.escape(convId)
+          : convId.replace(/["\\]/g, '\\$&');
+        const targetCard = document.querySelector(`.session-card[data-session-id="${escapedId}"]`);
+        if (targetCard) {
+          if (typeof targetCard.scrollIntoView === 'function') {
+            targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+          document.querySelectorAll('.session-card.is-highlighted').forEach((el) => {
+            el.classList.remove('is-highlighted');
+          });
+          void targetCard.offsetWidth;
+          targetCard.classList.add('is-highlighted');
+          if (highlightWorkerTimer) {
+            clearTimeout(highlightWorkerTimer);
+            highlightWorkerTimer = null;
+          }
+          highlightWorkerTimer = setTimeout(() => {
+            highlightWorkerTimer = null;
+            targetCard.classList.remove('is-highlighted');
+          }, 2100);
         }
       };
     });

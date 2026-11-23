@@ -49,7 +49,10 @@ const {
   renderIssueRow,
   renderIssueBundleRow,
   renderIssueProgressRing,
+  buildActiveWorkerSparkleTooltip,
+  renderActiveWorkerButton,
   renderRecommendedModelIcon,
+  renderRoadmapRow,
   renderIssuesWaveSubsection,
   renderIssuesSection,
   renderWorkspaceTabs,
@@ -667,8 +670,8 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.match(panelHtml, /data-toggle-issues-section="completed"[^>]*aria-expanded="false"/);
   assert.match(panelHtml, /id="issues-list-completed" class="roadmap-list issues-list hidden"/);
 
-  // Model sparkle tooltips resolved from GitHub labels (`model:carbon` & `model:hydrogen-high`)
-  assert.match(panelHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
+  // Model sparkle tooltips resolved from active worker / GitHub labels (`model:carbon` & `model:hydrogen-high`)
+  assert.match(panelHtml, /Model: Gemini 4 Carbon \(Medium\)/);
   assert.match(panelHtml, /Recommended model: Gemini 4 Hydrogen \(High\)/);
 
   // Type & custom label pills rendered without leaking `model:*` or `wave:*`
@@ -678,9 +681,10 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>model:/);
   assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>wave:/);
 
-  // Active worker replaces `+` with circular progress ring + blinking sparkle (no Linked: N or linear bar), while idle #112 keeps `+`
-  assert.match(panelHtml, /issue-progress-ring-btn is-working"[^>]*data-open-chat="conv-active-108"/);
-  assert.match(panelHtml, /roadmap-model-icon is-working/);
+  // Active worker combines sparkle + circular progress ring into one button focusing Workers tab (no Linked: N or linear bar), while idle #112 keeps `+`
+  assert.match(panelHtml, /class="active-worker-btn is-working" data-focus-worker="conv-active-108"/);
+  assert.match(panelHtml, /class="active-worker-sparkle is-working"/);
+  assert.match(panelHtml, /class="active-worker-ring" title="100%"/);
   assert.doesNotMatch(panelHtml, /Linked:\s*\d+/);
   assert.doesNotMatch(panelHtml, /roadmap-progress-wrap/);
   assert.match(panelHtml, /data-issue-row-number="109"/);
@@ -1040,26 +1044,27 @@ test('Bundle UI (#116, #117): always expanded without checkbox/toggle and dedupl
   assert.doesNotMatch(html, /data-expand-bundle/);
   assert.doesNotMatch(html, /issue-bundle-status/);
 
-  // #117 / #123: Circular progress ring appears once on bundle header; no Linked: N or linear progress bars; child issues hide `+` with spacer
-  const ringMatches = html.match(/issue-progress-ring-btn/g) || [];
-  assert.equal(ringMatches.length, 1, `Expected 1 circular progress ring on bundle header, got ${ringMatches.length}`);
+  // #117 / #123 / #124: Unified active-worker button (sparkle + progress ring) appears once on bundle header; no Linked: N or linear progress bars; child issues hide `+` with spacer
+  const activeBtnMatches = html.match(/class="active-worker-btn/g) || [];
+  assert.equal(activeBtnMatches.length, 1, `Expected 1 unified active-worker button on bundle header, got ${activeBtnMatches.length}`);
   const sublistStart = html.indexOf('class="roadmap-sublist issue-bundle-sublist"');
   assert.ok(sublistStart > 0);
   const headerHtml = html.slice(0, sublistStart);
   const memberHtml = html.slice(sublistStart);
-  assert.match(headerHtml, /issue-progress-ring-btn is-working"[^>]*data-open-chat="conv-bundle-worker-116"/);
-  assert.match(headerHtml, /roadmap-model-icon is-working/);
+  assert.match(headerHtml, /class="active-worker-btn is-working" data-focus-worker="conv-bundle-worker-116"/);
+  assert.match(headerHtml, /class="active-worker-sparkle is-working"/);
+  assert.match(headerHtml, /class="active-worker-ring" title="45%"/);
   assert.doesNotMatch(html, /Linked:/);
   assert.doesNotMatch(html, /roadmap-progress-wrap/);
-  assert.doesNotMatch(memberHtml, /issue-progress-ring-btn/);
+  assert.doesNotMatch(memberHtml, /active-worker-btn/);
   assert.doesNotMatch(memberHtml, /data-new-sess-issue/);
   assert.match(memberHtml, /class="icon-btn-spacer"/);
 
-  // Standalone issue row renders circular progress ring, while insideBundle suppresses both `+` and ring with spacer
-  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: false }), /issue-progress-ring-btn/);
+  // Standalone issue row renders unified active-worker button, while insideBundle suppresses both `+` and ring with spacer
+  assert.match(renderIssueRow(bundledIssues[0], { insideBundle: false }), /class="active-worker-btn/);
   assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: false }), /Linked:/);
   assert.match(renderIssueRow(bundledIssues[0], { insideBundle: true }), /class="icon-btn-spacer"/);
-  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: true }), /issue-progress-ring-btn|data-new-sess-issue/);
+  assert.doesNotMatch(renderIssueRow(bundledIssues[0], { insideBundle: true }), /active-worker-btn|data-new-sess-issue/);
 
   // Failure paths
   assert.throws(() => renderIssueRow(bundledIssues[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
@@ -1179,7 +1184,7 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
   assert.match(taggedIdleHtml, /<span class="roadmap-model-icon" title="Recommended model: Gemini 4 Carbon \(Medium\)"/);
   assert.doesNotMatch(taggedIdleHtml, /is-default|is-working/);
 
-  // 3. Active working issue renders stationary blinking green sparkle (.is-working) + numberless circular progress ring
+  // 3. Active working issue combines stationary blinking green sparkle + circular progress ring into one unified button
   const activeHtml = renderIssueRow({
     number: 203,
     title: 'Active working issue',
@@ -1191,15 +1196,18 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
       {
         conversationId: 'conv-203',
         title: 'Worker #203',
+        model: 'gemini-4-neon-medium',
+        modelLabel: 'Gemini 4 Neon (Medium)',
         isWorking: true,
         progress: { percent: 65 }
       }
     ]
   }, { availableModels: DEFAULT_AGY_MODELS });
-  assert.match(activeHtml, /<span class="roadmap-model-icon is-working" title="Default model"/);
-  assert.match(activeHtml, /class="icon-btn issue-progress-ring-btn is-working" data-open-chat="conv-203" title="Active worker: Worker #203 \(65%, running\)"/);
+  assert.match(activeHtml, /<button type="button" class="active-worker-btn is-working" data-focus-worker="conv-203"/);
+  assert.match(activeHtml, /<span class="active-worker-sparkle is-working" title="Model: Gemini 4 Neon \(Medium\)&#10;Session: Worker #203"|<span class="active-worker-sparkle is-working" title="Model: Gemini 4 Neon \(Medium\)\nSession: Worker #203"/);
+  assert.match(activeHtml, /<span class="active-worker-ring" title="65%" aria-label="65%">/);
   assert.match(activeHtml, /<svg class="issue-progress-ring is-working" viewBox="0 0 24 24"/);
-  assert.doesNotMatch(activeHtml, /<text|data-new-sess-issue="203"|Linked:|roadmap-progress-wrap/);
+  assert.doesNotMatch(activeHtml, /<text|data-open-chat="conv-203"|data-new-sess-issue="203"|Linked:|roadmap-progress-wrap/);
 
   // 4. CSS defines light-gray .is-default, stationary opacity-only @keyframes solony-sparkle-opacity-blink, and .issue-progress-ring
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
@@ -1222,6 +1230,167 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
     message: /CRITICAL: tooltip must be a non-empty string\./
   });
   assert.throws(() => renderRecommendedModelIcon('hydrogen', DEFAULT_AGY_MODELS, /** @type {any} */ ('bad-opts')), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+});
+
+// ===========================================================================
+// 8. Unified Active-Worker Button (Spark AI + Progress Ring) & Focus (#124)
+// ===========================================================================
+
+test('Unified Active-Worker Button (#124) - Happy Path: combined button, split tooltips, backend model enrichment, roadmap rows, and Workers-tab focus', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // 1. Backend enrichIssuesWithSessions preserves model & modelLabel on activeAtomicProjects
+  const enriched = enrichIssuesWithSessions(
+    [{ number: 124, title: 'Combine sparkle + ring', state: 'OPEN', labels: ['model:neon'] }],
+    [
+      {
+        conversationId: 'conv-124',
+        title: 'Combine active worker button',
+        issue: '#124',
+        issues: ['#124'],
+        isWorking: true,
+        model: 'gemini-4-neon-medium',
+        modelLabel: 'Gemini 4 Neon (Medium)',
+        progress: { percent: 72, source: 'AGENT_MCP' }
+      }
+    ],
+    []
+  );
+  assert.equal(enriched[0].activeAtomicProjects.length, 1);
+  assert.equal(enriched[0].activeAtomicProjects[0].model, 'gemini-4-neon-medium');
+  assert.equal(enriched[0].activeAtomicProjects[0].modelLabel, 'Gemini 4 Neon (Medium)');
+
+  // 2. buildActiveWorkerSparkleTooltip resolves model + session title across explicit label, model id, fallback, and multi-worker
+  const singleTooltip = buildActiveWorkerSparkleTooltip(enriched[0].activeAtomicProjects, {
+    availableModels: DEFAULT_AGY_MODELS
+  });
+  assert.equal(singleTooltip, 'Model: Gemini 4 Neon (Medium)\nSession: Combine active worker button');
+
+  const resolvedFromIdTooltip = buildActiveWorkerSparkleTooltip(
+    [{ conversationId: 'conv-id', title: 'Fix cache', model: 'gemini-4-carbon-medium' }],
+    { availableModels: DEFAULT_AGY_MODELS }
+  );
+  assert.equal(resolvedFromIdTooltip, 'Model: Gemini 4 Carbon (Medium)\nSession: Fix cache');
+
+  const fallbackTooltip = buildActiveWorkerSparkleTooltip(
+    [{ conversationId: 'conv-fb', title: 'Fallback worker' }],
+    { availableModels: DEFAULT_AGY_MODELS, recommendedModel: 'hydrogen' }
+  );
+  assert.equal(fallbackTooltip, 'Model: Gemini 4 Hydrogen (Medium)\nSession: Fallback worker');
+
+  const multiTooltip = buildActiveWorkerSparkleTooltip(
+    [
+      { conversationId: 'c1', title: 'Worker A', modelLabel: 'Gemini 4 Neon (Medium)' },
+      { conversationId: 'c2', title: 'Worker B', modelLabel: 'Gemini 4 Carbon (Medium)' }
+    ],
+    { availableModels: DEFAULT_AGY_MODELS }
+  );
+  assert.match(multiTooltip, /Worker A \(Gemini 4 Neon \(Medium\)\)/);
+  assert.match(multiTooltip, /Worker B \(Gemini 4 Carbon \(Medium\)\)/);
+
+  // 3. renderActiveWorkerButton renders one button with data-focus-worker, model+title sparkle tooltip, and % ring tooltip
+  const btnHtml = renderActiveWorkerButton(65, enriched[0].activeAtomicProjects, {
+    conversationId: 'conv-124',
+    isWorking: true,
+    availableModels: DEFAULT_AGY_MODELS
+  });
+  assert.match(btnHtml, /^<button type="button" class="active-worker-btn is-working" data-focus-worker="conv-124"/);
+  assert.doesNotMatch(btnHtml, /data-open-chat/);
+  assert.match(btnHtml, /class="active-worker-sparkle is-working" title="Model: Gemini 4 Neon \(Medium\)\nSession: Combine active worker button"/);
+  assert.match(btnHtml, /class="active-worker-ring" title="65%" aria-label="65%"/);
+
+  // Static fallback when no conversationId is present
+  const staticBtnHtml = renderActiveWorkerButton(40, [{ title: 'Detached worker' }], {
+    availableModels: DEFAULT_AGY_MODELS
+  });
+  assert.match(staticBtnHtml, /^<span class="active-worker-btn is-static"/);
+  assert.match(staticBtnHtml, /class="active-worker-ring" title="40%"/);
+
+  // 4. Roadmap parent & subtask rows render the unified active-worker button when an active worker is linked
+  const roadmapHtml = renderRoadmapRow(
+    {
+      id: 'R70',
+      title: 'Roadmap active milestone',
+      status: 'IN_PROGRESS',
+      isWorking: true,
+      progress: { percent: 55 },
+      activeAtomicProjects: [
+        {
+          conversationId: 'conv-rm-70',
+          title: 'R70 Worker Session',
+          modelLabel: 'Gemini 4 Carbon (Medium)',
+          isWorking: true,
+          progress: { percent: 55 }
+        }
+      ],
+      subTasks: [
+        {
+          id: 'R70.1',
+          title: 'Active subtask',
+          status: 'IN_PROGRESS',
+          progressPercent: 80,
+          isWorking: true,
+          activeAtomicProjects: [
+            {
+              conversationId: 'conv-rm-70-1',
+              title: 'R70.1 Sub Worker',
+              modelLabel: 'Gemini 4 Hydrogen (Medium)',
+              isWorking: true,
+              progress: { percent: 80 }
+            }
+          ]
+        }
+      ]
+    },
+    true,
+    new Set(),
+    DEFAULT_AGY_MODELS
+  );
+  assert.match(roadmapHtml, /class="active-worker-btn is-working" data-focus-worker="conv-rm-70"/);
+  assert.match(roadmapHtml, /title="Model: Gemini 4 Carbon \(Medium\)\nSession: R70 Worker Session"/);
+  assert.match(roadmapHtml, /class="active-worker-ring" title="55%"/);
+  assert.match(roadmapHtml, /class="active-worker-btn is-working" data-focus-worker="conv-rm-70-1"/);
+  assert.match(roadmapHtml, /title="Model: Gemini 4 Hydrogen \(Medium\)\nSession: R70\.1 Sub Worker"/);
+  assert.match(roadmapHtml, /class="active-worker-ring" title="80%"/);
+
+  // 5. CSS, app.js, and reconciler.js wiring for unified button, Workers-tab focus, and highlight animation
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.active-worker-btn\s*\{/);
+  assert.match(css, /\.active-worker-sparkle\.is-working\s*\{[^}]*animation:\s*solony-sparkle-opacity-blink/s);
+  assert.match(css, /\.active-worker-ring\s*\{/);
+  assert.match(css, /@keyframes solony-worker-focus-highlight\s*\{/);
+  assert.match(css, /\.session-card\.is-highlighted\s*\{[^}]*animation:\s*solony-worker-focus-highlight/s);
+
+  const appJs = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  assert.match(appJs, /\[data-focus-worker\]/);
+  assert.match(appJs, /activeTab\s*=\s*'workers'/);
+  assert.match(appJs, /is-highlighted/);
+
+  const reconcilerJs = readFileSync(new URL('../sidecars/solony-panel/ui/reconciler.js', import.meta.url), 'utf8');
+  assert.match(reconcilerJs, /wasHighlighted/);
+});
+
+test('Unified Active-Worker Button (#124) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => buildActiveWorkerSparkleTooltip(/** @type {any} */ ('not-an-array')), {
+    name: 'TypeError',
+    message: /CRITICAL: linkedAtomics must be an Array\./
+  });
+  assert.throws(() => buildActiveWorkerSparkleTooltip([], /** @type {any} */ ('bad-opts')), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+  assert.throws(() => renderActiveWorkerButton(/** @type {any} */ (NaN), []), {
+    name: 'TypeError',
+    message: /CRITICAL: percent must be a finite number\./
+  });
+  assert.throws(() => renderActiveWorkerButton(50, /** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: linkedAtomics must be an Array\./
+  });
+  assert.throws(() => renderActiveWorkerButton(50, [], /** @type {any} */ ([])), {
     name: 'TypeError',
     message: /CRITICAL: opts must be a non-null plain object\./
   });
