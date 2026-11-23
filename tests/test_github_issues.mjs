@@ -1048,3 +1048,62 @@ test('REST PATCH state mutations (#121) - setGitHubIssueStateAsync, closeGitHubI
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('closeGitHubIssue & closeGitHubIssueAsync (#119) - Failure Paths: fail loud with GITHUB_ISSUE_CLOSE_FAILED and preserve OPEN cache/issues.json on REST and CLI errors', async () => {
+  const { readFileSync } = await import('node:fs');
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-close-fail-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    const issuesFile = join(dir, '.solony', 'issues.json');
+    writeFileSync(
+      issuesFile,
+      JSON.stringify([
+        { number: 119, title: 'Bug 119', state: 'OPEN', labels: ['bug'] },
+        { number: 120, title: 'Bug 120', state: 'OPEN', labels: ['bug'] }
+      ]),
+      'utf8'
+    );
+
+    // Failure Path 1: REST PATCH error (e.g. HTTP 403 rate limit) throws loudly and keeps #119 OPEN
+    assert.throws(
+      () => closeGitHubIssue(dir, {
+        issueNumber: 119,
+        comment: 'Closing via REST',
+        remoteInfo,
+        execFn: (_cmd, args) => {
+          if (args.includes('PATCH')) {
+            const err = new Error('Command failed');
+            err.stderr = 'gh: API rate limit exceeded (HTTP 403)\nMore details';
+            throw err;
+          }
+          return '{}';
+        }
+      }),
+      (err) => err.code === 'GITHUB_ISSUE_CLOSE_FAILED'
+        && /CRITICAL: Failed to close GitHub issue #119: gh: API rate limit exceeded \(HTTP 403\)/.test(err.message)
+    );
+
+    // Failure Path 2: async CLI fallback error (no remoteInfo, GraphQL rate limit) rejects loudly and keeps #120 OPEN
+    await assert.rejects(
+      () => closeGitHubIssueAsync(dir, {
+        issueNumber: 120,
+        execAsyncFn: async () => {
+          const err = new Error('gh failed');
+          err.stderr = 'GraphQL: API rate limit already exceeded for user ID 1234';
+          throw err;
+        }
+      }),
+      (err) => err.code === 'GITHUB_ISSUE_CLOSE_FAILED'
+        && /CRITICAL: Failed to close GitHub issue #120: GraphQL: API rate limit already exceeded/.test(err.message)
+    );
+
+    const saved = JSON.parse(readFileSync(issuesFile, 'utf8'));
+    assert.equal(saved.find((i) => i.number === 119)?.state, 'OPEN');
+    assert.equal(saved.find((i) => i.number === 120)?.state, 'OPEN');
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

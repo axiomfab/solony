@@ -1656,12 +1656,31 @@ function applyClosedIssueCacheUpdate(root, parsedNum) {
   applyIssueStateCacheUpdate(root, parsedNum, 'CLOSED');
 }
 
+function extractGhCloseErrorDetail(err) {
+  const rawParts = [];
+  if (err && typeof err === 'object') {
+    for (const field of [err.stderr, err.stdout, err.message]) {
+      if (typeof field === 'string' && field.trim()) {
+        rawParts.push(field.trim());
+      } else if (Buffer.isBuffer(field)) {
+        const txt = field.toString('utf8').trim();
+        if (txt) rawParts.push(txt);
+      }
+    }
+  } else if (typeof err === 'string' && err.trim()) {
+    rawParts.push(err.trim());
+  }
+  const combined = rawParts[0] || '';
+  const firstLine = combined.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+  return firstLine || 'gh command failed';
+}
+
 export const GITHUB_ISSUE_STATES = Object.freeze(['OPEN', 'CLOSED']);
 
 /**
- * Closes or reopens a GitHub issue via `gh issue close|reopen <number>` without blocking the
- * event loop. Unlike `closeGitHubIssueAsync` (best-effort, used by the archive wrap-up), this
- * fails loud: a `gh` failure rejects and leaves the cached/local issue state untouched.
+ * Closes or reopens a GitHub issue via REST `PATCH` (when GitHub remote is known) or
+ * `gh issue close|reopen <number>` fallback without blocking the event loop. Fails loud:
+ * a `gh` failure rejects and leaves the cached/local issue state untouched.
  * On success, the in-memory `issuesCache` and `.solony/issues.json` (when present) are updated.
  *
  * @param {string} canonicalRoot
@@ -1723,6 +1742,8 @@ export async function setGitHubIssueStateAsync(canonicalRoot, params) {
 /**
  * Closes a linked GitHub issue via REST `PATCH` (when GitHub remote is known, consuming 0 GraphQL points)
  * or `gh issue close <number>` fallback (with optional comment), and updates both `issuesCache` and `.solony/issues.json`.
+ * Fails loud on GitHub CLI / API errors (throwing `GITHUB_ISSUE_CLOSE_FAILED` or `SUBPROCESS_TIMEOUT`)
+ * without mutating local cached issue state.
  * @param {string} canonicalRoot
  * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, remoteInfo?: object | null, execFn?: Function }} params
  * @returns {{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }}
@@ -1742,9 +1763,8 @@ export function closeGitHubIssue(canonicalRoot, params) {
     encoding: 'utf8',
     timeout: timeoutMs,
     windowsHide: true,
-    stdio: ['ignore', 'pipe', 'ignore']
+    stdio: ['ignore', 'pipe', 'pipe']
   };
-  let ghClosed = false;
   try {
     if (useRest) {
       if (cleanComment) {
@@ -1754,25 +1774,29 @@ export function closeGitHubIssue(canonicalRoot, params) {
     } else {
       exec('gh', args, execOpts);
     }
-    ghClosed = true;
   } catch (err) {
     if (isExecTimeout(err)) {
       const timeoutErr = new Error(`CRITICAL: Timed out after ${timeoutMs}ms while closing GitHub issue #${parsedNum}.`);
       timeoutErr.code = 'SUBPROCESS_TIMEOUT';
       throw timeoutErr;
     }
-    ghClosed = false;
+    const detail = extractGhCloseErrorDetail(err);
+    const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${parsedNum}: ${detail}`);
+    closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
+    throw closeErr;
   }
 
   issuesEtagCache.delete(root);
   applyClosedIssueCacheUpdate(root, parsedNum);
-  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
+  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed: true };
 }
 
 /**
  * Asynchronously closes a linked GitHub issue via REST `PATCH` (when GitHub remote is known,
  * consuming 0 GraphQL points) or `gh issue close <number>` fallback without blocking the event loop,
  * updating both `issuesCache` and `.solony/issues.json`.
+ * Fails loud on GitHub CLI / API errors (rejecting with `GITHUB_ISSUE_CLOSE_FAILED` or `SUBPROCESS_TIMEOUT`)
+ * without mutating local cached issue state.
  * @param {string} canonicalRoot
  * @param {{ issueNumber: number | string, comment?: string | null, timeoutMs?: number, remoteInfo?: object | null, execAsyncFn?: Function, execFn?: Function }} params
  * @returns {Promise<{ number: number, state: 'CLOSED', comment: string, ghClosed: boolean }>}
@@ -1795,7 +1819,7 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
         encoding: 'utf8',
         timeout: timeoutMs,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore']
+        stdio: ['ignore', 'pipe', 'pipe']
       });
     } else {
       await new Promise((resolve, reject) => {
@@ -1803,16 +1827,20 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
           'gh',
           stepArgs,
           { cwd: root, encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
-          (err, stdout) => {
-            if (err) reject(err);
-            else resolve(stdout);
+          (err, stdout, stderr) => {
+            if (err) {
+              if (stderr && !err.stderr) err.stderr = stderr;
+              if (stdout && !err.stdout) err.stdout = stdout;
+              reject(err);
+            } else {
+              resolve(stdout);
+            }
           }
         );
       });
     }
   };
 
-  let ghClosed = false;
   try {
     if (useRest) {
       if (cleanComment) {
@@ -1822,17 +1850,19 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
     } else {
       await runGhStep(args);
     }
-    ghClosed = true;
   } catch (err) {
     if (isExecTimeout(err)) {
       const timeoutErr = new Error(`CRITICAL: Timed out after ${timeoutMs}ms while closing GitHub issue #${parsedNum}.`);
       timeoutErr.code = 'SUBPROCESS_TIMEOUT';
       throw timeoutErr;
     }
-    ghClosed = false;
+    const detail = extractGhCloseErrorDetail(err);
+    const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${parsedNum}: ${detail}`);
+    closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
+    throw closeErr;
   }
 
   issuesEtagCache.delete(root);
   applyClosedIssueCacheUpdate(root, parsedNum);
-  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed };
+  return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed: true };
 }

@@ -317,16 +317,20 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, targetMi
   const issueNums = collectIssueNumbersForClose(root, cleanData, existingSession, targetMilestoneId);
   const comment = cleanData.issueComment || '';
   for (const num of issueNums) {
-    if (deps.closeIssueFn) {
-      await deps.closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
-    } else {
-      await closeGitHubIssueAsync(root, {
-        issueNumber: num,
-        comment,
-        timeoutMs,
-        ...(deps.execAsyncFn ? { execAsyncFn: deps.execAsyncFn } : {}),
-        ...(deps.execFn ? { execFn: deps.execFn } : {})
-      });
+    const res = deps.closeIssueFn
+      ? await deps.closeIssueFn(root, { issueNumber: num, comment, timeoutMs })
+      : await closeGitHubIssueAsync(root, {
+          issueNumber: num,
+          comment,
+          timeoutMs,
+          ...(deps.execAsyncFn ? { execAsyncFn: deps.execAsyncFn } : {}),
+          ...(deps.execFn ? { execFn: deps.execFn } : {})
+        });
+    if (res && typeof res === 'object' && res.ghClosed === false) {
+      const detail = typeof res.error === 'string' && res.error.trim() ? `: ${res.error.trim()}` : '';
+      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${num}${detail}`);
+      closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
+      throw closeErr;
     }
   }
 }

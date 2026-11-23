@@ -600,7 +600,13 @@ function runCloseIssueStep(root, data, existingSession, targetMilestoneId, close
     ? data.issueComment.trim()
     : '';
   for (const num of issueNums) {
-    closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
+    const res = closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
+    if (res && typeof res === 'object' && res.ghClosed === false) {
+      const detail = typeof res.error === 'string' && res.error.trim() ? `: ${res.error.trim()}` : '';
+      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${num}${detail}`);
+      closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
+      throw closeErr;
+    }
   }
 }
 
