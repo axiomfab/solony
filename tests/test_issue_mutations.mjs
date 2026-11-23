@@ -19,6 +19,7 @@ import {
   updateWorkspaceIssue,
   validateIssueBundle,
   validateIssueModelTag,
+  validateIssuePriority,
   validateIssueWave
 } from '../src/core/issue-mutations.mjs';
 
@@ -637,6 +638,133 @@ test('REST PATCH/POST/GET issue mutations (#121) - create, update, close, and re
     // Verify 0 GraphQL calls across all 4 mutations
     assert.equal(calls.some((c) => c.args[0] === 'issue'), false, 'must not invoke GraphQL-backed gh issue subcommands');
     assert.equal(calls.some((c) => c.args[1] === 'graphql'), false, 'must not invoke gh api graphql during mutations');
+  } finally {
+    ws.cleanup();
+  }
+});
+
+test('validateIssuePriority (#118) - Happy Path & Failure Paths 1 & 2', () => {
+  assert.deepEqual(validateIssuePriority('P0'), { priority: 'P0', labelName: 'P0' });
+  assert.deepEqual(validateIssuePriority('p2'), { priority: 'P2', labelName: 'P2' });
+  assert.deepEqual(validateIssuePriority('priority:P3'), { priority: 'P3', labelName: 'P3' });
+  assert.deepEqual(validateIssuePriority('[P4]'), { priority: 'P4', labelName: 'P4' });
+
+  // Failure Path 1: non-string / empty
+  assert.throws(() => validateIssuePriority(/** @type {any} */ (2)), {
+    name: 'TypeError',
+    message: /CRITICAL: priority must be one of P0, P1, P2, P3, P4\./
+  });
+  // Failure Path 2: out-of-range value
+  assert.throws(() => validateIssuePriority('P5'), {
+    name: 'TypeError',
+    message: /CRITICAL: priority 'P5' must be one of P0, P1, P2, P3, P4\./
+  });
+});
+
+test('createWorkspaceIssue, updateWorkspaceIssue & listWorkspaceIssues priority P0-P4 (#118) - Happy Path & Failure Paths', () => {
+  const ws = makeIssueWorkspace();
+  try {
+    const models = [{ id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }];
+    const remoteInfo = { owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+    const createdLabels = [];
+    let currentLabels = [];
+
+    const execFn = (_cmd, args, opts) => {
+      if (args[0] === 'label' && args[1] === 'create') {
+        createdLabels.push(args[2]);
+        return '';
+      }
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST' && args[3] === 'repos/axiomfab/solony/issues') {
+        const body = JSON.parse(opts.input);
+        currentLabels = body.labels;
+        return JSON.stringify({
+          number: 140,
+          title: body.title,
+          state: 'open',
+          html_url: 'https://github.com/axiomfab/solony/issues/140',
+          labels: currentLabels.map((name) => ({ name }))
+        });
+      }
+      if (args[0] === 'api' && args[1] === 'repos/axiomfab/solony/issues/140') {
+        return JSON.stringify({
+          number: 140,
+          title: 'Priority test issue',
+          state: 'open',
+          labels: currentLabels.map((name) => ({ name }))
+        });
+      }
+      if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH' && args[3] === 'repos/axiomfab/solony/issues/140') {
+        const body = JSON.parse(opts.input);
+        if (Array.isArray(body.labels)) currentLabels = body.labels;
+        return JSON.stringify({
+          number: 140,
+          title: 'Priority test issue',
+          state: 'open',
+          html_url: 'https://github.com/axiomfab/solony/issues/140',
+          labels: currentLabels.map((name) => ({ name }))
+        });
+      }
+      throw new Error(`Unexpected gh invocation: ${args.join(' ')}`);
+    };
+
+    // Create with priority: 'P2' auto-creates P2 label and sets issue.priority = 'P2'
+    const created = createWorkspaceIssue(ws.root, {
+      title: 'Priority test issue',
+      modelTag: 'neon',
+      priority: 'P2',
+      labels: ['enhancement'],
+      availableModels: models,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(created.priorityLabel, 'P2');
+    assert.equal(created.issue.priority, 'P2');
+    assert.deepEqual(created.issue.displayLabels, ['enhancement']);
+    assert.ok(createdLabels.includes('P2'));
+
+    // Update swaps P2 -> P1 atomically and auto-creates P1
+    const swapped = updateWorkspaceIssue(ws.root, {
+      issueNumber: 140,
+      priority: 'P1',
+      availableModels: models,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(swapped.priorityLabel, 'P1');
+    assert.deepEqual(swapped.removedPriorityLabels, ['P2']);
+    assert.equal(swapped.issue.priority, 'P1');
+    assert.ok(createdLabels.includes('P1'));
+
+    // List filters by priority
+    const listedP1 = listWorkspaceIssues(ws.root, { priority: 'P1', execFn: () => '' });
+    assert.equal(listedP1.issues.length, 1);
+    assert.equal(listedP1.issues[0].number, 140);
+    const listedP0 = listWorkspaceIssues(ws.root, { priority: 'P0', execFn: () => '' });
+    assert.equal(listedP0.issues.length, 0);
+
+    // Clear priority with priority: null
+    const cleared = updateWorkspaceIssue(ws.root, {
+      issueNumber: 140,
+      priority: null,
+      availableModels: models,
+      remoteInfo,
+      execFn
+    });
+    assert.equal(cleared.priorityLabel, null);
+    assert.deepEqual(cleared.removedPriorityLabels, ['P1']);
+    assert.equal(cleared.issue.priority, null);
+
+    // Failure Path: conflicting priority + addLabels priority throws TypeError
+    assert.throws(() => updateWorkspaceIssue(ws.root, {
+      issueNumber: 140,
+      priority: 'P0',
+      addLabels: ['P3'],
+      remoteInfo,
+      execFn
+    }), {
+      name: 'TypeError',
+      message: /CRITICAL: Use params\.priority instead of params\.addLabels/
+    });
   } finally {
     ws.cleanup();
   }

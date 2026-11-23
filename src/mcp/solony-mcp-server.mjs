@@ -222,7 +222,7 @@ export function executeToolCall(name, args, context = {}) {
       });
     case 'solony_list_issues': {
       const listOpts = {};
-      for (const k of ['state', 'type', 'wave', 'bundle', 'sortBy', 'forceRefresh']) {
+      for (const k of ['state', 'type', 'wave', 'bundle', 'priority', 'sortBy', 'forceRefresh']) {
         if (args[k] !== undefined) listOpts[k] = args[k];
       }
       if (context.execFn) listOpts.execFn = context.execFn;
@@ -235,6 +235,7 @@ export function executeToolCall(name, args, context = {}) {
         ...(args.body !== undefined ? { body: /** @type {string|null} */ (args.body) } : {}),
         ...(args.wave !== undefined ? { wave: /** @type {number|string|null} */ (args.wave) } : {}),
         ...(args.bundle !== undefined ? { bundle: /** @type {string|null} */ (args.bundle) } : {}),
+        ...(args.priority !== undefined ? { priority: /** @type {string|null} */ (args.priority) } : {}),
         ...(args.labels !== undefined ? { labels: /** @type {string|string[]|null} */ (args.labels) } : {}),
         ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
         ...(context.execFn ? { execFn: context.execFn } : {})
@@ -249,6 +250,7 @@ export function executeToolCall(name, args, context = {}) {
         ...(args.modelTag !== undefined ? { modelTag: /** @type {string|null} */ (args.modelTag) } : {}),
         ...(args.wave !== undefined ? { wave: /** @type {number|string|null} */ (args.wave) } : {}),
         ...(args.bundle !== undefined ? { bundle: /** @type {string|null} */ (args.bundle) } : {}),
+        ...(args.priority !== undefined ? { priority: /** @type {string|null} */ (args.priority) } : {}),
         ...(args.addLabels !== undefined ? { addLabels: /** @type {string|string[]|null} */ (args.addLabels) } : {}),
         ...(args.removeLabels !== undefined ? { removeLabels: /** @type {string|string[]|null} */ (args.removeLabels) } : {}),
         ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),

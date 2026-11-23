@@ -3150,15 +3150,25 @@
   const ISSUE_LABEL_MODEL_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
   const ISSUE_LABEL_WAVE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
   const ISSUE_LABEL_BUNDLE_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+  const ISSUE_LABEL_PRIORITY_RE = /^P([0-4])$/i;
+  const ISSUE_LABEL_PRIORITY_DIRECTIVE_RE = /^(?:priority:\s*)?(P[0-4])$/i;
+  const ISSUE_PRIORITY_TITLES = {
+    P0: 'Priority: P0 (Critical)',
+    P1: 'Priority: P1 (High)',
+    P2: 'Priority: P2 (Medium)',
+    P3: 'Priority: P3 (Low)',
+    P4: 'Priority: P4 (Backlog)'
+  };
   const REDUNDANT_TYPE_LABELS = new Set(['bug', 'enhancement', 'feature', 'feat']);
 
   function extractIssueLabelDirectivesUi(labels) {
     if (!Array.isArray(labels)) {
-      return { recommendedModel: null, wave: null, bundle: null, displayLabels: [] };
+      return { recommendedModel: null, wave: null, bundle: null, priority: null, displayLabels: [] };
     }
     let recommendedModel = null;
     let wave = null;
     let bundle = null;
+    let priority = null;
     const displayLabels = [];
     for (const raw of labels) {
       const name = typeof raw === 'string'
@@ -3186,9 +3196,53 @@
       if (/^(?:mode|exec):\s*.+$/i.test(name)) {
         continue;
       }
+      const priorityMatch = name.match(ISSUE_LABEL_PRIORITY_DIRECTIVE_RE);
+      if (priorityMatch) {
+        const candidate = priorityMatch[1].toUpperCase();
+        if (!priority || Number(candidate[1]) < Number(priority[1])) {
+          priority = candidate;
+        }
+        continue;
+      }
       displayLabels.push(name.toLowerCase());
     }
-    return { recommendedModel, wave, bundle, displayLabels };
+    return { recommendedModel, wave, bundle, priority, displayLabels };
+  }
+
+  /**
+   * Resolves the effective `P0`–`P4` priority label on a GitHub issue.
+   * @param {object|null|undefined} issue
+   * @returns {'P0'|'P1'|'P2'|'P3'|'P4'|null}
+   */
+  function resolveEffectiveIssuePriority(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
+    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).priority;
+    if (fromLabels) return fromLabels;
+    if (typeof issue.priority === 'string' && ISSUE_LABEL_PRIORITY_RE.test(issue.priority.trim())) {
+      return issue.priority.trim().toUpperCase();
+    }
+    return null;
+  }
+
+  /**
+   * Renders a severity-styled `P0`–`P4` priority badge for display left of the issue title.
+   * Returns `''` when `priority` is null, undefined, or empty.
+   * @param {string|null|undefined} priority
+   * @returns {string}
+   */
+  function renderIssuePriorityBadge(priority) {
+    if (priority === null || priority === undefined || priority === '') return '';
+    if (typeof priority !== 'string') {
+      throw new TypeError('CRITICAL: priority must be a string, null, or undefined.');
+    }
+    const match = priority.trim().match(ISSUE_LABEL_PRIORITY_DIRECTIVE_RE);
+    if (!match) {
+      throw new TypeError(`CRITICAL: priority '${priority}' must be one of P0, P1, P2, P3, P4.`);
+    }
+    const norm = match[1].toUpperCase();
+    const cls = `is-${norm.toLowerCase()}`;
+    const title = ISSUE_PRIORITY_TITLES[norm] || `Priority: ${norm}`;
+    return `<span class="inline-pill issue-priority-badge ${cls}" data-issue-priority="${norm}" title="${escapeHtml(title)}">${norm}</span>`;
   }
 
   /**
@@ -3495,6 +3549,7 @@
       const clean = String(lbl || '').trim().toLowerCase();
       if (!clean || seen.has(clean)) continue;
       if (/^(?:model|wave|bundle|mode|exec):/i.test(clean)) continue;
+      if (ISSUE_LABEL_PRIORITY_DIRECTIVE_RE.test(clean)) continue;
       if ((rawType === 'bug' || rawType === 'feature') && REDUNDANT_TYPE_LABELS.has(clean)) continue;
       seen.add(clean);
       extraLabels.push(clean);
@@ -3631,6 +3686,7 @@
       repoWebUrl: opts.repoWebUrl || null,
       issues: [issue]
     });
+    const priorityBadgeHtml = renderIssuePriorityBadge(resolveEffectiveIssuePriority(issue));
     const typeAndLabelsHtml = renderIssueTypeAndLabels(issue, { hideBundlePill: Boolean(opts.insideBundle) });
     const linkedRoadmapHtml = (Array.isArray(issue.linkedRoadmapIds) && issue.linkedRoadmapIds.length > 0)
       ? issue.linkedRoadmapIds.slice(0, 2).map((rmId) => `<span class="badge issue-roadmap-badge" title="Linked to Roadmap Milestone ${escapeHtml(rmId)}">${escapeHtml(rmId)}</span>`).join('')
@@ -3684,6 +3740,7 @@
             ${hasSubIssues ? `<button type="button" class="icon-btn issue-expand-btn" data-expand-issue="${num}" aria-label="Toggle sub-issues for #${num}"><span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span></button>` : ''}
             ${checkBtnHtml}
             ${issueBadgeHtml}
+            ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
             ${typeAndLabelsHtml}
             ${linkedRoadmapHtml}
@@ -3711,6 +3768,7 @@
             ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
             ${checkBtnHtml}
             ${issueBadgeHtml}
+            ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
             ${typeAndLabelsHtml}
             ${linkedRoadmapHtml}
@@ -4870,6 +4928,8 @@
     resolveEffectiveIssueWave,
     resolveEffectiveIssueRecommendedModel,
     resolveEffectiveIssueBundle,
+    resolveEffectiveIssuePriority,
+    renderIssuePriorityBadge,
     sortIssuesByWave,
     groupOpenIssuesIntoBundles,
     groupOpenIssuesByWave,

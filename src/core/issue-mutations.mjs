@@ -5,6 +5,8 @@ import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude } from './git-resolver.mjs';
 import {
   ISSUE_BUNDLE_SLUG_RE,
+  ISSUE_PRIORITY_RE,
+  ISSUE_PRIORITY_VALUES,
   ISSUE_WAVE_INT_RE,
   categorizeIssue,
   clearGitHubIssuesCache,
@@ -156,6 +158,11 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
     filterBundle = validateIssueBundle(opts.bundle).bundle;
   }
 
+  let filterPriority = null;
+  if (opts.priority !== undefined) {
+    filterPriority = validateIssuePriority(opts.priority).priority;
+  }
+
   let sortBy = 'default';
   if (opts.sortBy !== undefined) {
     if (typeof opts.sortBy !== 'string') {
@@ -206,6 +213,9 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
   if (filterBundle) {
     filtered = filtered.filter((i) => i.bundle === filterBundle);
   }
+  if (filterPriority) {
+    filtered = filtered.filter((i) => i.priority === filterPriority);
+  }
   if (sortBy === 'wave') {
     filtered = sortIssuesByWave(filtered);
   }
@@ -217,6 +227,14 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
 const ISSUE_MODEL_LABEL_COLOR = '5319e7';
 const ISSUE_WAVE_LABEL_COLOR = '0e8a16';
 const ISSUE_BUNDLE_LABEL_COLOR = 'fbca04';
+const ISSUE_PRIORITY_LABEL_RE = /^(?:priority:\s*)?(P[0-4])$/i;
+const ISSUE_PRIORITY_LABEL_META = Object.freeze({
+  P0: Object.freeze({ color: 'b60205', description: 'Priority 0 — Critical / Blocker (security, data loss, outage)' }),
+  P1: Object.freeze({ color: 'd93f0b', description: 'Priority 1 — High (breaking core UX or major regression)' }),
+  P2: Object.freeze({ color: 'fbca04', description: 'Priority 2 — Medium (default priority)' }),
+  P3: Object.freeze({ color: '1d76db', description: 'Priority 3 — Low (minor polish / nice-to-have)' }),
+  P4: Object.freeze({ color: 'cfd3d7', description: 'Priority 4 — Backlog / Deferred' })
+});
 const ISSUE_MODEL_TAG_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
 
 /**
@@ -398,6 +416,30 @@ export function validateIssueBundle(rawBundle) {
 }
 
 /**
+ * Validates and normalizes an issue priority level (`"P0"`..`"P4"`, `"p2"`, `"priority:P1"`, `"[P0]"`).
+ * @param {unknown} rawPriority
+ * @returns {{ priority: 'P0'|'P1'|'P2'|'P3'|'P4', labelName: 'P0'|'P1'|'P2'|'P3'|'P4' }}
+ */
+export function validateIssuePriority(rawPriority) {
+  if (typeof rawPriority !== 'string' || !rawPriority.trim() || /[\r\n]/.test(rawPriority)) {
+    throw new TypeError(`CRITICAL: priority must be one of ${ISSUE_PRIORITY_VALUES.join(', ')}.`);
+  }
+  let candidate = rawPriority.trim();
+  const bracketMatch = candidate.match(/^\[\s*([^\]]*?)\s*\]$/);
+  if (bracketMatch) candidate = bracketMatch[1].trim();
+  const prefixMatch = candidate.match(/^priority:\s*(.+)$/i);
+  if (prefixMatch) candidate = prefixMatch[1].trim();
+  if (!ISSUE_PRIORITY_RE.test(candidate)) {
+    throw new TypeError(`CRITICAL: priority '${rawPriority}' must be one of ${ISSUE_PRIORITY_VALUES.join(', ')}.`);
+  }
+  const cleanPriority = /** @type {'P0'|'P1'|'P2'|'P3'|'P4'} */ (candidate.toUpperCase());
+  return {
+    priority: cleanPriority,
+    labelName: cleanPriority
+  };
+}
+
+/**
  * Normalizes a label list (`string | string[] | null | undefined`) into unique trimmed label names.
  * @param {unknown} rawLabels
  * @param {string} fieldName
@@ -464,6 +506,11 @@ function ensureGitHubBundleLabel(canonicalRoot, labelName, bundleSlug, exec) {
   ensureGitHubLabelExists(canonicalRoot, labelName, ISSUE_BUNDLE_LABEL_COLOR, `Solony issue bundle: ${bundleSlug}`, exec);
 }
 
+function ensureGitHubPriorityLabel(canonicalRoot, priorityLabel, exec) {
+  const meta = ISSUE_PRIORITY_LABEL_META[priorityLabel] || ISSUE_PRIORITY_LABEL_META.P2;
+  ensureGitHubLabelExists(canonicalRoot, priorityLabel, meta.color, meta.description, exec);
+}
+
 /**
  * Refreshes `.solony/issues.json` by merging local issues with either a REST mutation response
  * (`skipRemoteRefresh: true`, avoiding an extra GraphQL list query) or `fetchGitHubIssues(..., { forceRefresh: true })`,
@@ -494,7 +541,16 @@ function refreshAndMergeIssueSnapshot(canonicalRoot, issueNumber, fallbackPatch,
       ...existingEntry,
       ...(fallbackPatch.title !== undefined ? { title: fallbackPatch.title } : {}),
       ...(fallbackPatch.state !== undefined ? { state: fallbackPatch.state } : {}),
-      ...(fallbackPatch.labels !== undefined ? { labels: fallbackPatch.labels } : {}),
+      ...(fallbackPatch.labels !== undefined
+        ? {
+            labels: fallbackPatch.labels,
+            recommendedModel: undefined,
+            wave: undefined,
+            executionMode: undefined,
+            bundle: undefined,
+            priority: undefined
+          }
+        : {}),
       ...(fallbackPatch.url ? { url: fallbackPatch.url } : {})
     };
     mergedMap.set(issueNumber, categorizeIssue(nextRaw));
@@ -629,16 +685,28 @@ export function createWorkspaceIssue(workspacePath, params) {
   const { labelName, resolvedModelId } = validateIssueModelTag(input.modelTag, input.availableModels);
   const waveInfo = (input.wave !== undefined && input.wave !== null) ? validateIssueWave(input.wave) : null;
   const bundleInfo = (input.bundle !== undefined && input.bundle !== null) ? validateIssueBundle(input.bundle) : null;
+  let priorityInfo = (input.priority !== undefined && input.priority !== null) ? validateIssuePriority(input.priority) : null;
 
-  const extraLabels = normalizeLabelList(input.labels, 'params.labels')
-    .filter((l) => !/^model:/i.test(l))
-    .filter((l) => !(waveInfo && /^wave:/i.test(l)))
-    .filter((l) => !(bundleInfo && /^bundle:/i.test(l)));
+  const extraLabels = [];
+  for (const lbl of normalizeLabelList(input.labels, 'params.labels')) {
+    if (/^model:/i.test(lbl)) continue;
+    if (waveInfo && /^wave:/i.test(lbl)) continue;
+    if (bundleInfo && /^bundle:/i.test(lbl)) continue;
+    const prioMatch = lbl.match(ISSUE_PRIORITY_LABEL_RE);
+    if (prioMatch) {
+      if (!priorityInfo) {
+        priorityInfo = validateIssuePriority(prioMatch[1]);
+      }
+      continue;
+    }
+    extraLabels.push(lbl);
+  }
   const allLabels = [
     ...extraLabels,
     labelName,
     ...(waveInfo ? [waveInfo.labelName] : []),
-    ...(bundleInfo ? [bundleInfo.labelName] : [])
+    ...(bundleInfo ? [bundleInfo.labelName] : []),
+    ...(priorityInfo ? [priorityInfo.labelName] : [])
   ];
   const body = typeof input.body === 'string' ? input.body : '';
 
@@ -652,6 +720,9 @@ export function createWorkspaceIssue(workspacePath, params) {
   }
   if (bundleInfo) {
     ensureGitHubBundleLabel(canonicalRoot, bundleInfo.labelName, bundleInfo.bundle, exec);
+  }
+  if (priorityInfo) {
+    ensureGitHubPriorityLabel(canonicalRoot, priorityInfo.labelName, exec);
   }
 
   let issueNumber;
@@ -728,7 +799,8 @@ export function createWorkspaceIssue(workspacePath, params) {
     modelLabel: labelName,
     resolvedModelId,
     ...(waveInfo ? { waveLabel: waveInfo.labelName } : {}),
-    ...(bundleInfo ? { bundleLabel: bundleInfo.labelName } : {})
+    ...(bundleInfo ? { bundleLabel: bundleInfo.labelName } : {}),
+    ...(priorityInfo ? { priorityLabel: priorityInfo.labelName } : {})
   };
 }
 
@@ -805,21 +877,36 @@ export function updateWorkspaceIssue(workspacePath, params) {
   const hasModelTag = input.modelTag !== undefined && input.modelTag !== null;
   const hasWaveField = input.wave !== undefined;
   const hasBundleField = input.bundle !== undefined;
-  const extraAddLabels = normalizeLabelList(input.addLabels, 'params.addLabels');
+  const hasPriorityField = input.priority !== undefined;
+  const rawExtraAddLabels = normalizeLabelList(input.addLabels, 'params.addLabels');
   const extraRemoveLabels = normalizeLabelList(input.removeLabels, 'params.removeLabels');
 
-  if (extraAddLabels.some((l) => /^model:/i.test(l))) {
+  if (rawExtraAddLabels.some((l) => /^model:/i.test(l))) {
     throw new TypeError('CRITICAL: Use params.modelTag instead of params.addLabels to set or change model:* labels.');
   }
-  if (extraAddLabels.some((l) => /^wave:/i.test(l))) {
+  if (rawExtraAddLabels.some((l) => /^wave:/i.test(l))) {
     throw new TypeError('CRITICAL: Use params.wave instead of params.addLabels to set or change wave:* labels.');
   }
-  if (extraAddLabels.some((l) => /^bundle:/i.test(l))) {
+  if (rawExtraAddLabels.some((l) => /^bundle:/i.test(l))) {
     throw new TypeError('CRITICAL: Use params.bundle instead of params.addLabels to set or change bundle:* labels.');
   }
+  if (hasPriorityField && rawExtraAddLabels.some((l) => ISSUE_PRIORITY_LABEL_RE.test(l))) {
+    throw new TypeError('CRITICAL: Use params.priority instead of params.addLabels to set or change P0-P4 priority labels.');
+  }
 
-  if (!hasTitle && !hasBody && !hasModelTag && !hasWaveField && !hasBundleField && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
-    throw new TypeError('CRITICAL: At least one field (title, body, modelTag, wave, bundle, addLabels, removeLabels) must be provided.');
+  let inferredPriorityInfo = null;
+  const extraAddLabels = [];
+  for (const lbl of rawExtraAddLabels) {
+    const prioMatch = lbl.match(ISSUE_PRIORITY_LABEL_RE);
+    if (prioMatch) {
+      inferredPriorityInfo = validateIssuePriority(prioMatch[1]);
+      continue;
+    }
+    extraAddLabels.push(lbl);
+  }
+
+  if (!hasTitle && !hasBody && !hasModelTag && !hasWaveField && !hasBundleField && !hasPriorityField && !inferredPriorityInfo && extraAddLabels.length === 0 && extraRemoveLabels.length === 0) {
+    throw new TypeError('CRITICAL: At least one field (title, body, modelTag, wave, bundle, priority, addLabels, removeLabels) must be provided.');
   }
 
   let targetModelInfo = null;
@@ -828,6 +915,10 @@ export function updateWorkspaceIssue(workspacePath, params) {
   }
   const targetWaveInfo = (hasWaveField && input.wave !== null) ? validateIssueWave(input.wave) : null;
   const targetBundleInfo = (hasBundleField && input.bundle !== null) ? validateIssueBundle(input.bundle) : null;
+  const managePriority = hasPriorityField || Boolean(inferredPriorityInfo);
+  const targetPriorityInfo = hasPriorityField
+    ? (input.priority !== null ? validateIssuePriority(input.priority) : null)
+    : inferredPriorityInfo;
 
   const { canonicalRoot } = resolveSolonyWorkspace(workspacePath);
   const exec = /** @type {Function} */ (input.execFn || execFileSync);
@@ -840,6 +931,8 @@ export function updateWorkspaceIssue(workspacePath, params) {
   const removedWaveLabels = [];
   /** @type {string[]} */
   const removedBundleLabels = [];
+  /** @type {string[]} */
+  const removedPriorityLabels = [];
   const addSet = new Set(extraAddLabels);
   const removeSet = new Set(extraRemoveLabels);
 
@@ -895,6 +988,26 @@ export function updateWorkspaceIssue(workspacePath, params) {
       );
       if (!alreadyHasBundle) {
         addSet.add(targetBundleInfo.labelName);
+      }
+    }
+  }
+
+  if (managePriority) {
+    if (targetPriorityInfo) {
+      ensureGitHubPriorityLabel(canonicalRoot, targetPriorityInfo.labelName, exec);
+    }
+    for (const existingLabel of currentSnapshot.labels) {
+      if (ISSUE_PRIORITY_LABEL_RE.test(existingLabel) && (!targetPriorityInfo || existingLabel.toLowerCase() !== targetPriorityInfo.labelName.toLowerCase())) {
+        removedPriorityLabels.push(existingLabel);
+        removeSet.add(existingLabel);
+      }
+    }
+    if (targetPriorityInfo) {
+      const alreadyHasPriority = currentSnapshot.labels.some(
+        (l) => l.toLowerCase() === targetPriorityInfo.labelName.toLowerCase()
+      );
+      if (!alreadyHasPriority) {
+        addSet.add(targetPriorityInfo.labelName);
       }
     }
   }
@@ -971,7 +1084,11 @@ export function updateWorkspaceIssue(workspacePath, params) {
     bundleLabel: targetBundleInfo
       ? targetBundleInfo.labelName
       : (typeof updatedIssue.bundle === 'string' && updatedIssue.bundle ? `bundle:${updatedIssue.bundle}` : null),
-    removedBundleLabels
+    removedBundleLabels,
+    priorityLabel: targetPriorityInfo
+      ? targetPriorityInfo.labelName
+      : (typeof updatedIssue.priority === 'string' && updatedIssue.priority ? updatedIssue.priority : null),
+    removedPriorityLabels
   };
 }
 

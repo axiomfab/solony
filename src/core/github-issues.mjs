@@ -559,6 +559,7 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
           cat.wave = cat.wave || existing.wave || null;
           cat.executionMode = cat.executionMode || existing.executionMode || null;
           cat.bundle = cat.bundle || existing.bundle || null;
+          cat.priority = cat.priority || existing.priority || null;
         }
       }
       if (!cat.parentIssueNumber && existing && Number.isInteger(existing.parentIssueNumber)) {
@@ -817,6 +818,9 @@ export function normalizeSessionIssues(input) {
 const ISSUE_MODEL_TAG_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
 export const ISSUE_BUNDLE_SLUG_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
 export const ISSUE_WAVE_INT_RE = /^[1-9]\d*$/;
+export const ISSUE_PRIORITY_VALUES = Object.freeze(['P0', 'P1', 'P2', 'P3', 'P4']);
+export const ISSUE_PRIORITY_RE = /^P([0-4])$/i;
+const ISSUE_PRIORITY_LABEL_RE = /^(?:priority:\s*)?(P[0-4])$/i;
 const ISSUE_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
 const MAX_SUBISSUE_DEPTH = 8;
 
@@ -884,11 +888,11 @@ export function rankIssueModelComplexity(modelTag) {
 }
 
 /**
- * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`, `bundle:<slug>`)
+ * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`, `bundle:<slug>`, `P0`–`P4`)
  * from a GitHub issue's `labels` array and separates non-directive `displayLabels`.
  *
  * @param {Array<string|{ name?: string }>} labels
- * @returns {{ recommendedModel: string|null, wave: string|null, executionMode: 'standard'|'plan'|'goal'|'boost'|null, bundle: string|null, displayLabels: string[] }}
+ * @returns {{ recommendedModel: string|null, wave: string|null, executionMode: 'standard'|'plan'|'goal'|'boost'|null, bundle: string|null, priority: 'P0'|'P1'|'P2'|'P3'|'P4'|null, displayLabels: string[] }}
  */
 export function parseIssueWorkerLabels(labels) {
   if (!Array.isArray(labels)) {
@@ -898,6 +902,7 @@ export function parseIssueWorkerLabels(labels) {
   let wave = null;
   let executionMode = null;
   let bundle = null;
+  let priority = null;
   const displayLabels = [];
 
   for (let i = 0; i < labels.length; i += 1) {
@@ -948,6 +953,15 @@ export function parseIssueWorkerLabels(labels) {
       continue;
     }
 
+    const priorityMatch = rawName.match(ISSUE_PRIORITY_LABEL_RE);
+    if (priorityMatch) {
+      const candidate = /** @type {'P0'|'P1'|'P2'|'P3'|'P4'} */ (priorityMatch[1].toUpperCase());
+      if (!priority || Number(candidate[1]) < Number(priority[1])) {
+        priority = candidate;
+      }
+      continue;
+    }
+
     displayLabels.push(rawName.toLowerCase());
   }
 
@@ -956,6 +970,7 @@ export function parseIssueWorkerLabels(labels) {
     wave,
     executionMode,
     bundle,
+    priority,
     displayLabels
   };
 }
@@ -1013,11 +1028,15 @@ function categorizeIssueAtDepth(issue, depth) {
   const explicitBundle = (typeof issue.bundle === 'string' && ISSUE_BUNDLE_SLUG_RE.test(issue.bundle.trim().toLowerCase()))
     ? issue.bundle.trim().toLowerCase()
     : null;
+  const explicitPriority = (typeof issue.priority === 'string' && ISSUE_PRIORITY_RE.test(issue.priority.trim()))
+    ? issue.priority.trim().toUpperCase()
+    : null;
 
   const recommendedModel = parsedLabels.recommendedModel || explicitModel || inlineModel.recommendedModel || null;
   const wave = parsedLabels.wave || explicitWave || inlineWave.wave || null;
   const executionMode = parsedLabels.executionMode || explicitMode || null;
   const bundle = parsedLabels.bundle || explicitBundle || inlineBundle.bundle || null;
+  const priority = parsedLabels.priority || explicitPriority || null;
 
   const titleLower = inlineBundle.cleanText.toLowerCase();
   const hasBugLabel = parsedLabels.displayLabels.some((l) => /bug|defect|regression|error|crash|fix/.test(l));
@@ -1077,6 +1096,7 @@ function categorizeIssueAtDepth(issue, depth) {
     wave,
     executionMode,
     bundle,
+    priority,
     parentIssueNumber,
     subIssues,
     subIssuesSummary
