@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
-import { parseRoadmapMarkdown } from './roadmap-parser.mjs';
+import { WAVE_VALUE_REGEX, extractInlineModelTag, extractInlineWaveTag, parseRoadmapMarkdown } from './roadmap-parser.mjs';
 import { resolveRoadmapFilePath } from './roadmap-updater.mjs';
 
 const CACHE_TTL_MS = 60_000;
@@ -115,8 +115,19 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
         cat.title = existing.title;
         if (cat.labels.length === 0 && Array.isArray(existing.labels) && existing.labels.length > 0) {
           cat.labels = existing.labels;
+          cat.displayLabels = Array.isArray(existing.displayLabels) ? existing.displayLabels : cat.displayLabels;
           cat.type = existing.type || cat.type;
+          cat.recommendedModel = cat.recommendedModel || existing.recommendedModel || null;
+          cat.wave = cat.wave || existing.wave || null;
+          cat.executionMode = cat.executionMode || existing.executionMode || null;
         }
+      }
+      if (!cat.parentIssueNumber && existing && Number.isInteger(existing.parentIssueNumber)) {
+        cat.parentIssueNumber = existing.parentIssueNumber;
+      }
+      if (cat.subIssues.length === 0 && existing && Array.isArray(existing.subIssues) && existing.subIssues.length > 0) {
+        cat.subIssues = existing.subIssues;
+        cat.subIssuesSummary = existing.subIssuesSummary || cat.subIssuesSummary;
       }
       byNumber.set(cat.number, cat);
     } catch { /* skip malformed issue entry */ }
@@ -338,7 +349,89 @@ export function normalizeSessionIssues(input) {
   throw new TypeError('CRITICAL: issues must be a string, positive integer, Array, or null.');
 }
 
-export function categorizeIssue(issue) {
+const ISSUE_MODEL_TAG_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
+const ISSUE_EXECUTION_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
+const MAX_SUBISSUE_DEPTH = 8;
+
+/**
+ * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`)
+ * from a GitHub issue's `labels` array and separates non-directive `displayLabels`.
+ *
+ * @param {Array<string|{ name?: string }>} labels
+ * @returns {{ recommendedModel: string|null, wave: string|null, executionMode: 'standard'|'plan'|'goal'|'boost'|null, displayLabels: string[] }}
+ */
+export function parseIssueWorkerLabels(labels) {
+  if (!Array.isArray(labels)) {
+    throw new TypeError('CRITICAL: labels must be an Array.');
+  }
+  let recommendedModel = null;
+  let wave = null;
+  let executionMode = null;
+  const displayLabels = [];
+
+  for (let i = 0; i < labels.length; i += 1) {
+    const rawEntry = labels[i];
+    let rawName = '';
+    if (typeof rawEntry === 'string') {
+      rawName = rawEntry.trim();
+    } else if (rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry) && typeof rawEntry.name === 'string') {
+      rawName = rawEntry.name.trim();
+    } else if (rawEntry !== null && rawEntry !== undefined) {
+      throw new TypeError(`CRITICAL: labels[${i}] must be a string or an object with a string name.`);
+    }
+    if (!rawName) continue;
+
+    const modelMatch = rawName.match(/^model:\s*(.+)$/i);
+    if (modelMatch) {
+      const candidate = modelMatch[1].trim().toLowerCase();
+      if (ISSUE_MODEL_TAG_RE.test(candidate)) {
+        recommendedModel = candidate;
+      }
+      continue;
+    }
+
+    const waveMatch = rawName.match(/^wave:\s*(.+)$/i);
+    if (waveMatch) {
+      const candidate = waveMatch[1].trim();
+      if (WAVE_VALUE_REGEX.test(candidate)) {
+        wave = candidate;
+      }
+      continue;
+    }
+
+    const modeMatch = rawName.match(/^(?:mode|exec):\s*(.+)$/i);
+    if (modeMatch) {
+      const candidate = modeMatch[1].trim().toLowerCase().replace(/^\//, '');
+      if (ISSUE_EXECUTION_MODES.has(candidate)) {
+        executionMode = /** @type {'standard'|'plan'|'goal'|'boost'} */ (candidate);
+      }
+      continue;
+    }
+
+    displayLabels.push(rawName.toLowerCase());
+  }
+
+  return {
+    recommendedModel,
+    wave,
+    executionMode,
+    displayLabels
+  };
+}
+
+function parseOptionalPositiveIssueNumber(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val > 0 ? val : null;
+  }
+  if (typeof val === 'string') {
+    const clean = val.trim().replace(/^#/, '');
+    if (/^[1-9]\d*$/.test(clean)) return parseInt(clean, 10);
+  }
+  return null;
+}
+
+function categorizeIssueAtDepth(issue, depth) {
   if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
     throw new TypeError('CRITICAL: issue must be a non-array object.');
   }
@@ -355,15 +448,34 @@ export function categorizeIssue(issue) {
   const state = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
   const url = typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : '';
 
-  const labelNames = (Array.isArray(issue.labels) ? issue.labels : []).map((l) => {
-    if (typeof l === 'string') return l.toLowerCase();
-    if (l && typeof l.name === 'string') return l.name.toLowerCase();
+  const rawLabels = Array.isArray(issue.labels) ? issue.labels : [];
+  const labelNames = rawLabels.map((l) => {
+    if (typeof l === 'string') return l.trim().toLowerCase();
+    if (l && typeof l.name === 'string') return l.name.trim().toLowerCase();
     return '';
   }).filter(Boolean);
 
-  const titleLower = title.toLowerCase();
-  const hasBugLabel = labelNames.some((l) => /bug|defect|regression|error|crash|fix/.test(l));
-  const hasFeatLabel = labelNames.some((l) => /enhancement|feature|feat|request/.test(l));
+  const parsedLabels = parseIssueWorkerLabels(labelNames);
+  const inlineModel = extractInlineModelTag(title);
+  const inlineWave = extractInlineWaveTag(inlineModel.cleanText);
+
+  const explicitModel = (typeof issue.recommendedModel === 'string' && ISSUE_MODEL_TAG_RE.test(issue.recommendedModel.trim().toLowerCase()))
+    ? issue.recommendedModel.trim().toLowerCase()
+    : null;
+  const explicitWave = (issue.wave !== undefined && issue.wave !== null && WAVE_VALUE_REGEX.test(String(issue.wave).trim()))
+    ? String(issue.wave).trim()
+    : null;
+  const explicitMode = (typeof issue.executionMode === 'string' && ISSUE_EXECUTION_MODES.has(issue.executionMode.trim().toLowerCase()))
+    ? issue.executionMode.trim().toLowerCase()
+    : null;
+
+  const recommendedModel = parsedLabels.recommendedModel || explicitModel || inlineModel.recommendedModel || null;
+  const wave = parsedLabels.wave || explicitWave || inlineWave.wave || null;
+  const executionMode = parsedLabels.executionMode || explicitMode || null;
+
+  const titleLower = inlineWave.cleanText.toLowerCase();
+  const hasBugLabel = parsedLabels.displayLabels.some((l) => /bug|defect|regression|error|crash|fix/.test(l));
+  const hasFeatLabel = parsedLabels.displayLabels.some((l) => /enhancement|feature|feat|request/.test(l));
   const hasBugTitle = /\[bug\]|\bfix\b|\bbug\b|\berror\b|\bcrash\b/.test(titleLower);
   const hasFeatTitle = /\[feature\]|\[feat\]|\bfeat\b|\bfeature\b|\benhancement\b/.test(titleLower);
 
@@ -373,7 +485,59 @@ export function categorizeIssue(issue) {
   else if (hasBugTitle) type = 'bug';
   else if (hasFeatTitle) type = 'feature';
 
-  return { number: rawNum, title, state, type, url, labels: labelNames };
+  const parentIssueNumber = parseOptionalPositiveIssueNumber(
+    issue.parentIssueNumber !== undefined ? issue.parentIssueNumber : issue.parent?.number
+  );
+
+  const subIssues = (depth < MAX_SUBISSUE_DEPTH && Array.isArray(issue.subIssues))
+    ? issue.subIssues
+        .filter((sub) => sub && typeof sub === 'object' && !Array.isArray(sub))
+        .map((sub) => {
+          const normalizedSub = categorizeIssueAtDepth(sub, depth + 1);
+          return normalizedSub.parentIssueNumber ? normalizedSub : { ...normalizedSub, parentIssueNumber: rawNum };
+        })
+    : [];
+
+  let subIssuesSummary = null;
+  if (subIssues.length > 0) {
+    const completed = subIssues.filter((s) => s.state === 'CLOSED').length;
+    const total = subIssues.length;
+    subIssuesSummary = {
+      total,
+      completed,
+      percent: Math.round((completed / total) * 100)
+    };
+  } else if (issue.subIssuesSummary && typeof issue.subIssuesSummary === 'object' && !Array.isArray(issue.subIssuesSummary)) {
+    const total = Number(issue.subIssuesSummary.total) || 0;
+    const completed = Math.min(total, Math.max(0, Number(issue.subIssuesSummary.completed) || 0));
+    if (total > 0) {
+      subIssuesSummary = {
+        total,
+        completed,
+        percent: Math.round((completed / total) * 100)
+      };
+    }
+  }
+
+  return {
+    number: rawNum,
+    title,
+    state,
+    type,
+    url,
+    labels: labelNames,
+    displayLabels: parsedLabels.displayLabels,
+    recommendedModel,
+    wave,
+    executionMode,
+    parentIssueNumber,
+    subIssues,
+    subIssuesSummary
+  };
+}
+
+export function categorizeIssue(issue) {
+  return categorizeIssueAtDepth(issue, 0);
 }
 
 export function fetchGitHubIssues(canonicalRoot, options = {}) {
@@ -582,6 +746,150 @@ export function enrichMilestonesWithIssues(roadmapItems, issues, remoteInfo = nu
       subTasks: enrichedSubTasks
     };
   });
+}
+
+/**
+ * Reverse-indexes active worker sessions (`atomicProjects`) and roadmap milestones onto
+ * workspace GitHub issues (including nested `subIssues` up to 8 levels deep) so the
+ * Workspace `Issues` tab can display active worker status, progress rollups, and roadmap cross-links.
+ *
+ * @param {Array<object>} issues
+ * @param {Array<object>} [atomicProjects=[]]
+ * @param {Array<object>} [roadmapItems=[]]
+ * @returns {Array<object>}
+ */
+export function enrichIssuesWithSessions(issues, atomicProjects = [], roadmapItems = []) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (!Array.isArray(atomicProjects)) {
+    throw new TypeError('CRITICAL: atomicProjects must be an Array.');
+  }
+  if (!Array.isArray(roadmapItems)) {
+    throw new TypeError('CRITICAL: roadmapItems must be an Array.');
+  }
+
+  const extractSessionIssueNums = (proj) => {
+    const nums = new Set();
+    const rawEntries = [
+      ...(Array.isArray(proj?.issues) ? proj.issues : []),
+      ...(proj?.issue !== undefined && proj?.issue !== null ? [proj.issue] : [])
+    ];
+    for (const entry of rawEntries) {
+      if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) {
+        nums.add(entry);
+      } else if (typeof entry === 'string' && entry.trim()) {
+        const clean = entry.trim();
+        if (/^[1-9]\d*$/.test(clean)) {
+          nums.add(parseInt(clean, 10));
+        } else {
+          for (const n of extractIssueReferences(clean)) nums.add(n);
+        }
+      }
+    }
+    return nums;
+  };
+
+  const projectsByIssue = new Map();
+  for (const proj of atomicProjects) {
+    if (!proj || typeof proj !== 'object') continue;
+    for (const num of extractSessionIssueNums(proj)) {
+      if (!projectsByIssue.has(num)) projectsByIssue.set(num, []);
+      projectsByIssue.get(num).push({
+        conversationId: proj.conversationId,
+        title: proj.title || proj.annotationTitle || proj.summary || '',
+        isWorking: Boolean(proj.isWorking),
+        roadmapItemId: proj.roadmapItemId || null,
+        roadmapItemIds: Array.isArray(proj.roadmapItemIds) ? proj.roadmapItemIds : (proj.roadmapItemId ? [proj.roadmapItemId] : []),
+        progress: proj.progress || { percent: 0, source: 'DERIVED' }
+      });
+    }
+  }
+
+  const roadmapByIssue = new Map();
+  const addRoadmapRef = (num, rmId) => {
+    if (!Number.isInteger(num) || num <= 0 || typeof rmId !== 'string' || !rmId.trim()) return;
+    if (!roadmapByIssue.has(num)) roadmapByIssue.set(num, []);
+    const arr = roadmapByIssue.get(num);
+    if (!arr.includes(rmId.trim())) arr.push(rmId.trim());
+  };
+  for (const item of roadmapItems) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
+    const directNums = new Set(extractIssueReferences(item.title || ''));
+    for (const li of Array.isArray(item.linkedIssues) ? item.linkedIssues : []) {
+      if (li && Number.isInteger(li.number) && li.number > 0) directNums.add(li.number);
+    }
+    const subClaimedNums = new Set();
+    for (const st of Array.isArray(item.subTasks) ? item.subTasks : []) {
+      if (!st || typeof st !== 'object' || typeof st.id !== 'string') continue;
+      for (const n of extractIssueReferences(`${st.title || ''} ${st.description || ''}`)) {
+        subClaimedNums.add(n);
+        addRoadmapRef(n, st.id);
+      }
+      for (const li of Array.isArray(st.linkedIssues) ? st.linkedIssues : []) {
+        if (li && Number.isInteger(li.number) && li.number > 0) {
+          subClaimedNums.add(li.number);
+          addRoadmapRef(li.number, st.id);
+        }
+      }
+    }
+    for (const n of directNums) {
+      if (!subClaimedNums.has(n) || extractIssueReferences(item.title || '').includes(n)) {
+        addRoadmapRef(n, item.id);
+      }
+    }
+  }
+
+  const enrichSingleIssue = (iss, depth) => {
+    if (!iss || typeof iss !== 'object' || Array.isArray(iss)) {
+      throw new TypeError('CRITICAL: issue entry must be a non-null plain object.');
+    }
+    const normalized = (typeof iss.number === 'number' && Array.isArray(iss.displayLabels))
+      ? iss
+      : categorizeIssueAtDepth(iss, depth);
+    const linkedAtomics = projectsByIssue.get(normalized.number) || [];
+    const enrichedSubs = (depth < MAX_SUBISSUE_DEPTH && Array.isArray(normalized.subIssues) && normalized.subIssues.length > 0)
+      ? normalized.subIssues.map((sub) => enrichSingleIssue(sub, depth + 1))
+      : [];
+
+    const isClosed = normalized.state === 'CLOSED';
+    let derivedPercent = isClosed ? 100 : 0;
+    let subIssuesSummary = normalized.subIssuesSummary || null;
+
+    if (enrichedSubs.length > 0) {
+      const completed = enrichedSubs.filter((s) => s.state === 'CLOSED' || s.progress?.percent === 100).length;
+      const total = enrichedSubs.length;
+      const weightedSum = enrichedSubs.reduce((sum, s) => sum + (s.progress?.percent || 0), 0);
+      derivedPercent = isClosed ? 100 : Math.round(weightedSum / total);
+      subIssuesSummary = { total, completed, percent: derivedPercent };
+    } else if (!isClosed && linkedAtomics.length > 0) {
+      derivedPercent = Math.round(
+        linkedAtomics.reduce((sum, a) => sum + (Number(a.progress?.percent) || 0), 0) / linkedAtomics.length
+      );
+    } else if (!isClosed && subIssuesSummary && typeof subIssuesSummary.percent === 'number') {
+      derivedPercent = subIssuesSummary.percent;
+    }
+
+    const isAnyWorking = linkedAtomics.some((a) => Boolean(a.isWorking))
+      || enrichedSubs.some((s) => Boolean(s.isWorking));
+    const effectiveStatus = isClosed
+      ? 'CLOSED'
+      : ((linkedAtomics.length > 0 || derivedPercent > 0 || isAnyWorking) ? 'IN_PROGRESS' : 'OPEN');
+
+    return {
+      ...normalized,
+      subIssues: enrichedSubs,
+      subIssuesSummary,
+      effectiveStatus,
+      isWorking: isAnyWorking,
+      linkedCount: linkedAtomics.length,
+      activeAtomicProjects: linkedAtomics,
+      linkedRoadmapIds: roadmapByIssue.get(normalized.number) || [],
+      progress: { percent: derivedPercent, source: 'DERIVED' }
+    };
+  };
+
+  return issues.map((iss) => enrichSingleIssue(iss, 0));
 }
 
 function isExecTimeout(err) {

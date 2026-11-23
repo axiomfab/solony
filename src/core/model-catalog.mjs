@@ -351,38 +351,51 @@ export function resolveModelIdForTag(tag, availableModels = DEFAULT_AGY_MODELS) 
 
   const parsedEntries = availableModels.map(parseStructuredModelEntry).filter(Boolean);
 
-  // 1. Exact model ID match
-  const exact = parsedEntries.find((entry) => entry.lower === normalized);
+  // 1. Exact model ID match (including underscore -> hyphen normalized label tags such as `model:gemini_neon_medium`)
+  const dashNormalized = normalized.replace(/_/g, '-');
+  const exact = parsedEntries.find((entry) => entry.lower === normalized)
+    || (dashNormalized !== normalized ? parsedEntries.find((entry) => entry.lower === dashNormalized) : null);
   if (exact) {
     return exact.id;
   }
 
   // 2. Orchestrator & GPT-OSS aliases
-  if (normalized === 'orchestrator' || normalized === 'orchestrator-carbon') {
+  if (dashNormalized === 'orchestrator' || dashNormalized === 'orchestrator-carbon') {
     const orch = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === 'carbon');
     return orch ? orch.id : null;
   }
-  if (normalized.startsWith('orchestrator-')) {
-    const targetVariant = normalized.slice('orchestrator-'.length);
+  if (dashNormalized.startsWith('orchestrator-')) {
+    const targetVariant = dashNormalized.slice('orchestrator-'.length);
     const orchVar = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === targetVariant);
     return orchVar ? orchVar.id : null;
   }
-  if (normalized === 'gpt-oss' || normalized === 'gpt-oss-120b') {
+  if (dashNormalized === 'gpt-oss' || dashNormalized === 'gpt-oss-120b') {
     const gpt = parsedEntries.find((e) => e.kind === 'gpt-oss');
     return gpt ? gpt.id : null;
   }
 
-  // 3. Family + optional effort tier aliases (e.g. `hydrogen`, `hydrogen-high`, `claude-opus-max`)
-  let baseFamily = normalized;
+  // 3. Family + optional effort tier aliases (e.g. `hydrogen`, `hydrogen-high`, `claude-opus-max`, `gemini_neon_medium`)
+  let baseFamily = dashNormalized;
   let requestedEffort = null;
-  const effortMatch = normalized.match(EFFORT_SUFFIX_RE);
+  const effortMatch = dashNormalized.match(EFFORT_SUFFIX_RE);
   if (effortMatch) {
     baseFamily = effortMatch[1];
     requestedEffort = effortMatch[2];
   }
 
   let vendorFilter = null;
-  if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
+  const geminiVersionedMatch = baseFamily.match(/^gemini-(\d+(?:[.-]\d+)*)-([a-z0-9-]+)$/);
+  const claudeVersionedMatch = baseFamily.match(/^claude-([a-z0-9]+)-(\d+(?:[.-]\d+)*)$/);
+  let requestedVersion = null;
+  if (geminiVersionedMatch) {
+    vendorFilter = 'gemini';
+    requestedVersion = parseVersionTuple(geminiVersionedMatch[1]);
+    baseFamily = geminiVersionedMatch[2];
+  } else if (claudeVersionedMatch) {
+    vendorFilter = 'claude';
+    requestedVersion = parseVersionTuple(claudeVersionedMatch[2]);
+    baseFamily = claudeVersionedMatch[1];
+  } else if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
     vendorFilter = 'gemini';
     baseFamily = baseFamily.slice(7);
   } else if (baseFamily.startsWith('claude-') && baseFamily.length > 7) {
@@ -393,7 +406,8 @@ export function resolveModelIdForTag(tag, availableModels = DEFAULT_AGY_MODELS) 
   const familyCandidates = parsedEntries.filter((entry) => (
     entry.kind === 'tiered' &&
     entry.family === baseFamily &&
-    (!vendorFilter || entry.vendor === vendorFilter)
+    (!vendorFilter || entry.vendor === vendorFilter) &&
+    (!requestedVersion || compareVersionTuples(entry.version, requestedVersion) === 0)
   ));
   if (familyCandidates.length === 0) {
     return null;

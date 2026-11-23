@@ -15,6 +15,13 @@
   let roadmapSectionState = typeof window.SolonyCards.resolveInitialRoadmapSectionState === 'function'
     ? window.SolonyCards.resolveInitialRoadmapSectionState(storageRef)
     : { openExpanded: true, completedExpanded: false };
+  let issuesSortMode = typeof window.SolonyCards.resolveInitialIssuesSortMode === 'function'
+    ? window.SolonyCards.resolveInitialIssuesSortMode(storageRef)
+    : 'default';
+  let issuesSectionState = typeof window.SolonyCards.resolveInitialIssuesSectionState === 'function'
+    ? window.SolonyCards.resolveInitialIssuesSectionState(storageRef)
+    : { openExpanded: true, completedExpanded: false };
+  let isRefreshingIssuesTab = false;
   let activeModalAction = null;
   let openGitDropdownId = null;
   let openOverflowMenuId = null;
@@ -27,6 +34,7 @@
   let archivePollTimer = null;
   let hydrationPollTimer = null;
   const expandedMilestones = new Set();
+  const expandedIssues = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
     ? window.SolonyCards.resolveInitialWorkspaceCollapseState(storageRef)
     : { collapsedWorkspaceIds: new Set(), expandedIdleWorkspaceIds: new Set() };
@@ -36,6 +44,8 @@
     ? window.SolonyCards.resolveInitialMinimizedCardIds(storageRef)
     : new Set();
   const pendingRoadmapIds = new Map();
+  const pendingIssueNumbers = new Map();
+  const pendingIssueStateNums = new Set();
   const pendingGitIds = new Set();
   const pendingGitActions = new Map();
   const pendingArchiveIds = new Set();
@@ -57,7 +67,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, buildRoadmapOptions, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialWorkersSortMode, persistWorkersSortMode, persistRoadmapSortMode, persistRoadmapSectionState, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -115,9 +125,28 @@
     return all.filter((s) => (Array.isArray(s.roadmapItemIds) && s.roadmapItemIds.length > 0) ? s.roadmapItemIds.includes(rmId) : s.roadmapItemId === rmId).length;
   }
 
+  function countProjectsForIssue(state, issueNum) {
+    if (!state || !Number.isInteger(issueNum) || issueNum <= 0) return 0;
+    const ref = `#${issueNum}`;
+    const all = state.atomicProjects || [];
+    return all.filter((s) => (Array.isArray(s.issues) && s.issues.includes(ref)) || s.issue === ref).length;
+  }
+
+  function countOpenWorkspaceIssues(ws) {
+    const list = Array.isArray(ws?.issues) ? ws.issues : [];
+    const allNums = new Set(list.map((i) => Number(i?.number)).filter((n) => Number.isInteger(n) && n > 0));
+    return list.filter((i) => {
+      if (!i || String(i.state || 'OPEN').toUpperCase() === 'CLOSED') return false;
+      const pNum = Number(i.parentIssueNumber);
+      return !(Number.isInteger(pNum) && pNum > 0 && allNums.has(pNum));
+    }).length;
+  }
+
   function computeStateSignature(state) {
     return JSON.stringify(state)
       + '|' + [...pendingRoadmapIds.keys()].join(',')
+      + '|' + [...pendingIssueNumbers.keys()].join(',')
+      + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingArchiveIds].sort().join(',')
       + '|' + JSON.stringify([...archiveProgressMap.entries()])
       + '|' + JSON.stringify([...archiveActionErrors.entries()]);
@@ -159,6 +188,9 @@
       const nextState = await apiCall('/api/state', 'GET');
       for (const [rmId, prevCount] of pendingRoadmapIds.entries()) {
         if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
+      }
+      for (const [issNum, prevCount] of pendingIssueNumbers.entries()) {
+        if (countProjectsForIssue(nextState, issNum) > prevCount) pendingIssueNumbers.delete(issNum);
       }
       currentState = nextState;
       if (typeof syncMinimizedCardIdsFromState === 'function') {
@@ -486,6 +518,7 @@
       if (reconciled) {
         const ws = currentState.workspace || {};
         const roadmap = ws.roadmap || [];
+        const issuesCount = countOpenWorkspaceIssues(ws);
         const atomics = currentState.atomicProjects || [];
         const scratchList = currentState.scratchSessions || [];
         const workersCount = atomics.length;
@@ -493,7 +526,7 @@
         const tabsNav = document.querySelector('.workspace-tabs');
         if (tabsNav) {
           const temp = document.createElement('div');
-          temp.innerHTML = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking }).trim();
+          temp.innerHTML = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking }).trim();
           if (temp.firstElementChild && tabsNav.innerHTML !== temp.firstElementChild.innerHTML) {
             tabsNav.innerHTML = temp.firstElementChild.innerHTML;
           }
@@ -516,10 +549,11 @@
     headerTitle.textContent = ws.name;
 
     const workersCount = atomics.length;
+    const issuesCount = countOpenWorkspaceIssues(ws);
     const hasActiveWorking = atomics.some((a) => a.isWorking) || scratchList.some((s) => s.isWorking);
 
-    const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, pendingRoadmapIds, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState });
+    const tabsHtml = renderWorkspaceTabs(activeTab, { roadmapCount: roadmap.length, issuesCount, workersCount, hasActiveWorking });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedMilestones, expandedIssues, pendingRoadmapIds, pendingIssueNumbers, pendingIssueStateNums, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, roadmapSortMode, roadmapSections: roadmapSectionState, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -577,10 +611,40 @@
       };
     }
 
+    const issuesSortSelect = document.getElementById('select-issues-sort');
+    if (issuesSortSelect) {
+      issuesSortSelect.onchange = (e) => {
+        const nextMode = e.target.value;
+        issuesSortMode = typeof persistIssuesSortMode === 'function'
+          ? persistIssuesSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
+          : nextMode;
+        render();
+      };
+    }
+
+    const refreshIssuesBtn = document.getElementById('btn-refresh-issues');
+    if (refreshIssuesBtn) {
+      refreshIssuesBtn.onclick = async () => {
+        if (isRefreshingIssuesTab) return;
+        isRefreshingIssuesTab = true;
+        lastIssueRefreshAt.delete('__default__');
+        render();
+        try {
+          await apiCall('/api/github-issues?refresh=1', 'GET');
+          await refresh(false);
+        } catch (err) {
+          console.error('Failed to refresh GitHub issues:', err);
+        } finally {
+          isRefreshingIssuesTab = false;
+          render();
+        }
+      };
+    }
+
     document.querySelectorAll('[data-tab]').forEach((tabBtn) => {
       tabBtn.onclick = () => {
         const targetTab = tabBtn.getAttribute('data-tab');
-        if ((targetTab === 'roadmap' || targetTab === 'workers') && targetTab !== activeTab) {
+        if ((targetTab === 'roadmap' || targetTab === 'issues' || targetTab === 'workers') && targetTab !== activeTab) {
           activeTab = targetTab;
           openGitDropdownId = null;
           openOverflowMenuId = null;
@@ -1465,6 +1529,121 @@
               render();
             }
             console.error('Worker launch failed:', err);
+          }
+        });
+      };
+    });
+
+    document.querySelectorAll('[data-toggle-issues-section]').forEach((btn) => {
+      btn.onclick = () => {
+        const sectionKey = btn.getAttribute('data-toggle-issues-section');
+        if (sectionKey === 'open') {
+          issuesSectionState = { ...issuesSectionState, openExpanded: !issuesSectionState.openExpanded };
+        } else if (sectionKey === 'completed') {
+          issuesSectionState = { ...issuesSectionState, completedExpanded: !issuesSectionState.completedExpanded };
+        } else {
+          return;
+        }
+        if (typeof persistIssuesSectionState === 'function') {
+          issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, currentState?.workspace?.workspaceId);
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-expand-issue]').forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button:not([data-expand-issue]), a')) return;
+        const rawNum = parseInt(el.getAttribute('data-expand-issue') || '', 10);
+        if (!Number.isInteger(rawNum) || rawNum <= 0) return;
+        if (expandedIssues.has(rawNum)) expandedIssues.delete(rawNum);
+        else expandedIssues.add(rawNum);
+        render();
+      };
+    });
+
+    document.querySelectorAll('[data-toggle-issue-state]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const issueNumber = parseInt(btn.getAttribute('data-toggle-issue-state') || '', 10);
+        const nextStateVal = btn.getAttribute('data-issue-next-state');
+        if (!Number.isInteger(issueNumber) || issueNumber <= 0 || (nextStateVal !== 'OPEN' && nextStateVal !== 'CLOSED')) {
+          return;
+        }
+        if (pendingIssueStateNums.has(issueNumber)) return;
+        pendingIssueStateNums.add(issueNumber);
+        render();
+        try {
+          const nextBoardState = await apiCall('/api/issue-state', 'POST', { issueNumber, state: nextStateVal });
+          applyNextState(nextBoardState);
+        } catch (err) {
+          console.error(`Failed to set #${issueNumber} to ${nextStateVal}:`, err);
+        } finally {
+          pendingIssueStateNums.delete(issueNumber);
+          render();
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-new-sess-issue]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const issueNum = parseInt(btn.getAttribute('data-new-sess-issue') || '', 10);
+        if (!Number.isInteger(issueNum) || issueNum <= 0) return;
+        const issueTitle = btn.getAttribute('data-issue-title') || `Issue #${issueNum}`;
+        let launchedIssueNums = [issueNum];
+        activeModalAction = promptLaunchWorkerSession({
+          doc: document,
+          roadmap,
+          issues: currentState.workspace?.issues || [],
+          loadIssues: () => fetchFreshIssuesForWorkspace(null),
+          availableModels,
+          activeModelId,
+          preselectedMilestoneId: '',
+          preselectedIssues: [`#${issueNum}`],
+          preselectedTitle: issueTitle,
+          escapeHtml,
+          buildRoadmapOptions,
+          apiCall,
+          onLaunchStart: (_selectedRmId, selectedIssues) => {
+            const parsedNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            launchedIssueNums = parsedNums.length > 0 ? parsedNums : [issueNum];
+            for (const n of launchedIssueNums) {
+              pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+            }
+            render();
+          },
+          onCompleted: () => {
+            activeModalAction = null;
+            setTimeout(() => refresh(true), 1200);
+            const cleanupNums = [...launchedIssueNums];
+            setTimeout(() => {
+              let removed = false;
+              for (const n of cleanupNums) {
+                if (pendingIssueNumbers.has(n)) {
+                  pendingIssueNumbers.delete(n);
+                  removed = true;
+                }
+              }
+              if (removed) render();
+            }, 15000);
+          },
+          onError: (err, _selectedRmId, selectedIssues) => {
+            const parsedNums = Array.isArray(selectedIssues)
+              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            let removed = false;
+            for (const n of targetNums) {
+              if (pendingIssueNumbers.has(n)) {
+                pendingIssueNumbers.delete(n);
+                removed = true;
+              }
+            }
+            if (removed) render();
+            console.error('Worker launch from issue failed:', err);
           }
         });
       };

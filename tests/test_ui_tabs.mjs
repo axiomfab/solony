@@ -128,7 +128,7 @@ test('renderWorkspaceTabs - Happy Path: renders Roadmap and Workers tabs with ac
 test('renderWorkspaceTabs - Failure Path 1 & 2: invalid activeTab or counts throws TypeError', () => {
   assert.throws(() => renderWorkspaceTabs('invalid_tab', { roadmapCount: 1, workersCount: 1 }), {
     name: 'TypeError',
-    message: /CRITICAL: activeTab must be "roadmap" or "workers"\./
+    message: /CRITICAL: activeTab must be "roadmap", "issues", or "workers"\./
   });
   assert.throws(() => renderWorkspaceTabs('roadmap', null), {
     name: 'TypeError',
@@ -328,7 +328,7 @@ test('renderWorkspaceTabPanel - Failure Path 1 & 2: missing state or invalid vie
   });
   assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'unknown', scratchExpanded: true }), {
     name: 'TypeError',
-    message: /CRITICAL: viewOpts\.activeTab must be "roadmap" or "workers"\./
+    message: /CRITICAL: viewOpts\.activeTab must be "roadmap", "issues", or "workers"\./
   });
   assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'workers', scratchExpanded: 'yes' }), {
     name: 'TypeError',

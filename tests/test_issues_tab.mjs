@@ -1,0 +1,749 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import '../sidecars/solony-panel/ui/chip-popovers.js';
+import '../sidecars/solony-panel/ui/chip-picker.js';
+import '../sidecars/solony-panel/ui/cards.js';
+import '../sidecars/solony-panel/ui/modals.js';
+
+import {
+  DEFAULT_AGY_MODELS,
+  categorizeIssue,
+  clearGitHubIssuesCache,
+  enrichIssuesWithSessions,
+  evaluateAutoElevation,
+  formatWorkerSessionTitle,
+  getWorkspaceBoardState,
+  initWorkspace,
+  parseIssueWorkerLabels,
+  prepareWorkerLaunch,
+  prepareWorkerLaunchAsync,
+  resolveModelIdForTag,
+  waitForHydrationIdle
+} from '../src/core/solony-core.mjs';
+
+const { buildIssuePickerCatalog } = globalThis.SolonyChipPicker;
+const {
+  resolveInitialIssuesSortMode,
+  persistIssuesSortMode,
+  resolveInitialIssuesSectionState,
+  persistIssuesSectionState,
+  renderIssuesSortSelect,
+  resolveEffectiveIssueWave,
+  resolveEffectiveIssueRecommendedModel,
+  sortIssuesByWave,
+  groupOpenIssuesByWave,
+  renderIssueRow,
+  renderIssuesWaveSubsection,
+  renderIssuesSection,
+  renderWorkspaceTabs,
+  renderWorkspaceTabPanel
+} = globalThis.SolonyCards;
+const {
+  resolveModelIdForTag: uiResolveModelIdForTag,
+  resolveRecommendedModelDetailsForIssues,
+  resolveRecommendedModelForIssues,
+  resolveRecommendedExecutionModeForIssues,
+  computeModelRecommendationBadgeState,
+  buildLaunchWorkerForm,
+  promptLaunchWorkerSession
+} = globalThis.SolonyModals;
+
+function createMockStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); }
+  };
+}
+
+function createModalDomHarness() {
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c)
+    };
+  };
+
+  const elements = new Map();
+
+  function registerDynamicContainer(el) {
+    let htmlState = '';
+    let childButtons = [];
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => htmlState,
+      set: (nextHtml) => {
+        htmlState = String(nextHtml || '');
+        childButtons = [];
+        for (const m of htmlState.matchAll(/<button[^>]*data-chip-remove="([^"]+)"[^>]*>/g)) {
+          const val = m[1];
+          childButtons.push({
+            attr: 'data-chip-remove',
+            val,
+            onclick: null,
+            getAttribute: (name) => (name === 'data-chip-remove' ? val : null)
+          });
+        }
+        for (const m of htmlState.matchAll(/<button[^>]*data-picker-option="([^"]+)"[^>]*>/g)) {
+          const val = m[1];
+          childButtons.push({
+            attr: 'data-picker-option',
+            val,
+            onclick: null,
+            onmousedown: null,
+            getAttribute: (name) => (name === 'data-picker-option' ? val : null)
+          });
+        }
+      }
+    });
+    el.querySelectorAll = (sel) => {
+      if (sel === '[data-chip-remove]') return childButtons.filter((b) => b.attr === 'data-chip-remove');
+      if (sel === '[data-picker-option]') return childButtons.filter((b) => b.attr === 'data-picker-option');
+      return [];
+    };
+    return el;
+  }
+
+  const cardEl = { classList: makeClassList(['modal-card']) };
+  const overlayEl = { classList: makeClassList(['modal-overlay', 'hidden']) };
+  const titleEl = { textContent: '' };
+  const confirmBtn = { disabled: false, textContent: 'Confirm' };
+  const cancelBtn = { disabled: false };
+
+  let bodyHtml = '';
+  const bodyEl = {};
+  Object.defineProperty(bodyEl, 'innerHTML', {
+    get: () => bodyHtml,
+    set: (html) => {
+      bodyHtml = String(html || '');
+      const tagRe = /<(input|select|textarea|div|span)\b([^>]*)>/gi;
+      let m;
+      while ((m = tagRe.exec(bodyHtml)) !== null) {
+        const tag = m[1].toLowerCase();
+        const attrs = m[2];
+        const idMatch = attrs.match(/\bid="([^"]+)"/);
+        if (!idMatch) continue;
+        const id = idMatch[1];
+        const classMatch = attrs.match(/\bclass="([^"]+)"/);
+        const clsList = classMatch ? classMatch[1].split(/\s+/).filter(Boolean) : [];
+        const valMatch = attrs.match(/\bvalue="([^"]*)"/);
+        let initialVal = valMatch ? valMatch[1] : '';
+
+        if (tag === 'select') {
+          const selectIdx = m.index;
+          const closeIdx = bodyHtml.indexOf('</select>', selectIdx);
+          const inner = closeIdx > selectIdx ? bodyHtml.slice(selectIdx, closeIdx) : '';
+          const selOpt = inner.match(/<option[^>]*value="([^"]*)"[^>]*\bselected\b/i)
+            || inner.match(/<option[^>]*\bselected\b[^>]*value="([^"]*)"/i)
+            || inner.match(/<option[^>]*value="([^"]*)"/i);
+          if (selOpt) initialVal = selOpt[1];
+        }
+
+        const el = {
+          id,
+          tagName: tag.toUpperCase(),
+          value: initialVal,
+          textContent: '',
+          title: '',
+          disabled: /\bdisabled\b/.test(attrs),
+          style: { display: '' },
+          classList: makeClassList(clsList),
+          attributes: new Map(),
+          setAttribute(k, v) { this.attributes.set(k, String(v)); },
+          removeAttribute(k) { this.attributes.delete(k); },
+          focus: () => {},
+          onclick: null,
+          onfocus: null,
+          oninput: null,
+          onblur: null,
+          onkeydown: null,
+          onchange: null
+        };
+        if (id.startsWith('chips-') || id.startsWith('dropdown-') || id === 'lw-git-strategy-icon') {
+          registerDynamicContainer(el);
+        }
+        if (id.startsWith('picker-')) {
+          el.querySelector = () => ({ onclick: null });
+        }
+        elements.set(id, el);
+      }
+    }
+  });
+
+  elements.set('modal-overlay', overlayEl);
+  elements.set('modal-title', titleEl);
+  elements.set('modal-body', bodyEl);
+  elements.set('modal-confirm', confirmBtn);
+  elements.set('modal-cancel', cancelBtn);
+
+  return {
+    elements,
+    bodyEl,
+    getElementById: (id) => elements.get(id) || null,
+    querySelector: (sel) => (sel === '.modal-card' ? cardEl : { focus: () => {} }),
+    querySelectorAll: () => []
+  };
+}
+
+// ===========================================================================
+// 1. Structured GitHub Label Parsing & Hierarchical Sub-Issues (`github-issues.mjs`)
+// ===========================================================================
+
+test('parseIssueWorkerLabels (R66 / #108) - Happy Path: extracts model:*, wave:*, and mode:* labels cleanly', () => {
+  const parsed = parseIssueWorkerLabels([
+    { name: 'Enhancement' },
+    'model:gemini_neon_medium',
+    'wave:2a',
+    'mode:plan',
+    { name: 'UI-Polish' },
+    'model:...',
+    'wave:invalid wave!'
+  ]);
+  assert.deepEqual(parsed, {
+    recommendedModel: 'gemini_neon_medium',
+    wave: '2a',
+    executionMode: 'plan',
+    displayLabels: ['enhancement', 'ui-polish']
+  });
+
+  const execAlias = parseIssueWorkerLabels(['bug', 'exec:/boost', 'model:Carbon']);
+  assert.deepEqual(execAlias, {
+    recommendedModel: 'carbon',
+    wave: null,
+    executionMode: 'boost',
+    displayLabels: ['bug']
+  });
+});
+
+test('parseIssueWorkerLabels (R66 / #108) - Failure Path 1 & 2: non-array labels or invalid label item throws TypeError', () => {
+  assert.throws(() => parseIssueWorkerLabels(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: labels must be an Array\./
+  });
+  assert.throws(() => parseIssueWorkerLabels(/** @type {any} */ ('model:carbon')), {
+    name: 'TypeError',
+    message: /CRITICAL: labels must be an Array\./
+  });
+  assert.throws(() => parseIssueWorkerLabels(/** @type {any} */ (['bug', 42])), {
+    name: 'TypeError',
+    message: /CRITICAL: labels\[1\] must be a string or an object with a string name\./
+  });
+});
+
+test('categorizeIssue (R66 / #108) - Happy Path: parses structured labels without false bug categorization and normalizes nested subIssues', () => {
+  const parent = categorizeIssue({
+    number: 108,
+    title: 'Add Issues tab',
+    state: 'OPEN',
+    labels: [{ name: 'enhancement' }, { name: 'model:gemini_neon_medium' }, { name: 'wave:1' }, { name: 'mode:plan' }],
+    subIssues: [
+      { number: 109, title: 'Core label parser', state: 'CLOSED', labels: ['model:hydrogen'] },
+      {
+        number: 110,
+        title: 'UI tab panel',
+        state: 'OPEN',
+        labels: ['model:fix'],
+        subIssues: [
+          { number: 111, title: 'Nested grandchild sub-issue', state: 'CLOSED', labels: [] }
+        ]
+      }
+    ]
+  });
+
+  assert.equal(parent.type, 'feature');
+  assert.equal(parent.recommendedModel, 'gemini_neon_medium');
+  assert.equal(parent.wave, '1');
+  assert.equal(parent.executionMode, 'plan');
+  assert.deepEqual(parent.displayLabels, ['enhancement']);
+  assert.equal(parent.parentIssueNumber, null);
+  assert.equal(parent.subIssues.length, 2);
+  assert.deepEqual(parent.subIssuesSummary, { total: 2, completed: 1, percent: 50 });
+
+  // Verify `model:fix` directive label did NOT mis-categorize #110 as a bug
+  assert.equal(parent.subIssues[1].type, 'task');
+  assert.equal(parent.subIssues[1].parentIssueNumber, 108);
+  assert.equal(parent.subIssues[1].subIssues[0].parentIssueNumber, 110);
+  assert.deepEqual(parent.subIssues[1].subIssuesSummary, { total: 1, completed: 1, percent: 100 });
+});
+
+test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Path: correlates active workers, progress rollups, and roadmap cross-links', async () => {
+  clearGitHubIssuesCache();
+  const tmp = mkdtempSync(join(tmpdir(), 'solony-r66-board-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmp, stdio: 'ignore' });
+    writeFileSync(join(tmp, 'README.md'), '# R66 Test\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmp, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmp, stdio: 'ignore' });
+
+    initWorkspace(tmp, { workspaceId: 'r66-ws', name: 'R66 Workspace', description: '' });
+    writeFileSync(
+      join(tmp, '.solony', 'ROADMAP.md'),
+      '# Roadmap\n\n- [/] **[R66]** Add Issues Tab [#108] [model:carbon]\n',
+      'utf8'
+    );
+    writeFileSync(
+      join(tmp, '.solony', 'issues.json'),
+      JSON.stringify([
+        {
+          number: 108,
+          title: 'Add Issues tab',
+          state: 'OPEN',
+          labels: ['enhancement', 'model:carbon', 'wave:1']
+        },
+        {
+          number: 109,
+          title: 'Closed bug issue',
+          state: 'CLOSED',
+          labels: ['bug']
+        }
+      ]),
+      'utf8'
+    );
+    mkdirSync(join(tmp, '.solony', 'sessions'), { recursive: true });
+    writeFileSync(
+      join(tmp, '.solony', 'sessions', 'conv-r66.json'),
+      JSON.stringify({
+        conversationId: 'conv-r66',
+        tier: 'ATOMIC',
+        title: 'Issues Tab Worker',
+        issue: '#108',
+        issues: ['#108'],
+        isWorking: true,
+        progress: { percent: 60, status: 'IN_PROGRESS', source: 'AGENT_MCP' },
+        git: { branch: 'feat/issue-108', uncommittedFiles: 0 },
+        updatedAt: new Date().toISOString()
+      }),
+      'utf8'
+    );
+
+    const board = getWorkspaceBoardState(tmp, { hydration: 'sync' });
+    const iss108 = board.workspace.issues.find((i) => i.number === 108);
+    const iss109 = board.workspace.issues.find((i) => i.number === 109);
+
+    assert.ok(iss108);
+    assert.equal(iss108.recommendedModel, 'carbon');
+    assert.equal(iss108.wave, '1');
+    assert.equal(iss108.linkedCount, 1);
+    assert.equal(iss108.isWorking, true);
+    assert.equal(iss108.effectiveStatus, 'IN_PROGRESS');
+    assert.equal(iss108.progress.percent, 60);
+    assert.deepEqual(iss108.linkedRoadmapIds, ['R66']);
+
+    assert.ok(iss109);
+    assert.equal(iss109.effectiveStatus, 'CLOSED');
+    assert.equal(iss109.progress.percent, 100);
+  } finally {
+    await waitForHydrationIdle();
+    clearGitHubIssuesCache();
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test('enrichIssuesWithSessions (R66 / #108) - Failure Path 1 & 2: invalid arguments throw TypeError with CRITICAL prefix', () => {
+  assert.throws(() => enrichIssuesWithSessions(/** @type {any} */ (null), []), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be an Array\./
+  });
+  assert.throws(() => enrichIssuesWithSessions([], /** @type {any} */ ('bad')), {
+    name: 'TypeError',
+    message: /CRITICAL: atomicProjects must be an Array\./
+  });
+  assert.throws(() => enrichIssuesWithSessions([], [], /** @type {any} */ ({})), {
+    name: 'TypeError',
+    message: /CRITICAL: roadmapItems must be an Array\./
+  });
+  assert.throws(() => enrichIssuesWithSessions([/** @type {any} */ (null)], []), {
+    name: 'TypeError',
+    message: /CRITICAL: issue entry must be a non-null plain object\./
+  });
+});
+
+// ===========================================================================
+// 2. Underscore Model Tag Resolution & Issue-Driven Worker Launch
+// ===========================================================================
+
+test('resolveModelIdForTag (R66 / #108) - Happy Path: resolves underscore GitHub label model tags identically in Core and UI', () => {
+  const neonCatalog = [
+    ...DEFAULT_AGY_MODELS,
+    { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }
+  ];
+
+  for (const [tag, expected] of [
+    ['gemini_neon_medium', 'gemini-4-neon-medium'],
+    ['neon', 'gemini-4-neon-medium'],
+    ['neon_high', 'gemini-4-neon-high'],
+    ['gemini_4_carbon_medium', 'gemini-4-carbon-medium'],
+    ['hydrogen_high', 'gemini-4-hydrogen-high'],
+    ['claude_opus_5_5_max', 'claude-opus-5-5-max'],
+    ['orchestrator_argon', 'gemini-pro-orchestrator-argon'],
+    ['gpt_oss', 'openai/gpt-oss-120b-maas']
+  ]) {
+    assert.equal(resolveModelIdForTag(tag, neonCatalog), expected, `Core failed for ${tag}`);
+    assert.equal(uiResolveModelIdForTag(tag, neonCatalog), expected, `UI failed for ${tag}`);
+  }
+});
+
+test('prepareWorkerLaunch, prepareWorkerLaunchAsync & evaluateAutoElevation (R66 / #108) - Happy Path: provisions issue-<N> worktrees and issue-driven prompts without roadmap milestones', async () => {
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r66-launch-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
+
+    const singleLaunch = prepareWorkerLaunch(tmpRepo, {
+      issues: ['#108'],
+      title: 'Add Issues tab directly from GitHub',
+      executionMode: 'plan',
+      model: 'gemini-4-carbon-medium',
+      branchStrategy: 'isolated_worktree'
+    });
+
+    assert.equal(singleLaunch.formattedTitle, '[#108] Add Issues tab directly from GitHub');
+    assert.match(singleLaunch.prompt, /^\/plan Start an Atomic Project addressing GitHub Issue \[#108\] Add Issues tab directly from GitHub\./);
+    assert.match(singleLaunch.worktree.branchName, /^feat\/issue-108-add-issues-tab/);
+    assert.equal(singleLaunch.worktree.isLinkedWorktree, true);
+    assert.ok(existsSync(singleLaunch.worktree.worktreePath));
+    assert.equal(singleLaunch.launchConfig.milestoneId, null);
+    assert.equal(singleLaunch.launchConfig.issue, '#108');
+    assert.deepEqual(singleLaunch.launchConfig.issues, ['#108']);
+
+    // Re-formatting prompt text does not duplicate prefix
+    assert.equal(
+      formatWorkerSessionTitle({ title: singleLaunch.prompt.split('\n')[0], issues: ['#108'] }),
+      '[#108] Add Issues tab directly from GitHub.'
+    );
+
+    // Async multi-issue launch
+    const multiLaunch = await prepareWorkerLaunchAsync(tmpRepo, {
+      issues: ['#108', '#112'],
+      title: 'Bundle multiple GitHub issues',
+      branchStrategy: 'current_branch'
+    });
+    assert.equal(multiLaunch.formattedTitle, '[#108][#112] Bundle multiple GitHub issues');
+    assert.match(multiLaunch.prompt, /^Start an Atomic Project addressing GitHub Issues \[#108\] \[#112\] Bundle multiple GitHub issues\./);
+
+    // Auto-elevation recognizes GitHub Issue launch prompt even on main branch
+    const elevated = evaluateAutoElevation({
+      conversationId: 'conv-iss-108',
+      tier: 'SCRATCH',
+      firstPrompt: singleLaunch.prompt,
+      git: { branch: 'main', uncommittedFiles: 0 }
+    });
+    assert.equal(elevated.tier, 'ATOMIC');
+    assert.equal(elevated.elevationReason, 'github_issue_launch');
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true });
+  }
+});
+
+// ===========================================================================
+// 3. Label-Based Modal Preselection (`chip-picker.js` & `modals.js`)
+// ===========================================================================
+
+test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeForIssues & promptLaunchWorkerSession (R66 / #108) - Happy Path', async () => {
+  const neonModels = [
+    ...DEFAULT_AGY_MODELS,
+    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }
+  ];
+  const rawIssues = [
+    {
+      number: 108,
+      title: 'Add Issues tab',
+      state: 'OPEN',
+      type: 'feature',
+      labels: ['enhancement', 'model:gemini_neon_medium', 'mode:plan', 'wave:1']
+    },
+    {
+      number: 109,
+      title: 'Bug without model label',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug']
+    }
+  ];
+
+  const catalog = buildIssuePickerCatalog(rawIssues);
+  assert.equal(catalog[0].recommendedModel, 'gemini_neon_medium');
+  assert.equal(catalog[0].executionMode, 'plan');
+  assert.equal(catalog[0].wave, '1');
+
+  const details = resolveRecommendedModelDetailsForIssues(rawIssues, ['#108'], neonModels);
+  assert.deepEqual(details, {
+    sourceKind: 'issue',
+    issueId: '#108',
+    milestoneId: '#108',
+    tag: 'gemini_neon_medium',
+    modelId: 'gemini-4-neon-medium',
+    modelLabel: 'Gemini 4 Neon (Medium)'
+  });
+  assert.equal(resolveRecommendedModelForIssues(rawIssues, ['#108'], neonModels), 'gemini-4-neon-medium');
+  assert.equal(resolveRecommendedExecutionModeForIssues(rawIssues, ['#108']), 'plan');
+
+  const preselectedBadge = computeModelRecommendationBadgeState(details, 'gemini-4-neon-medium');
+  assert.equal(preselectedBadge.mode, 'preselected');
+  assert.equal(preselectedBadge.text, '⊙ From #108');
+  assert.match(preselectedBadge.tooltip, /Preselected from #108 label model:gemini_neon_medium/);
+
+  const overriddenBadge = computeModelRecommendationBadgeState(details, 'gemini-4-hydrogen-low');
+  assert.equal(overriddenBadge.mode, 'overridden');
+  assert.equal(overriddenBadge.text, '#108 recommends Gemini 4 Neon (Medium)');
+
+  // Launch modal opened from #108 preselects model + execution mode + badge and launches cleanly
+  const doc = createModalDomHarness();
+  let capturedPayload = null;
+  const confirmFn = promptLaunchWorkerSession({
+    doc,
+    roadmap: [{ id: 'R1', title: 'No model milestone', status: 'PLANNED', subTasks: [] }],
+    issues: rawIssues,
+    availableModels: neonModels,
+    activeModelId: 'gemini-4-hydrogen-medium',
+    preselectedMilestoneId: '',
+    preselectedIssues: ['#108'],
+    preselectedTitle: 'Add Issues tab',
+    apiCall: async (_path, _method, body) => {
+      capturedPayload = body;
+      return {
+        launchId: 'launch-108',
+        prompt: 'Start an Atomic Project addressing GitHub Issue [#108] Add Issues tab.',
+        formattedTitle: '[#108] Add Issues tab'
+      };
+    },
+    startConversation: async () => ({ conversationId: 'conv-108' }),
+    onCompleted: () => {}
+  });
+
+  assert.equal(doc.getElementById('inp-lw-model').value, 'gemini-4-neon-medium');
+  assert.equal(doc.getElementById('inp-lw-mode').value, 'plan');
+  assert.equal(doc.getElementById('lw-model-badge').textContent, '⊙ From #108');
+
+  // Override manually and click badge to re-apply
+  doc.getElementById('inp-lw-model').value = 'gemini-4-hydrogen-low';
+  doc.getElementById('inp-lw-model').onchange();
+  assert.equal(doc.getElementById('lw-model-badge').textContent, '#108 recommends Gemini 4 Neon (Medium)');
+  doc.getElementById('lw-model-badge').onclick();
+  assert.equal(doc.getElementById('inp-lw-model').value, 'gemini-4-neon-medium');
+
+  await confirmFn();
+  assert.equal(capturedPayload.milestoneId, null);
+  assert.deepEqual(capturedPayload.issues, ['#108']);
+  assert.equal(capturedPayload.model, 'gemini-4-neon-medium');
+  assert.equal(capturedPayload.executionMode, 'plan');
+});
+
+test('resolveRecommendedModelDetailsForIssues & resolveRecommendedExecutionModeForIssues (R66 / #108) - Failure Path 1 & 2: strict input validation', () => {
+  assert.throws(() => resolveRecommendedModelDetailsForIssues(/** @type {any} */ (null), ['#108']), {
+    name: 'TypeError',
+    message: /CRITICAL: issuesOrCatalog must be an Array\./
+  });
+  assert.throws(() => resolveRecommendedModelDetailsForIssues([], /** @type {any} */ ('#108')), {
+    name: 'TypeError',
+    message: /CRITICAL: issueRefs must be an Array\./
+  });
+  assert.throws(() => resolveRecommendedModelDetailsForIssues([], [], /** @type {any} */ ('models')), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+  assert.throws(() => resolveRecommendedExecutionModeForIssues(/** @type {any} */ (null), []), {
+    name: 'TypeError',
+    message: /CRITICAL: issuesOrCatalog must be an Array\./
+  });
+  assert.throws(() => resolveRecommendedExecutionModeForIssues([], /** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: issueRefs must be an Array\./
+  });
+});
+
+// ===========================================================================
+// 4. Issues Tab UI Rendering, Wave Grouping & Persistence (`cards.js`)
+// ===========================================================================
+
+test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed sections, wave subsections, model sparkle, active worker indicator, sub-issues, and persistence', () => {
+  const storage = createMockStorage();
+  assert.equal(resolveInitialIssuesSortMode(storage, 'solony'), 'default');
+  assert.equal(persistIssuesSortMode(storage, 'wave', 'solony'), 'wave');
+  assert.equal(resolveInitialIssuesSortMode(storage, 'solony'), 'wave');
+
+  assert.deepEqual(resolveInitialIssuesSectionState(storage, 'solony'), { openExpanded: true, completedExpanded: false });
+  persistIssuesSectionState(storage, { openExpanded: false, completedExpanded: true }, 'solony');
+  assert.deepEqual(resolveInitialIssuesSectionState(storage, 'solony'), { openExpanded: false, completedExpanded: true });
+
+  const tabsHtml = renderWorkspaceTabs('issues', {
+    roadmapCount: 10,
+    issuesCount: 3,
+    workersCount: 2,
+    hasActiveWorking: true
+  });
+  assert.match(tabsHtml, /class="tab-btn active"[^>]*data-tab="issues"/);
+  assert.match(tabsHtml, /<span>Issues<\/span><span class="tab-count">3<\/span>/);
+
+  const mockState = {
+    availableModels: DEFAULT_AGY_MODELS,
+    workspace: {
+      name: 'Solony',
+      repoWebUrl: 'https://github.com/lukasiewycz/solony',
+      roadmap: [{ id: 'R66', title: 'Add Issues Tab [#108]', status: 'IN_PROGRESS', subTasks: [] }],
+      issues: [
+        {
+          number: 108,
+          title: 'Add Issues tab',
+          state: 'OPEN',
+          type: 'feature',
+          labels: ['enhancement', 'ui-ux', 'model:carbon', 'wave:1'],
+          subIssues: [
+            { number: 109, title: 'Sub-issue parser', state: 'CLOSED', type: 'task', labels: [] }
+          ]
+        },
+        {
+          number: 112,
+          title: 'Fix race condition',
+          state: 'OPEN',
+          type: 'bug',
+          labels: ['bug', 'wave:2', 'model:hydrogen-high']
+        },
+        {
+          number: 95,
+          title: 'Shipped issue',
+          state: 'CLOSED',
+          type: 'feature',
+          labels: ['enhancement']
+        }
+      ]
+    },
+    atomicProjects: [
+      {
+        conversationId: 'conv-active-108',
+        title: 'Worker on #108',
+        issue: '#108',
+        issues: ['#108'],
+        isWorking: true,
+        progress: { percent: 45 }
+      }
+    ],
+    scratchSessions: []
+  };
+
+  const panelHtml = renderWorkspaceTabPanel(mockState, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesSortMode: 'wave',
+    expandedIssues: new Set([108]),
+    issuesSections: { openExpanded: true, completedExpanded: false }
+  });
+
+  assert.match(panelHtml, /id="tab-panel-issues"/);
+  assert.match(panelHtml, /Issues \(3\)/);
+  assert.match(panelHtml, /lukasiewycz\/solony/);
+  // Open / In Progress is expanded with Wave 1 & Wave 2 subsections; Completed / Closed is collapsed
+  assert.match(panelHtml, /data-toggle-issues-section="open"[^>]*aria-expanded="true"/);
+  assert.match(panelHtml, /data-issues-section="wave-1"/);
+  assert.match(panelHtml, /data-issues-section="wave-2"/);
+  assert.match(panelHtml, /data-toggle-issues-section="completed"[^>]*aria-expanded="false"/);
+  assert.match(panelHtml, /id="issues-list-completed" class="roadmap-list issues-list hidden"/);
+
+  // Model sparkle tooltips resolved from GitHub labels (`model:carbon` & `model:hydrogen-high`)
+  assert.match(panelHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
+  assert.match(panelHtml, /Recommended model: Gemini 4 Hydrogen \(High\)/);
+
+  // Type & custom label pills rendered without leaking `model:*` or `wave:*`
+  assert.match(panelHtml, /issue-type-pill is-feature[^>]*>feature<\/span>/);
+  assert.match(panelHtml, /issue-type-pill is-bug[^>]*>bug<\/span>/);
+  assert.match(panelHtml, /issue-label-pill[^>]*>ui-ux<\/span>/);
+  assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>model:/);
+  assert.doesNotMatch(panelHtml, /issue-label-pill[^>]*>wave:/);
+
+  // Linked active worker indicator, nested expanded sub-issue #109, and `+` launch button
+  assert.match(panelHtml, /issue-worker-badge is-working"[^>]*data-open-chat="conv-active-108"/);
+  assert.match(panelHtml, /Linked: 1/);
+  assert.match(panelHtml, /data-issue-row-number="109"/);
+  assert.match(panelHtml, /data-new-sess-issue="108"/);
+  assert.match(panelHtml, /data-toggle-issue-state="108"/);
+
+  // Direct helpers sanity check
+  assert.equal(resolveEffectiveIssueWave({ labels: ['wave:3'] }), '3');
+  assert.equal(resolveEffectiveIssueRecommendedModel({ labels: ['model:argon'] }), 'argon');
+  assert.match(renderIssuesSortSelect('wave'), /value="wave" selected/);
+});
+
+test('Issues Tab UI helpers (R66 / #108) - Failure Path 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => renderWorkspaceTabs('issues', { roadmapCount: 1, workersCount: 1, issuesCount: -2 }), {
+    name: 'TypeError',
+    message: /CRITICAL: counts\.issuesCount must be a non-negative number/
+  });
+  assert.throws(() => resolveInitialIssuesSortMode(/** @type {any} */ ('bad')), {
+    name: 'TypeError',
+    message: /CRITICAL: storage/
+  });
+  assert.throws(() => persistIssuesSortMode(null, 'invalid_mode'), {
+    name: 'TypeError',
+    message: /CRITICAL: sortMode must be one of/
+  });
+  assert.throws(() => resolveInitialIssuesSectionState(null, /** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: workspaceId/
+  });
+  assert.throws(() => persistIssuesSectionState(null, /** @type {any} */ ({ openExpanded: 'yes', completedExpanded: false })), {
+    name: 'TypeError',
+    message: /CRITICAL: sectionState\.openExpanded must be a boolean/
+  });
+  assert.throws(() => renderIssuesSortSelect(/** @type {any} */ (42)), {
+    name: 'TypeError',
+    message: /CRITICAL: currentSortMode/
+  });
+  assert.throws(() => sortIssuesByWave(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be an Array\./
+  });
+  assert.throws(() => sortIssuesByWave([/** @type {any} */ ('bad')]), {
+    name: 'TypeError',
+    message: /CRITICAL: issues\[0\] must be a non-null plain object\./
+  });
+  assert.throws(() => groupOpenIssuesByWave(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: openIssues must be an Array\./
+  });
+  assert.throws(() => groupOpenIssuesByWave([/** @type {any} */ (null)]), {
+    name: 'TypeError',
+    message: /CRITICAL: openIssues\[0\] must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssueRow(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: issue must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssueRow({ title: 'Missing number' }), {
+    name: 'TypeError',
+    message: /CRITICAL: issue\.number must be a positive integer\./
+  });
+  assert.throws(() => renderIssuesWaveSubsection(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: group must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssuesWaveSubsection({ sectionKey: 'wave-1', title: 'Wave 1', items: /** @type {any} */ ('bad') }), {
+    name: 'TypeError',
+    message: /CRITICAL: group\.items must be an Array\./
+  });
+  assert.throws(() => renderIssuesSection(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssuesSection({ sectionKey: 'open', title: 'Open', items: [], isExpanded: /** @type {any} */ ('true') }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.isExpanded must be a boolean\./
+  });
+  assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'issues', scratchExpanded: false, issuesSortMode: 'bad' }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts\.issuesSortMode/
+  });
+  assert.throws(() => renderWorkspaceTabPanel({ workspace: {} }, { activeTab: 'issues', scratchExpanded: false, issuesSections: /** @type {any} */ ([]) }), {
+    name: 'TypeError',
+    message: /CRITICAL: viewOpts\.issuesSections must be a non-null plain object\./
+  });
+});

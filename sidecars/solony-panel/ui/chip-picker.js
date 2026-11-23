@@ -365,11 +365,48 @@
     });
   }
 
+  const ISSUE_MODEL_TAG_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
+  const ISSUE_WAVE_SYNTAX_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+  const ISSUE_EXEC_MODES = new Set(['standard', 'plan', 'goal', 'boost']);
+
+  function extractIssueLabelsMeta(labels) {
+    if (!Array.isArray(labels)) {
+      return { recommendedModel: null, wave: null, executionMode: null };
+    }
+    let recommendedModel = null;
+    let wave = null;
+    let executionMode = null;
+    for (const entry of labels) {
+      const name = typeof entry === 'string'
+        ? entry.trim()
+        : (entry && typeof entry.name === 'string' ? entry.name.trim() : '');
+      if (!name) continue;
+      const modelMatch = name.match(/^model:\s*(.+)$/i);
+      if (modelMatch) {
+        const candidate = modelMatch[1].trim().toLowerCase();
+        if (ISSUE_MODEL_TAG_SYNTAX_RE.test(candidate)) recommendedModel = candidate;
+        continue;
+      }
+      const waveMatch = name.match(/^wave:\s*(.+)$/i);
+      if (waveMatch) {
+        const candidate = waveMatch[1].trim();
+        if (ISSUE_WAVE_SYNTAX_RE.test(candidate)) wave = candidate;
+        continue;
+      }
+      const modeMatch = name.match(/^(?:mode|exec):\s*(.+)$/i);
+      if (modeMatch) {
+        const candidate = modeMatch[1].trim().toLowerCase().replace(/^\//, '');
+        if (ISSUE_EXEC_MODES.has(candidate)) executionMode = candidate;
+      }
+    }
+    return { recommendedModel, wave, executionMode };
+  }
+
   /**
-   * Builds a normalized searchable catalog of workspace GitHub issues.
+   * Builds a normalized searchable catalog of workspace GitHub issues (including nested `subIssues`).
    *
    * @param {Array<object>} issues
-   * @returns {Array<{ id: string, number: number, label: string, title: string, state: 'OPEN'|'CLOSED', type: string, url: string }>}
+   * @returns {Array<{ id: string, number: number, label: string, title: string, state: 'OPEN'|'CLOSED', type: string, url: string, recommendedModel: string|null, wave: string|null, executionMode: string|null }>}
    */
   function buildIssuePickerCatalog(issues) {
     if (!Array.isArray(issues)) {
@@ -377,25 +414,45 @@
     }
     const seen = new Set();
     const out = [];
-    for (const iss of issues) {
-      if (!iss || typeof iss !== 'object') continue;
+    const visit = (iss, depth) => {
+      if (!iss || typeof iss !== 'object' || depth > 8) return;
       const num = Number(iss.number);
-      if (!Number.isInteger(num) || num <= 0 || seen.has(num)) continue;
+      if (!Number.isInteger(num) || num <= 0 || seen.has(num)) return;
       seen.add(num);
       const rawState = typeof iss.state === 'string' ? iss.state.trim().toUpperCase() : 'OPEN';
       const state = rawState === 'CLOSED' ? 'CLOSED' : 'OPEN';
       const rawTitle = typeof iss.title === 'string' && iss.title.trim() !== `#${num}` ? iss.title.trim() : '';
+      const parsedInline = extractInlineModelTag(rawTitle);
+      const parsedLabels = extractIssueLabelsMeta(iss.labels);
+      const explicitModel = (typeof iss.recommendedModel === 'string' && ISSUE_MODEL_TAG_SYNTAX_RE.test(iss.recommendedModel.trim().toLowerCase()))
+        ? iss.recommendedModel.trim().toLowerCase()
+        : null;
+      const explicitWave = (iss.wave !== undefined && iss.wave !== null && ISSUE_WAVE_SYNTAX_RE.test(String(iss.wave).trim()))
+        ? String(iss.wave).trim()
+        : null;
+      const explicitMode = (typeof iss.executionMode === 'string' && ISSUE_EXEC_MODES.has(iss.executionMode.trim().toLowerCase()))
+        ? iss.executionMode.trim().toLowerCase()
+        : null;
       const type = iss.type === 'bug' || iss.type === 'feature' ? iss.type : 'task';
       const url = typeof iss.url === 'string' ? iss.url.trim() : '';
       out.push({
         id: `#${num}`,
         number: num,
         label: `#${num}`,
-        title: rawTitle,
+        title: parsedInline.cleanText || rawTitle,
         state,
         type,
-        url
+        url,
+        recommendedModel: parsedLabels.recommendedModel || explicitModel || parsedInline.recommendedModel || null,
+        wave: parsedLabels.wave || explicitWave || parsedInline.wave || null,
+        executionMode: parsedLabels.executionMode || explicitMode || null
       });
+      if (Array.isArray(iss.subIssues)) {
+        for (const sub of iss.subIssues) visit(sub, depth + 1);
+      }
+    };
+    for (const iss of issues) {
+      visit(iss, 0);
     }
     return out;
   }

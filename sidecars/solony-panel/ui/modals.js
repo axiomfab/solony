@@ -398,32 +398,45 @@
     if (availableModels.length === 0) return null;
 
     const parsedEntries = availableModels.map(parseModalModelEntry).filter(Boolean);
-    const exact = parsedEntries.find((entry) => entry.lower === normalized);
+    const dashNormalized = normalized.replace(/_/g, '-');
+    const exact = parsedEntries.find((entry) => entry.lower === normalized)
+      || (dashNormalized !== normalized ? parsedEntries.find((entry) => entry.lower === dashNormalized) : null);
     if (exact) return exact.id;
 
-    if (normalized === 'orchestrator' || normalized === 'orchestrator-carbon') {
+    if (dashNormalized === 'orchestrator' || dashNormalized === 'orchestrator-carbon') {
       const orch = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === 'carbon');
       return orch ? orch.id : null;
     }
-    if (normalized.startsWith('orchestrator-')) {
-      const targetVariant = normalized.slice('orchestrator-'.length);
+    if (dashNormalized.startsWith('orchestrator-')) {
+      const targetVariant = dashNormalized.slice('orchestrator-'.length);
       const orchVar = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === targetVariant);
       return orchVar ? orchVar.id : null;
     }
-    if (normalized === 'gpt-oss' || normalized === 'gpt-oss-120b') {
+    if (dashNormalized === 'gpt-oss' || dashNormalized === 'gpt-oss-120b') {
       const gpt = parsedEntries.find((e) => e.kind === 'gpt-oss');
       return gpt ? gpt.id : null;
     }
 
-    let baseFamily = normalized;
+    let baseFamily = dashNormalized;
     let requestedEffort = null;
-    const effortMatch = normalized.match(MODEL_EFFORT_SUFFIX_RE);
+    const effortMatch = dashNormalized.match(MODEL_EFFORT_SUFFIX_RE);
     if (effortMatch) {
       baseFamily = effortMatch[1];
       requestedEffort = effortMatch[2];
     }
     let vendorFilter = null;
-    if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
+    let requestedVersion = null;
+    const geminiVersionedMatch = baseFamily.match(/^gemini-(\d+(?:[.-]\d+)*)-([a-z0-9-]+)$/);
+    const claudeVersionedMatch = baseFamily.match(/^claude-([a-z0-9]+)-(\d+(?:[.-]\d+)*)$/);
+    if (geminiVersionedMatch) {
+      vendorFilter = 'gemini';
+      requestedVersion = parseModelVersionTuple(geminiVersionedMatch[1]);
+      baseFamily = geminiVersionedMatch[2];
+    } else if (claudeVersionedMatch) {
+      vendorFilter = 'claude';
+      requestedVersion = parseModelVersionTuple(claudeVersionedMatch[2]);
+      baseFamily = claudeVersionedMatch[1];
+    } else if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
       vendorFilter = 'gemini';
       baseFamily = baseFamily.slice(7);
     } else if (baseFamily.startsWith('claude-') && baseFamily.length > 7) {
@@ -434,7 +447,8 @@
     const familyCandidates = parsedEntries.filter((entry) => (
       entry.kind === 'tiered' &&
       entry.family === baseFamily &&
-      (!vendorFilter || entry.vendor === vendorFilter)
+      (!vendorFilter || entry.vendor === vendorFilter) &&
+      (!requestedVersion || compareModelVersionTuples(entry.version, requestedVersion) === 0)
     ));
     if (familyCandidates.length === 0) return null;
 
@@ -531,9 +545,133 @@
   }
 
   /**
-   * Computes the visual badge and select-highlight state for a roadmap-recommended AI model.
+   * Resolves the first matching `recommendedModel` details (from GitHub `model:<tag>` label or
+   * inline `[model:<tag>]` tag) across selected GitHub issue references (`#108`, `108`).
    *
-   * @param {{ milestoneId: string, tag: string, modelId: string, modelLabel?: string }|null} recommendedInfo
+   * @param {Array<object>} issuesOrCatalog
+   * @param {Array<string|number>} issueRefs
+   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
+   * @returns {{ sourceKind: 'issue', issueId: string, milestoneId: string, tag: string, modelId: string, modelLabel: string }|null}
+   */
+  function resolveRecommendedModelDetailsForIssues(issuesOrCatalog, issueRefs, availableModels = FALLBACK_AGY_MODELS) {
+    if (!Array.isArray(issuesOrCatalog)) {
+      throw new TypeError('CRITICAL: issuesOrCatalog must be an Array.');
+    }
+    if (!Array.isArray(issueRefs)) {
+      throw new TypeError('CRITICAL: issueRefs must be an Array.');
+    }
+    if (!Array.isArray(availableModels)) {
+      throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
+    }
+    if (issueRefs.length === 0 || issuesOrCatalog.length === 0) return null;
+
+    const effectiveModels = availableModels.length > 0 ? availableModels : FALLBACK_AGY_MODELS;
+    const needsCatalogNormalize = issuesOrCatalog.some(
+      (entry) => entry && (Array.isArray(entry.labels) || Array.isArray(entry.subIssues) || entry.recommendedModel === undefined)
+    );
+    const catalog = needsCatalogNormalize
+      ? requireChipPicker().buildIssuePickerCatalog(issuesOrCatalog)
+      : issuesOrCatalog;
+
+    const byNum = new Map();
+    for (const entry of catalog) {
+      if (entry && Number.isInteger(Number(entry.number)) && Number(entry.number) > 0) {
+        byNum.set(Number(entry.number), entry);
+      }
+    }
+
+    for (const rawRef of issueRefs) {
+      const num = typeof rawRef === 'number'
+        ? rawRef
+        : parseInt(String(rawRef || '').trim().replace(/^(?:\[)?(?:#|GH-|issue-)/i, ''), 10);
+      if (!Number.isInteger(num) || num <= 0) continue;
+      const entry = byNum.get(num);
+      if (!entry) continue;
+      const recTag = typeof entry.recommendedModel === 'string' ? entry.recommendedModel.trim() : '';
+      if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
+      const resolved = resolveModelIdForTag(recTag, effectiveModels);
+      if (resolved) {
+        const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
+        const modelLabel = resolved === 'default'
+          ? 'Workspace Default'
+          : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
+              ? matchedModel.label.trim()
+              : resolved);
+        const issueId = `#${num}`;
+        return {
+          sourceKind: 'issue',
+          issueId,
+          milestoneId: issueId,
+          tag: recTag.toLowerCase(),
+          modelId: resolved,
+          modelLabel
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the first matching `recommendedModel` ID across selected GitHub issue references.
+   *
+   * @param {Array<object>} issuesOrCatalog
+   * @param {Array<string|number>} issueRefs
+   * @param {Array<{ id: string, label?: string }>} [availableModels=FALLBACK_AGY_MODELS]
+   * @returns {string|null}
+   */
+  function resolveRecommendedModelForIssues(issuesOrCatalog, issueRefs, availableModels = FALLBACK_AGY_MODELS) {
+    const details = resolveRecommendedModelDetailsForIssues(issuesOrCatalog, issueRefs, availableModels);
+    return details ? details.modelId : null;
+  }
+
+  /**
+   * Resolves the first matching predefined `executionMode` (`mode:plan`, `mode:goal`, `mode:boost`, `mode:standard`)
+   * across selected GitHub issue references.
+   *
+   * @param {Array<object>} issuesOrCatalog
+   * @param {Array<string|number>} issueRefs
+   * @returns {'standard'|'plan'|'goal'|'boost'|null}
+   */
+  function resolveRecommendedExecutionModeForIssues(issuesOrCatalog, issueRefs) {
+    if (!Array.isArray(issuesOrCatalog)) {
+      throw new TypeError('CRITICAL: issuesOrCatalog must be an Array.');
+    }
+    if (!Array.isArray(issueRefs)) {
+      throw new TypeError('CRITICAL: issueRefs must be an Array.');
+    }
+    if (issueRefs.length === 0 || issuesOrCatalog.length === 0) {
+      return null;
+    }
+    const validModes = new Set(['standard', 'plan', 'goal', 'boost']);
+    const needsCatalogNormalize = issuesOrCatalog.some(
+      (entry) => entry && (Array.isArray(entry.labels) || Array.isArray(entry.subIssues) || entry.executionMode === undefined)
+    );
+    const catalog = needsCatalogNormalize
+      ? requireChipPicker().buildIssuePickerCatalog(issuesOrCatalog)
+      : issuesOrCatalog;
+    const byNum = new Map();
+    for (const entry of catalog) {
+      if (entry && Number.isInteger(Number(entry.number)) && Number(entry.number) > 0) {
+        byNum.set(Number(entry.number), entry);
+      }
+    }
+    for (const rawRef of issueRefs) {
+      const num = typeof rawRef === 'number'
+        ? rawRef
+        : parseInt(String(rawRef || '').trim().replace(/^(?:\[)?(?:#|GH-|issue-)/i, ''), 10);
+      if (!Number.isInteger(num) || num <= 0) continue;
+      const entry = byNum.get(num);
+      if (entry && typeof entry.executionMode === 'string' && validModes.has(entry.executionMode.trim().toLowerCase())) {
+        return /** @type {'standard'|'plan'|'goal'|'boost'} */ (entry.executionMode.trim().toLowerCase());
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Computes the visual badge and select-highlight state for a roadmap- or issue-recommended AI model.
+   *
+   * @param {{ sourceKind?: 'roadmap'|'issue', issueId?: string, milestoneId: string, tag: string, modelId: string, modelLabel?: string }|null} recommendedInfo
    * @param {string} currentModelId
    * @returns {{ mode: 'none'|'preselected'|'overridden', isPreselected: boolean, isOverridden: boolean, text: string, tooltip: string, className: string }}
    */
@@ -554,6 +692,10 @@
         className: 'lw-model-badge hidden'
       };
     }
+    const sourceRef = recommendedInfo.issueId || recommendedInfo.milestoneId;
+    const isIssueSource = recommendedInfo.sourceKind === 'issue' || String(sourceRef || '').startsWith('#');
+    const iconPrefix = isIssueSource ? '\u2299' : '\u2691';
+    const tagDisplay = isIssueSource ? `label model:${recommendedInfo.tag}` : `[model:${recommendedInfo.tag}]`;
     const normalizedCurrent = typeof currentModelId === 'string' ? currentModelId.trim() : '';
     const isMatch = normalizedCurrent === recommendedInfo.modelId.trim();
     if (isMatch) {
@@ -561,8 +703,8 @@
         mode: 'preselected',
         isPreselected: true,
         isOverridden: false,
-        text: `\u2691 From ${recommendedInfo.milestoneId}`,
-        tooltip: `Preselected from ${recommendedInfo.milestoneId} [model:${recommendedInfo.tag}]`,
+        text: `${iconPrefix} From ${sourceRef}`,
+        tooltip: `Preselected from ${sourceRef} ${tagDisplay}`,
         className: 'lw-model-badge is-preselected'
       };
     }
@@ -573,8 +715,8 @@
       mode: 'overridden',
       isPreselected: false,
       isOverridden: true,
-      text: `${recommendedInfo.milestoneId} recommends ${modelDisplay}`,
-      tooltip: `Click to re-apply ${recommendedInfo.milestoneId} [model:${recommendedInfo.tag}] (${modelDisplay})`,
+      text: `${sourceRef} recommends ${modelDisplay}`,
+      tooltip: `Click to re-apply ${sourceRef} ${tagDisplay} (${modelDisplay})`,
       className: 'lw-model-badge is-overridden'
     };
   }
@@ -649,7 +791,8 @@
     const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
       ? params.availableModels
       : FALLBACK_AGY_MODELS;
-    const recommendedModelInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels);
+    const recommendedModelInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, selectedRoadmapIds, effectiveModels)
+      || resolveRecommendedModelDetailsForIssues(issueCatalog, selectedIssues, effectiveModels);
     const recommendedModelId = recommendedModelInfo ? recommendedModelInfo.modelId : null;
     const selectedModelId = recommendedModelId || params.activeModelId || effectiveModels[0].id;
     const modelOptionsHtml = typeof params.modelOptionsHtml === 'string'
@@ -657,6 +800,11 @@
       : buildModelOptionsHtml(params.availableModels, selectedModelId);
     const badgeState = computeModelRecommendationBadgeState(recommendedModelInfo, selectedModelId);
     const badgeActionAttrs = badgeState.isOverridden ? ' role="button" tabindex="0"' : '';
+    const validExecModes = new Set(['standard', 'plan', 'goal', 'boost']);
+    const explicitMode = (typeof params.executionMode === 'string' && validExecModes.has(params.executionMode.trim().toLowerCase()))
+      ? params.executionMode.trim().toLowerCase()
+      : null;
+    const selectedExecMode = explicitMode || resolveRecommendedExecutionModeForIssues(issueCatalog, selectedIssues) || 'standard';
     const errMsg = params.errorMessage ? params.errorMessage.trim() : '';
     const errorHtml = errMsg
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
@@ -736,10 +884,10 @@
           <div class="form-group" style="min-width:0;margin-bottom:0">
             <label for="inp-lw-mode">Execution Mode</label>
             <select id="inp-lw-mode">
-              <option value="standard" selected>Standard Execution</option>
-              <option value="plan">Plan First (/plan)</option>
-              <option value="goal">Autonomous Goal (/goal)</option>
-              <option value="boost">Deep Boost (/boost)</option>
+              <option value="standard"${selectedExecMode === 'standard' ? ' selected' : ''}>Standard Execution</option>
+              <option value="plan"${selectedExecMode === 'plan' ? ' selected' : ''}>Plan First (/plan)</option>
+              <option value="goal"${selectedExecMode === 'goal' ? ' selected' : ''}>Autonomous Goal (/goal)</option>
+              <option value="boost"${selectedExecMode === 'boost' ? ' selected' : ''}>Deep Boost (/boost)</option>
             </select>
           </div>
         </div>
@@ -972,7 +1120,7 @@
     const initialTitle = preselectedTitle ? escFn(preselectedTitle) : '';
     const roadmapList = Array.isArray(roadmap) ? roadmap : [];
     const roadmapCatalog = chipPicker.buildRoadmapPickerCatalog(roadmapList);
-    const issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
+    let issueCatalog = chipPicker.buildIssuePickerCatalog(Array.isArray(workspaceIssues) ? workspaceIssues : []);
 
     const initialRoadmapIds = Array.isArray(preselectedMilestoneIds)
       ? chipPicker.normalizePickerValues('roadmap', preselectedMilestoneIds)
@@ -989,7 +1137,10 @@
     const defaultModelId = (typeof activeModelId === 'string' && activeModelId.trim())
       ? activeModelId.trim()
       : effectiveModels[0].id;
-    const initialModelId = resolveRecommendedModelForMilestones(roadmapCatalog, initialRoadmapIds, effectiveModels) || defaultModelId;
+    const initialModelId = resolveRecommendedModelForMilestones(roadmapCatalog, initialRoadmapIds, effectiveModels)
+      || resolveRecommendedModelForIssues(issueCatalog, initialIssues, effectiveModels)
+      || defaultModelId;
+    const initialExecMode = resolveRecommendedExecutionModeForIssues(issueCatalog, initialIssues) || 'standard';
 
     const rmOptsHtml = typeof buildRoadmapOptions === 'function'
       ? buildRoadmapOptions(roadmapList, initialRmId)
@@ -1003,7 +1154,8 @@
       roadmapItemIds: initialRoadmapIds,
       issues: initialIssues,
       availableModels,
-      activeModelId: initialModelId
+      activeModelId: initialModelId,
+      executionMode: initialExecMode
     });
 
     let isSubmitting = false;
@@ -1011,7 +1163,9 @@
     let cachedLaunch = null;
     let userEditedIssues = preselectedIssues !== undefined;
     let userEditedModel = false;
+    let userEditedMode = false;
     let latestRoadmapIds = initialRoadmapIds;
+    let latestIssueRefs = initialIssues;
     let lwRmPicker = null;
     let lwIssuePicker = null;
 
@@ -1090,7 +1244,9 @@
       const customInstructionsEl = doc.getElementById('inp-lw-instructions');
       const customInstructions = customInstructionsEl ? customInstructionsEl.value.trim() : '';
 
-      const fallbackTitle = milestoneId ? `Milestone ${milestoneId} Execution` : 'New Worker Initiative';
+      const fallbackTitle = milestoneId
+        ? `Milestone ${milestoneId} Execution`
+        : (selectedIssues.length > 0 ? `Issue ${selectedIssues[0]} Execution` : 'New Worker Initiative');
       const title = rawTitle || fallbackTitle;
       const issuesExplicit = Boolean(userEditedIssues && selectedIssues.length === 0);
 
@@ -1118,7 +1274,7 @@
 
       setModalSubmittingState(doc, true, 'Launching…');
       if (typeof onLaunchStart === 'function') {
-        onLaunchStart(milestoneId);
+        onLaunchStart(milestoneId, selectedIssues);
       }
 
       try {
@@ -1195,29 +1351,22 @@
         }
         setModalSubmittingState(doc, false, 'Retry');
         if (typeof onError === 'function') {
-          onError(err, milestoneId);
+          onError(err, milestoneId, selectedIssues);
         } else {
           throw err;
         }
       }
     }, { wide: true });
 
-    lwIssuePicker = chipPicker.mountChipPicker(doc, {
-      kind: 'issues',
-      pickerId: 'lw-issue',
-      valueInputId: 'inp-lw-issue',
-      searchInputId: 'inp-lw-issue-search',
-      initialValues: initialIssues,
-      catalog: issueCatalog,
-      onChange: () => {
-        userEditedIssues = true;
-      }
-    });
+    const resolveCombinedRecommendedInfo = (rmIds, issRefs) => (
+      resolveRecommendedModelDetailsForMilestones(roadmapCatalog, rmIds, effectiveModels)
+      || resolveRecommendedModelDetailsForIssues(issueCatalog, issRefs, effectiveModels)
+    );
 
-    const syncModelRecommendationUi = (rmIds) => {
+    const syncModelRecommendationUi = (rmIds, issRefs = latestIssueRefs) => {
       const currentModelSelect = doc.getElementById('inp-lw-model');
       const badgeEl = doc.getElementById('lw-model-badge');
-      const recommendedInfo = resolveRecommendedModelDetailsForMilestones(roadmapCatalog, rmIds, effectiveModels);
+      const recommendedInfo = resolveCombinedRecommendedInfo(rmIds, issRefs);
       const currentModelId = currentModelSelect ? currentModelSelect.value : '';
       const badgeState = computeModelRecommendationBadgeState(recommendedInfo, currentModelId);
 
@@ -1248,7 +1397,7 @@
               currentModelSelect.value = recommendedInfo.modelId;
             }
             userEditedModel = false;
-            syncModelRecommendationUi(latestRoadmapIds);
+            syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
           };
           badgeEl.onclick = reapplyRecommendedModel;
           badgeEl.onkeydown = (ev) => {
@@ -1272,6 +1421,42 @@
       }
     };
 
+    lwIssuePicker = chipPicker.mountChipPicker(doc, {
+      kind: 'issues',
+      pickerId: 'lw-issue',
+      valueInputId: 'inp-lw-issue',
+      searchInputId: 'inp-lw-issue-search',
+      initialValues: initialIssues,
+      catalog: issueCatalog,
+      onChange: (nextIssueRefs, meta) => {
+        userEditedIssues = true;
+        latestIssueRefs = nextIssueRefs;
+        if (!userEditedModel) {
+          const currentModelSelect = doc.getElementById('inp-lw-model');
+          if (currentModelSelect) {
+            const nextInfo = resolveCombinedRecommendedInfo(latestRoadmapIds, nextIssueRefs);
+            currentModelSelect.value = nextInfo ? nextInfo.modelId : defaultModelId;
+          }
+        }
+        if (!userEditedMode) {
+          const modeSelectEl = doc.getElementById('inp-lw-mode');
+          if (modeSelectEl) {
+            modeSelectEl.value = resolveRecommendedExecutionModeForIssues(issueCatalog, nextIssueRefs) || 'standard';
+          }
+        }
+        syncModelRecommendationUi(latestRoadmapIds, nextIssueRefs);
+        if (meta && meta.action === 'add' && meta.value) {
+          const titleInputEl = doc.getElementById('inp-lw-title');
+          if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
+            const matchedIss = issueCatalog.find((c) => c.id.toLowerCase() === String(meta.value).toLowerCase());
+            if (matchedIss && matchedIss.title && !matchedIss.isDirectEntry) {
+              titleInputEl.value = matchedIss.title;
+            }
+          }
+        }
+      }
+    });
+
     lwRmPicker = chipPicker.mountChipPicker(doc, {
       kind: 'roadmap',
       pickerId: 'lw-rm',
@@ -1284,22 +1469,24 @@
         if (lwIssuePicker) {
           if (!userEditedIssues) {
             const linked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, nextRmIds);
+            latestIssueRefs = linked;
             lwIssuePicker.setSelected(linked, { silent: true });
           } else if (meta && meta.action === 'add' && meta.value) {
             const addedLinked = chipPicker.extractMilestoneLinkedIssueRefs(roadmapList, [meta.value]);
             if (addedLinked.length > 0) {
-              lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
+              const mergedIssues = lwIssuePicker.setSelected([...lwIssuePicker.getSelected(), ...addedLinked], { silent: true });
+              latestIssueRefs = mergedIssues;
             }
           }
         }
         if (!userEditedModel) {
           const currentModelSelect = doc.getElementById('inp-lw-model');
           if (currentModelSelect) {
-            const nextRecommended = resolveRecommendedModelForMilestones(roadmapCatalog, nextRmIds, effectiveModels);
-            currentModelSelect.value = nextRecommended || defaultModelId;
+            const nextInfo = resolveCombinedRecommendedInfo(nextRmIds, latestIssueRefs);
+            currentModelSelect.value = nextInfo ? nextInfo.modelId : defaultModelId;
           }
         }
-        syncModelRecommendationUi(nextRmIds);
+        syncModelRecommendationUi(nextRmIds, latestIssueRefs);
         if (meta && meta.action === 'add' && meta.value) {
           const titleInputEl = doc.getElementById('inp-lw-title');
           if (titleInputEl && typeof titleInputEl.value === 'string' && !titleInputEl.value.trim()) {
@@ -1316,16 +1503,36 @@
     if (modelSelect) {
       modelSelect.onchange = () => {
         userEditedModel = true;
-        syncModelRecommendationUi(latestRoadmapIds);
+        syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
       };
     }
-    syncModelRecommendationUi(initialRoadmapIds);
+    const modeSelect = doc.getElementById('inp-lw-mode');
+    if (modeSelect) {
+      modeSelect.onchange = () => {
+        userEditedMode = true;
+      };
+    }
+    syncModelRecommendationUi(initialRoadmapIds, initialIssues);
 
     if (typeof loadIssues === 'function') {
       Promise.resolve(loadIssues())
         .then((freshIssues) => {
           if (Array.isArray(freshIssues) && lwIssuePicker) {
-            lwIssuePicker.updateCatalog(chipPicker.buildIssuePickerCatalog(freshIssues));
+            issueCatalog = chipPicker.buildIssuePickerCatalog(freshIssues);
+            lwIssuePicker.updateCatalog(issueCatalog);
+            if (!userEditedModel) {
+              const currentModelSelect = doc.getElementById('inp-lw-model');
+              if (currentModelSelect) {
+                const nextInfo = resolveCombinedRecommendedInfo(latestRoadmapIds, latestIssueRefs);
+                if (nextInfo) currentModelSelect.value = nextInfo.modelId;
+              }
+            }
+            if (!userEditedMode) {
+              const modeSelectEl = doc.getElementById('inp-lw-mode');
+              const recMode = resolveRecommendedExecutionModeForIssues(issueCatalog, latestIssueRefs);
+              if (modeSelectEl && recMode) modeSelectEl.value = recMode;
+            }
+            syncModelRecommendationUi(latestRoadmapIds, latestIssueRefs);
           }
         })
         .catch(() => { /* best-effort issue catalog hydration */ });
@@ -2077,6 +2284,9 @@
     resolveModelIdForTag,
     resolveRecommendedModelDetailsForMilestones,
     resolveRecommendedModelForMilestones,
+    resolveRecommendedModelDetailsForIssues,
+    resolveRecommendedModelForIssues,
+    resolveRecommendedExecutionModeForIssues,
     computeModelRecommendationBadgeState,
     buildModelOptionsHtml,
     buildLaunchWorkerForm,

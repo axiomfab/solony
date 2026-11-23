@@ -473,9 +473,10 @@ export function evaluateAutoElevation(sessionData) {
   let extractedRoadmapId = sessionData.roadmapItemId || null;
   let extractedTitle = sessionData.title || null;
 
-  // Detect sessions launched via the "+ New Session" button on a Roadmap row or titled with [R...]
+  // Detect sessions launched via "+ New Session" on a Roadmap/Issue row or titled with [R...] / [#...]
   const promptText = String(sessionData.firstPrompt || sessionData.lastPrompt || sessionData.summary || '');
   const rmPromptMatch = promptText.match(/Start an Atomic Project addressing Roadmap Milestone \[([A-Za-z0-9._-]+)\]\s*([^\r\n.]+)/i);
+  const issPromptMatch = promptText.match(/Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+([^\r\n.]+)/i);
   const titleText = String(sessionData.annotationTitle || sessionData.title || sessionData.summary || '');
   const titleMatch = titleText.match(/\[(R[0-9]+(?:\.[0-9]+)?)\]\s*([^\r\n.]+)/i);
 
@@ -485,12 +486,17 @@ export function evaluateAutoElevation(sessionData) {
   } else if (titleMatch) {
     if (!extractedRoadmapId) extractedRoadmapId = titleMatch[1].trim();
     if (!extractedTitle) extractedTitle = titleMatch[2].trim();
+  } else if (issPromptMatch) {
+    if (!extractedTitle) extractedTitle = issPromptMatch[1].trim();
   }
 
   if (!lockedTiers.has(sessionData.tier)) {
     if (rmPromptMatch) {
       shouldElevate = true;
       elevationReason = 'roadmap_milestone_launch';
+    } else if (issPromptMatch) {
+      shouldElevate = true;
+      elevationReason = 'github_issue_launch';
     } else if (titleMatch) {
       shouldElevate = true;
       elevationReason = 'roadmap_milestone_title';
