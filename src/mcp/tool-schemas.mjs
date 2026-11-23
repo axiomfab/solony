@@ -268,6 +268,7 @@ export const TOOLS = Object.freeze([
         type: { type: 'string', enum: ['bug', 'feature', 'task'], description: 'Filter by categorized issue type.' },
         wave: { type: ['integer', 'string'], description: 'Optional execution wave filter (e.g. 1, 2, "1", or "wave:1").' },
         bundle: { type: 'string', description: 'Optional issue bundle slug filter (e.g. "when-ui" or "bundle:when-ui").' },
+        priority: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3', 'P4'], description: 'Optional priority filter (P0-P4).' },
         sortBy: { type: 'string', enum: ['default', 'wave'], description: 'Optional sort order ("wave" sorts open issues naturally by wave:<N> with un-waved open issues after waved ones).' },
         forceRefresh: { type: 'boolean', description: 'When true, bypasses the in-memory cache, queries gh, and updates .solony/issues.json.' }
       },
@@ -295,6 +296,10 @@ export const TOOLS = Object.freeze([
         bundle: {
           type: ['string', 'null'],
           description: 'Optional issue bundle slug (e.g. "when-ui" or "bundle:when-ui") to group related issues for a single worker; attaches and auto-creates a bundle:<slug> GitHub label.'
+        },
+        priority: {
+          type: ['string', 'null'],
+          description: 'Optional priority level ("P0", "P1", "P2", "P3", or "P4"; defaults to P2 in triage rules); attaches and auto-creates the priority GitHub label.'
         },
         labels: {
           type: ['string', 'array', 'null'],
@@ -327,6 +332,10 @@ export const TOOLS = Object.freeze([
         bundle: {
           type: ['string', 'null'],
           description: 'Issue bundle slug (e.g. "when-ui" or "bundle:when-ui") to set/swap bundle:<slug>, or null to unbundle (remove bundle:* labels).'
+        },
+        priority: {
+          type: ['string', 'null'],
+          description: 'Priority level ("P0", "P1", "P2", "P3", or "P4") to set/swap and auto-create the priority label, or null to clear existing P0-P4 priority labels.'
         },
         addLabels: {
           type: ['string', 'array', 'null'],

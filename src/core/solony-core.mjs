@@ -115,6 +115,7 @@ export {
   validateIssueModelTag,
   validateIssueWave,
   validateIssueBundle,
+  validateIssuePriority,
   listWorkspaceIssues,
   createWorkspaceIssue,
   updateWorkspaceIssue,
@@ -202,6 +203,8 @@ export {
 export {
   GH_GRAPHQL_ISSUES_QUERY,
   ISSUE_BUNDLE_SLUG_RE,
+  ISSUE_PRIORITY_RE,
+  ISSUE_PRIORITY_VALUES,
   ISSUE_WAVE_INT_RE,
   isGitHubRateLimitError,
   parseHttpHeadersAndBody,

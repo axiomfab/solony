@@ -41,6 +41,8 @@ const {
   resolveEffectiveIssueWave,
   resolveEffectiveIssueRecommendedModel,
   resolveEffectiveIssueBundle,
+  resolveEffectiveIssuePriority,
+  renderIssuePriorityBadge,
   sortIssuesByWave,
   groupOpenIssuesIntoBundles,
   groupOpenIssuesByWave,
@@ -220,6 +222,7 @@ test('parseIssueWorkerLabels (R66 / #108, #114) - Happy Path: extracts model:*, 
     wave: '2a',
     executionMode: 'plan',
     bundle: 'when-ui',
+    priority: null,
     displayLabels: ['enhancement', 'ui-polish']
   });
 
@@ -229,6 +232,7 @@ test('parseIssueWorkerLabels (R66 / #108, #114) - Happy Path: extracts model:*, 
     wave: null,
     executionMode: 'boost',
     bundle: null,
+    priority: null,
     displayLabels: ['bug']
   });
 });
@@ -1049,4 +1053,89 @@ test('Bundle UI (#116, #117): always expanded without checkbox/toggle and dedupl
   // Failure paths
   assert.throws(() => renderIssueRow(bundledIssues[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
   assert.throws(() => renderIssueBundleRow(grouped[0], /** @type {any} */ ('bad-opts')), /CRITICAL: opts must be a non-null plain object/);
+});
+
+// ===========================================================================
+// 6. Issue Priority Labels (`P0`–`P4`) & Skill Triage Rules (#118)
+// ===========================================================================
+
+test('Priority Parsing & Issues UI Badge Placement (#118) - Happy Path: parses P0-P4, strips from displayLabels, renders left of title', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  // Core parser: parses P0-P4 (case-insensitive & priority: prefix), picks highest severity if multiple, strips from displayLabels
+  const parsedP1 = parseIssueWorkerLabels(['bug', 'P1', 'model:neon', 'ui']);
+  assert.equal(parsedP1.priority, 'P1');
+  assert.deepEqual(parsedP1.displayLabels, ['bug', 'ui']);
+
+  const parsedMulti = parseIssueWorkerLabels(['p3', 'priority:P0', 'enhancement']);
+  assert.equal(parsedMulti.priority, 'P0');
+  assert.deepEqual(parsedMulti.displayLabels, ['enhancement']);
+
+  const parsedNone = parseIssueWorkerLabels(['bug', 'model:hydrogen']);
+  assert.equal(parsedNone.priority, null);
+
+  const cat = categorizeIssue({
+    number: 118,
+    title: 'Support P0-P4 priority labels',
+    state: 'OPEN',
+    labels: ['enhancement', 'P2', 'model:neon', 'ui-ux']
+  });
+  assert.equal(cat.priority, 'P2');
+  assert.deepEqual(cat.displayLabels, ['enhancement', 'ui-ux']);
+  assert.equal(cat.type, 'feature');
+
+  // UI helpers
+  assert.equal(resolveEffectiveIssuePriority(cat), 'P2');
+  assert.equal(resolveEffectiveIssuePriority({ priority: 'p4', labels: [] }), 'P4');
+  assert.equal(resolveEffectiveIssuePriority(null), null);
+  assert.equal(renderIssuePriorityBadge(null), '');
+  assert.equal(renderIssuePriorityBadge(''), '');
+  assert.match(renderIssuePriorityBadge('P0'), /issue-priority-badge is-p0[^>]*data-issue-priority="P0"[^>]*>P0<\/span>/);
+
+  // Badge placement in top-level row & sub-issue row: strictly between #N issue badge and .roadmap-title
+  const rowHtml = renderIssueRow({
+    ...cat,
+    subIssues: [
+      { number: 119, title: 'Critical sub-issue', state: 'OPEN', labels: ['bug', 'P0'] }
+    ]
+  }, {
+    isExpanded: true,
+    repoWebUrl: 'https://github.com/lukasiewycz/solony',
+    availableModels: DEFAULT_AGY_MODELS
+  });
+
+  const numIdx = rowHtml.indexOf('#118</a>');
+  const prioIdx = rowHtml.indexOf('data-issue-priority="P2"');
+  const titleIdx = rowHtml.indexOf('<span class="roadmap-title" title="Support P0-P4 priority labels">');
+  assert.ok(numIdx > -1 && prioIdx > -1 && titleIdx > -1, 'Expected #118 link, P2 badge, and title');
+  assert.ok(numIdx < prioIdx && prioIdx < titleIdx, 'Priority badge must render between #N badge and issue title');
+  assert.doesNotMatch(rowHtml, /issue-label-pill[^>]*>p2<\/span>/i, 'Priority label must not render twice as generic label pill');
+
+  // Sub-issue placement check
+  const subNumIdx = rowHtml.indexOf('#119</a>');
+  const subPrioIdx = rowHtml.indexOf('data-issue-priority="P0"');
+  const subTitleIdx = rowHtml.indexOf('<span class="roadmap-title" title="Critical sub-issue">');
+  assert.ok(subNumIdx < subPrioIdx && subPrioIdx < subTitleIdx, 'Sub-issue priority badge must render between #N and title');
+
+  // Stylesheet has distinct P0-P4 severity classes
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  for (const cls of ['.issue-priority-badge.is-p0', '.issue-priority-badge.is-p1', '.issue-priority-badge.is-p2', '.issue-priority-badge.is-p3', '.issue-priority-badge.is-p4']) {
+    assert.ok(css.includes(cls), `styles.css must define ${cls}`);
+  }
+
+  // Skill rules document default P2 priority and P3/P4 wave exclusion
+  const skillMd = readFileSync(new URL('../skills/solony-manager/SKILL.md', import.meta.url), 'utf8');
+  assert.match(skillMd, /default to `priority: "P2"`/i);
+  assert.match(skillMd, /Ignore `P3` and `P4` issues by default when organizing issues into `wave:<N>`/i);
+});
+
+test('renderIssuePriorityBadge (#118) - Failure Path 1 & 2: non-string or out-of-range priority throws TypeError with CRITICAL prefix', () => {
+  assert.throws(() => renderIssuePriorityBadge(/** @type {any} */ (1)), {
+    name: 'TypeError',
+    message: /CRITICAL: priority must be a string, null, or undefined\./
+  });
+  assert.throws(() => renderIssuePriorityBadge('P5'), {
+    name: 'TypeError',
+    message: /CRITICAL: priority 'P5' must be one of P0, P1, P2, P3, P4\./
+  });
 });
