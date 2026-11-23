@@ -1415,6 +1415,33 @@ body {
   animation: solony-worker-focus-highlight 2s ease-out 1;
 }
 
+/* Issue Row Focus Highlight Animation (Workers Tab Issue Chip -> Issues Tab, #129) */
+@keyframes solony-issue-focus-highlight {
+  0% {
+    background: rgba(56, 189, 248, 0.24);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.85), 0 0 14px rgba(56, 189, 248, 0.25);
+  }
+  20%, 60% {
+    background: rgba(56, 189, 248, 0.22);
+    box-shadow: inset 0 0 0 1.5px rgba(56, 189, 248, 0.9), 0 0 18px rgba(56, 189, 248, 0.3);
+  }
+  40% {
+    background: rgba(56, 189, 248, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.48), 0 0 8px rgba(56, 189, 248, 0.14);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 0 0 0 0 rgba(56, 189, 248, 0), 0 0 0 rgba(56, 189, 248, 0);
+  }
+}
+
+.issue-row.is-highlighted,
+.issue-subrow.is-highlighted {
+  position: relative;
+  z-index: 2;
+  animation: solony-issue-focus-highlight 2s ease-out 1;
+}
+
 .inline-controls-row {
   display: flex;
   flex-wrap: wrap;
@@ -2943,20 +2970,26 @@ body.is-program-mode .program-portfolio-bar {
 
 .chip-issue-row {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   font-size: 11px;
+  padding: 3px 5px;
+  margin: 0 -5px;
+  border-radius: 5px;
+  transition: background 0.12s ease;
+}
+
+.chip-issue-row.is-jumpable {
+  cursor: pointer;
+}
+
+.chip-issue-row.is-jumpable:hover {
+  background: rgba(56, 189, 248, 0.12);
 }
 
 .chip-issue-row > * {
   min-width: 0;
-}
-
-.chip-issue-check-spacer {
-  width: 16px;
-  height: 16px;
-  display: inline-block;
 }
 
 .chip-issue-link {

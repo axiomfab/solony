@@ -171,7 +171,7 @@
     }
   }
 
-  function renderChipShell({ key, kind, toneCls, tooltip, labelHtml, bodyHtml, ariaLabel, options }) {
+  function renderChipShell({ key, kind, toneCls, tooltip, labelHtml, bodyHtml, ariaLabel, buttonAttrs = '', options }) {
     const isLoading = Boolean(options.isLoading);
     const isOpen = Boolean(options.isOpen) && !isLoading;
     const errorMessage = typeof options.errorMessage === 'string' ? options.errorMessage.trim() : '';
@@ -182,7 +182,7 @@
       : (hasError ? '<span class="git-chip-error-dot" aria-label="Action failed"></span>' : '');
     return `
       <div class="git-chip-wrap chip-popover-wrap chip-kind-${kind}${isOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(key)}" data-chip-kind="${kind}">
-        <button type="button" class="git-status-chip chip-kind-${kind}${toneCls}${hasError ? ' tone-error has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(hasError ? `Error: ${errorMessage}` : tooltip)}" aria-haspopup="dialog" aria-expanded="${isOpen ? 'true' : 'false'}">
+        <button type="button" class="git-status-chip chip-kind-${kind}${toneCls}${hasError ? ' tone-error has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''}${buttonAttrs} title="${escapeHtml(hasError ? `Error: ${errorMessage}` : tooltip)}" aria-haspopup="dialog" aria-expanded="${isOpen ? 'true' : 'false'}">
           <span class="git-chip-branch">${labelHtml}</span>
           ${indicatorHtml}
         </button>
@@ -195,7 +195,130 @@
   }
 
   /**
-   * Renders the single consolidated GitHub Issue chip (with close/reopen popover) for a worker card.
+   * Parses a `data-focus-issues` attribute string (e.g. `"126,127"`) or array of issue refs/numbers
+   * into a de-duplicated list of positive integer GitHub issue numbers.
+   * @param {string|Array<string|number>} raw
+   * @returns {number[]}
+   */
+  function parseFocusIssueNumbers(raw) {
+    let tokens;
+    if (typeof raw === 'string') {
+      tokens = raw.split(/[\s,;]+/).filter(Boolean);
+    } else if (Array.isArray(raw)) {
+      tokens = raw;
+    } else {
+      throw new TypeError('CRITICAL: raw focus issue numbers must be a string or an Array.');
+    }
+    const seen = new Set();
+    const out = [];
+    for (const token of tokens) {
+      let num = null;
+      if (typeof token === 'number') {
+        if (Number.isInteger(token) && token > 0) num = token;
+      } else if (typeof token === 'string') {
+        const clean = token.trim().replace(/^#/, '');
+        if (/^[1-9]\d*$/.test(clean)) num = parseInt(clean, 10);
+      }
+      if (num !== null && !seen.has(num)) {
+        seen.add(num);
+        out.push(num);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Computes which Issues tab sections and parent issue sublists must be expanded
+   * so every target issue number is visible before scrolling and highlighting.
+   * @param {number[]} targetNumbers
+   * @param {Array<object>} issues
+   * @param {{ openExpanded?: boolean, completedExpanded?: boolean }} [currentSectionState={}]
+   * @returns {{ openExpanded: boolean, completedExpanded: boolean, parentIssueNumbersToExpand: number[], sectionStateChanged: boolean }}
+   */
+  function resolveIssueFocusPlan(targetNumbers, issues, currentSectionState = {}) {
+    if (!Array.isArray(targetNumbers)) {
+      throw new TypeError('CRITICAL: targetNumbers must be an Array.');
+    }
+    if (!Array.isArray(issues)) {
+      throw new TypeError('CRITICAL: issues must be an Array.');
+    }
+    assertPlainObject(currentSectionState, 'currentSectionState');
+    for (const n of targetNumbers) {
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new TypeError('CRITICAL: every target issue number must be a positive integer.');
+      }
+    }
+
+    const prevOpen = typeof currentSectionState.openExpanded === 'boolean' ? currentSectionState.openExpanded : true;
+    const prevCompleted = typeof currentSectionState.completedExpanded === 'boolean' ? currentSectionState.completedExpanded : false;
+    const targetSet = new Set(targetNumbers);
+    if (targetSet.size === 0) {
+      return {
+        openExpanded: prevOpen,
+        completedExpanded: prevCompleted,
+        parentIssueNumbersToExpand: [],
+        sectionStateChanged: false
+      };
+    }
+
+    const byNumber = new Map();
+    for (const iss of issues) {
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) continue;
+      const num = Number(iss.number);
+      if (Number.isInteger(num) && num > 0 && !byNumber.has(num)) {
+        byNumber.set(num, iss);
+      }
+    }
+
+    let needOpen = false;
+    let needCompleted = false;
+    const parentsToExpand = new Set();
+
+    const markSectionForIssue = (iss) => {
+      const isClosed = String(iss && iss.state ? iss.state : 'OPEN').toUpperCase() === 'CLOSED';
+      if (isClosed) needCompleted = true;
+      else needOpen = true;
+    };
+
+    for (const iss of issues) {
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) continue;
+      const num = Number(iss.number);
+      const isTopLevelMatch = Number.isInteger(num) && num > 0 && targetSet.has(num);
+      const parentNum = Number(iss.parentIssueNumber);
+      const hasParentInList = Number.isInteger(parentNum) && parentNum > 0 && byNumber.has(parentNum);
+
+      if (isTopLevelMatch) {
+        if (hasParentInList) {
+          parentsToExpand.add(parentNum);
+          markSectionForIssue(byNumber.get(parentNum));
+        } else {
+          markSectionForIssue(iss);
+        }
+      }
+
+      if (Array.isArray(iss.subIssues) && iss.subIssues.length > 0 && Number.isInteger(num) && num > 0) {
+        for (const sub of iss.subIssues) {
+          const subNum = sub && typeof sub === 'object' ? Number(sub.number) : NaN;
+          if (Number.isInteger(subNum) && subNum > 0 && targetSet.has(subNum)) {
+            parentsToExpand.add(num);
+            markSectionForIssue(iss);
+          }
+        }
+      }
+    }
+
+    const openExpanded = needOpen ? true : prevOpen;
+    const completedExpanded = needCompleted ? true : prevCompleted;
+    return {
+      openExpanded,
+      completedExpanded,
+      parentIssueNumbersToExpand: Array.from(parentsToExpand),
+      sectionStateChanged: openExpanded !== prevOpen || completedExpanded !== prevCompleted
+    };
+  }
+
+  /**
+   * Renders the single consolidated GitHub Issue chip (with read-only hover popover and click-to-jump to Issues tab) for a worker card.
    * @param {string} conversationId
    * @param {string[]} issueRefs Normalized session issue refs (see `SolonyCards.resolveSessionIssues`).
    * @param {{ issues?: Array<object>, repoWebUrl?: string|null, isOpen?: boolean, isLoading?: boolean, opensDown?: boolean, errorMessage?: string }} [options={}]
@@ -212,13 +335,14 @@
     const key = buildChipPopoverKey('issues', conversationId);
     const entries = resolveIssueEntries(issueRefs, { issues: options.issues, repoWebUrl: options.repoWebUrl });
     const actionable = entries.filter((e) => e.number !== null);
+    const actionableNumbers = Array.from(new Set(actionable.map((e) => e.number)));
     const allClosed = actionable.length > 0 && actionable.every((e) => e.state === 'CLOSED');
     const openCount = actionable.filter((e) => e.state !== 'CLOSED').length;
     const label = formatIssueChipLabel(entries.map((e) => e.label));
     const tooltip = entries.length === 1
-      ? `Issue ${entries[0].label}${entries[0].state === 'CLOSED' ? ' [CLOSED]' : ''}${entries[0].title ? `: ${entries[0].title}` : ''}`
-      : `${entries.length} linked issues (${openCount} open) — hover to manage`;
-    const isLoading = Boolean(options.isLoading);
+      ? `Issue ${entries[0].label}${entries[0].state === 'CLOSED' ? ' [CLOSED]' : ''}${entries[0].title ? `: ${entries[0].title}` : ''}${actionableNumbers.length > 0 ? ' — click to view in Issues tab' : ''}`
+      : `${entries.length} linked issues (${openCount} open)${actionableNumbers.length > 0 ? ' — click to view in Issues tab' : ''}`;
+    const focusAttr = actionableNumbers.length > 0 ? ` data-focus-issues="${actionableNumbers.join(',')}"` : '';
 
     const rowsHtml = entries.map((e) => {
       const isClosed = e.state === 'CLOSED';
@@ -232,13 +356,11 @@
         : (missingMeta
             ? '<span class="chip-issue-title is-loading-title">Loading title…</span>'
             : '<span class="chip-issue-title is-empty"></span>');
-      let checkHtml = '<span class="chip-issue-check-spacer" aria-hidden="true"></span>';
-      if (e.number !== null) {
-        const nextState = isClosed ? 'OPEN' : 'CLOSED';
-        const toggleTitle = isClosed ? `Reopen ${e.label}` : `Close ${e.label}`;
-        checkHtml = `<button type="button" role="checkbox" aria-checked="${isClosed ? 'true' : 'false'}" aria-label="${escapeHtml(toggleTitle)}" class="roadmap-check chip-issue-check${isClosed ? ' checked' : ''}" data-issue-state-set="${e.number}" data-issue-next-state="${nextState}" data-chip-key="${escapeHtml(key)}" title="${escapeHtml(toggleTitle)}" ${isLoading ? 'disabled' : ''}>${isClosed ? '✓' : ''}</button>`;
-      }
-      return `<li class="chip-issue-row ${stateCls}" data-issue-row="${e.number !== null ? e.number : escapeHtml(e.label)}"${missingMeta ? ' data-issue-missing-meta="true"' : ''}>${checkHtml}${linkHtml}${titleHtml}</li>`;
+      const jumpCls = e.number !== null ? ' is-jumpable' : '';
+      const jumpAttrs = e.number !== null
+        ? ` data-focus-issues="${e.number}" title="Click to view ${escapeHtml(e.label)} in Issues tab"`
+        : '';
+      return `<li class="chip-issue-row${jumpCls} ${stateCls}" data-issue-row="${e.number !== null ? e.number : escapeHtml(e.label)}"${jumpAttrs}${missingMeta ? ' data-issue-missing-meta="true"' : ''}>${linkHtml}${titleHtml}</li>`;
     }).join('');
 
     const bodyHtml = `
@@ -253,6 +375,7 @@
       labelHtml: `<span class="chip-icon" aria-hidden="true">${ISSUE_ICON}</span><span class="chip-label">${escapeHtml(label)}</span>`,
       bodyHtml,
       ariaLabel: 'Linked GitHub issues',
+      buttonAttrs: focusAttr,
       options
     });
   }
@@ -571,6 +694,8 @@
     getNextRoadmapStatus,
     appendWorkspaceQuery,
     applyFreshIssuesToState,
+    parseFocusIssueNumbers,
+    resolveIssueFocusPlan,
     renderIssueChip,
     renderRoadmapChip
   };
