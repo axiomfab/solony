@@ -37,6 +37,8 @@
   let archivePollTimer = null;
   let hydrationPollTimer = null;
   let highlightWorkerTimer = null;
+  let highlightIssueTimer = null;
+  let highlightedIssueNumbers = new Set();
   const expandedMilestones = new Set();
   const expandedIssues = new Set();
   const initialCollapseState = typeof window.SolonyCards.resolveInitialWorkspaceCollapseState === 'function'
@@ -76,6 +78,7 @@
   const { closeModal, promptAddMilestone, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
+  const { parseFocusIssueNumbers, resolveIssueFocusPlan } = window.SolonyChipPopovers || {};
   const { layoutAllCardGrids } = window.SolonyMasonry || {};
   let masonryRafId = null;
 
@@ -615,6 +618,13 @@
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
+    if (activeTab === 'issues' && highlightedIssueNumbers.size > 0) {
+      for (const num of highlightedIssueNumbers) {
+        document.querySelectorAll(`[data-issue-row-number="${num}"]`).forEach((el) => {
+          el.classList.add('is-highlighted');
+        });
+      }
+    }
 
     bindWorkspaceEvents();
     if (activeTab === 'workers') {
@@ -973,9 +983,81 @@
       };
     });
 
+    function focusIssuesInTab(rawAttr) {
+      if (!currentState || currentState.mode === 'PROGRAM') return false;
+      const targetNums = typeof parseFocusIssueNumbers === 'function'
+        ? parseFocusIssueNumbers(rawAttr || '')
+        : [];
+      if (targetNums.length === 0) return false;
+
+      if (gitHoverOpenTimer) {
+        clearTimeout(gitHoverOpenTimer);
+        gitHoverOpenTimer = null;
+      }
+      if (gitHoverCloseTimer) {
+        clearTimeout(gitHoverCloseTimer);
+        gitHoverCloseTimer = null;
+      }
+      openGitDropdownId = null;
+      openOverflowMenuId = null;
+      openIssuePickerKey = null;
+
+      const issuesList = Array.isArray(currentState.workspace?.issues) ? currentState.workspace.issues : [];
+      if (typeof resolveIssueFocusPlan === 'function') {
+        const plan = resolveIssueFocusPlan(targetNums, issuesList, issuesSectionState);
+        if (plan.sectionStateChanged) {
+          issuesSectionState = { openExpanded: plan.openExpanded, completedExpanded: plan.completedExpanded };
+          if (typeof persistIssuesSectionState === 'function') {
+            issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, currentState?.workspace?.workspaceId);
+          }
+        }
+        for (const parentNum of plan.parentIssueNumbersToExpand) {
+          expandedIssues.add(parentNum);
+        }
+      }
+
+      if (highlightIssueTimer) {
+        clearTimeout(highlightIssueTimer);
+        highlightIssueTimer = null;
+      }
+      highlightedIssueNumbers = new Set(targetNums);
+      activeTab = 'issues';
+      render();
+
+      const matchedRows = [];
+      for (const num of targetNums) {
+        document.querySelectorAll(`[data-issue-row-number="${num}"]`).forEach((el) => {
+          el.classList.remove('is-highlighted');
+          matchedRows.push(el);
+        });
+      }
+      if (matchedRows.length > 0) {
+        if (typeof matchedRows[0].scrollIntoView === 'function') {
+          matchedRows[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        void matchedRows[0].offsetWidth;
+        for (const el of matchedRows) {
+          el.classList.add('is-highlighted');
+        }
+        highlightIssueTimer = setTimeout(() => {
+          highlightIssueTimer = null;
+          highlightedIssueNumbers = new Set();
+          document.querySelectorAll('.issue-row.is-highlighted, .issue-subrow.is-highlighted').forEach((el) => {
+            el.classList.remove('is-highlighted');
+          });
+        }, 2100);
+      } else {
+        highlightedIssueNumbers = new Set();
+      }
+      return true;
+    }
+
     document.querySelectorAll('[data-git-chip-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (btn.hasAttribute('data-focus-issues')) {
+          if (focusIssuesInTab(btn.getAttribute('data-focus-issues'))) return;
+        }
         if (gitHoverOpenTimer) {
           clearTimeout(gitHoverOpenTimer);
           gitHoverOpenTimer = null;
@@ -995,6 +1077,17 @@
         if (openGitDropdownId && typeof adjustGitDropdownPlacement === 'function') {
           adjustGitDropdownPlacement(document);
         }
+      };
+    });
+
+    // #129: Clicking an issue entry in the read-only issue chip hover popover jumps to that issue in the Issues tab.
+    document.querySelectorAll('.chip-issue-row[data-focus-issues]').forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target && typeof e.target.closest === 'function' && e.target.closest('a.chip-issue-link')) {
+          return;
+        }
+        e.stopPropagation();
+        focusIssuesInTab(row.getAttribute('data-focus-issues'));
       };
     });
 
@@ -1079,23 +1172,6 @@
         }
       }
     }
-
-    // R23 (#53): Close / reopen linked GitHub issues from the consolidated issue chip popover.
-    document.querySelectorAll('[data-issue-state-set]').forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        const issueNumber = Number(btn.getAttribute('data-issue-state-set'));
-        const nextState = btn.getAttribute('data-issue-next-state');
-        const chipKey = btn.getAttribute('data-chip-key');
-        if (!chipKey || pendingGitIds.has(chipKey)) return;
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0 || (nextState !== 'OPEN' && nextState !== 'CLOSED')) {
-          gitActionErrors.set(chipKey, { message: 'Invalid issue action payload.' });
-          render(true);
-          return;
-        }
-        await runChipPopoverAction(btn, chipKey, '/api/issue-state', { issueNumber, state: nextState }, `Failed to ${nextState === 'CLOSED' ? 'close' : 'reopen'} #${issueNumber}`);
-      };
-    });
 
     // R23 (#54): Set roadmap item status (Not Started / Working On It / Done) from the roadmap chip popover.
     document.querySelectorAll('[data-roadmap-status-set]').forEach((btn) => {

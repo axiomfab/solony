@@ -23,6 +23,8 @@ const {
   resolveIssueEntries,
   resolveRoadmapItemInfo,
   getNextRoadmapStatus,
+  parseFocusIssueNumbers,
+  resolveIssueFocusPlan,
   renderIssueChip,
   renderRoadmapChip,
   ROADMAP_STATUS_ACTIONS
@@ -135,25 +137,120 @@ test('resolveIssueEntries / resolveRoadmapItemInfo - Failure Path 2: blank refs 
 // Issue chip rendering
 // ---------------------------------------------------------------------------
 
-test('renderIssueChip - Happy Path: one consolidated chip with per-issue open/close checkboxes and missing-meta placeholder', () => {
+test('renderIssueChip - Happy Path: one consolidated chip with read-only hover popover, jump-to-Issues attributes, external links, and missing-meta placeholder', () => {
   const html = renderIssueChip('conv-1', ['#53', '#54', '#55', '#99'], { issues: ISSUES, isOpen: true });
   assert.equal((html.match(/data-git-chip-toggle=/g) || []).length, 1);
   assert.match(html, /data-git-chip-wrap="issues:conv-1"/);
   assert.match(html, /class="git-chip-wrap chip-popover-wrap chip-kind-issues is-open"/);
+  assert.match(html, /data-git-chip-toggle="issues:conv-1"[^>]*data-focus-issues="53,54,55,99"/);
   assert.match(html, /<span class="chip-label">#53, #54 \(\+2\)<\/span>/);
   assert.match(html, /class="git-chip-dropdown chip-popover-dropdown" data-git-dropdown="issues:conv-1"/);
-  assert.match(html, /role="checkbox" aria-checked="false"[^>]*data-issue-state-set="53" data-issue-next-state="CLOSED" data-chip-key="issues:conv-1"/);
-  assert.match(html, /role="checkbox" aria-checked="true"[^>]*class="roadmap-check chip-issue-check checked"[^>]*data-issue-state-set="54" data-issue-next-state="OPEN" data-chip-key="issues:conv-1"[^>]*>✓</);
-  assert.match(html, /href="https:\/\/github.com\/o\/r\/issues\/55"/);
-  assert.match(html, /data-issue-row="99" data-issue-missing-meta="true"/);
+  // Read-only popover (#129): no close/reopen checkboxes or controls
+  assert.doesNotMatch(html, /role="checkbox"/);
+  assert.doesNotMatch(html, /data-issue-state-set=/);
+  assert.doesNotMatch(html, /chip-issue-check/);
+  // Per-row jump-to-Issues attributes and external GitHub links preserved
+  assert.match(html, /class="chip-issue-row is-jumpable is-open" data-issue-row="53" data-focus-issues="53"/);
+  assert.match(html, /class="chip-issue-row is-jumpable is-closed" data-issue-row="54" data-focus-issues="54"/);
+  assert.match(html, /href="https:\/\/github.com\/o\/r\/issues\/55"[^>]*onclick="event\.stopPropagation\(\)"/);
+  assert.match(html, /data-issue-row="99" data-focus-issues="99"[^>]*data-issue-missing-meta="true"/);
   assert.match(html, /class="chip-issue-title is-loading-title">Loading title…</);
   assert.doesNotMatch(html, /chip-issue-state/);
   assert.doesNotMatch(html, /chip-issue-action/);
+
+  // Non-numeric opaque refs omit data-focus-issues and is-jumpable
+  const opaqueHtml = renderIssueChip('conv-1', ['JIRA-7'], { issues: ISSUES, isOpen: true });
+  assert.doesNotMatch(opaqueHtml, /data-focus-issues=/);
+  assert.doesNotMatch(opaqueHtml, /is-jumpable/);
 
   const closedHtml = renderIssueChip('conv-1', ['#54'], { issues: ISSUES });
   assert.match(closedHtml, /git-status-chip chip-kind-issues is-closed/);
   assert.match(closedHtml, /chip-popover-dropdown hidden/);
   assert.equal(renderIssueChip('conv-1', []), '');
+});
+
+// ---------------------------------------------------------------------------
+// Issue jump & highlight helpers (#129)
+// ---------------------------------------------------------------------------
+
+test('parseFocusIssueNumbers - Happy Path: parses comma-separated strings and arrays into unique positive integers', () => {
+  assert.deepEqual(parseFocusIssueNumbers('126,127,126'), [126, 127]);
+  assert.deepEqual(parseFocusIssueNumbers(' #10 ; 20,  30 '), [10, 20, 30]);
+  assert.deepEqual(parseFocusIssueNumbers([53, '#54', 'bad', 0, -2, 53]), [53, 54]);
+  assert.deepEqual(parseFocusIssueNumbers(''), []);
+});
+
+test('parseFocusIssueNumbers - Failure Path 1: null or non-string/non-array throws TypeError', () => {
+  assert.throws(() => parseFocusIssueNumbers(null), { name: 'TypeError', message: /CRITICAL: raw focus issue numbers/ });
+  assert.throws(() => parseFocusIssueNumbers(126), { name: 'TypeError', message: /CRITICAL: raw focus issue numbers/ });
+});
+
+test('parseFocusIssueNumbers - Failure Path 2: plain object throws TypeError', () => {
+  assert.throws(() => parseFocusIssueNumbers({ issues: [126] }), { name: 'TypeError', message: /CRITICAL: raw focus issue numbers/ });
+});
+
+test('resolveIssueFocusPlan - Happy Path: expands open/completed sections and parent issues for sub-issues', () => {
+  const workspaceIssues = [
+    { number: 120, state: 'OPEN', subIssues: [{ number: 121, state: 'CLOSED' }] },
+    { number: 126, state: 'OPEN' },
+    { number: 127, state: 'CLOSED' },
+    { number: 130, state: 'CLOSED', subIssues: [{ number: 131, state: 'CLOSED' }] }
+  ];
+
+  // Open target when open section was collapsed
+  assert.deepEqual(
+    resolveIssueFocusPlan([126], workspaceIssues, { openExpanded: false, completedExpanded: false }),
+    { openExpanded: true, completedExpanded: false, parentIssueNumbersToExpand: [], sectionStateChanged: true }
+  );
+
+  // Closed target when completed section was collapsed
+  assert.deepEqual(
+    resolveIssueFocusPlan([127], workspaceIssues, { openExpanded: true, completedExpanded: false }),
+    { openExpanded: true, completedExpanded: true, parentIssueNumbersToExpand: [], sectionStateChanged: true }
+  );
+
+  // Closed sub-issue inside an OPEN parent -> expands parent AND open section (not completed)
+  assert.deepEqual(
+    resolveIssueFocusPlan([121], workspaceIssues, { openExpanded: false, completedExpanded: false }),
+    { openExpanded: true, completedExpanded: false, parentIssueNumbersToExpand: [120], sectionStateChanged: true }
+  );
+
+  // Multiple targets spanning open + closed sub-issue -> expands both sections and parent #130
+  assert.deepEqual(
+    resolveIssueFocusPlan([126, 131], workspaceIssues, { openExpanded: true, completedExpanded: false }),
+    { openExpanded: true, completedExpanded: true, parentIssueNumbersToExpand: [130], sectionStateChanged: true }
+  );
+
+  // Already visible -> sectionStateChanged is false
+  assert.deepEqual(
+    resolveIssueFocusPlan([126], workspaceIssues, { openExpanded: true, completedExpanded: false }),
+    { openExpanded: true, completedExpanded: false, parentIssueNumbersToExpand: [], sectionStateChanged: false }
+  );
+});
+
+test('resolveIssueFocusPlan - Failure Path 1: invalid targetNumbers or issues containers throw TypeError', () => {
+  assert.throws(() => resolveIssueFocusPlan('126', ISSUES), { name: 'TypeError', message: /CRITICAL: targetNumbers must be an Array/ });
+  assert.throws(() => resolveIssueFocusPlan([126], null), { name: 'TypeError', message: /CRITICAL: issues must be an Array/ });
+});
+
+test('resolveIssueFocusPlan - Failure Path 2: non-positive target numbers or invalid sectionState throw TypeError', () => {
+  assert.throws(() => resolveIssueFocusPlan([0], ISSUES), { name: 'TypeError', message: /CRITICAL: every target issue number/ });
+  assert.throws(() => resolveIssueFocusPlan([53], ISSUES, null), { name: 'TypeError', message: /CRITICAL: currentSectionState/ });
+});
+
+test('Issue chip jump-to-Issues wiring (#129) - Happy Path: app.js and styles.css define focusIssuesInTab and issue highlight animation', () => {
+  const appSrc = readFileSync(join(process.cwd(), 'sidecars', 'solony-panel', 'ui', 'app.js'), 'utf8');
+  const cssSrc = readFileSync(join(process.cwd(), 'sidecars', 'solony-panel', 'ui', 'styles.css'), 'utf8');
+
+  assert.match(appSrc, /function focusIssuesInTab\(/);
+  assert.match(appSrc, /btn\.hasAttribute\('data-focus-issues'\)/);
+  assert.match(appSrc, /\.chip-issue-row\[data-focus-issues\]/);
+  assert.match(appSrc, /a\.chip-issue-link/);
+  assert.doesNotMatch(appSrc, /data-issue-state-set/);
+
+  assert.match(cssSrc, /@keyframes solony-issue-focus-highlight/);
+  assert.match(cssSrc, /\.issue-row\.is-highlighted,\s*\.issue-subrow\.is-highlighted/);
+  assert.match(cssSrc, /\.chip-issue-row\.is-jumpable/);
 });
 
 test('renderIssueChip - Failure Path 1: loading disables actions and error surfaces as alert', () => {
