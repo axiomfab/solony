@@ -380,8 +380,89 @@
   }
 
   /**
+   * Appends a workspace query string (e.g. `?workspaceUri=...`) onto an API path,
+   * joining with `&` when the path already contains a `?` query delimiter.
+   * @param {string} path
+   * @param {string|null|undefined} workspaceQuery
+   * @returns {string}
+   */
+  function appendWorkspaceQuery(path, workspaceQuery) {
+    assertNonEmptyString(path, 'path');
+    if (workspaceQuery !== undefined && workspaceQuery !== null && typeof workspaceQuery !== 'string') {
+      throw new TypeError('CRITICAL: workspaceQuery must be a string, null, or undefined.');
+    }
+    const cleanQuery = typeof workspaceQuery === 'string'
+      ? workspaceQuery.trim().replace(/^[?&]+/, '')
+      : '';
+    if (!cleanQuery) return path;
+    if (path.includes('?')) {
+      return (path.endsWith('?') || path.endsWith('&'))
+        ? `${path}${cleanQuery}`
+        : `${path}&${cleanQuery}`;
+    }
+    return `${path}?${cleanQuery}`;
+  }
+
+  function indexIssuesByNumber(issueList, map) {
+    if (!Array.isArray(issueList)) return;
+    for (const iss of issueList) {
+      if (!iss || typeof iss !== 'object') continue;
+      const num = Number(iss.number);
+      if (Number.isInteger(num) && num > 0 && !map.has(num)) {
+        map.set(num, iss);
+      }
+      if (Array.isArray(iss.subIssues) && iss.subIssues.length > 0) {
+        indexIssuesByNumber(iss.subIssues, map);
+      }
+    }
+  }
+
+  function preserveIssueEnrichment(freshList, prevByNumber) {
+    if (!Array.isArray(freshList) || prevByNumber.size === 0) return freshList;
+    return freshList.map((iss) => {
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) return iss;
+      const num = Number(iss.number);
+      const prev = (Number.isInteger(num) && num > 0) ? prevByNumber.get(num) : null;
+      const nextSubIssues = Array.isArray(iss.subIssues) && iss.subIssues.length > 0
+        ? preserveIssueEnrichment(iss.subIssues, prevByNumber)
+        : iss.subIssues;
+      if (!prev) {
+        return nextSubIssues !== iss.subIssues ? { ...iss, subIssues: nextSubIssues } : iss;
+      }
+      const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
+      const merged = { ...iss, ...(nextSubIssues !== iss.subIssues ? { subIssues: nextSubIssues } : {}) };
+      if (merged.activeAtomicProjects === undefined && Array.isArray(prev.activeAtomicProjects)) {
+        merged.activeAtomicProjects = prev.activeAtomicProjects;
+      }
+      if (merged.linkedCount === undefined && typeof prev.linkedCount === 'number') {
+        merged.linkedCount = prev.linkedCount;
+      }
+      if (merged.linkedRoadmapIds === undefined && Array.isArray(prev.linkedRoadmapIds)) {
+        merged.linkedRoadmapIds = prev.linkedRoadmapIds;
+      }
+      if (merged.isWorking === undefined && typeof prev.isWorking === 'boolean') {
+        merged.isWorking = prev.isWorking;
+      }
+      if (merged.effectiveStatus === undefined && typeof prev.effectiveStatus === 'string') {
+        merged.effectiveStatus = isClosed
+          ? 'CLOSED'
+          : (prev.effectiveStatus === 'CLOSED'
+              ? ((Array.isArray(merged.activeAtomicProjects) && merged.activeAtomicProjects.length > 0) || merged.isWorking ? 'IN_PROGRESS' : 'OPEN')
+              : prev.effectiveStatus);
+      }
+      if (merged.progress === undefined && prev.progress && typeof prev.progress === 'object') {
+        merged.progress = isClosed
+          ? { percent: 100, source: 'DERIVED' }
+          : (prev.state === 'CLOSED' ? { percent: 0, source: 'DERIVED' } : prev.progress);
+      }
+      return merged;
+    });
+  }
+
+  /**
    * Applies freshly fetched GitHub issues onto the client board state for either
-   * Program Portfolio (`wsEntry.board.issues`) or Workspace (`state.workspace.issues`) mode.
+   * Program Portfolio (`wsEntry.board.issues`) or Workspace (`state.workspace.issues`) mode,
+   * preserving existing session-enrichment fields when the fresh payload omits them.
    * @param {object} state
    * @param {string|null|undefined} workspacePath
    * @param {Array<object>} freshIssues
@@ -402,20 +483,26 @@
       if (!wsEntry || !wsEntry.board || typeof wsEntry.board !== 'object') {
         return false;
       }
-      wsEntry.board.issues = freshIssues;
+      const prevMap = new Map();
+      indexIssuesByNumber(wsEntry.board.workspace?.issues || wsEntry.board.issues, prevMap);
+      const mergedIssues = preserveIssueEnrichment(freshIssues, prevMap);
+      wsEntry.board.issues = mergedIssues;
       if (wsEntry.board.workspace && typeof wsEntry.board.workspace === 'object') {
-        wsEntry.board.workspace.issues = freshIssues;
+        wsEntry.board.workspace.issues = mergedIssues;
       }
       return true;
     }
 
     let updated = false;
+    const prevMap = new Map();
+    indexIssuesByNumber(state.workspace?.issues || state.issues, prevMap);
+    const mergedIssues = preserveIssueEnrichment(freshIssues, prevMap);
     if (state.workspace && typeof state.workspace === 'object') {
-      state.workspace.issues = freshIssues;
+      state.workspace.issues = mergedIssues;
       updated = true;
     }
     if (Array.isArray(state.issues)) {
-      state.issues = freshIssues;
+      state.issues = mergedIssues;
       updated = true;
     }
     return updated;
@@ -482,6 +569,7 @@
     resolveRoadmapItemInfo,
     resolveSessionRoadmapItems,
     getNextRoadmapStatus,
+    appendWorkspaceQuery,
     applyFreshIssuesToState,
     renderIssueChip,
     renderRoadmapChip

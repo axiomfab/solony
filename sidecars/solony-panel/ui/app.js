@@ -31,6 +31,8 @@
   let isDragging = false;
   let isRefreshing = false;
   let lastStateSignature = '';
+  let latestStateRequestSeq = 0;
+  let latestAppliedStateSeq = 0;
   let archivePollTimer = null;
   let hydrationPollTimer = null;
   const expandedMilestones = new Set();
@@ -110,7 +112,10 @@
     const fetchFn = (window.sidecar && window.sidecar.fetch) ? window.sidecar.fetch.bind(window.sidecar) : window.fetch;
     const opts = { method };
     if (body) opts.body = JSON.stringify(body);
-    const res = await fetchFn(path + query, opts);
+    const requestUrl = (window.SolonyChipPopovers && typeof window.SolonyChipPopovers.appendWorkspaceQuery === 'function')
+      ? window.SolonyChipPopovers.appendWorkspaceQuery(path, query)
+      : (query ? `${path}${path.includes('?') ? '&' : '?'}${query.replace(/^[?&]+/, '')}` : path);
+    const res = await fetchFn(requestUrl, opts);
     if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
     const parsed = await res.json();
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.error === 'string' && typeof parsed.errorCode === 'string') {
@@ -183,9 +188,12 @@
   async function refresh(silent) {
     if (silent && isRefreshing) return;
     isRefreshing = true;
+    const reqSeq = ++latestStateRequestSeq;
     const main = document.getElementById('main-content');
     try {
       const nextState = await apiCall('/api/state', 'GET');
+      if (reqSeq < latestAppliedStateSeq) return;
+      latestAppliedStateSeq = reqSeq;
       for (const [rmId, prevCount] of pendingRoadmapIds.entries()) {
         if (countProjectsForMilestone(nextState, rmId) > prevCount) pendingRoadmapIds.delete(rmId);
       }
@@ -249,12 +257,16 @@
     const dropdown = document.querySelector(`[data-git-dropdown="${chipKey}"]`);
     if (!dropdown || !dropdown.querySelector('[data-issue-missing-meta="true"]')) return;
     const wsCtx = resolveCardWorkspaceContext(triggerEl || dropdown);
-    const cacheKey = wsCtx.workspacePath || '__default__';
+    const effectiveWsPath = wsCtx.workspacePath
+      || (currentState?.mode === 'WORKSPACE' && typeof currentState.canonicalRoot === 'string' && currentState.canonicalRoot.trim()
+          ? currentState.canonicalRoot.trim()
+          : null);
+    const cacheKey = effectiveWsPath || '__default__';
     const now = Date.now();
     if (now - (lastIssueRefreshAt.get(cacheKey) || 0) < ISSUE_REFRESH_COOLDOWN_MS) return;
     lastIssueRefreshAt.set(cacheKey, now);
-    const url = wsCtx.workspacePath
-      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(wsCtx.workspacePath)}`
+    const url = effectiveWsPath
+      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(effectiveWsPath)}`
       : '/api/github-issues?refresh=1';
     apiCall(url, 'GET')
       .then((freshIssues) => {
@@ -269,7 +281,12 @@
   }
 
   async function fetchFreshIssuesForWorkspace(wsPath) {
-    const cacheKey = wsPath || '__default__';
+    const effectiveWsPath = (typeof wsPath === 'string' && wsPath.trim())
+      ? wsPath.trim()
+      : (currentState?.mode === 'WORKSPACE' && typeof currentState.canonicalRoot === 'string' && currentState.canonicalRoot.trim()
+          ? currentState.canonicalRoot.trim()
+          : null);
+    const cacheKey = effectiveWsPath || '__default__';
     const now = Date.now();
     if (now - (lastIssueRefreshAt.get(cacheKey) || 0) < ISSUE_REFRESH_COOLDOWN_MS) {
       if (wsPath && currentState?.mode === 'PROGRAM') {
@@ -279,8 +296,8 @@
       return currentState?.workspace?.issues || [];
     }
     lastIssueRefreshAt.set(cacheKey, now);
-    const url = wsPath
-      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(wsPath)}`
+    const url = effectiveWsPath
+      ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(effectiveWsPath)}`
       : '/api/github-issues?refresh=1';
     const freshIssues = await apiCall(url, 'GET');
     if (Array.isArray(freshIssues) && currentState && window.SolonyChipPopovers) {
@@ -343,6 +360,7 @@
 
   function applyNextState(nextState) {
     if (!nextState || typeof nextState !== 'object') return;
+    latestAppliedStateSeq = ++latestStateRequestSeq;
     currentState = {
       ...currentState,
       ...nextState,
@@ -627,10 +645,21 @@
       refreshIssuesBtn.onclick = async () => {
         if (isRefreshingIssuesTab) return;
         isRefreshingIssuesTab = true;
+        const targetWsPath = (currentState?.mode === 'WORKSPACE' && typeof currentState.canonicalRoot === 'string' && currentState.canonicalRoot.trim())
+          ? currentState.canonicalRoot.trim()
+          : null;
         lastIssueRefreshAt.delete('__default__');
+        if (targetWsPath) lastIssueRefreshAt.delete(targetWsPath);
         render();
         try {
-          await apiCall('/api/github-issues?refresh=1', 'GET');
+          const refreshUrl = targetWsPath
+            ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(targetWsPath)}`
+            : '/api/github-issues?refresh=1';
+          const freshIssues = await apiCall(refreshUrl, 'GET');
+          if (Array.isArray(freshIssues) && currentState && window.SolonyChipPopovers) {
+            window.SolonyChipPopovers.applyFreshIssuesToState(currentState, null, freshIssues);
+            lastStateSignature = computeStateSignature(currentState);
+          }
           await refresh(false);
         } catch (err) {
           console.error('Failed to refresh GitHub issues:', err);
