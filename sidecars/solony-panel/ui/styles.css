@@ -247,7 +247,21 @@ body {
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-card);
-  overflow: hidden;
+  overflow: visible;
+}
+
+.roadmap-list > .roadmap-group:first-child > .roadmap-row:first-child,
+.roadmap-list > .roadmap-row:first-child {
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
+}
+
+.roadmap-list > .roadmap-group:last-child > .roadmap-row:last-child,
+.roadmap-list > .roadmap-group:last-child > .roadmap-sublist:last-child,
+.roadmap-list > .roadmap-group:last-child > .roadmap-sublist:last-child > .roadmap-subrow:last-child,
+.roadmap-list > .roadmap-row:last-child {
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
 }
 
 .roadmap-empty-text {
@@ -3207,6 +3221,11 @@ button.issue-worker-badge.is-working:hover {
   flex-shrink: 0;
 }
 
+.roadmap-section:has(.has-open-picker),
+.roadmap-subsection:has(.has-open-picker),
+.roadmap-list:has(.has-open-picker),
+.roadmap-group:has(.has-open-picker),
+.roadmap-sublist:has(.has-open-picker),
 .issue-row.has-open-picker,
 .issue-subrow.has-open-picker {
   position: relative;
