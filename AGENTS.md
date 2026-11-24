@@ -55,6 +55,9 @@ Solony is an Antigravity (`agy`) plugin consisting of five layers running an **I
 3. **Testing Contract (`npm test`):**
    * Uses Node's built-in test runner (`node --test tests/*.mjs`).
    * Every new exported function must have unit tests covering **1 Happy Path** and **2 Failure Paths** (strict input validation throwing `TypeError` or `Error` with `CRITICAL:` prefix).
+4. **Conventional Commits & Automated Releases (`release-please`):**
+   * Use Conventional Commit prefixes on commits merged to `main` (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `ci:`). `feat:` and `fix:` commits drive automated `CHANGELOG.md` entries and version bumps via `.github/workflows/release-please.yml`, keeping `package.json`, `plugin.json`, and `sidecars/solony-panel/package.json` in sync.
+   * After merging a `release-please` Release PR on GitHub, run `git pull` on `main` locally (and re-sync the installed global plugin) before starting new work so your local checkout includes the bumped version manifests and `CHANGELOG.md`.
 
 ---
 
