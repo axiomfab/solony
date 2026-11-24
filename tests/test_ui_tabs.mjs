@@ -3039,10 +3039,10 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   assert.match(css, /@keyframes solony-sparkle-pulse/);
   assert.match(css, /@keyframes solony-progress-shimmer/);
   assert.doesNotMatch(css, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
-  assert.match(css, /\.project-card\[data-status-tone="waiting"\]\s*\{\s*border-color:\s*rgba\(245,\s*158,\s*11,/);
-  assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\]\s*\{\s*border-color:\s*rgba\(148,\s*163,\s*184,/);
-  assert.match(css, /\.project-card\[data-status-tone="healthy"\]\s*\{\s*border-color:\s*rgba\(34,\s*197,\s*94,/);
-  assert.match(css, /\.project-card\[data-status-tone="completed"\]\s*\{\s*border-color:\s*rgba\(107,\s*158,\s*126,/);
+  assert.match(css, /\.project-card\[data-status-tone="waiting"\][^}]*border-color:\s*rgba\(251,\s*191,\s*36,/s);
+  assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,/s);
+  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,/s);
+  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,/s);
 
   const indexHtml = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/index.html'), 'utf8');
   assert.match(indexHtml, /styles\.css\?v=0\.2\.2/);
@@ -4237,7 +4237,7 @@ test('R22 (#52) Native Antigravity header and tab bar styling preserves DOM hook
   // Flat inline underline tab styling without heavy boxed container
   assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*border-bottom:\s*1px solid/);
   assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*background:\s*transparent/);
-  assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--accent-blue\)/);
+  assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--brand-teal,\s*#2dd4bf\)/);
   assert.doesNotMatch(tabsCss, /\.tab-btn\s*\{[^}]*flex:\s*1/);
 });
 
@@ -4504,16 +4504,16 @@ test('R32 (#67, #68) Three green shades, 0%-only blinking dot, and synchronized 
   const { syncBlinkPhase } = globalThis.SolonyReconciler;
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
 
-  // #67: Three distinct green palettes across working, healthy (<100% idle), and completed (100% idle)
-  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.85\)/s);
-  assert.match(css, /\.project-card\[data-status-tone="healthy"\]\s*\{\s*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.30\)/);
-  assert.match(css, /\.project-card\[data-status-tone="completed"\]\s*\{\s*border-color:\s*rgba\(107,\s*158,\s*126,\s*0\.34\)/);
+  // #67, #143: Distinct semantic green palettes across working, healthy (<100% idle), and completed (100% idle)
+  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*background:\s*#0d1512;[^}]*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.62\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.28\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,\s*0\.16\)/s);
   assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-pct\s*\{\s*color:\s*#22c55e;/);
   assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-fill\s*\{\s*background:\s*#16a34a;/);
-  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-pct\s*\{\s*color:\s*#6b9e7e;/);
-  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-fill\s*\{\s*background:\s*#4d7c5f;/);
+  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-pct\s*\{\s*color:\s*#15803d;/);
+  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-fill\s*\{\s*background:\s*#166534;/);
   assert.match(css, /\.card-inline-progress\.is-active \.card-progress-pct\s*\{\s*color:\s*#4ade80;/);
-  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{\s*background:\s*#4ade80;/);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{\s*background:\s*#22c55e;/);
 
   // #67: isWorking takes visual priority over completed when wrapping up at 100%
   const active100 = { conversationId: 'r32-wrapup-100', title: 'Wrap up', isWorking: true, progress: { percent: 100, status: 'COMPLETED' } };
@@ -6338,7 +6338,7 @@ test('renderIssueRow, renderIssueBundleRow & styles.css (#136) - Happy Path & Fa
   // CSS enforces 1.5px slate hairline and child indent
   const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
   const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
-  assert.match(css, /\.issue-bundle-sublist::before\s*\{[\s\S]*?width:\s*1\.5px;[\s\S]*?background:\s*rgba\(148,\s*163,\s*184,\s*0\.22\);/);
+  assert.match(css, /\.issue-bundle-sublist::before\s*\{[\s\S]*?width:\s*1\.5px;[\s\S]*?background:\s*rgba\(148,\s*163,\s*184,\s*0\.20\);/);
   assert.match(css, /\.issue-bundle-sublist\s*>\s*\.issue-subrow\s*\{[\s\S]*?padding-left:\s*34px;/);
 
   // Failure paths
@@ -6365,7 +6365,7 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.match(pillHtml, /id="hydration-status-pill"/);
   assert.match(pillHtml, /Syncing Git &amp; Issues…/);
 
-  // Happy path: renderStartupLoadingView (determinate step + elapsed + detail)
+  // Happy path: renderStartupLoadingView (box-free viewport-centered determinate step + elapsed + detail, #142)
   const loadingHtml = renderStartupLoadingView({
     phase: 'sessions',
     step: 2,
@@ -6376,10 +6376,13 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   });
   assert.match(loadingHtml, /id="startup-loading-view"/);
   assert.match(loadingHtml, /data-loading-phase="sessions"/);
-  assert.match(loadingHtml, /Step 2\/5/);
+  assert.match(loadingHtml, /class="startup-loading-stack"/);
+  assert.doesNotMatch(loadingHtml, /startup-loading-card/);
+  assert.match(loadingHtml, /class="startup-loading-logo"/);
+  assert.match(loadingHtml, /Step 2 of 5/);
   assert.match(loadingHtml, /Scanning active sessions &amp; brain state…/);
   assert.match(loadingHtml, /Solony/);
-  assert.match(loadingHtml, /3s/);
+  assert.match(loadingHtml, /3\.4s/);
   assert.match(loadingHtml, /width:40%/);
 
   // Happy path: retry & terminal error states
@@ -6391,7 +6394,7 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
     isRetrying: true,
     error: 'Retrying connection (2/5)…'
   });
-  assert.match(retryHtml, /Retry 2\/5/);
+  assert.match(retryHtml, /Retry 2 of 5/);
   assert.match(retryHtml, /is-indeterminate/);
 
   const errorHtml = renderStartupLoadingView({
@@ -6400,13 +6403,18 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
     isRetrying: false,
     error: 'Connection refused'
   });
+  assert.match(errorHtml, /class="startup-loading-wrap is-error"/);
+  assert.match(errorHtml, /class="startup-loading-bar is-error"/);
   assert.match(errorHtml, /id="btn-retry-initial-load"/);
+  assert.match(errorHtml, /↻ Retry/);
   assert.match(errorHtml, /Connection refused/);
 
   // Wiring checks across index.html, server.mjs, app.js, and styles.css
   const sidecarDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel');
   const indexHtml = fs.readFileSync(path.join(sidecarDir, 'ui', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="startup-loading-view"/);
+  assert.match(indexHtml, /class="startup-loading-stack"/);
+  assert.doesNotMatch(indexHtml, /startup-loading-card/);
   assert.doesNotMatch(indexHtml, /Loading workspace state\.\.\./);
 
   const serverJs = fs.readFileSync(path.join(sidecarDir, 'server.mjs'), 'utf8');
@@ -6419,7 +6427,11 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.match(appJs, /renderHydrationStatusBadge/);
 
   const css = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
-  assert.match(css, /\.startup-loading-card\s*\{/);
+  assert.match(css, /\.startup-loading-wrap\s*\{[^}]*min-height:\s*calc\(100vh - 56px\)/s);
+  assert.match(css, /\.startup-loading-stack\s*\{/);
+  assert.match(css, /\.startup-loading-fill\s*\{[^}]*#14b8a6[^}]*#2dd4bf/s);
+  assert.match(css, /\.startup-loading-bar\.is-error\s+\.startup-loading-fill\s*\{[^}]*#fb7185[^}]*#fda4af/s);
+  assert.doesNotMatch(css, /\.startup-loading-card\s*\{/);
   assert.match(css, /\.hydration-pill\s*\{/);
 
   // Failure paths
@@ -6557,4 +6569,74 @@ test('Server-side GitHub Search Bar & Saved Views UI (#140) - Happy Path & Failu
   assert.throws(() => buildSaveIssueViewForm({ query: 42 }), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => promptSaveIssueView(null), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => promptSaveIssueView({ doc: { getElementById: () => null }, workspace: null, apiCall: () => {}, onCompleted: () => {} }), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+test('UI Visual Refresh (#143): Obsidian-Teal theme, flat hairline Issues list, bundle layers icon, monochrome status circles, right-aligned colorless pills, and semantic Worker cards', () => {
+  const { renderIssueRow, renderIssueBundleRow, renderActiveWorkerButton, renderIssueStatusIconSvg } = globalThis.SolonyCards;
+  const sidecarDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel');
+  const indexHtml = fs.readFileSync(path.join(sidecarDir, 'ui', 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
+  const tabsCss = fs.readFileSync(path.join(sidecarDir, 'ui', 'tabs.css'), 'utf8');
+
+  // 1. Canvas & Brand Chrome
+  assert.match(indexHtml, /class="brand-logo"/);
+  assert.match(stylesCss, /--bg-canvas:\s*#080d11;/);
+  assert.match(stylesCss, /--brand-teal:\s*#2dd4bf;/);
+  assert.match(tabsCss, /\.tab-btn\.active\s+\.tab-count\s*\{[^}]*color:\s*var\(--brand-teal,\s*#2dd4bf\);/s);
+
+  // 2. Flat box-free Issues sections & hairline rows
+  assert.match(stylesCss, /\.roadmap-section-header\s*\{[^}]*background:\s*transparent;/s);
+  assert.match(stylesCss, /\.roadmap-list\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent;/s);
+
+  // 3. Bundle header: layers SVG icon + title + neutral slug pill without "bundle:" prefix
+  const bundleHtml = renderIssueBundleRow({
+    bundle: 'ui-visual-refresh',
+    title: 'UI Visual Refresh',
+    items: [
+      { number: 142, title: 'Startup loading screen', state: 'OPEN', type: 'feature', labels: ['enhancement', 'P2'] },
+      { number: 143, title: 'Visual refresh', state: 'OPEN', type: 'bug', labels: ['bug', 'P1'] }
+    ]
+  });
+  assert.match(bundleHtml, /class="issue-bundle-icon"/);
+  assert.match(bundleHtml, /<span class="inline-pill issue-bundle-pill"[^>]*>ui-visual-refresh<\/span>/);
+  assert.doesNotMatch(bundleHtml, /<span class="inline-pill issue-bundle-pill"[^>]*>bundle:ui-visual-refresh<\/span>/);
+
+  // 4. Right-aligned colorless bug/feature pills before AI sparkle column
+  const rowHtml = renderIssueRow({
+    number: 143,
+    title: 'Visual refresh',
+    state: 'OPEN',
+    type: 'bug',
+    labels: ['bug', 'P2', 'model:neon']
+  });
+  const rightSection = rowHtml.split('class="roadmap-right"')[1] || '';
+  assert.match(rightSection, /class="inline-pill issue-type-pill is-bug"[^>]*>bug<\/span>/);
+  assert.ok(rightSection.indexOf('issue-type-pill') < rightSection.indexOf('roadmap-model-icon'));
+  assert.match(stylesCss, /\.issue-type-pill\.is-bug,\s*\.issue-type-pill\.is-feature\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.035\);[^}]*color:\s*#64748b;/s);
+
+  // 5. Monochrome status circles (white #e2e8f0 for Todo & In Progress; gray #64748b/#475569 for Backlog, Done, Canceled)
+  assert.match(stylesCss, /\.issue-status-svg\.is-todo\s*\{\s*color:\s*#e2e8f0;\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-in_progress\s*\{\s*color:\s*#e2e8f0;\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-done\s*\{\s*color:\s*#64748b;\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-canceled\s*\{\s*color:\s*#475569;\s*\}/);
+  assert.match(renderIssueStatusIconSvg('done'), /stroke="#080d11"/);
+
+  // 6. Live worker indicator includes waiting amber-yellow (#fbbf24) state
+  const waitingBtnHtml = renderActiveWorkerButton(60, [
+    { conversationId: 'w-wait', title: 'Waiting worker', isWorking: false, isWaitingForUser: true, status: 'WAITING_FOR_USER' }
+  ]);
+  assert.match(waitingBtnHtml, /class="active-worker-btn is-waiting"/);
+  assert.match(waitingBtnHtml, /class="active-worker-sparkle is-waiting"/);
+  assert.match(waitingBtnHtml, /class="issue-progress-ring is-waiting"/);
+  assert.match(stylesCss, /\.active-worker-sparkle\.is-waiting\s*\{\s*color:\s*#fbbf24;\s*\}/);
+  assert.match(stylesCss, /\.issue-progress-ring\.is-waiting\s+\.issue-progress-ring-fill\s*\{\s*stroke:\s*#fbbf24;\s*\}/);
+
+  // 7. Workers tab 4 distinct semantic card surfaces
+  assert.match(stylesCss, /\.project-card\[data-status-tone="working"\][^}]*background:\s*#0d1512;/s);
+  assert.match(stylesCss, /\.project-card\[data-status-tone="waiting"\][^}]*background:\s*#13130d;/s);
+  assert.match(stylesCss, /\.project-card\[data-status-tone="stalled"\][^}]*background:\s*#160d0e;/s);
+
+  // 8. Failure paths
+  assert.throws(() => renderActiveWorkerButton(Number.NaN, []), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueStatusIconSvg('unknown-state'), { name: 'TypeError', message: /CRITICAL:/ });
 });

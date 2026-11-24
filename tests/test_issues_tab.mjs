@@ -1403,14 +1403,14 @@ test('Completed Issue AI Sparkle & Progress Ring (#125) - Happy Path: dark green
   assert.match(completedRingHtml, /class="issue-progress-ring is-completed"/);
   assert.match(completedRingHtml, /stroke-width="3\.5"/);
 
-  // 4. CSS defines dark green colors matching worker card (.tone-completed: #6b9e7e / #4d7c5f) without animation
+  // 4. CSS defines calm dark green colors matching worker card (.tone-completed: #15803d / #166534) without animation (#143)
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.active-worker-sparkle\.is-completed\s*\{[^}]*color:\s*#6b9e7e;/s);
+  assert.match(css, /\.active-worker-sparkle\.is-completed\s*\{[^}]*color:\s*#15803d;/s);
   assert.doesNotMatch(
     css.match(/\.active-worker-sparkle\.is-completed\s*\{[^}]*\}/s)?.[0] || '',
     /animation:/
   );
-  assert.match(css, /\.issue-progress-ring\.is-completed\s+\.issue-progress-ring-fill\s*\{[^}]*stroke:\s*#4d7c5f;/s);
+  assert.match(css, /\.issue-progress-ring\.is-completed\s+\.issue-progress-ring-fill\s*\{[^}]*stroke:\s*#166534;/s);
 });
 
 test('Completed Issue AI Sparkle & Progress Ring (#125) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
@@ -1672,9 +1672,9 @@ test('Inline Picker Popover Overflow & Z-Index Stacking (#130) - Happy Path: .ro
   assert.match(listMatch[1], /overflow:\s*visible\s*;/);
   assert.doesNotMatch(listMatch[1], /overflow:\s*hidden\s*;/);
 
-  // Inner corner rounding preserved without overflow: hidden
-  assert.match(css, /\.roadmap-list\s*>\s*\.roadmap-group:first-child\s*>\s*\.roadmap-row:first-child/);
-  assert.match(css, /\.roadmap-list\s*>\s*\.roadmap-group:last-child\s*>\s*\.roadmap-row:last-child/);
+  // Box-free flat hairline list preserves overflow: visible without rounded box borders (#143)
+  assert.match(listMatch[1], /border:\s*none\s*;/);
+  assert.match(listMatch[1], /background:\s*transparent\s*;/);
 
   // Ancestor containers elevate stacking when a child row has an open picker
   assert.match(css, /\.roadmap-section:has\(\.has-open-picker\)/);

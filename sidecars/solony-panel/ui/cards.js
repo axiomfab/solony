@@ -13,6 +13,7 @@
   const MAXIMIZE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
   const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
+  const BUNDLE_LAYERS_SVG = `<svg class="issue-bundle-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z"/><path d="M2.25 8 8 11l5.75-3"/><path d="M2.25 10.75 8 13.75l5.75-3"/></svg>`;
   const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
 
   function getAiModelSvg() {
@@ -3689,7 +3690,7 @@
       const bundleSlug = resolveEffectiveIssueBundle(issue);
       if (bundleSlug) {
         const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
-        pills.push(`<span class="inline-pill issue-bundle-pill${isClosed ? ' is-closed' : ''}" title="Issue bundle: bundle:${escapeHtml(bundleSlug)}">bundle:${escapeHtml(bundleSlug)}</span>`);
+        pills.push(`<span class="inline-pill issue-bundle-pill${isClosed ? ' is-closed' : ''}" title="Issue bundle: bundle:${escapeHtml(bundleSlug)}">${escapeHtml(bundleSlug)}</span>`);
       }
     }
 
@@ -3875,12 +3876,20 @@
     const circumference = 2 * Math.PI * radius;
     const dashOffset = ((1 - clampedPct / 100) * circumference).toFixed(2);
     const isWorking = Boolean(opts.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)));
-    const isCompleted = !isWorking && (
+    const isWaiting = !isWorking && (
+      Boolean(opts.isWaiting)
+      || linkedAtomics.some((a) => Boolean(
+        a
+        && (a.isWaitingForUser || String(a.status || a.progress?.status || '').toUpperCase() === 'WAITING_FOR_USER')
+        && !isSessionSilenced(a)
+      ))
+    );
+    const isCompleted = !isWorking && !isWaiting && (
       Boolean(opts.isCompleted)
       || clampedPct >= 100
       || linkedAtomics.some((a) => String(a?.status || a?.progress?.status || '').toUpperCase() === 'COMPLETED')
     );
-    const stateCls = isWorking ? ' is-working' : (isCompleted ? ' is-completed' : '');
+    const stateCls = isWorking ? ' is-working' : (isWaiting ? ' is-waiting' : (isCompleted ? ' is-completed' : ''));
     const convId = (typeof opts.conversationId === 'string' && opts.conversationId.trim())
       ? opts.conversationId.trim()
       : (typeof linkedAtomics[0]?.conversationId === 'string' ? linkedAtomics[0].conversationId.trim() : '');
@@ -4025,9 +4034,9 @@
       case 'in_progress':
         return '<svg class="issue-status-svg is-in_progress" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor"/></svg>';
       case 'done':
-        return '<svg class="issue-status-svg is-done" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        return '<svg class="issue-status-svg is-done" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="#080d11" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       case 'canceled':
-        return '<svg class="issue-status-svg is-canceled" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="#0f172a" stroke-width="1.6" stroke-linecap="round"/></svg>';
+        return '<svg class="issue-status-svg is-canceled" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="#080d11" stroke-width="1.6" stroke-linecap="round"/></svg>';
       default:
         return '';
     }
@@ -4220,9 +4229,9 @@
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
-            ${typeAndLabelsHtml}
           </div>
           <div class="roadmap-right">
+            ${typeAndLabelsHtml}
             ${subSummaryHtml}
             ${rightActionHtml}
           </div>
@@ -4244,9 +4253,9 @@
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
-            ${typeAndLabelsHtml}
           </div>
           <div class="roadmap-right">
+            ${typeAndLabelsHtml}
             ${subSummaryHtml}
             ${rightActionHtml}
           </div>
@@ -4350,8 +4359,9 @@
       <div class="roadmap-group issue-group issue-bundle-group" data-issue-bundle-group="${escapeHtml(slug)}">
         <div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${escapeHtml(slug)}">
           <div class="roadmap-left">
-            <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">bundle:${escapeHtml(slug)}</span>
+            ${BUNDLE_LAYERS_SVG}
             <span class="roadmap-title" title="${escapeHtml(bundleTooltip)}">${escapeHtml(displayTitle)}</span>
+            <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">${escapeHtml(slug)}</span>
             ${memberLinksHtml}${overflowCount}
           </div>
           <div class="roadmap-right">
@@ -5260,8 +5270,10 @@
     return `<span class="hydration-pill" id="hydration-status-pill" data-hydrating="true" title="Background hydration in progress — board is interactive with cached state"><span class="hydration-pill-dot" aria-hidden="true"></span><span class="hydration-pill-text">${escapeHtml(summary)}</span></span>`;
   }
 
+  const SOLONY_STARTUP_LOGO_SVG = `<svg class="startup-loading-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="48" height="48"><defs><linearGradient id="solonyLoadBgGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#042423"/><stop offset="100%" stop-color="#0b1924"/></linearGradient><linearGradient id="solonyLoadBorderGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2dd4bf"/><stop offset="100%" stop-color="#fb7185"/></linearGradient><path id="solonyLoadSnGlyph" d="M 11,-12 L -9,-12 Q -12,-12 -12,-9 L -12,-2 Q -12,0 -9,0 L 9,0 Q 12,0 12,2 L 12,9 Q 12,12 9,12 L -11,12" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></defs><rect x="8" y="8" width="112" height="112" rx="28" fill="url(#solonyLoadBgGrad)" stroke="url(#solonyLoadBorderGrad)" stroke-width="3"/><use href="#solonyLoadSnGlyph" transform="translate(42,42)" stroke="#2dd4bf"/><circle cx="53" cy="30" r="3.5" fill="#ccfbf1"/><path d="M 76,30 L 76,52 Q 76,54 78,54 L 98,54" fill="none" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><use href="#solonyLoadSnGlyph" transform="translate(42,86) rotate(90) scale(-1,1)" stroke="#fda4af"/><path d="M 75,74 L 86,87 L 97,74 M 86,87 L 86,98" fill="none" stroke="#fb7185" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="86" cy="98" r="4" fill="#fb7185"/></svg>`;
+
   /**
-   * Renders the compact live startup/hydration loading view shown before initial state arrives (#137).
+   * Renders the box-free, viewport-centered live startup/hydration loading view shown before initial state arrives (#137, #142).
    * @param {object} loadingState
    * @returns {string}
    */
@@ -5289,52 +5301,43 @@
     const hasDeterminateStep = step > 0 && totalSteps > 0 && step <= totalSteps;
     const percent = hasDeterminateStep ? Math.min(100, Math.max(8, Math.round((step / totalSteps) * 100))) : null;
     const elapsedMs = typeof loadingState.elapsedMs === 'number' && Number.isFinite(loadingState.elapsedMs) ? loadingState.elapsedMs : 0;
-    const elapsedText = elapsedMs >= 1000 ? `${Math.floor(elapsedMs / 1000)}s` : '';
+    const elapsedText = elapsedMs >= 1000 ? `${(elapsedMs / 1000).toFixed(1)}s` : '';
     const attempt = Number.isInteger(loadingState.attempt) && loadingState.attempt > 1 ? loadingState.attempt : 0;
     const maxAttempts = Number.isInteger(loadingState.maxAttempts) && loadingState.maxAttempts > 0 ? loadingState.maxAttempts : 0;
     const isRetrying = Boolean(loadingState.isRetrying);
     const errorMessage = typeof loadingState.error === 'string' && loadingState.error.trim() ? loadingState.error.trim() : '';
+    const isTerminalError = Boolean(errorMessage && !isRetrying);
 
-    const stepBadgeHtml = hasDeterminateStep
-      ? `<span class="startup-loading-step" data-loading-step="${step}" data-loading-total="${totalSteps}">Step ${step}/${totalSteps}</span>`
-      : (attempt > 1
-          ? `<span class="startup-loading-step startup-loading-step-retry" data-loading-attempt="${attempt}">Retry ${attempt}${maxAttempts ? `/${maxAttempts}` : ''}</span>`
-          : '');
-
-    const barHtml = errorMessage && !isRetrying
-      ? ''
+    const barHtml = isTerminalError
+      ? `<div class="startup-loading-bar is-error" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100"><div class="startup-loading-fill" style="width:100%"></div></div>`
       : (hasDeterminateStep
           ? `<div class="startup-loading-bar" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><div class="startup-loading-fill" style="width:${percent}%"></div></div>`
           : `<div class="startup-loading-bar is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="startup-loading-fill"></div></div>`);
 
     const metaParts = [];
+    if (hasDeterminateStep) {
+      metaParts.push(`<span class="startup-loading-step-text" data-loading-step="${step}" data-loading-total="${totalSteps}">Step ${step} of ${totalSteps}</span>`);
+    } else if (attempt > 1) {
+      metaParts.push(`<span class="startup-loading-step-text is-retry" data-loading-attempt="${attempt}">Retry ${attempt}${maxAttempts ? ` of ${maxAttempts}` : ''}</span>`);
+    }
     if (detail) metaParts.push(`<span class="startup-loading-detail">${escapeHtml(detail)}</span>`);
     if (elapsedText) metaParts.push(`<span class="startup-loading-elapsed" data-loading-elapsed="true">${escapeHtml(elapsedText)}</span>`);
     const metaHtml = metaParts.length > 0
-      ? `<div class="startup-loading-meta">${metaParts.join('<span class="startup-loading-sep" aria-hidden="true">•</span>')}</div>`
+      ? `<div class="startup-loading-meta">${metaParts.join('<span class="startup-loading-sep" aria-hidden="true">·</span>')}</div>`
       : '';
 
-    const errorHtml = errorMessage && !isRetrying
-      ? `<div class="startup-loading-error">${escapeHtml(errorMessage)}</div><div class="startup-loading-actions"><button type="button" class="btn btn-primary" id="btn-retry-initial-load">Retry</button></div>`
+    const errorHtml = isTerminalError
+      ? `<div class="startup-loading-error">${escapeHtml(errorMessage)}</div><div class="startup-loading-actions"><button type="button" class="startup-loading-retry-btn" id="btn-retry-initial-load">↻ Retry</button></div>`
       : (errorMessage && isRetrying
           ? `<div class="startup-loading-retry-hint">${escapeHtml(errorMessage)}</div>`
           : '');
 
-    const spinnerHtml = errorMessage && !isRetrying
-      ? `<span class="startup-loading-error-icon" aria-hidden="true">⚠</span>`
-      : `<span class="startup-loading-spinner" aria-hidden="true">${ARCHIVE_SPINNER_SVG}</span>`;
-
     return `
-      <div class="startup-loading-wrap" id="startup-loading-view" data-loading-phase="${escapeHtml(phase)}">
-        <div class="startup-loading-card${errorMessage && !isRetrying ? ' is-error' : ''}">
-          <div class="startup-loading-header">
-            <div class="startup-loading-title-row">
-              ${spinnerHtml}
-              <span class="startup-loading-label" data-loading-label="true">${escapeHtml(label)}</span>
-            </div>
-            ${stepBadgeHtml}
-          </div>
+      <div class="startup-loading-wrap${isTerminalError ? ' is-error' : ''}" id="startup-loading-view" data-loading-phase="${escapeHtml(phase)}">
+        <div class="startup-loading-stack">
+          <div class="startup-loading-logo-wrap" aria-hidden="true">${SOLONY_STARTUP_LOGO_SVG}</div>
           ${barHtml}
+          <div class="startup-loading-label${isTerminalError ? ' is-error' : ''}" data-loading-label="true">${escapeHtml(label)}</div>
           ${metaHtml}
           ${errorHtml}
         </div>
