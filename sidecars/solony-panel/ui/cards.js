@@ -3766,32 +3766,87 @@
     return pills.join('');
   }
 
-  function enrichIssueForUiIfNeeded(iss, atomicProjects = [], depth = 0) {
-    if (!iss || typeof iss !== 'object' || Array.isArray(iss)) return iss;
+  /**
+   * Computes a deterministic digest of live worker state relevant to the Issues tab overlay
+   * (linked issues, running/waiting/silenced flags, progress %, status, model, and title)
+   * so `computeStateSignature` triggers an Issues tab re-render whenever any worker changes.
+   * @param {Array<object>|null|undefined} atomicProjects
+   * @returns {string}
+   */
+  function computeWorkerIssuesOverlaySignature(atomicProjects = []) {
+    if (atomicProjects === null || atomicProjects === undefined) return '';
+    if (!Array.isArray(atomicProjects)) {
+      throw new TypeError('CRITICAL: atomicProjects must be an Array, null, or undefined.');
+    }
+    const parts = [];
+    for (let i = 0; i < atomicProjects.length; i += 1) {
+      const proj = atomicProjects[i];
+      if (!proj || typeof proj !== 'object' || Array.isArray(proj)) {
+        throw new TypeError(`CRITICAL: atomicProjects[${i}] must be a non-null plain object.`);
+      }
+      const id = String(proj.conversationId || '').trim();
+      const refs = resolveSessionIssues(proj).join(',');
+      const working = proj.isWorking ? '1' : '0';
+      const status = String(proj.status || proj.progress?.status || '').trim().toUpperCase();
+      const waiting = (proj.isWaitingForUser || proj.waitingForUser || status === 'WAITING_FOR_USER') ? '1' : '0';
+      const silenced = isSessionSilenced(proj) ? '1' : '0';
+      const pct = Math.max(0, Math.min(100, Math.round(Number(proj.progress?.percent) || 0)));
+      const model = String(proj.model || proj.modelLabel || '').trim();
+      const title = String(proj.title || '').trim();
+      parts.push(`${id}:${refs}:${working}:${waiting}:${silenced}:${pct}:${status}:${model}:${title}`);
+    }
+    return parts.join(';');
+  }
+
+  /**
+   * Overlays live `atomicProjects` worker state (`activeAtomicProjects`, `linkedCount`,
+   * `isWorking`, `effectiveStatus`, `progress`, and `subIssuesSummary`) onto a GitHub issue
+   * and its nested `subIssues`.
+   *
+   * When `atomicProjects` is an Array (including `[]`), live worker state is ALWAYS re-derived
+   * so cached paginated issues reflect worker launches, live progress updates, completion, and
+   * archival without re-fetching GitHub issues. When `atomicProjects` is `null`/`undefined`,
+   * any pre-enriched fields on `iss` are preserved.
+   *
+   * @param {object} iss
+   * @param {Array<object>|null} [atomicProjects=null]
+   * @param {number} [depth=0]
+   * @returns {object}
+   */
+  function enrichIssueForUiIfNeeded(iss, atomicProjects = null, depth = 0) {
+    if (!iss || typeof iss !== 'object' || Array.isArray(iss)) {
+      throw new TypeError('CRITICAL: iss must be a non-null plain object.');
+    }
+    if (atomicProjects !== null && atomicProjects !== undefined && !Array.isArray(atomicProjects)) {
+      throw new TypeError('CRITICAL: atomicProjects must be an Array, null, or undefined.');
+    }
     const num = Number(iss.number);
+    const hasLiveAtomics = Array.isArray(atomicProjects);
     const hasSubArray = Array.isArray(iss.subIssues) && iss.subIssues.length > 0;
     const enrichedSubs = (depth < 8 && hasSubArray)
-      ? iss.subIssues.map((sub) => enrichIssueForUiIfNeeded(sub, atomicProjects, depth + 1))
+      ? iss.subIssues
+          .filter((sub) => sub && typeof sub === 'object' && !Array.isArray(sub))
+          .map((sub) => enrichIssueForUiIfNeeded(sub, atomicProjects, depth + 1))
       : [];
 
-    if (Array.isArray(iss.activeAtomicProjects) && (!hasSubArray || enrichedSubs === iss.subIssues)) {
+    if (!hasLiveAtomics && Array.isArray(iss.activeAtomicProjects) && (!hasSubArray || enrichedSubs === iss.subIssues)) {
       return iss;
     }
 
     const matchesIssue = (proj) => {
-      if (!proj || typeof proj !== 'object' || !Number.isInteger(num) || num <= 0) return false;
+      if (!proj || typeof proj !== 'object' || Array.isArray(proj) || !Number.isInteger(num) || num <= 0) return false;
       const refs = resolveSessionIssues(proj);
       return refs.some((r) => {
         const m = String(r).match(/(?:^|\/issues\/|#|\bGH-|\bissue-)(\d+)\b/i);
         return m ? parseInt(m[1], 10) === num : false;
       });
     };
-    const linkedAtomics = Array.isArray(iss.activeAtomicProjects)
-      ? iss.activeAtomicProjects
-      : (Array.isArray(atomicProjects) ? atomicProjects.filter(matchesIssue) : []);
+    const linkedAtomics = hasLiveAtomics
+      ? atomicProjects.filter(matchesIssue)
+      : (Array.isArray(iss.activeAtomicProjects) ? iss.activeAtomicProjects : []);
 
     const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
-    let pct = isClosed ? 100 : (Number(iss.progress?.percent) || 0);
+    let pct = isClosed ? 100 : (hasLiveAtomics ? 0 : (Number(iss.progress?.percent) || 0));
     let subIssuesSummary = iss.subIssuesSummary || null;
     if (enrichedSubs.length > 0) {
       const completed = enrichedSubs.filter((s) => String(s.state || 'OPEN').toUpperCase() === 'CLOSED' || Number(s.progress?.percent) === 100).length;
@@ -3799,18 +3854,29 @@
       const sum = enrichedSubs.reduce((acc, s) => acc + (Number(s.progress?.percent) || 0), 0);
       pct = isClosed ? 100 : Math.round(sum / total);
       subIssuesSummary = { total, completed, percent: pct };
-    } else if (!isClosed && linkedAtomics.length > 0 && !iss.progress) {
+    } else if (!isClosed && linkedAtomics.length > 0 && (hasLiveAtomics || !iss.progress)) {
       pct = Math.round(linkedAtomics.reduce((acc, p) => acc + (Number(p.progress?.percent) || 0), 0) / linkedAtomics.length);
+    } else if (!isClosed && hasLiveAtomics && subIssuesSummary && typeof subIssuesSummary.percent === 'number') {
+      pct = subIssuesSummary.percent;
     }
+
+    const isAnyWorking = hasLiveAtomics
+      ? Boolean(linkedAtomics.some((a) => Boolean(a && a.isWorking)) || enrichedSubs.some((s) => Boolean(s && s.isWorking)))
+      : Boolean(iss.isWorking || linkedAtomics.some((a) => Boolean(a && a.isWorking)) || enrichedSubs.some((s) => Boolean(s && s.isWorking)));
+
+    const effectiveStatus = isClosed
+      ? 'CLOSED'
+      : ((linkedAtomics.length > 0 || pct > 0 || isAnyWorking) ? 'IN_PROGRESS' : 'OPEN');
 
     return {
       ...iss,
       subIssues: enrichedSubs,
       subIssuesSummary,
+      effectiveStatus: hasLiveAtomics ? effectiveStatus : (iss.effectiveStatus || effectiveStatus),
       activeAtomicProjects: linkedAtomics,
       linkedCount: linkedAtomics.length,
-      isWorking: Boolean(iss.isWorking || linkedAtomics.some((a) => Boolean(a.isWorking)) || enrichedSubs.some((s) => Boolean(s.isWorking))),
-      progress: iss.progress || { percent: pct, source: 'DERIVED' }
+      isWorking: isAnyWorking,
+      progress: hasLiveAtomics ? { percent: pct, source: 'DERIVED' } : (iss.progress || { percent: pct, source: 'DERIVED' })
     };
   }
 
@@ -3929,7 +3995,7 @@
       Boolean(opts.isWaiting)
       || linkedAtomics.some((a) => Boolean(
         a
-        && (a.isWaitingForUser || String(a.status || a.progress?.status || '').toUpperCase() === 'WAITING_FOR_USER')
+        && (a.isWaitingForUser || a.waitingForUser || String(a.status || a.progress?.status || '').toUpperCase() === 'WAITING_FOR_USER')
         && !isSessionSilenced(a)
       ))
     );
@@ -4688,7 +4754,7 @@
 
       const sourceIssues = Array.isArray(viewOpts.issuesList) ? viewOpts.issuesList : ws.issues;
       const rawIssues = Array.isArray(sourceIssues) ? sourceIssues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
-      const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
+      const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : null;
       const allNumbersSet = new Set(rawIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
       const enrichedTopLevelIssues = rawIssues
         .filter((i) => {
@@ -5512,6 +5578,8 @@
     renderIssueProgressRing,
     buildActiveWorkerSparkleTooltip,
     renderActiveWorkerButton,
+    enrichIssueForUiIfNeeded,
+    computeWorkerIssuesOverlaySignature,
     renderIssuesWaveSubsection,
     renderIssuesSection,
     renderIssuesLoadMoreButton,

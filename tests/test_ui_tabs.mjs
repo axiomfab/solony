@@ -6811,3 +6811,218 @@ test('Font-Family Standardization (#147) - Happy Path: enforces single UI font-f
 
   assert.deepEqual(violations, [], `Found non-standard font-family declarations:\n${violations.join('\n')}`);
 });
+
+test('Issues tab live worker overlay (#148) - Happy Path & Failure Paths: cached paginated issues transition idle -> active (80%) -> waiting -> completed (100%) -> archived (idle), including subIssues and bundles', () => {
+  const {
+    enrichIssueForUiIfNeeded,
+    computeWorkerIssuesOverlaySignature,
+    renderWorkspaceTabPanel
+  } = globalThis.SolonyCards;
+
+  // Cached paginated issues as returned by /api/github-issues before any worker launches
+  const cachedIssues = [
+    {
+      number: 148,
+      title: 'Cached standalone issue',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'P1', 'model:neon'],
+      activeAtomicProjects: [],
+      linkedCount: 0,
+      isWorking: false,
+      effectiveStatus: 'OPEN',
+      progress: { percent: 0, source: 'DERIVED' }
+    },
+    {
+      number: 149,
+      title: 'Cached parent issue with sub-issue',
+      state: 'OPEN',
+      type: 'feature',
+      labels: ['enhancement', 'P2'],
+      activeAtomicProjects: [],
+      linkedCount: 0,
+      isWorking: false,
+      effectiveStatus: 'OPEN',
+      progress: { percent: 0, source: 'DERIVED' },
+      subIssues: [
+        {
+          number: 150,
+          title: 'Cached child sub-issue',
+          state: 'OPEN',
+          type: 'feature',
+          parentIssueNumber: 149,
+          labels: ['enhancement', 'P2'],
+          activeAtomicProjects: [],
+          linkedCount: 0,
+          isWorking: false,
+          effectiveStatus: 'OPEN',
+          progress: { percent: 0, source: 'DERIVED' }
+        }
+      ]
+    },
+    {
+      number: 151,
+      title: 'Cached bundle member A',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'P1', 'bundle:overlay-fix'],
+      activeAtomicProjects: [],
+      linkedCount: 0,
+      isWorking: false,
+      effectiveStatus: 'OPEN',
+      progress: { percent: 0, source: 'DERIVED' }
+    },
+    {
+      number: 152,
+      title: 'Cached bundle member B',
+      state: 'OPEN',
+      type: 'bug',
+      labels: ['bug', 'P1', 'bundle:overlay-fix'],
+      activeAtomicProjects: [],
+      linkedCount: 0,
+      isWorking: false,
+      effectiveStatus: 'OPEN',
+      progress: { percent: 0, source: 'DERIVED' }
+    }
+  ];
+
+  const renderWithAtomics = (atomicProjects, issuesList = cachedIssues) => renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'Solony',
+        issuesDecoupled: true,
+        issues: [],
+        issuesSummary: { openCount: 4, closedCount: 0, version: 'v1:4:abcdef123456' }
+      },
+      atomicProjects,
+      scratchSessions: [],
+      availableModels: [{ id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' }]
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesList,
+      expandedIssues: new Set([149]),
+      issuesSections: { openExpanded: true, completedExpanded: false }
+    }
+  );
+
+  // 1. Idle state (no active workers)
+  const idleHtml = renderWithAtomics([]);
+  assert.match(idleHtml, /data-issue-row-number="148"[\s\S]*?issue-status-svg is-todo/);
+  assert.match(idleHtml, /data-new-sess-issue="148"/);
+  assert.doesNotMatch(idleHtml, /class="active-worker-btn/);
+
+  // 2. Active running worker at 80% on standalone #148, sub-issue #150, and bundle (#151, #152)
+  const activeWorkers = [
+    {
+      conversationId: 'conv-148',
+      title: 'Fix #148 live worker overlay',
+      issue: '#148',
+      issues: ['#148'],
+      isWorking: true,
+      model: 'gemini-4-neon-medium',
+      progress: { percent: 80, status: 'IN_PROGRESS' }
+    },
+    {
+      conversationId: 'conv-150',
+      title: 'Work on sub-issue #150',
+      issue: '#150',
+      issues: ['#150'],
+      isWorking: true,
+      progress: { percent: 60, status: 'IN_PROGRESS' }
+    },
+    {
+      conversationId: 'conv-bundle',
+      title: 'Bundle Overlay Fix',
+      issues: ['#151', '#152'],
+      isWorking: true,
+      progress: { percent: 40, status: 'IN_PROGRESS' }
+    }
+  ];
+  const activeHtml = renderWithAtomics(activeWorkers);
+  assert.match(activeHtml, /data-issue-row-number="148"[\s\S]*?issue-status-svg is-in_progress/);
+  assert.match(activeHtml, /class="active-worker-btn is-working"[^>]*data-focus-worker="conv-148"[^>]*aria-label="View active worker in Workers tab \(80%\)"/);
+  assert.doesNotMatch(activeHtml, /data-new-sess-issue="148"/);
+  // Parent #149 rolls up sub-issue #150 progress (60%) and running state
+  assert.match(activeHtml, /data-issue-row-number="150"[\s\S]*?data-focus-worker="conv-150"[^>]*aria-label="View active worker in Workers tab \(60%\)"/);
+  // Bundle header reflects active bundle worker at 40%
+  assert.match(activeHtml, /data-issue-bundle-group="overlay-fix"[\s\S]*?class="active-worker-btn is-working"[^>]*data-focus-worker="conv-bundle"[^>]*aria-label="View active worker in Workers tab \(40%\)"/);
+  assert.doesNotMatch(activeHtml, /data-new-sess-bundle="overlay-fix"/);
+
+  // 3. Waiting for user state
+  const waitingWorkers = [
+    {
+      conversationId: 'conv-148',
+      title: 'Fix #148 live worker overlay',
+      issues: ['#148'],
+      isWorking: false,
+      isWaitingForUser: true,
+      progress: { percent: 80, status: 'WAITING_FOR_USER' }
+    }
+  ];
+  const waitingHtml = renderWithAtomics(waitingWorkers);
+  assert.match(waitingHtml, /class="active-worker-btn is-waiting"[^>]*data-focus-worker="conv-148"[^>]*aria-label="View active worker in Workers tab \(80%\)"/);
+
+  // 4. Completed worker at 100%
+  const completedWorkers = [
+    {
+      conversationId: 'conv-148',
+      title: 'Fix #148 live worker overlay',
+      issues: ['#148'],
+      isWorking: false,
+      progress: { percent: 100, status: 'COMPLETED' }
+    }
+  ];
+  const completedHtml = renderWithAtomics(completedWorkers);
+  assert.match(completedHtml, /class="active-worker-btn is-completed"[^>]*data-focus-worker="conv-148"[^>]*aria-label="View active worker in Workers tab \(100%\)"/);
+
+  // 5. Archived worker (atomicProjects: []) reverts back to idle even if the cached issue had stale active fields
+  const staleActiveCached = [
+    {
+      ...cachedIssues[0],
+      activeAtomicProjects: [completedWorkers[0]],
+      linkedCount: 1,
+      isWorking: true,
+      effectiveStatus: 'IN_PROGRESS',
+      progress: { percent: 100, source: 'DERIVED' }
+    }
+  ];
+  const archivedHtml = renderWithAtomics([], staleActiveCached);
+  assert.match(archivedHtml, /data-issue-row-number="148"[\s\S]*?issue-status-svg is-todo/);
+  assert.match(archivedHtml, /data-new-sess-issue="148"/);
+  assert.doesNotMatch(archivedHtml, /class="active-worker-btn/);
+
+  // 6. computeWorkerIssuesOverlaySignature detects changes in linked issues, isWorking, waitingForUser, and progress.percent
+  const sigIdle = computeWorkerIssuesOverlaySignature([]);
+  const sigActive = computeWorkerIssuesOverlaySignature(activeWorkers);
+  const sigWaiting = computeWorkerIssuesOverlaySignature(waitingWorkers);
+  const sigCompleted = computeWorkerIssuesOverlaySignature(completedWorkers);
+  const sigProgressBump = computeWorkerIssuesOverlaySignature([
+    { ...activeWorkers[0], progress: { percent: 85, status: 'IN_PROGRESS' } },
+    activeWorkers[1],
+    activeWorkers[2]
+  ]);
+  const sigIssueChange = computeWorkerIssuesOverlaySignature([
+    { ...activeWorkers[0], issue: '#999', issues: ['#999'] },
+    activeWorkers[1],
+    activeWorkers[2]
+  ]);
+  assert.notEqual(sigIdle, sigActive);
+  assert.notEqual(sigActive, sigWaiting);
+  assert.notEqual(sigWaiting, sigCompleted);
+  assert.notEqual(sigActive, sigProgressBump);
+  assert.notEqual(sigActive, sigIssueChange);
+
+  // Verify app.js wires computeWorkerIssuesOverlaySignature into computeStateSignature
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+  assert.match(appJs, /computeStateSignature[\s\S]*?computeWorkerIssuesOverlaySignature/);
+
+  // 7. Failure paths (2+ per exported helper)
+  assert.throws(() => enrichIssueForUiIfNeeded(null, []), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => enrichIssueForUiIfNeeded([], []), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => enrichIssueForUiIfNeeded({ number: 148 }, 'not-an-array'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => computeWorkerIssuesOverlaySignature('not-an-array'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => computeWorkerIssuesOverlaySignature(['bad-entry']), { name: 'TypeError', message: /CRITICAL:/ });
+});
