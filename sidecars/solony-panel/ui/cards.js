@@ -4640,6 +4640,127 @@
     return boardHasActive(state);
   }
 
+  /**
+   * Formats a concise label describing which background hydration tasks are still in flight.
+   * @param {{ git?: boolean, issues?: boolean, models?: boolean }|null|undefined} hydrationDetails
+   * @returns {string}
+   */
+  function formatHydrationSummary(hydrationDetails) {
+    if (hydrationDetails !== null && hydrationDetails !== undefined && (typeof hydrationDetails !== 'object' || Array.isArray(hydrationDetails))) {
+      throw new TypeError('CRITICAL: hydrationDetails must be a plain object, null, or undefined.');
+    }
+    if (!hydrationDetails) return 'Syncing live data…';
+    const parts = [];
+    if (hydrationDetails.git) parts.push('Git');
+    if (hydrationDetails.issues) parts.push('Issues');
+    if (hydrationDetails.models) parts.push('Models');
+    if (parts.length === 0) return 'Syncing live data…';
+    if (parts.length === 1) {
+      return parts[0] === 'Models' ? 'Discovering models…' : `Syncing ${parts[0]}…`;
+    }
+    if (parts.length === 2) {
+      return `Syncing ${parts[0]} & ${parts[1]}…`;
+    }
+    return `Syncing ${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}…`;
+  }
+
+  /**
+   * Renders a subtle top-bar pill when cached board state has rendered and background
+   * hydration (Git, GitHub issues, or AI models) is still in flight (#137).
+   * @param {object|null|undefined} state
+   * @returns {string}
+   */
+  function renderHydrationStatusBadge(state) {
+    if (state !== null && state !== undefined && (typeof state !== 'object' || Array.isArray(state))) {
+      throw new TypeError('CRITICAL: state must be a plain object, null, or undefined.');
+    }
+    if (!state || state.hydrating !== true) return '';
+    const summary = formatHydrationSummary(state.hydrationDetails || null);
+    return `<span class="hydration-pill" id="hydration-status-pill" data-hydrating="true" title="Background hydration in progress — board is interactive with cached state"><span class="hydration-pill-dot" aria-hidden="true"></span><span class="hydration-pill-text">${escapeHtml(summary)}</span></span>`;
+  }
+
+  /**
+   * Renders the compact live startup/hydration loading view shown before initial state arrives (#137).
+   * @param {object} loadingState
+   * @returns {string}
+   */
+  function renderStartupLoadingView(loadingState) {
+    if (!loadingState || typeof loadingState !== 'object' || Array.isArray(loadingState)) {
+      throw new TypeError('CRITICAL: loadingState must be a non-null plain object.');
+    }
+    if (loadingState.step !== undefined && loadingState.step !== null && (!Number.isInteger(loadingState.step) || loadingState.step < 0)) {
+      throw new TypeError('CRITICAL: loadingState.step must be a non-negative integer when provided.');
+    }
+    if (loadingState.totalSteps !== undefined && loadingState.totalSteps !== null && (!Number.isInteger(loadingState.totalSteps) || loadingState.totalSteps < 0)) {
+      throw new TypeError('CRITICAL: loadingState.totalSteps must be a non-negative integer when provided.');
+    }
+    if (loadingState.elapsedMs !== undefined && loadingState.elapsedMs !== null && (typeof loadingState.elapsedMs !== 'number' || !Number.isFinite(loadingState.elapsedMs) || loadingState.elapsedMs < 0)) {
+      throw new TypeError('CRITICAL: loadingState.elapsedMs must be a non-negative finite number when provided.');
+    }
+
+    const phase = typeof loadingState.phase === 'string' && loadingState.phase.trim() ? loadingState.phase.trim() : 'connecting';
+    const label = typeof loadingState.label === 'string' && loadingState.label.trim()
+      ? loadingState.label.trim()
+      : 'Connecting to Solony sidecar…';
+    const detail = typeof loadingState.detail === 'string' ? loadingState.detail.trim() : '';
+    const step = Number.isInteger(loadingState.step) && loadingState.step > 0 ? loadingState.step : 0;
+    const totalSteps = Number.isInteger(loadingState.totalSteps) && loadingState.totalSteps > 0 ? loadingState.totalSteps : 0;
+    const hasDeterminateStep = step > 0 && totalSteps > 0 && step <= totalSteps;
+    const percent = hasDeterminateStep ? Math.min(100, Math.max(8, Math.round((step / totalSteps) * 100))) : null;
+    const elapsedMs = typeof loadingState.elapsedMs === 'number' && Number.isFinite(loadingState.elapsedMs) ? loadingState.elapsedMs : 0;
+    const elapsedText = elapsedMs >= 1000 ? `${Math.floor(elapsedMs / 1000)}s` : '';
+    const attempt = Number.isInteger(loadingState.attempt) && loadingState.attempt > 1 ? loadingState.attempt : 0;
+    const maxAttempts = Number.isInteger(loadingState.maxAttempts) && loadingState.maxAttempts > 0 ? loadingState.maxAttempts : 0;
+    const isRetrying = Boolean(loadingState.isRetrying);
+    const errorMessage = typeof loadingState.error === 'string' && loadingState.error.trim() ? loadingState.error.trim() : '';
+
+    const stepBadgeHtml = hasDeterminateStep
+      ? `<span class="startup-loading-step" data-loading-step="${step}" data-loading-total="${totalSteps}">Step ${step}/${totalSteps}</span>`
+      : (attempt > 1
+          ? `<span class="startup-loading-step startup-loading-step-retry" data-loading-attempt="${attempt}">Retry ${attempt}${maxAttempts ? `/${maxAttempts}` : ''}</span>`
+          : '');
+
+    const barHtml = errorMessage && !isRetrying
+      ? ''
+      : (hasDeterminateStep
+          ? `<div class="startup-loading-bar" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><div class="startup-loading-fill" style="width:${percent}%"></div></div>`
+          : `<div class="startup-loading-bar is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="startup-loading-fill"></div></div>`);
+
+    const metaParts = [];
+    if (detail) metaParts.push(`<span class="startup-loading-detail">${escapeHtml(detail)}</span>`);
+    if (elapsedText) metaParts.push(`<span class="startup-loading-elapsed" data-loading-elapsed="true">${escapeHtml(elapsedText)}</span>`);
+    const metaHtml = metaParts.length > 0
+      ? `<div class="startup-loading-meta">${metaParts.join('<span class="startup-loading-sep" aria-hidden="true">•</span>')}</div>`
+      : '';
+
+    const errorHtml = errorMessage && !isRetrying
+      ? `<div class="startup-loading-error">${escapeHtml(errorMessage)}</div><div class="startup-loading-actions"><button type="button" class="btn btn-primary" id="btn-retry-initial-load">Retry</button></div>`
+      : (errorMessage && isRetrying
+          ? `<div class="startup-loading-retry-hint">${escapeHtml(errorMessage)}</div>`
+          : '');
+
+    const spinnerHtml = errorMessage && !isRetrying
+      ? `<span class="startup-loading-error-icon" aria-hidden="true">⚠</span>`
+      : `<span class="startup-loading-spinner" aria-hidden="true">${ARCHIVE_SPINNER_SVG}</span>`;
+
+    return `
+      <div class="startup-loading-wrap" id="startup-loading-view" data-loading-phase="${escapeHtml(phase)}">
+        <div class="startup-loading-card${errorMessage && !isRetrying ? ' is-error' : ''}">
+          <div class="startup-loading-header">
+            <div class="startup-loading-title-row">
+              ${spinnerHtml}
+              <span class="startup-loading-label" data-loading-label="true">${escapeHtml(label)}</span>
+            </div>
+            ${stepBadgeHtml}
+          </div>
+          ${barHtml}
+          ${metaHtml}
+          ${errorHtml}
+        </div>
+      </div>
+    `;
+  }
+
   const root = typeof window !== 'undefined' ? window : globalThis;
   root.SolonyCards = {
     GIT_BRANCH_SVG,
@@ -4736,6 +4857,9 @@
     renderActiveWorkerButton,
     renderIssuesWaveSubsection,
     renderIssuesSection,
-    compareWaveValues
+    compareWaveValues,
+    formatHydrationSummary,
+    renderHydrationStatusBadge,
+    renderStartupLoadingView
   };
 })();

@@ -3,11 +3,18 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_ACTIVE_MODEL_ID,
   DEFAULT_AGY_MODELS,
+  LOADING_PHASES,
   buildProvisionalGitState,
   buildSessionGitKey,
   clearSessionGitStateCache,
+  createLoadingProgressTracker,
+  getHydrationBreakdown,
   getHydrationStatus,
   getModelCatalogForState,
+  getProgramPortfolioStateAsync,
+  getWorkspaceBoardState,
+  initProgram,
+  initWorkspace,
   invalidateSessionGitStateCache,
   primeSessionGitStateCache,
   resetHydrationState,
@@ -16,6 +23,9 @@ import {
   setHydrationConcurrency,
   waitForHydrationIdle
 } from '../src/core/solony-core.mjs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const deferred = () => {
   let resolve;
@@ -335,4 +345,110 @@ test('primeSessionGitStateCache - Failure Paths 1 & 2: invalid sess, gitState, o
   assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, null), { name: 'TypeError', message: /CRITICAL: options must be a plain object/ });
   assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, { nowMs: Number.NaN }), { name: 'TypeError', message: /CRITICAL: options\.nowMs must be a finite number/ });
   assert.throws(() => primeSessionGitStateCache(SESSION, LIVE_GIT, { workspaceRoot: 123 }), { name: 'TypeError', message: /CRITICAL: options\.workspaceRoot must be a string/ });
+});
+
+test('createLoadingProgressTracker & getHydrationBreakdown (#137) - Happy Path: tracks live stages, elapsed time, and in-flight hydration categories', async () => {
+  resetHydrationState();
+  assert.ok(LOADING_PHASES.includes('detecting'));
+  assert.ok(LOADING_PHASES.includes('workspaces'));
+  assert.ok(LOADING_PHASES.includes('ready'));
+
+  const tracker = createLoadingProgressTracker();
+  const idle = tracker.getStatus('C:/repo/demo', 1000);
+  assert.equal(idle.phase, 'idle');
+  assert.equal(idle.hydrating.active, false);
+
+  tracker.begin('C:/repo/demo', { phase: 'detecting', step: 1, totalSteps: 5, label: 'Detecting workspace mode…', nowMs: 1000 });
+  tracker.update('C:/repo/demo', { phase: 'sessions', step: 2, label: 'Scanning active sessions…', detail: 'Solony', nowMs: 2500 });
+
+  const gateGit = deferred();
+  const gateModels = deferred();
+  scheduleHydrationTask('git:test-breakdown', () => gateGit.promise);
+  scheduleHydrationTask('models:catalog', () => gateModels.promise);
+
+  const mid = tracker.getStatus('C:/repo/demo', 4200);
+  assert.equal(mid.phase, 'sessions');
+  assert.equal(mid.step, 2);
+  assert.equal(mid.totalSteps, 5);
+  assert.equal(mid.label, 'Scanning active sessions…');
+  assert.equal(mid.detail, 'Solony');
+  assert.equal(mid.elapsedMs, 3200);
+  assert.equal(mid.hydrating.active, true);
+  assert.equal(mid.hydrating.git, true);
+  assert.equal(mid.hydrating.models, true);
+
+  const breakdown = getHydrationBreakdown();
+  assert.equal(breakdown.active, true);
+  assert.equal(breakdown.git, true);
+  assert.equal(breakdown.models, true);
+
+  tracker.complete('C:/repo/demo', { label: 'Workspace ready', nowMs: 5000 });
+  const done = tracker.getStatus('C:/repo/demo', 9000);
+  assert.equal(done.phase, 'ready');
+  assert.equal(done.step, 5);
+  assert.equal(done.elapsedMs, 4000);
+
+  gateGit.resolve('ok');
+  gateModels.resolve('ok');
+  await waitForHydrationIdle();
+  assert.equal(getHydrationBreakdown().active, false);
+
+  tracker.reset();
+  assert.equal(tracker.getStatus(undefined, 10000).phase, 'idle');
+});
+
+test('createLoadingProgressTracker (#137) - Failure Paths 1 & 2: invalid workspaceKey, phase, step, or patch throws TypeError', () => {
+  const tracker = createLoadingProgressTracker();
+  assert.throws(() => tracker.begin('', {}), { name: 'TypeError', message: /CRITICAL: workspaceKey/ });
+  assert.throws(() => tracker.begin('C:/repo', { phase: 'bogus' }), { name: 'TypeError', message: /CRITICAL: phase/ });
+  assert.throws(() => tracker.update('C:/repo', null), { name: 'TypeError', message: /CRITICAL: patch/ });
+  assert.throws(() => tracker.update('C:/repo', { step: -1 }), { name: 'TypeError', message: /CRITICAL: step/ });
+  assert.throws(() => tracker.complete('C:/repo', { nowMs: Number.NaN }), { name: 'TypeError', message: /CRITICAL: nowMs/ });
+  assert.throws(() => tracker.getStatus('   '), { name: 'TypeError', message: /CRITICAL: workspaceKey/ });
+});
+
+test('getWorkspaceBoardState & getProgramPortfolioStateAsync (#137) - Happy Path & Failure Paths: emits stage progress and hydrationDetails', async () => {
+  const tempBase = mkdtempSync(join(tmpdir(), 'solony-137-'));
+  try {
+    const wsDir = join(tempBase, 'ws-a');
+    const progDir = join(tempBase, 'prog-hq');
+    mkdirSync(wsDir, { recursive: true });
+    mkdirSync(progDir, { recursive: true });
+    initWorkspace(wsDir, { workspaceId: 'ws-a', name: 'Alpha Repo', description: '' });
+    initProgram(progDir, { programId: 'prog-hq', name: 'HQ Program', objective: '' });
+
+    const wsStages = [];
+    const board = getWorkspaceBoardState(wsDir, {
+      hydration: 'background',
+      onProgress: (stage) => wsStages.push(stage.phase)
+    });
+    assert.deepEqual(wsStages, ['sessions', 'issues']);
+    assert.equal(typeof board.hydrationDetails, 'object');
+    assert.equal(typeof board.hydrationDetails.git, 'boolean');
+    assert.equal(typeof board.hydrationDetails.issues, 'boolean');
+
+    const progState = await getProgramPortfolioStateAsync(progDir, { hydration: 'background', onProgress: () => {} });
+    assert.equal(progState.mode, 'PROGRAM');
+    assert.equal(typeof progState.hydrationDetails, 'object');
+
+    // Failure paths
+    assert.throws(() => getWorkspaceBoardState(wsDir, { onProgress: 'not-a-fn' }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.onProgress/
+    });
+    await assert.rejects(() => getProgramPortfolioStateAsync('', {}), {
+      name: 'TypeError',
+      message: /CRITICAL: programRoot/
+    });
+    await assert.rejects(() => getProgramPortfolioStateAsync(progDir, { onProgress: 42 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.onProgress/
+    });
+  } finally {
+    try {
+      rmSync(tempBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Ignore transient Windows directory lock from background gh probe
+    }
+  }
 });

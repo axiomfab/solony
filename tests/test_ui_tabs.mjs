@@ -6303,3 +6303,87 @@ test('renderIssueRow & styles.css (#135) - Happy Path & Failure Paths: aligns AI
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), /CRITICAL:/);
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, 'not-an-array'), /CRITICAL:/);
 });
+
+test('Live startup loading view & background hydration badge (#137) - Happy Path & Failure Paths', () => {
+  const { formatHydrationSummary, renderHydrationStatusBadge, renderStartupLoadingView } = globalThis.SolonyCards;
+
+  // Happy path: formatHydrationSummary
+  assert.equal(formatHydrationSummary(null), 'Syncing live data…');
+  assert.equal(formatHydrationSummary({ git: true }), 'Syncing Git…');
+  assert.equal(formatHydrationSummary({ models: true }), 'Discovering models…');
+  assert.equal(formatHydrationSummary({ git: true, issues: true }), 'Syncing Git & Issues…');
+  assert.equal(formatHydrationSummary({ git: true, issues: true, models: true }), 'Syncing Git, Issues & Models…');
+
+  // Happy path: renderHydrationStatusBadge
+  assert.equal(renderHydrationStatusBadge({ hydrating: false }), '');
+  const pillHtml = renderHydrationStatusBadge({
+    hydrating: true,
+    hydrationDetails: { git: true, issues: true, models: false }
+  });
+  assert.match(pillHtml, /id="hydration-status-pill"/);
+  assert.match(pillHtml, /Syncing Git &amp; Issues…/);
+
+  // Happy path: renderStartupLoadingView (determinate step + elapsed + detail)
+  const loadingHtml = renderStartupLoadingView({
+    phase: 'sessions',
+    step: 2,
+    totalSteps: 5,
+    label: 'Scanning active sessions & brain state…',
+    detail: 'Solony',
+    elapsedMs: 3400
+  });
+  assert.match(loadingHtml, /id="startup-loading-view"/);
+  assert.match(loadingHtml, /data-loading-phase="sessions"/);
+  assert.match(loadingHtml, /Step 2\/5/);
+  assert.match(loadingHtml, /Scanning active sessions &amp; brain state…/);
+  assert.match(loadingHtml, /Solony/);
+  assert.match(loadingHtml, /3s/);
+  assert.match(loadingHtml, /width:40%/);
+
+  // Happy path: retry & terminal error states
+  const retryHtml = renderStartupLoadingView({
+    phase: 'connecting',
+    label: 'Waiting for Solony sidecar…',
+    attempt: 2,
+    maxAttempts: 5,
+    isRetrying: true,
+    error: 'Retrying connection (2/5)…'
+  });
+  assert.match(retryHtml, /Retry 2\/5/);
+  assert.match(retryHtml, /is-indeterminate/);
+
+  const errorHtml = renderStartupLoadingView({
+    phase: 'connecting',
+    label: 'Unable to load workspace state',
+    isRetrying: false,
+    error: 'Connection refused'
+  });
+  assert.match(errorHtml, /id="btn-retry-initial-load"/);
+  assert.match(errorHtml, /Connection refused/);
+
+  // Wiring checks across index.html, server.mjs, app.js, and styles.css
+  const sidecarDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel');
+  const indexHtml = fs.readFileSync(path.join(sidecarDir, 'ui', 'index.html'), 'utf8');
+  assert.match(indexHtml, /id="startup-loading-view"/);
+  assert.doesNotMatch(indexHtml, /Loading workspace state\.\.\./);
+
+  const serverJs = fs.readFileSync(path.join(sidecarDir, 'server.mjs'), 'utf8');
+  assert.match(serverJs, /app\.api\('\/api\/loading-status'/);
+  assert.match(serverJs, /buildStateSnapshotAsync/);
+
+  const appJs = fs.readFileSync(path.join(sidecarDir, 'ui', 'app.js'), 'utf8');
+  assert.match(appJs, /\/api\/loading-status/);
+  assert.match(appJs, /renderStartupLoadingView/);
+  assert.match(appJs, /renderHydrationStatusBadge/);
+
+  const css = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
+  assert.match(css, /\.startup-loading-card\s*\{/);
+  assert.match(css, /\.hydration-pill\s*\{/);
+
+  // Failure paths
+  assert.throws(() => formatHydrationSummary('invalid'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderHydrationStatusBadge([]), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderStartupLoadingView(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderStartupLoadingView({ step: -1 }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderStartupLoadingView({ elapsedMs: Number.NaN }), { name: 'TypeError', message: /CRITICAL:/ });
+});
