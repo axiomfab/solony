@@ -128,6 +128,210 @@ export function getHydrationStatus() {
 }
 
 /**
+ * Returns a lightweight breakdown of which background hydration categories are currently in flight.
+ * @returns {{ active: boolean, git: boolean, models: boolean, queued: number, running: number, inflightCount: number }}
+ */
+export function getHydrationBreakdown() {
+  let git = false;
+  let models = false;
+  for (const key of inflight.keys()) {
+    if (key.startsWith('git:')) git = true;
+    else if (key.startsWith('models:')) models = true;
+  }
+  return {
+    active: inflight.size > 0,
+    git,
+    models,
+    queued: queue.length,
+    running,
+    inflightCount: inflight.size
+  };
+}
+
+export const LOADING_PHASES = Object.freeze([
+  'idle',
+  'connecting',
+  'detecting',
+  'sessions',
+  'workspaces',
+  'git',
+  'issues',
+  'models',
+  'ready'
+]);
+
+const VALID_LOADING_PHASES = new Set(LOADING_PHASES);
+
+/**
+ * Creates a lightweight, per-workspace startup/loading stage tracker so `/api/loading-status`
+ * can report live stage progression without blocking on I/O.
+ * @returns {{ begin: Function, update: Function, complete: Function, getStatus: Function, reset: Function }}
+ */
+export function createLoadingProgressTracker() {
+  const entries = new Map();
+  let latestKey = null;
+
+  function assertWorkspaceKey(workspaceKey) {
+    if (typeof workspaceKey !== 'string' || !workspaceKey.trim()) {
+      throw new TypeError('CRITICAL: workspaceKey must be a non-empty string.');
+    }
+    return normalizePath(workspaceKey.trim()).toLowerCase();
+  }
+
+  function assertPlainObject(val, name) {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      throw new TypeError(`CRITICAL: ${name} must be a non-null plain object.`);
+    }
+  }
+
+  function validateStageFields(fields) {
+    if (fields.phase !== undefined) {
+      if (typeof fields.phase !== 'string' || !VALID_LOADING_PHASES.has(fields.phase)) {
+        throw new TypeError(`CRITICAL: phase must be one of: ${LOADING_PHASES.join(', ')}.`);
+      }
+    }
+    if (fields.step !== undefined && (!Number.isInteger(fields.step) || fields.step < 0)) {
+      throw new TypeError('CRITICAL: step must be a non-negative integer when provided.');
+    }
+    if (fields.totalSteps !== undefined && (!Number.isInteger(fields.totalSteps) || fields.totalSteps < 0)) {
+      throw new TypeError('CRITICAL: totalSteps must be a non-negative integer when provided.');
+    }
+    if (fields.label !== undefined && typeof fields.label !== 'string') {
+      throw new TypeError('CRITICAL: label must be a string when provided.');
+    }
+    if (fields.detail !== undefined && typeof fields.detail !== 'string') {
+      throw new TypeError('CRITICAL: detail must be a string when provided.');
+    }
+    if (fields.nowMs !== undefined && (typeof fields.nowMs !== 'number' || !Number.isFinite(fields.nowMs))) {
+      throw new TypeError('CRITICAL: nowMs must be a finite number when provided.');
+    }
+  }
+
+  function begin(workspaceKey, opts = {}) {
+    const key = assertWorkspaceKey(workspaceKey);
+    assertPlainObject(opts, 'opts');
+    validateStageFields(opts);
+    const nowMs = opts.nowMs !== undefined ? opts.nowMs : Date.now();
+    const record = {
+      phase: opts.phase || 'detecting',
+      step: opts.step !== undefined ? opts.step : 1,
+      totalSteps: opts.totalSteps !== undefined ? opts.totalSteps : 4,
+      label: opts.label || 'Detecting workspace mode…',
+      detail: opts.detail || '',
+      workspaceIndex: Number.isInteger(opts.workspaceIndex) ? opts.workspaceIndex : null,
+      workspaceTotal: Number.isInteger(opts.workspaceTotal) ? opts.workspaceTotal : null,
+      workspaceName: typeof opts.workspaceName === 'string' ? opts.workspaceName : '',
+      startedAtMs: nowMs,
+      updatedAtMs: nowMs,
+      completedAtMs: null
+    };
+    entries.set(key, record);
+    latestKey = key;
+    return { ...record };
+  }
+
+  function update(workspaceKey, patch) {
+    const key = assertWorkspaceKey(workspaceKey);
+    assertPlainObject(patch, 'patch');
+    validateStageFields(patch);
+    const nowMs = patch.nowMs !== undefined ? patch.nowMs : Date.now();
+    const prev = entries.get(key) || {
+      phase: 'detecting',
+      step: 1,
+      totalSteps: 4,
+      label: 'Loading workspace state…',
+      detail: '',
+      workspaceIndex: null,
+      workspaceTotal: null,
+      workspaceName: '',
+      startedAtMs: nowMs,
+      updatedAtMs: nowMs,
+      completedAtMs: null
+    };
+    const next = {
+      ...prev,
+      ...(patch.phase !== undefined ? { phase: patch.phase } : {}),
+      ...(patch.step !== undefined ? { step: patch.step } : {}),
+      ...(patch.totalSteps !== undefined ? { totalSteps: patch.totalSteps } : {}),
+      ...(patch.label !== undefined ? { label: patch.label } : {}),
+      ...(patch.detail !== undefined ? { detail: patch.detail } : {}),
+      ...(patch.workspaceIndex !== undefined ? { workspaceIndex: Number.isInteger(patch.workspaceIndex) ? patch.workspaceIndex : null } : {}),
+      ...(patch.workspaceTotal !== undefined ? { workspaceTotal: Number.isInteger(patch.workspaceTotal) ? patch.workspaceTotal : null } : {}),
+      ...(patch.workspaceName !== undefined ? { workspaceName: typeof patch.workspaceName === 'string' ? patch.workspaceName : '' } : {}),
+      updatedAtMs: nowMs
+    };
+    entries.set(key, next);
+    latestKey = key;
+    return { ...next };
+  }
+
+  function complete(workspaceKey, opts = {}) {
+    const key = assertWorkspaceKey(workspaceKey);
+    assertPlainObject(opts, 'opts');
+    validateStageFields(opts);
+    const nowMs = opts.nowMs !== undefined ? opts.nowMs : Date.now();
+    const prev = entries.get(key);
+    const totalSteps = opts.totalSteps !== undefined ? opts.totalSteps : (prev ? prev.totalSteps : 4);
+    const next = {
+      phase: 'ready',
+      step: totalSteps,
+      totalSteps,
+      label: opts.label || 'Workspace ready',
+      detail: opts.detail !== undefined ? opts.detail : (prev ? prev.detail : ''),
+      workspaceIndex: null,
+      workspaceTotal: prev ? prev.workspaceTotal : null,
+      workspaceName: '',
+      startedAtMs: prev ? prev.startedAtMs : nowMs,
+      updatedAtMs: nowMs,
+      completedAtMs: nowMs
+    };
+    entries.set(key, next);
+    latestKey = key;
+    return { ...next };
+  }
+
+  function getStatus(workspaceKey, nowMs = Date.now()) {
+    if (workspaceKey !== undefined && workspaceKey !== null && (typeof workspaceKey !== 'string' || !workspaceKey.trim())) {
+      throw new TypeError('CRITICAL: workspaceKey must be a non-empty string when provided.');
+    }
+    const key = workspaceKey ? normalizePath(workspaceKey.trim()).toLowerCase() : latestKey;
+    const record = key ? entries.get(key) : null;
+    const hydrating = getHydrationBreakdown();
+    if (!record) {
+      return {
+        phase: 'idle',
+        step: 0,
+        totalSteps: 0,
+        label: 'Connecting to Solony sidecar…',
+        detail: '',
+        workspaceIndex: null,
+        workspaceTotal: null,
+        workspaceName: '',
+        startedAtMs: null,
+        updatedAtMs: null,
+        completedAtMs: null,
+        elapsedMs: 0,
+        hydrating
+      };
+    }
+    const endMs = record.completedAtMs !== null ? record.completedAtMs : nowMs;
+    const elapsedMs = record.startedAtMs !== null ? Math.max(0, endMs - record.startedAtMs) : 0;
+    return {
+      ...record,
+      elapsedMs,
+      hydrating
+    };
+  }
+
+  function reset() {
+    entries.clear();
+    latestKey = null;
+  }
+
+  return { begin, update, complete, getStatus, reset };
+}
+
+/**
  * Resolves once every queued/running hydration task has settled (including tasks scheduled
  * while waiting). Intended for tests and graceful shutdown.
  * @returns {Promise<void>}

@@ -66,7 +66,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement } = window.SolonyCards;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge } = window.SolonyCards;
   const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -178,8 +178,116 @@
     }, 1000);
   }
 
-  async function refresh(silent) {
+  const STARTUP_RETRY_DELAYS_MS = [600, 1000, 1500, 2000, 2500];
+  let startupStatusPollTimer = null;
+  let startupRetryTimer = null;
+  let startupStatusPollInFlight = false;
+  let startupLoadingState = {
+    phase: 'connecting',
+    step: 0,
+    totalSteps: 0,
+    label: 'Connecting to Solony sidecar…',
+    detail: '',
+    attempt: 1,
+    maxAttempts: STARTUP_RETRY_DELAYS_MS.length,
+    isRetrying: false,
+    error: '',
+    startedAtMs: Date.now()
+  };
+
+  function stopStartupLoadingTimers() {
+    if (startupStatusPollTimer) {
+      if (typeof clearTimeout === 'function') clearTimeout(startupStatusPollTimer);
+      startupStatusPollTimer = null;
+    }
+    if (startupRetryTimer) {
+      if (typeof clearTimeout === 'function') clearTimeout(startupRetryTimer);
+      startupRetryTimer = null;
+    }
+    startupStatusPollInFlight = false;
+  }
+
+  function renderStartupLoading() {
+    if (currentState) return;
+    const main = document.getElementById('main-content');
+    if (!main || typeof renderStartupLoadingView !== 'function') return;
+    const elapsedMs = Math.max(0, Date.now() - (startupLoadingState.startedAtMs || Date.now()));
+    main.innerHTML = renderStartupLoadingView({ ...startupLoadingState, elapsedMs });
+    const retryBtn = document.getElementById('btn-retry-initial-load');
+    if (retryBtn) {
+      retryBtn.onclick = () => refresh(false);
+    }
+  }
+
+  function startStartupStatusPolling() {
+    if (startupStatusPollTimer || currentState) return;
+    const scheduleNext = (delayMs) => {
+      if (currentState) return;
+      startupStatusPollTimer = setTimeout(pollOnce, delayMs);
+    };
+    const pollOnce = () => {
+      startupStatusPollTimer = null;
+      if (currentState) {
+        stopStartupLoadingTimers();
+        return;
+      }
+      renderStartupLoading();
+      if (startupStatusPollInFlight) {
+        scheduleNext(350);
+        return;
+      }
+      startupStatusPollInFlight = true;
+      apiCall('/api/loading-status', 'GET')
+        .then((status) => {
+          if (currentState || !status || typeof status !== 'object') return;
+          if (status.phase && status.phase !== 'idle') {
+            startupLoadingState = {
+              ...startupLoadingState,
+              phase: status.phase,
+              step: Number.isInteger(status.step) ? status.step : startupLoadingState.step,
+              totalSteps: Number.isInteger(status.totalSteps) ? status.totalSteps : startupLoadingState.totalSteps,
+              label: typeof status.label === 'string' && status.label.trim() ? status.label.trim() : startupLoadingState.label,
+              detail: typeof status.detail === 'string' ? status.detail : startupLoadingState.detail,
+              isRetrying: false,
+              error: ''
+            };
+            renderStartupLoading();
+          }
+        })
+        .catch(() => {
+          // Best-effort status poll while sidecar boots
+        })
+        .finally(() => {
+          startupStatusPollInFlight = false;
+          if (!currentState && isRefreshing) {
+            scheduleNext(350);
+          }
+        });
+    };
+    scheduleNext(200);
+  }
+
+  async function refresh(silent, opts = {}) {
     if (silent && isRefreshing) return;
+    if (!currentState && !silent) {
+      if (!opts.isRetry) {
+        stopStartupLoadingTimers();
+        startupLoadingState = {
+          phase: 'connecting',
+          step: 0,
+          totalSteps: 0,
+          label: 'Connecting to Solony sidecar…',
+          detail: '',
+          attempt: 1,
+          maxAttempts: STARTUP_RETRY_DELAYS_MS.length,
+          isRetrying: false,
+          error: '',
+          startedAtMs: Date.now()
+        };
+      }
+      renderStartupLoading();
+      startStartupStatusPolling();
+    }
     isRefreshing = true;
     const reqSeq = ++latestStateRequestSeq;
     const main = document.getElementById('main-content');
@@ -187,6 +295,7 @@
       const nextState = await apiCall('/api/state', 'GET');
       if (reqSeq < latestAppliedStateSeq) return;
       latestAppliedStateSeq = reqSeq;
+      stopStartupLoadingTimers();
       for (const [issNum, prevCount] of pendingIssueNumbers.entries()) {
         if (countProjectsForIssue(nextState, issNum) > prevCount) pendingIssueNumbers.delete(issNum);
       }
@@ -220,7 +329,41 @@
       lastStateSignature = nextSig;
       render(Boolean(silent));
     } catch (err) {
-      if (!silent) main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
+      stopStartupLoadingTimers();
+      if (!currentState && !silent) {
+        const attempt = startupLoadingState.attempt || 1;
+        if (attempt < STARTUP_RETRY_DELAYS_MS.length) {
+          const delayMs = STARTUP_RETRY_DELAYS_MS[attempt - 1];
+          startupLoadingState = {
+            ...startupLoadingState,
+            phase: 'connecting',
+            step: 0,
+            totalSteps: 0,
+            label: 'Waiting for Solony sidecar…',
+            detail: 'Sidecar is starting up',
+            attempt: attempt + 1,
+            maxAttempts: STARTUP_RETRY_DELAYS_MS.length,
+            isRetrying: true,
+            error: `Retrying connection (${attempt + 1}/${STARTUP_RETRY_DELAYS_MS.length})…`
+          };
+          renderStartupLoading();
+          startupRetryTimer = setTimeout(() => {
+            startupRetryTimer = null;
+            refresh(false, { isRetry: true });
+          }, delayMs);
+        } else {
+          startupLoadingState = {
+            ...startupLoadingState,
+            isRetrying: false,
+            label: 'Unable to load workspace state',
+            detail: '',
+            error: err && err.message ? err.message : 'Failed to connect to Solony sidecar.'
+          };
+          renderStartupLoading();
+        }
+      } else if (!silent) {
+        main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
+      }
     } finally {
       isRefreshing = false;
     }
@@ -402,7 +545,11 @@
       if (badge) badge.textContent = `${workspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}`;
 
       if (topActions) {
+        const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
+          ? renderHydrationStatusBadge(state)
+          : '';
         topActions.innerHTML = `
+          ${hydrationPillHtml}
           <button type="button" class="btn btn-ghost${hideIdleWorkspaces ? ' active' : ''}" id="btn-top-hide-idle" data-hide-idle="${hideIdleWorkspaces}" title="Toggle idle workspaces">${hideIdleWorkspaces ? `Show idle (${idleCount})` : 'Hide idle'}</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
           <button type="button" class="btn btn-primary" id="btn-top-enroll-workspace">+ Workspace</button>
@@ -444,7 +591,11 @@
         const linearPillHtml = linearLabel
           ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:11px;opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
           : '';
+        const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
+          ? renderHydrationStatusBadge(state)
+          : '';
         topActions.innerHTML = `
+          ${hydrationPillHtml}
           ${linearPillHtml}
           <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>

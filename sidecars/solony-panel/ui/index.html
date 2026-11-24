@@ -22,7 +22,19 @@
     </header>
 
     <main id="main-content" class="content-area">
-      <div class="empty-state">Loading workspace state...</div>
+      <div class="startup-loading-wrap" id="startup-loading-view" data-loading-phase="connecting">
+        <div class="startup-loading-card">
+          <div class="startup-loading-header">
+            <div class="startup-loading-title-row">
+              <span class="startup-loading-spinner" aria-hidden="true"><svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg></span>
+              <span class="startup-loading-label" data-loading-label="true">Connecting to Solony sidecar…</span>
+            </div>
+          </div>
+          <div class="startup-loading-bar is-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+            <div class="startup-loading-fill"></div>
+          </div>
+        </div>
+      </div>
     </main>
 
     <!-- Lightweight modal for Workspace activation, Worker launch/edit/archive, and Settings -->

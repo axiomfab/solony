@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { Response, SidecarApp } from 'sidecar_sdk';
 import {
   assertSessionGitActionUnlocked,
+  createLoadingProgressTracker,
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAvailableModels,
@@ -13,6 +14,7 @@ import {
   enrollWorkspaceInProgram,
   executeArchiveWrapUpPipeline,
   getProgramPortfolioState,
+  getProgramPortfolioStateAsync,
   getModelCatalogForState,
   getWorkspaceBoardState,
   GIT_UI_ACTIONS,
@@ -62,6 +64,7 @@ export {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = process.cwd();
 const preparedLaunchRegistry = createPreparedLaunchRegistry();
+const loadingTracker = createLoadingProgressTracker();
 let lastPreparedLaunch = null;
 
 const app = new SidecarApp();
@@ -126,6 +129,10 @@ function resumeProgramArchiveWrapUps(programRoot) {
   }
 }
 
+function yieldEventLoop() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 function buildStateSnapshot(wsPath) {
   const modeInfo = detectWorkspaceMode(wsPath);
 
@@ -133,11 +140,17 @@ function buildStateSnapshot(wsPath) {
     resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
     const modelCatalog = getModelCatalogForState();
     const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background' });
+    const hydrationDetails = {
+      git: Boolean(portfolio.hydrationDetails?.git),
+      issues: Boolean(portfolio.hydrationDetails?.issues),
+      models: Boolean(modelCatalog.hydrating)
+    };
     return {
       ...portfolio,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
-      hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating)
+      hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
+      hydrationDetails
     };
   }
   if (modeInfo.mode === 'WORKSPACE') {
@@ -148,13 +161,19 @@ function buildStateSnapshot(wsPath) {
     }
     const modelCatalog = getModelCatalogForState();
     const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background' });
+    const hydrationDetails = {
+      git: Boolean(board.hydrationDetails?.git),
+      issues: Boolean(board.hydrationDetails?.issues),
+      models: Boolean(modelCatalog.hydrating)
+    };
     return {
       ...board,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree,
-      hydrating: Boolean(board.hydrating || modelCatalog.hydrating)
+      hydrating: Boolean(board.hydrating || modelCatalog.hydrating),
+      hydrationDetails
     };
   }
   return {
@@ -166,7 +185,144 @@ function buildStateSnapshot(wsPath) {
   };
 }
 
-app.api('/api/state', (data) => buildStateSnapshot(resolveTargetWorkspace(data)), 'GET');
+/**
+ * Async state snapshot builder for `/api/state` (#137).
+ * Reports live stage progress into `loadingTracker` and yields between stages/workspaces
+ * so concurrent `/api/loading-status` polls return real-time startup feedback.
+ * @param {string} wsPath
+ * @returns {Promise<object>}
+ */
+async function buildStateSnapshotAsync(wsPath) {
+  loadingTracker.begin(wsPath, {
+    phase: 'detecting',
+    step: 1,
+    totalSteps: 5,
+    label: 'Detecting workspace mode…'
+  });
+  const modeInfo = detectWorkspaceMode(wsPath);
+  await yieldEventLoop();
+
+  if (modeInfo.mode === 'PROGRAM') {
+    const programFile = join(modeInfo.canonicalRoot, '.solony', 'program.json');
+    const programManifest = existsSync(programFile) ? readJsonSafe(programFile, null) : null;
+    const wsCount = Array.isArray(programManifest?.workspaces) ? programManifest.workspaces.length : 0;
+    const totalSteps = Math.max(4, wsCount + 3);
+    loadingTracker.update(wsPath, {
+      phase: 'workspaces',
+      step: 2,
+      totalSteps,
+      label: wsCount > 0 ? `Loading Program Portfolio (${wsCount} workspaces)…` : 'Loading Program Portfolio…'
+    });
+    resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
+    await yieldEventLoop();
+
+    const portfolio = await getProgramPortfolioStateAsync(modeInfo.canonicalRoot, {
+      hydration: 'background',
+      onProgress: (stage) => {
+        const wsIdx = Number.isInteger(stage.workspaceIndex) ? stage.workspaceIndex : 1;
+        loadingTracker.update(wsPath, {
+          phase: stage.phase || 'workspaces',
+          step: Math.min(totalSteps - 1, 1 + wsIdx),
+          totalSteps,
+          label: stage.label || 'Loading portfolio workspaces…',
+          detail: stage.detail || '',
+          workspaceIndex: stage.workspaceIndex,
+          workspaceTotal: stage.workspaceTotal,
+          workspaceName: stage.workspaceName || ''
+        });
+      }
+    });
+
+    loadingTracker.update(wsPath, {
+      phase: 'models',
+      step: totalSteps - 1,
+      totalSteps,
+      label: 'Loading AI model catalog…',
+      detail: ''
+    });
+    const modelCatalog = getModelCatalogForState();
+    const hydrationDetails = {
+      git: Boolean(portfolio.hydrationDetails?.git),
+      issues: Boolean(portfolio.hydrationDetails?.issues),
+      models: Boolean(modelCatalog.hydrating)
+    };
+    loadingTracker.complete(wsPath, { label: 'Program Portfolio ready', totalSteps });
+    return {
+      ...portfolio,
+      availableModels: modelCatalog.models,
+      activeModelId: modelCatalog.activeModelId,
+      hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
+      hydrationDetails
+    };
+  }
+
+  if (modeInfo.mode === 'WORKSPACE') {
+    try {
+      resumeResolvedArchiveWrapUpJobs(modeInfo.canonicalRoot);
+    } catch {
+      // Non-fatal auto-resume scan error during state read
+    }
+    loadingTracker.update(wsPath, {
+      phase: 'sessions',
+      step: 2,
+      totalSteps: 5,
+      label: 'Scanning active sessions & brain state…'
+    });
+    await yieldEventLoop();
+
+    const board = getWorkspaceBoardState(modeInfo.canonicalRoot, {
+      hydration: 'background',
+      onProgress: (stage) => {
+        const step = stage.phase === 'issues' ? 3 : 2;
+        loadingTracker.update(wsPath, {
+          phase: stage.phase || 'sessions',
+          step,
+          totalSteps: 5,
+          label: stage.label || 'Hydrating workspace state…',
+          detail: stage.detail || ''
+        });
+      }
+    });
+
+    loadingTracker.update(wsPath, {
+      phase: 'models',
+      step: 4,
+      totalSteps: 5,
+      label: 'Loading AI model catalog…',
+      detail: board.workspace?.name || ''
+    });
+    await yieldEventLoop();
+
+    const modelCatalog = getModelCatalogForState();
+    const hydrationDetails = {
+      git: Boolean(board.hydrationDetails?.git),
+      issues: Boolean(board.hydrationDetails?.issues),
+      models: Boolean(modelCatalog.hydrating)
+    };
+    loadingTracker.complete(wsPath, { label: 'Workspace ready', totalSteps: 5 });
+    return {
+      ...board,
+      availableModels: modelCatalog.models,
+      activeModelId: modelCatalog.activeModelId,
+      worktreePath: modeInfo.worktreePath,
+      isLinkedWorktree: modeInfo.isLinkedWorktree,
+      hydrating: Boolean(board.hydrating || modelCatalog.hydrating),
+      hydrationDetails
+    };
+  }
+
+  loadingTracker.complete(wsPath, { label: 'Uninitialized repository', totalSteps: 2 });
+  return {
+    mode: 'UNINITIALIZED',
+    canonicalRoot: modeInfo.canonicalRoot,
+    worktreePath: modeInfo.worktreePath,
+    isLinkedWorktree: modeInfo.isLinkedWorktree,
+    suggestedName: basename(modeInfo.canonicalRoot)
+  };
+}
+
+app.api('/api/loading-status', (data) => loadingTracker.getStatus(resolveTargetWorkspace(data)), 'GET');
+app.api('/api/state', (data) => buildStateSnapshotAsync(resolveTargetWorkspace(data)), 'GET');
 
 app.api('/api/init-workspace', (data) => {
   const wsPath = resolveTargetWorkspace(data);
@@ -675,18 +831,16 @@ function runStartupArchiveRecovery(workspacePath) {
   }
 }
 
-runStartupArchiveRecovery(DEFAULT_WORKSPACE);
-
-// Pre-warm (R33): kick off background git/gh/model hydration before the panel's first poll.
-setImmediate(() => {
-  try {
-    buildStateSnapshot(DEFAULT_WORKSPACE);
-  } catch (err) {
-    console.warn(`[solony] startup state pre-warm skipped for '${DEFAULT_WORKSPACE}': ${err?.message || err}`);
-  }
-});
-
 app.run();
+
+// Non-blocking startup recovery & pre-warm (R33 / #137): start HTTP listening first so `/` and
+// `/api/loading-status` respond immediately while recovery and initial hydration run asynchronously.
+setImmediate(() => {
+  runStartupArchiveRecovery(DEFAULT_WORKSPACE);
+  buildStateSnapshotAsync(DEFAULT_WORKSPACE).catch((err) => {
+    console.warn(`[solony] startup state pre-warm skipped for '${DEFAULT_WORKSPACE}': ${err?.message || err}`);
+  });
+});
 
 // Override sidecar_sdk agentapi routes with non-blocking async execFile handlers (R31 / #63)
 // so language_server.exe RPC calls never stall the HTTP event loop and trigger 'plugin unavailable'.

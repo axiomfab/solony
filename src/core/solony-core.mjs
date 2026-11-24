@@ -148,6 +148,7 @@ export {
   detectWorkspaceMode,
   getWorkspaceBoardState,
   getProgramPortfolioState,
+  getProgramPortfolioStateAsync,
   enrollWorkspaceInProgram,
   removeWorkspaceFromProgram,
   reorderProgramWorkspaces,
@@ -157,9 +158,12 @@ export {
 } from './portfolio-aggregator.mjs';
 
 export {
+  LOADING_PHASES,
+  createLoadingProgressTracker,
   scheduleHydrationTask,
   setHydrationConcurrency,
   getHydrationStatus,
+  getHydrationBreakdown,
   waitForHydrationIdle,
   resetHydrationState,
   buildSessionGitKey,

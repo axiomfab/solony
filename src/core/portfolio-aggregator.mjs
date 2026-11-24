@@ -91,6 +91,9 @@ function resolveHydrationMode(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
     throw new TypeError('CRITICAL: options must be a plain object when provided.');
   }
+  if (options.onProgress !== undefined && typeof options.onProgress !== 'function') {
+    throw new TypeError('CRITICAL: options.onProgress must be a function when provided.');
+  }
   if (options.hydration === undefined) return 'sync';
   if (options.hydration !== 'sync' && options.hydration !== 'background') {
     throw new TypeError("CRITICAL: options.hydration must be 'sync' or 'background'.");
@@ -111,6 +114,20 @@ function resolveHydrationMode(options) {
 function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, workspaceRoot) {
   if (!sess || typeof sess.conversationId !== 'string') {
     return sess;
+  }
+  // Fast-path: sessions already marked archived or subagent on disk are immediately filtered out
+  // by getWorkspaceBoardState, so scanning their brain/transcript files on every read only adds
+  // hundreds of milliseconds of synchronous cold-start latency per workspace (#137).
+  if (sess.isSubagent === true || sess.archived === true || sess.tier === 'ARCHIVED') {
+    return {
+      ...sess,
+      git: buildProvisionalGitState(sess),
+      isSubagent: Boolean(sess.isSubagent),
+      archived: Boolean(sess.archived || sess.tier === 'ARCHIVED'),
+      status: (sess.archived || sess.tier === 'ARCHIVED') ? 'ARCHIVED' : (sess.status || 'IDLE'),
+      isWorking: false,
+      isWaitingForUser: false
+    };
   }
   const brainInfo = extractSessionSummaryFromBrain(
     sess.conversationId,
@@ -305,8 +322,12 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
 
   const sessionsDir = join(root, '.solony', 'sessions');
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   const gitStateCache = new Map();
   const hydrationTracker = { cold: false };
+  if (onProgress) {
+    onProgress({ phase: 'sessions', label: 'Scanning active sessions & brain state…', detail: cleanWorkspace.name || basename(root) });
+  }
   recoverOrphanedArchiveWrapUpJobs(root);
   const inMemoryArchiveJobs = getWorkspaceArchiveWrapUpJobs(root);
   const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, root));
@@ -417,6 +438,9 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   ), { customOrderMap: scratchOrderMap });
 
+  if (onProgress) {
+    onProgress({ phase: 'issues', label: 'Loading GitHub issues…', detail: cleanWorkspace.name || basename(root) });
+  }
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
@@ -434,78 +458,55 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     atomicProjects,
     scratchSessions,
     archiveJobs,
-    ...(hydration === 'background' ? { hydrating: hydrationTracker.cold || issuesCold } : {})
+    ...(hydration === 'background'
+      ? {
+          hydrating: hydrationTracker.cold || issuesCold,
+          hydrationDetails: {
+            git: hydrationTracker.cold,
+            issues: issuesCold
+          }
+        }
+      : {})
   };
 }
 
-/**
- * Aggregates the Program HQ Portfolio State (Mode 2) across all enrolled Workspaces.
- * @param {string} programRoot
- * @param {{ hydration?: 'sync' | 'background' }} [options={}] Forwarded to {@link getWorkspaceBoardState}.
- * @returns {object}
- */
-export function getProgramPortfolioState(programRoot, options = {}) {
-  if (typeof programRoot !== 'string' || !programRoot.trim()) {
-    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
-  }
-  const hydration = resolveHydrationMode(options);
-  const root = normalizePath(programRoot);
-  const programFile = join(root, '.solony', 'program.json');
-  if (!existsSync(programFile)) {
-    throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
-  }
-
-  let program = readJsonSafe(programFile, null);
-  if (!program || typeof program !== 'object') {
-    const folderName = basename(root) || 'Program HQ';
-    program = {
-      schemaVersion: '0.2.0',
-      programId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'program-hq',
-      name: `${folderName} Program`,
-      objective: '',
-      workspaces: [],
-      crossWorkspaceDependencies: []
-    };
-    writeJsonAtomic(programFile, program);
-  }
-  const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
-
-  const workspaceRollups = enrolled.map((entry) => {
-    const wsPath = entry.path ? normalizePath(entry.path) : '';
-    const wsConfigPath = wsPath ? join(wsPath, '.solony', 'workspace.json') : '';
-    if (!wsPath || !existsSync(wsConfigPath)) {
-      return {
-        ...entry,
-        workspaceId: entry.workspaceId || basename(wsPath) || 'unknown',
-        name: entry.name || entry.workspaceId || basename(wsPath) || 'Unreachable Workspace',
-        path: wsPath || entry.path || '',
-        reachable: false,
-        activeWorkersCount: 0,
-        waitingForUserCount: 0,
-        isWorking: false,
-        board: null
-      };
-    }
-    const board = getWorkspaceBoardState(wsPath, { hydration });
-    const allActiveSessions = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
-    const activeWorkersCount = allActiveSessions.length;
-    const waitingForUserCount = allActiveSessions.filter(
-      (s) => s && !s.isWorking && Boolean(s.isWaitingForUser) && !Boolean(s.isSilenced)
-    ).length;
-    const isWorking = allActiveSessions.some((a) => Boolean(a.isWorking));
+function buildProgramWorkspaceRollup(entry, hydration) {
+  const wsPath = entry.path ? normalizePath(entry.path) : '';
+  const wsConfigPath = wsPath ? join(wsPath, '.solony', 'workspace.json') : '';
+  if (!wsPath || !existsSync(wsConfigPath)) {
     return {
       ...entry,
-      workspaceId: board.workspace?.workspaceId || entry.workspaceId || basename(wsPath),
-      name: board.workspace?.name || entry.name || entry.workspaceId || basename(wsPath),
-      path: wsPath,
-      reachable: true,
-      activeWorkersCount,
-      waitingForUserCount,
-      isWorking,
-      board
+      workspaceId: entry.workspaceId || basename(wsPath) || 'unknown',
+      name: entry.name || entry.workspaceId || basename(wsPath) || 'Unreachable Workspace',
+      path: wsPath || entry.path || '',
+      reachable: false,
+      activeWorkersCount: 0,
+      waitingForUserCount: 0,
+      isWorking: false,
+      board: null
     };
-  });
+  }
+  const board = getWorkspaceBoardState(wsPath, { hydration });
+  const allActiveSessions = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
+  const activeWorkersCount = allActiveSessions.length;
+  const waitingForUserCount = allActiveSessions.filter(
+    (s) => s && !s.isWorking && Boolean(s.isWaitingForUser) && !Boolean(s.isSilenced)
+  ).length;
+  const isWorking = allActiveSessions.some((a) => Boolean(a.isWorking));
+  return {
+    ...entry,
+    workspaceId: board.workspace?.workspaceId || entry.workspaceId || basename(wsPath),
+    name: board.workspace?.name || entry.name || entry.workspaceId || basename(wsPath),
+    path: wsPath,
+    reachable: true,
+    activeWorkersCount,
+    waitingForUserCount,
+    isWorking,
+    board
+  };
+}
 
+function finalizeProgramPortfolioState(root, program, workspaceRollups, hydration) {
   const totalActiveWorkers = workspaceRollups.reduce(
     (sum, w) => sum + (w && w.reachable ? (Number(w.activeWorkersCount) || 0) : 0),
     0
@@ -545,9 +546,112 @@ export function getProgramPortfolioState(programRoot, options = {}) {
       : [],
     archiveJobs,
     ...(hydration === 'background'
-      ? { hydrating: workspaceRollups.some((w) => Boolean(w && w.board && w.board.hydrating)) }
+      ? {
+          hydrating: workspaceRollups.some((w) => Boolean(w && w.board && w.board.hydrating)),
+          hydrationDetails: {
+            git: workspaceRollups.some((w) => Boolean(w && w.board && w.board.hydrationDetails && w.board.hydrationDetails.git)),
+            issues: workspaceRollups.some((w) => Boolean(w && w.board && w.board.hydrationDetails && w.board.hydrationDetails.issues))
+          }
+        }
       : {})
   };
+}
+
+function readProgramManifestForPortfolio(programRoot) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  const root = normalizePath(programRoot);
+  const programFile = join(root, '.solony', 'program.json');
+  if (!existsSync(programFile)) {
+    throw new Error(`CRITICAL: program.json not found at '${programFile}'.`);
+  }
+  let program = readJsonSafe(programFile, null);
+  if (!program || typeof program !== 'object') {
+    const folderName = basename(root) || 'Program HQ';
+    program = {
+      schemaVersion: '0.2.0',
+      programId: folderName.toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'program-hq',
+      name: `${folderName} Program`,
+      objective: '',
+      workspaces: [],
+      crossWorkspaceDependencies: []
+    };
+    writeJsonAtomic(programFile, program);
+  }
+  return { root, program };
+}
+
+/**
+ * Aggregates the Program HQ Portfolio State (Mode 2) across all enrolled Workspaces.
+ * @param {string} programRoot
+ * @param {{ hydration?: 'sync' | 'background', onProgress?: (stage: object) => void }} [options={}] Forwarded to {@link getWorkspaceBoardState}.
+ * @returns {object}
+ */
+export function getProgramPortfolioState(programRoot, options = {}) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  const hydration = resolveHydrationMode(options);
+  const { root, program } = readProgramManifestForPortfolio(programRoot);
+  const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+
+  const workspaceRollups = enrolled.map((entry, idx) => {
+    const wsPath = entry.path ? normalizePath(entry.path) : '';
+    const displayName = entry.name || entry.workspaceId || basename(wsPath) || 'Workspace';
+    if (onProgress) {
+      onProgress({
+        phase: 'workspaces',
+        label: `Loading workspace ${idx + 1}/${enrolled.length}: ${displayName}…`,
+        detail: displayName,
+        workspaceIndex: idx + 1,
+        workspaceTotal: enrolled.length,
+        workspaceName: displayName
+      });
+    }
+    return buildProgramWorkspaceRollup(entry, hydration);
+  });
+
+  return finalizeProgramPortfolioState(root, program, workspaceRollups, hydration);
+}
+
+/**
+ * Async variant of {@link getProgramPortfolioState} that yields to the event loop between
+ * enrolled workspaces so concurrent `/api/loading-status` polls can report live per-workspace progress.
+ * @param {string} programRoot
+ * @param {{ hydration?: 'sync' | 'background', onProgress?: (stage: object) => void }} [options={}]
+ * @returns {Promise<object>}
+ */
+export async function getProgramPortfolioStateAsync(programRoot, options = {}) {
+  if (typeof programRoot !== 'string' || !programRoot.trim()) {
+    throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
+  }
+  const hydration = resolveHydrationMode(options);
+  const { root, program } = readProgramManifestForPortfolio(programRoot);
+  const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+
+  const workspaceRollups = [];
+  for (let idx = 0; idx < enrolled.length; idx += 1) {
+    const entry = enrolled[idx];
+    const wsPath = entry.path ? normalizePath(entry.path) : '';
+    const displayName = entry.name || entry.workspaceId || basename(wsPath) || 'Workspace';
+    if (onProgress) {
+      onProgress({
+        phase: 'workspaces',
+        label: `Loading workspace ${idx + 1}/${enrolled.length}: ${displayName}…`,
+        detail: displayName,
+        workspaceIndex: idx + 1,
+        workspaceTotal: enrolled.length,
+        workspaceName: displayName
+      });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    workspaceRollups.push(buildProgramWorkspaceRollup(entry, hydration));
+  }
+
+  return finalizeProgramPortfolioState(root, program, workspaceRollups, hydration);
 }
 
 /**
