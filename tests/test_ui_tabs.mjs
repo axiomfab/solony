@@ -6640,3 +6640,42 @@ test('UI Visual Refresh (#143): Obsidian-Teal theme, flat hairline Issues list, 
   assert.throws(() => renderActiveWorkerButton(Number.NaN, []), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderIssueStatusIconSvg('unknown-state'), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('Typography Standardization (#145) - Happy Path: enforces strictly 2 font-size tokens across UI CSS and inline styles', () => {
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  const tabsCss = fs.readFileSync(path.join(uiDir, 'tabs.css'), 'utf8');
+
+  // 1. :root defines strictly --font-size-normal: 13px and --font-size-small: 11px
+  assert.match(stylesCss, /--font-size-normal:\s*13px;/);
+  assert.match(stylesCss, /--font-size-small:\s*11px;/);
+  const rootMatch = stylesCss.match(/:root\s*\{([^}]*)\}/s);
+  assert.ok(rootMatch, ':root block must exist in styles.css');
+  const customFontVars = [...rootMatch[1].matchAll(/(--font-size-[a-z0-9-]+)\s*:/gi)].map((m) => m[1]);
+  assert.deepEqual(customFontVars.sort(), ['--font-size-normal', '--font-size-small']);
+
+  // 2. Every font-size declaration in CSS and UI JS files uses only var(--font-size-normal) or var(--font-size-small)
+  const uiFiles = ['styles.css', 'tabs.css', 'app.js', 'modals.js', 'cards.js'];
+  const allowedValues = new Set(['var(--font-size-normal)', 'var(--font-size-small)']);
+  const violations = [];
+
+  for (const fileName of uiFiles) {
+    const content = fs.readFileSync(path.join(uiDir, fileName), 'utf8');
+    const lines = content.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      const matches = [...line.matchAll(/\bfont-size\s*:\s*([^;}"']+)/gi)];
+      for (const m of matches) {
+        const val = m[1].trim();
+        if (!allowedValues.has(val)) {
+          violations.push(`${fileName}:${index + 1}: font-size: ${val}`);
+        }
+      }
+    });
+  }
+
+  assert.deepEqual(violations, [], `Found non-standard font-size declarations:\n${violations.join('\n')}`);
+  assert.match(stylesCss, /font-size:\s*var\(--font-size-normal\)/);
+  assert.match(stylesCss, /font-size:\s*var\(--font-size-small\)/);
+  assert.match(tabsCss, /font-size:\s*var\(--font-size-normal\)/);
+  assert.match(tabsCss, /font-size:\s*var\(--font-size-small\)/);
+});

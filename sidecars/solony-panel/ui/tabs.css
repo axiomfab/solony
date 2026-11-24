@@ -20,7 +20,7 @@
   border-radius: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--font-size-normal);
   font-weight: 500;
   cursor: pointer;
   transition: color 0.14s ease, border-color 0.14s ease;
@@ -44,7 +44,7 @@
   height: 16px;
   padding: 0 5px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--font-size-small);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   background: rgba(255, 255, 255, 0.06);
