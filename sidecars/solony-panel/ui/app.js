@@ -75,7 +75,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge } = window.SolonyCards;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
   const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -438,7 +438,11 @@
   }
 
   function computeStateSignature(state) {
+    const workerOverlaySig = typeof computeWorkerIssuesOverlaySignature === 'function'
+      ? computeWorkerIssuesOverlaySignature(Array.isArray(state?.atomicProjects) ? state.atomicProjects : [])
+      : '';
     return JSON.stringify(state)
+      + '|' + workerOverlaySig
       + '|' + issuesTabState.version
       + '|' + issuesTabState.openItems.length
       + '|' + issuesTabState.closedItems.length
