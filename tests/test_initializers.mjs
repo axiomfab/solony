@@ -237,6 +237,8 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
   assert.match(html, /value="ENG"/);
   assert.match(html, /value="Solony"/);
   assert.match(html, /id="inp-ws-linear-sync" checked/);
+  assert.match(html, /class="badge badge-wip"[^>]*>WIP<\/span>/);
+  assert.match(html, /class="modal-wip-note"[^>]*>[\s\S]*Work in progress:/);
 
   assert.throws(() => buildWorkspaceSettingsForm(null), { name: 'TypeError', message: /CRITICAL: workspace/ });
   assert.throws(() => buildWorkspaceSettingsForm({ name: '' }), { name: 'TypeError', message: /CRITICAL: workspace\.name/ });
