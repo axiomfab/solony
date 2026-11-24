@@ -6597,7 +6597,7 @@ test('UI Visual Refresh (#143): Obsidian-Teal theme, flat hairline Issues list, 
       { number: 143, title: 'Visual refresh', state: 'OPEN', type: 'bug', labels: ['bug', 'P1'] }
     ]
   });
-  assert.match(bundleHtml, /class="issue-bundle-icon"/);
+  assert.match(bundleHtml, /class="issue-bundle-icon\b/);
   assert.match(bundleHtml, /<span class="inline-pill issue-bundle-pill"[^>]*>ui-visual-refresh<\/span>/);
   assert.doesNotMatch(bundleHtml, /<span class="inline-pill issue-bundle-pill"[^>]*>bundle:ui-visual-refresh<\/span>/);
 
@@ -7167,4 +7167,112 @@ test('Compact [⇅] button and 2-part Group By / Order By drawer on Issues tab (
   assert.throws(() => sortIssueEntriesByOrder([], /** @type {any} */ ('bogus')), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => groupOpenIssuesByMode(/** @type {any} */ (null), 'wave'), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => groupOpenIssuesByMode([], /** @type {any} */ ('bogus')), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+test('Bundle layers icon collapse/expand toggle & fanned-to-dense animation (#151) - Happy Path & Failure Paths', () => {
+  const {
+    resolveInitialCollapsedIssueBundles,
+    persistCollapsedIssueBundles,
+    renderIssueBundleRow,
+    renderWorkspaceTabPanel
+  } = globalThis.SolonyCards;
+
+  // 1. Storage helpers: default empty Set, per-workspace isolation, normalization, corrupted JSON fallback
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, v)
+  };
+  assert.deepEqual(Array.from(resolveInitialCollapsedIssueBundles(null, 'ws-a')), []);
+  assert.deepEqual(Array.from(resolveInitialCollapsedIssueBundles(mockStorage, 'ws-a')), []);
+
+  const savedWsA = persistCollapsedIssueBundles(mockStorage, new Set([' UI-Polish ', 'auth-flow']), 'ws-a');
+  assert.deepEqual(Array.from(savedWsA).sort(), ['auth-flow', 'ui-polish']);
+  assert.deepEqual(Array.from(resolveInitialCollapsedIssueBundles(mockStorage, 'ws-a')).sort(), ['auth-flow', 'ui-polish']);
+  assert.deepEqual(Array.from(resolveInitialCollapsedIssueBundles(mockStorage, 'ws-b')), []);
+
+  store.set('solony.collapsedIssueBundles:ws-corrupt', '{bad-json');
+  assert.deepEqual(Array.from(resolveInitialCollapsedIssueBundles(mockStorage, 'ws-corrupt')), []);
+
+  // 2. renderIssueBundleRow default expanded state: clickable 3-path SVG button, no chevron, sublist visible
+  const bundleGroup = {
+    isBundleGroup: true,
+    bundle: 'ui-polish',
+    title: 'UI Polish',
+    recommendedModel: 'hydrogen',
+    completedCount: 1,
+    totalCount: 3,
+    items: [
+      { number: 132, title: 'First member', state: 'OPEN' },
+      { number: 135, title: 'Second member', state: 'OPEN' }
+    ]
+  };
+  const expandedHtml = renderIssueBundleRow(bundleGroup);
+  assert.match(expandedHtml, /class="roadmap-group issue-group issue-bundle-group"\s+data-issue-bundle-group="ui-polish"/);
+  assert.match(expandedHtml, /<button[^>]*class="icon-btn issue-bundle-toggle-btn"[^>]*data-toggle-issue-bundle="ui-polish"[^>]*aria-expanded="true"[^>]*title="Collapse bundle"/);
+  assert.match(expandedHtml, /class="issue-bundle-icon bundle-stack-icon"/);
+  assert.match(expandedHtml, /class="bundle-layer bundle-layer-top"/);
+  assert.match(expandedHtml, /class="bundle-layer bundle-layer-mid"/);
+  assert.match(expandedHtml, /class="bundle-layer bundle-layer-bot"/);
+  assert.doesNotMatch(expandedHtml, /data-toggle-issue-bundle="ui-polish"[^>]*>[▾▸]/);
+  assert.match(expandedHtml, /id="issue-bundle-sublist-ui-polish" class="roadmap-sublist issue-bundle-sublist">/);
+
+  // 3. renderIssueBundleRow collapsed state: is-collapsed class, aria-expanded="false", hidden sublist, header metadata preserved
+  const collapsedHtml = renderIssueBundleRow(bundleGroup, {
+    collapsedIssueBundles: new Set(['ui-polish'])
+  });
+  assert.match(collapsedHtml, /class="roadmap-group issue-group issue-bundle-group is-collapsed"\s+data-issue-bundle-group="ui-polish"/);
+  assert.match(collapsedHtml, /data-toggle-issue-bundle="ui-polish"[^>]*aria-expanded="false"[^>]*title="Expand bundle"/);
+  assert.match(collapsedHtml, /id="issue-bundle-sublist-ui-polish" class="roadmap-sublist issue-bundle-sublist hidden" hidden aria-hidden="true"/);
+  assert.match(collapsedHtml, /UI Polish/);
+  assert.match(collapsedHtml, /class="inline-pill issue-bundle-pill"[^>]*>ui-polish<\/span>/);
+  assert.match(collapsedHtml, /#132/);
+  assert.match(collapsedHtml, /#135/);
+  assert.match(collapsedHtml, /1\/3/);
+  assert.match(collapsedHtml, /data-new-sess-bundle="ui-polish"/);
+
+  // 4. renderWorkspaceTabPanel threads collapsedIssueBundles down to bundle rows
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        workspaceId: 'ws-a',
+        name: 'Solony',
+        issues: [
+          { number: 132, title: 'First member', state: 'OPEN', labels: ['enhancement', 'P2', 'bundle:ui-polish'] },
+          { number: 135, title: 'Second member', state: 'OPEN', labels: ['enhancement', 'P2', 'bundle:ui-polish'] }
+        ]
+      }
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      collapsedIssueBundles: new Set(['ui-polish'])
+    }
+  );
+  assert.match(panelHtml, /data-issue-bundle-group="ui-polish"/);
+  assert.match(panelHtml, /issue-bundle-group is-collapsed/);
+  assert.match(panelHtml, /data-toggle-issue-bundle="ui-polish"[^>]*aria-expanded="false"/);
+
+  // 5. CSS & app.js wiring checks
+  const testRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const cssSrc = fs.readFileSync(path.join(testRepoRoot, 'sidecars', 'solony-panel', 'ui', 'styles.css'), 'utf8');
+  assert.match(cssSrc, /\.bundle-stack-icon\s+\.bundle-layer\s*\{[\s\S]*?transition:\s*transform 200ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/);
+  assert.match(cssSrc, /translateY\(2\.1px\)/);
+  assert.match(cssSrc, /translateY\(-1\.8px\)/);
+  assert.match(cssSrc, /fill-opacity:\s*0\.18/);
+
+  const appSrc = fs.readFileSync(path.join(testRepoRoot, 'sidecars', 'solony-panel', 'ui', 'app.js'), 'utf8');
+  assert.match(appSrc, /resolveInitialCollapsedIssueBundles/);
+  assert.match(appSrc, /persistCollapsedIssueBundles/);
+  assert.match(appSrc, /\[data-toggle-issue-bundle\]/);
+
+  // 6. Failure paths (2+ per exported helper & option)
+  assert.throws(() => resolveInitialCollapsedIssueBundles(/** @type {any} */ ({}), 'ws-a'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveInitialCollapsedIssueBundles(null, /** @type {any} */ (123)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistCollapsedIssueBundles(/** @type {any} */ ({}), new Set()), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistCollapsedIssueBundles(null, /** @type {any} */ ('ui-polish')), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistCollapsedIssueBundles(null, /** @type {any} */ ([123])), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistCollapsedIssueBundles(null, new Set(), /** @type {any} */ (456)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueBundleRow(bundleGroup, { collapsedIssueBundles: /** @type {any} */ (['ui-polish']) }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderWorkspaceTabPanel({ workspace: { name: 'Solony', issues: [] } }, { activeTab: 'issues', scratchExpanded: false, collapsedIssueBundles: /** @type {any} */ ('bad') }), { name: 'TypeError', message: /CRITICAL:/ });
 });

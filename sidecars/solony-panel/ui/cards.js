@@ -13,7 +13,7 @@
   const MAXIMIZE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
   const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
-  const BUNDLE_LAYERS_SVG = `<svg class="issue-bundle-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z"/><path d="M2.25 8 8 11l5.75-3"/><path d="M2.25 10.75 8 13.75l5.75-3"/></svg>`;
+  const BUNDLE_LAYERS_SVG = `<svg class="issue-bundle-icon bundle-stack-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="bundle-layer bundle-layer-top" d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z"/><path class="bundle-layer bundle-layer-mid" d="M2.25 8 8 11l5.75-3"/><path class="bundle-layer bundle-layer-bot" d="M2.25 10.75 8 13.75l5.75-3"/></svg>`;
   const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"/></svg>';
 
   function getAiModelSvg() {
@@ -507,6 +507,80 @@
         storage.setItem(`${ISSUES_SECTIONS_STORAGE_KEY}:${trimmedWsId}`, serialized);
       }
       storage.setItem(ISSUES_SECTIONS_STORAGE_KEY, serialized);
+    }
+    return normalized;
+  }
+
+  const COLLAPSED_ISSUE_BUNDLES_STORAGE_KEY = 'solony.collapsedIssueBundles';
+
+  /**
+   * Resolves the initial set of collapsed issue bundle slugs from localStorage (per workspace).
+   * Bundles are expanded by default when no persisted collapsed slugs exist.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {Set<string>}
+   */
+  function resolveInitialCollapsedIssueBundles(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (!storage) return new Set();
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const storageKey = trimmedWsId
+      ? `${COLLAPSED_ISSUE_BUNDLES_STORAGE_KEY}:${trimmedWsId}`
+      : COLLAPSED_ISSUE_BUNDLES_STORAGE_KEY;
+    const raw = storage.getItem(storageKey);
+    if (typeof raw !== 'string' || !raw.trim()) return new Set();
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return new Set();
+      const slugs = parsed
+        .filter((s) => typeof s === 'string')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      return new Set(slugs);
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
+   * Persists the collapsed issue bundle slugs into localStorage (per workspace) and returns the normalized Set.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {Set<string>|Array<string>} collapsedBundles
+   * @param {string|null} [workspaceId=null]
+   * @returns {Set<string>}
+   */
+  function persistCollapsedIssueBundles(storage, collapsedBundles, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!(collapsedBundles instanceof Set) && !Array.isArray(collapsedBundles)) {
+      throw new TypeError('CRITICAL: collapsedBundles must be a Set or Array of bundle slugs.');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+
+    const normalized = new Set();
+    for (const entry of collapsedBundles) {
+      if (typeof entry !== 'string') {
+        throw new TypeError('CRITICAL: every collapsed bundle slug must be a string.');
+      }
+      const slug = entry.trim().toLowerCase();
+      if (slug) normalized.add(slug);
+    }
+    if (storage) {
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      const storageKey = trimmedWsId
+        ? `${COLLAPSED_ISSUE_BUNDLES_STORAGE_KEY}:${trimmedWsId}`
+        : COLLAPSED_ISSUE_BUNDLES_STORAGE_KEY;
+      storage.setItem(storageKey, JSON.stringify(Array.from(normalized).sort()));
     }
     return normalized;
   }
@@ -4779,8 +4853,18 @@
     if (opts.availableModels !== undefined && !Array.isArray(opts.availableModels)) {
       throw new TypeError('CRITICAL: opts.availableModels must be an Array when provided.');
     }
+    if (opts.collapsedIssueBundles !== undefined && opts.collapsedIssueBundles !== null && !(opts.collapsedIssueBundles instanceof Set)) {
+      throw new TypeError('CRITICAL: opts.collapsedIssueBundles must be a Set when provided.');
+    }
 
     const slug = bundleGroup.bundle.trim().toLowerCase();
+    const collapsedSet = opts.collapsedIssueBundles instanceof Set ? opts.collapsedIssueBundles : new Set();
+    const isCollapsed = collapsedSet.has(slug);
+    const isExpanded = !isCollapsed;
+    const groupCollapsedCls = isCollapsed ? ' is-collapsed' : '';
+    const sublistId = `issue-bundle-sublist-${escapeHtml(slug)}`;
+    const toggleTitle = isCollapsed ? 'Expand bundle' : 'Collapse bundle';
+    const toggleAriaLabel = isCollapsed ? `Expand bundle ${slug}` : `Collapse bundle ${slug}`;
     const availableModels = Array.isArray(opts.availableModels) ? opts.availableModels : [];
     const pendingLaunchSet = opts.pendingIssueNumbers || new Set();
 
@@ -4842,13 +4926,13 @@
       bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
     }
 
-    const subRowsHtml = `<div class="roadmap-sublist issue-bundle-sublist">${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;
+    const subRowsHtml = `<div id="${sublistId}" class="roadmap-sublist issue-bundle-sublist${isCollapsed ? ' hidden' : ''}"${isCollapsed ? ' hidden aria-hidden="true"' : ''}>${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;
 
     return `
-      <div class="roadmap-group issue-group issue-bundle-group" data-issue-bundle-group="${escapeHtml(slug)}">
+      <div class="roadmap-group issue-group issue-bundle-group${groupCollapsedCls}" data-issue-bundle-group="${escapeHtml(slug)}">
         <div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${escapeHtml(slug)}">
           <div class="roadmap-left">
-            ${BUNDLE_LAYERS_SVG}
+            <button type="button" class="icon-btn issue-bundle-toggle-btn" data-toggle-issue-bundle="${escapeHtml(slug)}" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="${sublistId}" aria-label="${escapeHtml(toggleAriaLabel)}" title="${escapeHtml(toggleTitle)}">${BUNDLE_LAYERS_SVG}</button>
             <span class="roadmap-title" title="${escapeHtml(bundleTooltip)}">${escapeHtml(displayTitle)}</span>
             <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">${escapeHtml(slug)}</span>
             ${memberLinksHtml}${overflowCount}
@@ -5005,6 +5089,7 @@
 
     const rowOpts = {
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
+      collapsedIssueBundles: opts.collapsedIssueBundles instanceof Set ? opts.collapsedIssueBundles : new Set(),
       pendingIssueNumbers: opts.pendingIssueNumbers,
       pendingIssueStateNums: opts.pendingIssueStateNums,
       pendingIssueUpdateNums: opts.pendingIssueUpdateNums,
@@ -5170,6 +5255,10 @@
       const availableModels = Array.isArray(viewOpts.availableModels)
         ? viewOpts.availableModels
         : (Array.isArray(state.availableModels) ? state.availableModels : []);
+      if (viewOpts.collapsedIssueBundles !== undefined && viewOpts.collapsedIssueBundles !== null && !(viewOpts.collapsedIssueBundles instanceof Set)) {
+        throw new TypeError('CRITICAL: viewOpts.collapsedIssueBundles must be a Set when provided.');
+      }
+      const collapsedIssueBundles = viewOpts.collapsedIssueBundles instanceof Set ? viewOpts.collapsedIssueBundles : new Set();
       const expandedIssues = viewOpts.expandedIssues instanceof Set ? viewOpts.expandedIssues : new Set();
       const pendingIssueNumbers = viewOpts.pendingIssueNumbers;
       const pendingIssueStateNums = viewOpts.pendingIssueStateNums instanceof Set ? viewOpts.pendingIssueStateNums : new Set();
@@ -5268,6 +5357,7 @@
         subsections: issueGrouping.hasGroups ? issueGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
+        collapsedIssueBundles,
         pendingIssueNumbers,
         pendingIssueStateNums,
         pendingIssueUpdateNums,
@@ -5971,6 +6061,8 @@
     groupOpenIssuesByMode,
     resolveInitialIssuesSectionState,
     persistIssuesSectionState,
+    resolveInitialCollapsedIssueBundles,
+    persistCollapsedIssueBundles,
     renderIssuesSortSelect,
     BUILTIN_ISSUE_VIEWS,
     resolveWorkspaceIssueViews,

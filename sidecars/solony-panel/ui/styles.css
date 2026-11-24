@@ -3149,15 +3149,60 @@ button.issue-worker-badge.is-working:hover {
   padding: 0;
 }
 
-/* #114, #143: Issue Bundling (bundle:<slug>) — neutral monochrome header & hairline rail */
+/* #114, #143, #151: Issue Bundling (bundle:<slug>) — neutral monochrome header, hairline rail & animated stack toggle */
+.issue-bundle-toggle-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.issue-bundle-toggle-btn:hover {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.28);
+}
+
 .issue-bundle-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 14px;
   height: 14px;
-  color: #94a3b8;
+  color: inherit;
   flex-shrink: 0;
+}
+
+.issue-bundle-toggle-btn .bundle-stack-icon,
+.bundle-stack-icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.5;
+  overflow: visible;
+}
+
+.bundle-stack-icon .bundle-layer {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), fill-opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bundle-stack-icon .bundle-layer-top {
+  fill: currentColor;
+  fill-opacity: 0;
+}
+
+.issue-bundle-group.is-collapsed .bundle-stack-icon .bundle-layer-top,
+.issue-bundle-toggle-btn[aria-expanded="false"] .bundle-stack-icon .bundle-layer-top {
+  transform: translateY(2.1px);
+  fill: currentColor;
+  fill-opacity: 0.18;
+}
+
+.issue-bundle-group.is-collapsed .bundle-stack-icon .bundle-layer-bot,
+.issue-bundle-toggle-btn[aria-expanded="false"] .bundle-stack-icon .bundle-layer-bot {
+  transform: translateY(-1.8px);
 }
 
 .issue-bundle-pill {
