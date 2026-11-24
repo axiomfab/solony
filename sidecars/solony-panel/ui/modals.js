@@ -1938,6 +1938,10 @@
       <div class="modal-section" style="margin-top:12px">
         <div class="modal-section-header">
           <span class="modal-section-title">Linear Project Binding (Optional)</span>
+          <span class="badge badge-wip" title="Work in Progress">WIP</span>
+        </div>
+        <div class="modal-wip-note">
+          Work in progress: Linear integration is still evolving; binding currently stores workspace metadata and agent sync hints only.
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div class="form-group" style="min-width:0">
