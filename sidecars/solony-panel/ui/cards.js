@@ -3996,6 +3996,56 @@
   }
 
   /**
+   * Renders the on-demand "Load more (showing X of Y)" pagination control for an Issues section.
+   * Returns an empty string when no additional issues remain to load.
+   * @param {{
+   *   sectionKey: string,
+   *   shownCount: number,
+   *   totalCount: number,
+   *   hasMore?: boolean,
+   *   hasMoreRemote?: boolean,
+   *   isLoading?: boolean,
+   *   isExpanded?: boolean
+   * }} opts
+   * @returns {string}
+   */
+  function renderIssuesLoadMoreButton(opts) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (typeof opts.sectionKey !== 'string' || !opts.sectionKey.trim()) {
+      throw new TypeError('CRITICAL: opts.sectionKey must be a non-empty string.');
+    }
+    if (typeof opts.shownCount !== 'number' || !Number.isInteger(opts.shownCount) || opts.shownCount < 0) {
+      throw new TypeError('CRITICAL: opts.shownCount must be a non-negative integer.');
+    }
+    if (typeof opts.totalCount !== 'number' || !Number.isInteger(opts.totalCount) || opts.totalCount < 0) {
+      throw new TypeError('CRITICAL: opts.totalCount must be a non-negative integer.');
+    }
+    if (opts.isLoading !== undefined && typeof opts.isLoading !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.isLoading must be a boolean when provided.');
+    }
+    const hasMore = opts.hasMore !== undefined
+      ? Boolean(opts.hasMore)
+      : (opts.shownCount < opts.totalCount || Boolean(opts.hasMoreRemote));
+    if (!hasMore) return '';
+
+    const safeKey = escapeHtml(opts.sectionKey.trim());
+    const isLoading = Boolean(opts.isLoading);
+    const isExpanded = opts.isExpanded !== undefined ? Boolean(opts.isExpanded) : true;
+    const hiddenCls = isExpanded ? '' : ' hidden';
+    const effectiveTotal = Math.max(opts.totalCount, opts.shownCount);
+    const label = isLoading
+      ? `Loading more… (showing ${opts.shownCount} of ${effectiveTotal})`
+      : `Load more (showing ${opts.shownCount} of ${effectiveTotal})`;
+    return `
+      <div class="issues-load-more-row${hiddenCls}" data-issues-load-more-row="${safeKey}">
+        <button type="button" class="btn btn-ghost issues-load-more-btn" data-load-more-issues="${safeKey}" ${isLoading ? 'disabled' : ''}>${escapeHtml(label)}</button>
+      </div>
+    `;
+  }
+
+  /**
    * Renders a collapsible Issues section (`open` or `completed`) with a header count and `.issues-list`.
    *
    * @param {{
@@ -4037,6 +4087,10 @@
       throw new TypeError('CRITICAL: opts.subsections must be an Array when provided.');
     }
 
+    if (opts.pagination !== undefined && opts.pagination !== null && (typeof opts.pagination !== 'object' || Array.isArray(opts.pagination))) {
+      throw new TypeError('CRITICAL: opts.pagination must be a plain object when provided.');
+    }
+
     const rowOpts = {
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
       pendingIssueNumbers: opts.pendingIssueNumbers,
@@ -4075,6 +4129,22 @@
       bodyHtml = `<div id="${listId}" class="roadmap-list issues-list${listHiddenCls}">${rowsHtml}</div>`;
     }
 
+    const loadMoreHtml = (opts.pagination && opts.pagination.hasMore)
+      ? renderIssuesLoadMoreButton({
+          sectionKey: sectionKey.trim(),
+          shownCount: typeof opts.pagination.shownCount === 'number' && Number.isInteger(opts.pagination.shownCount)
+            ? opts.pagination.shownCount
+            : (loadedCount !== null ? loadedCount : items.length),
+          totalCount: typeof opts.pagination.totalCount === 'number' && Number.isInteger(opts.pagination.totalCount)
+            ? opts.pagination.totalCount
+            : displayCount,
+          hasMore: Boolean(opts.pagination.hasMore),
+          hasMoreRemote: Boolean(opts.pagination.hasMoreRemote),
+          isLoading: Boolean(opts.pagination.isLoading),
+          isExpanded
+        })
+      : '';
+
     return `
       <section class="roadmap-section issues-section${sectionCollapsedCls}" data-issues-section="${safeKey}">
         <button type="button" class="roadmap-section-header" data-toggle-issues-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
@@ -4083,6 +4153,7 @@
           <span class="roadmap-section-count"${countBadgeTitleAttr}>${countBadgeText}</span>
         </button>
         ${bodyHtml}
+        ${loadMoreHtml}
       </section>
     `;
   }
@@ -4116,7 +4187,8 @@
       const openExpanded = typeof issuesSections.openExpanded === 'boolean' ? issuesSections.openExpanded : true;
       const completedExpanded = typeof issuesSections.completedExpanded === 'boolean' ? issuesSections.completedExpanded : false;
 
-      const rawIssues = Array.isArray(ws.issues) ? ws.issues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
+      const sourceIssues = Array.isArray(viewOpts.issuesList) ? viewOpts.issuesList : ws.issues;
+      const rawIssues = Array.isArray(sourceIssues) ? sourceIssues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
       const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
       const allNumbersSet = new Set(rawIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
       const topLevelIssues = rawIssues
@@ -4144,6 +4216,10 @@
       const pendingIssueUpdateNums = viewOpts.pendingIssueUpdateNums instanceof Set ? viewOpts.pendingIssueUpdateNums : new Set();
       const openIssuePickerKey = typeof viewOpts.openIssuePickerKey === 'string' ? viewOpts.openIssuePickerKey : null;
       const isRefreshingIssues = Boolean(viewOpts.isRefreshingIssues);
+      const isLoadingIssuesInitial = Boolean(viewOpts.isLoadingIssuesInitial);
+      const issuesPagination = (viewOpts.issuesPagination && typeof viewOpts.issuesPagination === 'object' && !Array.isArray(viewOpts.issuesPagination))
+        ? viewOpts.issuesPagination
+        : null;
       const repoWebUrl = typeof ws.repoWebUrl === 'string' && ws.repoWebUrl.trim() ? ws.repoWebUrl.trim().replace(/\/+$/, '') : '';
       const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
       const repoHintHtml = repoWebUrl
@@ -4155,17 +4231,33 @@
       const issuesMeta = (ws.issuesMeta && typeof ws.issuesMeta === 'object' && !Array.isArray(ws.issuesMeta))
         ? ws.issuesMeta
         : null;
-      const openTotalCount = (issuesMeta && issuesMeta.openTruncated && Number.isInteger(issuesMeta.openCount))
-        ? issuesMeta.openCount
-        : rawOpenIssues.length;
-      const openLoadedCount = (issuesMeta && issuesMeta.openTruncated) ? rawOpenIssues.length : undefined;
-      const closedTotalCount = (issuesMeta && issuesMeta.closedTruncated && Number.isInteger(issuesMeta.closedCount))
-        ? issuesMeta.closedCount
-        : closedIssues.length;
-      const closedLoadedCount = (issuesMeta && issuesMeta.closedTruncated) ? closedIssues.length : undefined;
-      const headerTotalCount = (issuesMeta && (issuesMeta.openTruncated || issuesMeta.closedTruncated) && Number.isInteger(issuesMeta.openCount) && Number.isInteger(issuesMeta.closedCount))
-        ? (issuesMeta.openCount + issuesMeta.closedCount)
-        : topLevelIssues.length;
+      const openPag = issuesPagination && issuesPagination.open && typeof issuesPagination.open === 'object'
+        ? issuesPagination.open
+        : null;
+      const closedPag = issuesPagination && issuesPagination.closed && typeof issuesPagination.closed === 'object'
+        ? issuesPagination.closed
+        : null;
+      const openTotalCount = (openPag && Number.isInteger(openPag.totalCount))
+        ? Math.max(openPag.totalCount, rawOpenIssues.length)
+        : ((issuesMeta && issuesMeta.openTruncated && Number.isInteger(issuesMeta.openCount))
+            ? issuesMeta.openCount
+            : rawOpenIssues.length);
+      const openLoadedCount = (openPag && openPag.hasMore) || (issuesMeta && issuesMeta.openTruncated)
+        ? rawOpenIssues.length
+        : undefined;
+      const closedTotalCount = (closedPag && Number.isInteger(closedPag.totalCount))
+        ? Math.max(closedPag.totalCount, closedIssues.length)
+        : ((issuesMeta && issuesMeta.closedTruncated && Number.isInteger(issuesMeta.closedCount))
+            ? issuesMeta.closedCount
+            : closedIssues.length);
+      const closedLoadedCount = (closedPag && closedPag.hasMore) || (issuesMeta && issuesMeta.closedTruncated)
+        ? closedIssues.length
+        : undefined;
+      const headerTotalCount = (openPag || closedPag)
+        ? (openTotalCount + closedTotalCount)
+        : ((issuesMeta && (issuesMeta.openTruncated || issuesMeta.closedTruncated) && Number.isInteger(issuesMeta.openCount) && Number.isInteger(issuesMeta.closedCount))
+            ? (issuesMeta.openCount + issuesMeta.closedCount)
+            : topLevelIssues.length);
 
       const bundledOpenEntries = groupOpenIssuesIntoBundles(rawOpenIssues, topLevelIssues);
       const openEntries = issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries;
@@ -4177,6 +4269,7 @@
         items: openEntries,
         totalCount: openTotalCount,
         loadedCount: openLoadedCount,
+        pagination: openPag ? { ...openPag, shownCount: rawOpenIssues.length, totalCount: openTotalCount } : undefined,
         subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
@@ -4186,7 +4279,7 @@
         openIssuePickerKey,
         availableModels,
         repoWebUrl,
-        emptyHint: 'No open or in-progress issues'
+        emptyHint: isLoadingIssuesInitial ? 'Loading GitHub issues…' : 'No open or in-progress issues'
       });
       const completedSectionHtml = renderIssuesSection({
         sectionKey: 'completed',
@@ -4194,6 +4287,7 @@
         items: closedIssues,
         totalCount: closedTotalCount,
         loadedCount: closedLoadedCount,
+        pagination: closedPag ? { ...closedPag, shownCount: closedIssues.length, totalCount: closedTotalCount } : undefined,
         isExpanded: completedExpanded,
         expandedIssues,
         pendingIssueNumbers,
@@ -4202,7 +4296,7 @@
         openIssuePickerKey,
         availableModels,
         repoWebUrl,
-        emptyHint: 'No closed issues'
+        emptyHint: isLoadingIssuesInitial ? 'Loading closed issues…' : 'No closed issues'
       });
 
       return `
@@ -4883,6 +4977,7 @@
     renderActiveWorkerButton,
     renderIssuesWaveSubsection,
     renderIssuesSection,
+    renderIssuesLoadMoreButton,
     compareWaveValues,
     formatHydrationSummary,
     renderHydrationStatusBadge,

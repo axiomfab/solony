@@ -6,30 +6,39 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   DEFAULT_CLOSED_ISSUES_LIMIT,
+  DEFAULT_ISSUES_PAGE_SIZE,
   DEFAULT_OPEN_ISSUES_LIMIT,
+  GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY,
   GH_GRAPHQL_ISSUES_QUERY,
   GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY,
   GITHUB_ISSUE_STATE_REASONS,
+  MAX_ISSUES_PAGE_SIZE,
   assembleIssueHierarchy,
   categorizeIssue,
   clearGitHubIssuesCache,
   closeGitHubIssue,
   closeGitHubIssueAsync,
+  computeIssuesVersion,
   refreshGitHubIssuesInBackground,
   extractIssueReferences,
   fetchGitHubIssues,
+  fetchMoreGitHubIssuesAsync,
   getGitHubIssuesMeta,
+  getGitHubIssuesVersion,
   getRepoRemoteInfo,
   hasCachedGitHubIssues,
   isGitHubRateLimitError,
   normalizeIssueStateReason,
   normalizeSessionIssues,
+  paginateGitHubIssues,
   parseGitHubIssuesGraphQlPage,
   parseGitHubIssuesPayload,
   parseGitHubRemote,
   parseHttpHeadersAndBody,
   setGitHubIssueStateAsync
 } from '../src/core/github-issues.mjs';
+import { buildWorkspaceIssuesSummary, getWorkspaceBoardState } from '../src/core/portfolio-aggregator.mjs';
+import { initWorkspace } from '../src/core/initializers.mjs';
 
 function createTempDir(prefix = 'solony-test-issues-') {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -1264,6 +1273,237 @@ test('getGitHubIssuesMeta & fetch limit options (#139) - Failure Paths 1 & 2: in
     assert.throws(() => refreshGitHubIssuesInBackground(dir, { closedLimit: /** @type {any} */ ('50') }), {
       name: 'TypeError',
       message: /CRITICAL: options\.closedLimit must be a non-negative integer/
+    });
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('computeIssuesVersion & getGitHubIssuesVersion (#141) - Happy Path & Failure Paths', () => {
+  const sample = [
+    categorizeIssue({ number: 1, title: 'Alpha', state: 'OPEN', labels: ['bug'] }),
+    categorizeIssue({ number: 2, title: 'Beta', state: 'CLOSED', labels: [] })
+  ];
+  const v1 = computeIssuesVersion(sample);
+  const v1Again = computeIssuesVersion(sample);
+  assert.equal(v1, v1Again, 'version hash is deterministic');
+  assert.match(v1, /^v1:2:[0-9a-f]{12}$/);
+
+  const mutated = [
+    categorizeIssue({ number: 1, title: 'Alpha updated', state: 'OPEN', labels: ['bug'] }),
+    categorizeIssue({ number: 2, title: 'Beta', state: 'CLOSED', labels: [] })
+  ];
+  assert.notEqual(computeIssuesVersion(mutated), v1, 'title mutation changes version hash');
+
+  // Failure Path 1 & 2
+  assert.throws(() => computeIssuesVersion(/** @type {any} */ ('not-array')), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be an Array\./
+  });
+  assert.throws(() => computeIssuesVersion([], /** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: meta must be a plain object, null, or undefined\./
+  });
+  assert.throws(() => getGitHubIssuesVersion(/** @type {any} */ ('')), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => getGitHubIssuesVersion(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+});
+
+test('paginateGitHubIssues (#141) - Happy Path: paginates open/closed independently by page, cursor, and upToPage', () => {
+  const list = [];
+  for (let i = 1; i <= 120; i += 1) {
+    list.push(categorizeIssue({ number: i, title: `Open ${i}`, state: 'OPEN', labels: [] }));
+  }
+  for (let i = 121; i <= 195; i += 1) {
+    list.push(categorizeIssue({ number: i, title: `Closed ${i}`, state: 'CLOSED', labels: [] }));
+  }
+
+  const meta = {
+    openCount: 412,
+    closedCount: 75,
+    loadedOpenCount: 120,
+    loadedClosedCount: 75,
+    openTruncated: true,
+    closedTruncated: false
+  };
+
+  const pageAll = paginateGitHubIssues(list, { section: 'all', pageSize: DEFAULT_ISSUES_PAGE_SIZE, meta });
+  assert.equal(pageAll.open.items.length, 50);
+  assert.equal(pageAll.open.totalCount, 412);
+  assert.equal(pageAll.open.hasMore, true);
+  assert.equal(pageAll.open.nextCursor, 'o:50');
+  assert.equal(pageAll.closed.items.length, 50);
+  assert.equal(pageAll.closed.totalCount, 75);
+  assert.equal(pageAll.closed.hasMore, true);
+  assert.equal(pageAll.closed.nextCursor, 'o:50');
+  assert.match(pageAll.version, /^v1:195:/);
+
+  // Cursor pagination for closed page 2
+  const closedPage2 = paginateGitHubIssues(list, { section: 'completed', cursor: 'o:50', pageSize: 50, meta });
+  assert.equal(closedPage2.section, 'closed');
+  assert.equal(closedPage2.items.length, 25);
+  assert.equal(closedPage2.items[0].number, 171);
+  assert.equal(closedPage2.hasMore, false);
+  assert.equal(closedPage2.nextCursor, null);
+
+  // upToPage refresh returns cumulative 0..100
+  const cumulative = paginateGitHubIssues(list, { section: 'open', page: 2, pageSize: 50, upToPage: true, meta });
+  assert.equal(cumulative.items.length, 100);
+  assert.equal(cumulative.hasMore, true);
+  assert.equal(cumulative.nextCursor, 'o:100');
+});
+
+test('paginateGitHubIssues (#141) - Failure Paths 1 & 2: invalid issues, section, cursor, or pageSize throw TypeError', () => {
+  assert.throws(() => paginateGitHubIssues(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: issues must be an Array\./
+  });
+  assert.throws(() => paginateGitHubIssues([], { section: /** @type {any} */ ('bogus') }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.section must be one of/
+  });
+  assert.throws(() => paginateGitHubIssues([], { cursor: 'bad-cursor' }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.cursor must be a valid cursor string/
+  });
+  assert.throws(() => paginateGitHubIssues([], { pageSize: MAX_ISSUES_PAGE_SIZE + 1 }), {
+    name: 'TypeError',
+    message: /CRITICAL: options\.pageSize must be a positive integer/
+  });
+});
+
+test('fetchMoreGitHubIssuesAsync (#141) - Happy Path & Failure Paths: fetches next closed GraphQL page on demand and validates inputs', async () => {
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /closedIssues:\s*issues\(states:\s*\[CLOSED\][\s\S]*pageInfo\s*\{\s*hasNextPage\s+endCursor\s*\}/);
+  assert.match(GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY, /closedIssues:\s*issues\(states:\s*\[CLOSED\].*after:\s*\$after/);
+
+  clearGitHubIssuesCache();
+  const dir = createTempDir();
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'huge', webUrl: 'https://github.com/axiomfab/huge' };
+
+    await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      openLimit: 10,
+      closedLimit: 2,
+      execFileFn: (_cmd, _args, _opts, cb) => {
+        cb(null, JSON.stringify({
+          data: {
+            repository: {
+              openIssues: {
+                totalCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ number: 10, title: 'Open 10', state: 'OPEN', url: 'https://github.com/axiomfab/huge/issues/10', labels: { nodes: [] }, parent: null }]
+              },
+              closedIssues: {
+                totalCount: 4,
+                pageInfo: { hasNextPage: true, endCursor: 'CLOSED_CUR_1' },
+                nodes: [
+                  { number: 1, title: 'Closed 1', state: 'CLOSED', url: 'https://github.com/axiomfab/huge/issues/1', labels: { nodes: [] }, parent: null },
+                  { number: 2, title: 'Closed 2', state: 'CLOSED', url: 'https://github.com/axiomfab/huge/issues/2', labels: { nodes: [] }, parent: null }
+                ]
+              }
+            }
+          }
+        }), '');
+      }
+    });
+
+    const vBefore = getGitHubIssuesVersion(dir);
+    assert.ok(vBefore);
+
+    const more = await fetchMoreGitHubIssuesAsync(dir, {
+      section: 'closed',
+      count: 2,
+      remoteInfo,
+      execFileFn: (_cmd, args, _opts, cb) => {
+        assert.ok(args.includes('after=CLOSED_CUR_1'));
+        cb(null, JSON.stringify({
+          data: {
+            repository: {
+              closedIssues: {
+                totalCount: 4,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  { number: 3, title: 'Closed 3', state: 'CLOSED', url: 'https://github.com/axiomfab/huge/issues/3', labels: { nodes: [] }, parent: null },
+                  { number: 4, title: 'Closed 4', state: 'CLOSED', url: 'https://github.com/axiomfab/huge/issues/4', labels: { nodes: [] }, parent: null }
+                ]
+              }
+            }
+          }
+        }), '');
+      }
+    });
+
+    assert.equal(more.fetchedCount, 2);
+    assert.equal(more.hasNextPage, false);
+    assert.equal(more.meta.loadedClosedCount, 4);
+    assert.equal(more.meta.closedTruncated, false);
+    assert.notEqual(more.version, vBefore);
+
+    // Failure Paths 1 & 2
+    await assert.rejects(() => fetchMoreGitHubIssuesAsync('', { section: 'open' }), {
+      name: 'TypeError',
+      message: /CRITICAL: canonicalRoot must be a non-empty string\./
+    });
+    await assert.rejects(() => fetchMoreGitHubIssuesAsync(dir, { section: /** @type {any} */ ('all') }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.section must be 'open' or 'closed'\./
+    });
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildWorkspaceIssuesSummary & getWorkspaceBoardState(issuesMode=summary) (#141) - Happy Path & Failure Paths', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir();
+  try {
+    initWorkspace(dir, { workspaceId: 'lean-ws', name: 'Lean Workspace', description: '' });
+    const manyIssues = [];
+    for (let i = 1; i <= 120; i += 1) {
+      manyIssues.push({ number: i, title: `Issue ${i}`, state: i <= 90 ? 'OPEN' : 'CLOSED', labels: [] });
+    }
+    writeFileSync(join(dir, '.solony', 'issues.json'), JSON.stringify(manyIssues), 'utf8');
+    writeFileSync(
+      join(dir, '.solony', 'sessions', 'conv-1.json'),
+      JSON.stringify({ conversationId: 'conv-1', tier: 'ATOMIC', title: 'Worker 1', issue: '#42', issues: ['#42'], status: 'IN_PROGRESS' }),
+      'utf8'
+    );
+    // Prime cache with mock runner so background hydration does not spawn a live gh subprocess locking temp dir on Windows
+    await refreshGitHubIssuesInBackground(dir, {
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error('offline'), '', '')
+    });
+
+    const summaryBoard = getWorkspaceBoardState(dir, { hydration: 'background', issuesMode: 'summary' });
+    assert.equal(summaryBoard.workspace.issuesDecoupled, true);
+    assert.equal(summaryBoard.workspace.issues.length, 1, 'only active-worker linked issue #42 is serialized');
+    assert.equal(summaryBoard.workspace.issues[0].number, 42);
+    assert.equal(summaryBoard.workspace.issuesSummary.openCount, 90);
+    assert.equal(summaryBoard.workspace.issuesSummary.closedCount, 30);
+    assert.deepEqual(summaryBoard.workspace.issuesSummary.linkedIssueNumbers, [42]);
+    assert.match(summaryBoard.workspace.issuesSummary.version, /^v1:120:/);
+
+    // Default mode ('full') remains backward-compatible
+    const fullBoard = getWorkspaceBoardState(dir, { hydration: 'background' });
+    assert.equal(fullBoard.workspace.issues.length, 120);
+    assert.equal(fullBoard.workspace.issuesDecoupled, undefined);
+
+    // Failure Paths 1 & 2
+    assert.throws(() => buildWorkspaceIssuesSummary(/** @type {any} */ (null)), {
+      name: 'TypeError',
+      message: /CRITICAL: rawIssues must be an Array\./
+    });
+    assert.throws(() => getWorkspaceBoardState(dir, { issuesMode: /** @type {any} */ ('invalid') }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.issuesMode must be 'full' or 'summary'\./
     });
   } finally {
     clearGitHubIssuesCache();

@@ -231,6 +231,38 @@ body {
   font-weight: 500;
 }
 
+.issues-load-more-row {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 4px;
+}
+
+.issues-load-more-row.hidden {
+  display: none;
+}
+
+.issues-load-more-btn {
+  width: 100%;
+  justify-content: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 6px 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted);
+}
+
+.issues-load-more-btn:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+  color: #e2e8f0;
+}
+
+.issues-load-more-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .roadmap-subsections {
   display: flex;
   flex-direction: column;

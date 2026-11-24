@@ -1752,3 +1752,67 @@ test('renderIssuesSection & renderWorkspaceTabPanel (#139) - shows capped (loade
   assert.match(tabHtml, /Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(1\)<\/span>/);
   assert.match(tabHtml, /Completed \/ Closed<\/span>\s*<span class="roadmap-section-count" title="Showing 1 most recent of 250 total">\(1 of 250\)<\/span>/);
 });
+
+test('renderIssuesLoadMoreButton & renderWorkspaceTabPanel pagination (#141) - Happy Path & Failure Paths', () => {
+  const { renderIssuesLoadMoreButton } = globalThis.SolonyCards;
+  const btnHtml = renderIssuesLoadMoreButton({
+    sectionKey: 'open',
+    shownCount: 50,
+    totalCount: 412,
+    hasMore: true,
+    isLoading: false
+  });
+  assert.match(btnHtml, /data-load-more-issues="open"/);
+  assert.match(btnHtml, /Load more \(showing 50 of 412\)/);
+
+  const loadingHtml = renderIssuesLoadMoreButton({
+    sectionKey: 'completed',
+    shownCount: 50,
+    totalCount: 200,
+    hasMore: true,
+    isLoading: true
+  });
+  assert.match(loadingHtml, /Loading more… \(showing 50 of 200\)/);
+  assert.match(loadingHtml, /\bdisabled\b/);
+
+  assert.equal(renderIssuesLoadMoreButton({ sectionKey: 'open', shownCount: 10, totalCount: 10, hasMore: false }), '');
+
+  const pagedTabHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'HugeRepo',
+        repoWebUrl: 'https://github.com/axiomfab/huge-repo',
+        issues: [],
+        issuesDecoupled: true
+      },
+      atomicProjects: [],
+      scratchSessions: []
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesList: [
+        { number: 1, title: 'First open', state: 'OPEN', labels: [], displayLabels: [] },
+        { number: 2, title: 'First closed', state: 'CLOSED', labels: [], displayLabels: [] }
+      ],
+      issuesPagination: {
+        open: { hasMore: true, totalCount: 412, isLoading: false },
+        closed: { hasMore: true, totalCount: 120, isLoading: false }
+      },
+      issuesSections: { openExpanded: true, completedExpanded: true }
+    }
+  );
+  assert.match(pagedTabHtml, /<h4 class="section-title">Issues \(532\)<\/h4>/);
+  assert.match(pagedTabHtml, /Load more \(showing 1 of 412\)/);
+  assert.match(pagedTabHtml, /Load more \(showing 1 of 120\)/);
+
+  // Failure Paths 1 & 2
+  assert.throws(() => renderIssuesLoadMoreButton(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+  assert.throws(() => renderIssuesLoadMoreButton({ sectionKey: 'open', shownCount: -1, totalCount: 10 }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.shownCount must be a non-negative integer\./
+  });
+});

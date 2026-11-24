@@ -69,10 +69,229 @@
   const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge } = window.SolonyCards;
   const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
-  const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
+  const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { parseFocusIssueNumbers, resolveIssueFocusPlan } = window.SolonyChipPopovers || {};
   const { layoutAllCardGrids } = window.SolonyMasonry || {};
   let masonryRafId = null;
+
+  const ISSUES_PAGE_SIZE = 50;
+  const issuesTabState = {
+    workspaceRoot: '',
+    version: '',
+    loaded: false,
+    isLoadingInitial: false,
+    openItems: [],
+    closedItems: [],
+    openPage: 1,
+    closedPage: 1,
+    openHasMore: false,
+    openHasMoreRemote: false,
+    openTotalCount: 0,
+    openNextCursor: null,
+    closedHasMore: false,
+    closedHasMoreRemote: false,
+    closedTotalCount: 0,
+    closedNextCursor: null,
+    loadingMoreOpen: false,
+    loadingMoreClosed: false,
+    inFlightPromise: null
+  };
+
+  function resetIssuesTabState(workspaceRoot = '') {
+    issuesTabState.workspaceRoot = workspaceRoot;
+    issuesTabState.version = '';
+    issuesTabState.loaded = false;
+    issuesTabState.isLoadingInitial = false;
+    issuesTabState.openItems = [];
+    issuesTabState.closedItems = [];
+    issuesTabState.openPage = 1;
+    issuesTabState.closedPage = 1;
+    issuesTabState.openHasMore = false;
+    issuesTabState.openHasMoreRemote = false;
+    issuesTabState.openTotalCount = 0;
+    issuesTabState.openNextCursor = null;
+    issuesTabState.closedHasMore = false;
+    issuesTabState.closedHasMoreRemote = false;
+    issuesTabState.closedTotalCount = 0;
+    issuesTabState.closedNextCursor = null;
+    issuesTabState.loadingMoreOpen = false;
+    issuesTabState.loadingMoreClosed = false;
+    issuesTabState.inFlightPromise = null;
+  }
+
+  function getEffectiveWorkspaceIssues(ws) {
+    if (ws && ws.issuesDecoupled === true && issuesTabState.loaded && issuesTabState.workspaceRoot === (currentState?.canonicalRoot || '')) {
+      return [...issuesTabState.openItems, ...issuesTabState.closedItems];
+    }
+    return Array.isArray(ws?.issues) ? ws.issues : [];
+  }
+
+  function getEffectiveIssuesPagination() {
+    const ws = currentState?.workspace;
+    if (!ws || ws.issuesDecoupled !== true || !issuesTabState.loaded || issuesTabState.workspaceRoot !== (currentState?.canonicalRoot || '')) {
+      return null;
+    }
+    return {
+      open: {
+        hasMore: Boolean(issuesTabState.openHasMore),
+        hasMoreRemote: Boolean(issuesTabState.openHasMoreRemote),
+        totalCount: issuesTabState.openTotalCount,
+        isLoading: Boolean(issuesTabState.loadingMoreOpen)
+      },
+      closed: {
+        hasMore: Boolean(issuesTabState.closedHasMore),
+        hasMoreRemote: Boolean(issuesTabState.closedHasMoreRemote),
+        totalCount: issuesTabState.closedTotalCount,
+        isLoading: Boolean(issuesTabState.loadingMoreClosed)
+      }
+    };
+  }
+
+  function applyPaginatedIssuesAllResponse(wsRoot, resp) {
+    if (!resp || typeof resp !== 'object') return;
+    issuesTabState.workspaceRoot = wsRoot;
+    issuesTabState.version = typeof resp.version === 'string' ? resp.version : issuesTabState.version;
+    issuesTabState.loaded = true;
+    issuesTabState.isLoadingInitial = false;
+    if (resp.open && typeof resp.open === 'object') {
+      issuesTabState.openItems = Array.isArray(resp.open.items) ? resp.open.items : [];
+      issuesTabState.openPage = Number.isInteger(resp.open.page) && resp.open.page >= 1 ? resp.open.page : issuesTabState.openPage;
+      issuesTabState.openHasMore = Boolean(resp.open.hasMore);
+      issuesTabState.openHasMoreRemote = Boolean(resp.open.hasMoreRemote);
+      issuesTabState.openTotalCount = Number.isInteger(resp.open.totalCount) ? resp.open.totalCount : issuesTabState.openItems.length;
+      issuesTabState.openNextCursor = typeof resp.open.nextCursor === 'string' ? resp.open.nextCursor : null;
+    }
+    if (resp.closed && typeof resp.closed === 'object') {
+      issuesTabState.closedItems = Array.isArray(resp.closed.items) ? resp.closed.items : [];
+      issuesTabState.closedPage = Number.isInteger(resp.closed.page) && resp.closed.page >= 1 ? resp.closed.page : issuesTabState.closedPage;
+      issuesTabState.closedHasMore = Boolean(resp.closed.hasMore);
+      issuesTabState.closedHasMoreRemote = Boolean(resp.closed.hasMoreRemote);
+      issuesTabState.closedTotalCount = Number.isInteger(resp.closed.totalCount) ? resp.closed.totalCount : issuesTabState.closedItems.length;
+      issuesTabState.closedNextCursor = typeof resp.closed.nextCursor === 'string' ? resp.closed.nextCursor : null;
+    }
+  }
+
+  async function syncIssuesTabIfNeeded(state, opts = {}) {
+    if (!state || state.mode !== 'WORKSPACE' || !state.workspace) return;
+    const wsRoot = typeof state.canonicalRoot === 'string' ? state.canonicalRoot.trim() : '';
+    if (wsRoot !== issuesTabState.workspaceRoot) {
+      resetIssuesTabState(wsRoot);
+    }
+    const force = Boolean(opts.force);
+    const refreshRemote = Boolean(opts.refreshRemote);
+    const serverVersion = state.workspace?.issuesSummary?.version || state.workspace?.issuesVersion || '';
+    const isDecoupled = state.workspace?.issuesDecoupled === true;
+
+    if (!force && !refreshRemote) {
+      if (!isDecoupled) return;
+      if (activeTab !== 'issues') return;
+      if (issuesTabState.loaded && (!serverVersion || serverVersion === issuesTabState.version)) return;
+    }
+    if (issuesTabState.inFlightPromise && !force && !refreshRemote) return issuesTabState.inFlightPromise;
+
+    const wasLoaded = issuesTabState.loaded;
+    if (!wasLoaded) {
+      issuesTabState.isLoadingInitial = true;
+    }
+    const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
+    const queryParts = [
+      'section=all',
+      `openPage=${Math.max(1, issuesTabState.openPage)}`,
+      `closedPage=${Math.max(1, issuesTabState.closedPage)}`,
+      `pageSize=${ISSUES_PAGE_SIZE}`,
+      'upToPage=1',
+      `sort=${sortParam}`
+    ];
+    if (refreshRemote) queryParts.push('refresh=1');
+    if (wsRoot) queryParts.push(`workspacePath=${encodeURIComponent(wsRoot)}`);
+    const url = `/api/github-issues?${queryParts.join('&')}`;
+
+    const reqPromise = apiCall(url, 'GET')
+      .then((resp) => {
+        if (!currentState || currentState.mode !== 'WORKSPACE' || (currentState.canonicalRoot || '').trim() !== wsRoot) return;
+        applyPaginatedIssuesAllResponse(wsRoot, resp);
+        lastStateSignature = computeStateSignature(currentState);
+        if (activeTab === 'issues') {
+          render(true);
+        }
+      })
+      .catch((err) => {
+        issuesTabState.isLoadingInitial = false;
+        console.error('Failed to load paginated GitHub issues:', err);
+      })
+      .finally(() => {
+        if (issuesTabState.inFlightPromise === reqPromise) {
+          issuesTabState.inFlightPromise = null;
+        }
+      });
+
+    issuesTabState.inFlightPromise = reqPromise;
+    return reqPromise;
+  }
+
+  async function loadMoreIssuesSection(sectionKey) {
+    if (!currentState || currentState.mode !== 'WORKSPACE') return;
+    const isClosed = sectionKey === 'completed' || sectionKey === 'closed';
+    const apiSection = isClosed ? 'closed' : 'open';
+    if (isClosed ? issuesTabState.loadingMoreClosed : issuesTabState.loadingMoreOpen) return;
+    if (isClosed ? !issuesTabState.closedHasMore : !issuesTabState.openHasMore) return;
+
+    if (isClosed) issuesTabState.loadingMoreClosed = true;
+    else issuesTabState.loadingMoreOpen = true;
+    render(true);
+
+    const wsRoot = typeof currentState.canonicalRoot === 'string' ? currentState.canonicalRoot.trim() : '';
+    const nextCursor = isClosed ? issuesTabState.closedNextCursor : issuesTabState.openNextCursor;
+    const nextPage = (isClosed ? issuesTabState.closedPage : issuesTabState.openPage) + 1;
+    const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
+    const queryParts = [
+      `section=${apiSection}`,
+      nextCursor ? `cursor=${encodeURIComponent(nextCursor)}` : `page=${nextPage}`,
+      `pageSize=${ISSUES_PAGE_SIZE}`,
+      `sort=${sortParam}`
+    ];
+    if (wsRoot) queryParts.push(`workspacePath=${encodeURIComponent(wsRoot)}`);
+
+    try {
+      const resp = await apiCall(`/api/github-issues?${queryParts.join('&')}`, 'GET');
+      if (!currentState || currentState.mode !== 'WORKSPACE' || (currentState.canonicalRoot || '').trim() !== wsRoot) return;
+      const incoming = Array.isArray(resp?.items) ? resp.items : [];
+      const targetList = isClosed ? issuesTabState.closedItems : issuesTabState.openItems;
+      const seenNums = new Set(targetList.map((i) => Number(i?.number)).filter((n) => Number.isInteger(n) && n > 0));
+      const merged = [...targetList];
+      for (const item of incoming) {
+        const num = Number(item?.number);
+        if (Number.isInteger(num) && num > 0 && seenNums.has(num)) continue;
+        if (Number.isInteger(num) && num > 0) seenNums.add(num);
+        merged.push(item);
+      }
+      if (isClosed) {
+        issuesTabState.closedItems = merged;
+        issuesTabState.closedPage = Number.isInteger(resp?.page) ? resp.page : nextPage;
+        issuesTabState.closedHasMore = Boolean(resp?.hasMore);
+        issuesTabState.closedHasMoreRemote = Boolean(resp?.hasMoreRemote);
+        issuesTabState.closedTotalCount = Number.isInteger(resp?.totalCount) ? Math.max(resp.totalCount, merged.length) : merged.length;
+        issuesTabState.closedNextCursor = typeof resp?.nextCursor === 'string' ? resp.nextCursor : null;
+      } else {
+        issuesTabState.openItems = merged;
+        issuesTabState.openPage = Number.isInteger(resp?.page) ? resp.page : nextPage;
+        issuesTabState.openHasMore = Boolean(resp?.hasMore);
+        issuesTabState.openHasMoreRemote = Boolean(resp?.hasMoreRemote);
+        issuesTabState.openTotalCount = Number.isInteger(resp?.totalCount) ? Math.max(resp.totalCount, merged.length) : merged.length;
+        issuesTabState.openNextCursor = typeof resp?.nextCursor === 'string' ? resp.nextCursor : null;
+      }
+      if (typeof resp?.version === 'string' && resp.version) {
+        issuesTabState.version = resp.version;
+      }
+      lastStateSignature = computeStateSignature(currentState);
+    } catch (err) {
+      console.error(`Failed to load more ${apiSection} GitHub issues:`, err);
+    } finally {
+      if (isClosed) issuesTabState.loadingMoreClosed = false;
+      else issuesTabState.loadingMoreOpen = false;
+      render(true);
+    }
+  }
 
   function applyMasonryLayout(opts = {}) {
     if (isDragging || typeof layoutAllCardGrids !== 'function') return;
@@ -130,6 +349,9 @@
   }
 
   function countOpenWorkspaceIssues(ws) {
+    if (ws && ws.issuesSummary && Number.isInteger(ws.issuesSummary.openCount)) {
+      return ws.issuesSummary.openCount;
+    }
     const list = Array.isArray(ws?.issues) ? ws.issues : [];
     const allNums = new Set(list.map((i) => Number(i?.number)).filter((n) => Number.isInteger(n) && n > 0));
     return list.filter((i) => {
@@ -141,6 +363,11 @@
 
   function computeStateSignature(state) {
     return JSON.stringify(state)
+      + '|' + issuesTabState.version
+      + '|' + issuesTabState.openItems.length
+      + '|' + issuesTabState.closedItems.length
+      + '|' + (issuesTabState.loadingMoreOpen ? '1' : '0')
+      + '|' + (issuesTabState.loadingMoreClosed ? '1' : '0')
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingIssueUpdateNums].sort().join(',')
@@ -324,6 +551,7 @@
       }
       scheduleArchivePollIfNeeded();
       scheduleHydrationPollIfNeeded();
+      syncIssuesTabIfNeeded(currentState);
       const nextSig = computeStateSignature(nextState);
       if (silent && nextSig === lastStateSignature) return;
       lastStateSignature = nextSig;
@@ -509,6 +737,11 @@
     lastStateSignature = computeStateSignature(currentState);
     scheduleArchivePollIfNeeded();
     scheduleHydrationPollIfNeeded();
+    if (currentState?.mode === 'WORKSPACE' && issuesTabState.loaded && currentState.workspace?.issuesDecoupled !== true) {
+      syncIssuesTabIfNeeded(currentState, { force: true });
+    } else {
+      syncIssuesTabIfNeeded(currentState);
+    }
   }
 
   function onModalStateCompleted(nextState) {
@@ -705,23 +938,47 @@
       return;
     }
 
+    const syncWorkspaceTabsNav = () => {
+      const ws = currentState.workspace || {};
+      const issuesCount = countOpenWorkspaceIssues(ws);
+      const atomics = currentState.atomicProjects || [];
+      const workersCount = atomics.length;
+      const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
+      const tabsNav = document.querySelector('.workspace-tabs');
+      if (tabsNav) {
+        const temp = document.createElement('div');
+        temp.innerHTML = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking }).trim();
+        if (temp.firstElementChild && tabsNav.innerHTML !== temp.firstElementChild.innerHTML) {
+          tabsNav.innerHTML = temp.firstElementChild.innerHTML;
+        }
+      }
+    };
+
     if (isLiveUpdate && activeTab === 'workers' && document.getElementById('tab-panel-workers') && typeof reconcileWorkersBoard === 'function') {
       const reconciled = reconcileWorkersBoard(document, currentState, { renderSessionCard }, { openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, repoWebUrl: currentState.workspace?.repoWebUrl || null, issues: currentState.workspace?.issues || [] });
       if (reconciled) {
-        const ws = currentState.workspace || {};
-        const issuesCount = countOpenWorkspaceIssues(ws);
-        const atomics = currentState.atomicProjects || [];
-        const workersCount = atomics.length;
-        const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
-        const tabsNav = document.querySelector('.workspace-tabs');
-        if (tabsNav) {
-          const temp = document.createElement('div');
-          temp.innerHTML = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking }).trim();
-          if (temp.firstElementChild && tabsNav.innerHTML !== temp.firstElementChild.innerHTML) {
-            tabsNav.innerHTML = temp.firstElementChild.innerHTML;
+        syncWorkspaceTabsNav();
+        applyMasonryLayout();
+        bindWorkspaceEvents();
+        return;
+      }
+    }
+
+    if (isLiveUpdate && activeTab === 'issues' && document.getElementById('tab-panel-issues') && typeof reconcileIssuesPanel === 'function') {
+      const ws = currentState.workspace || {};
+      const issuesList = getEffectiveWorkspaceIssues(ws);
+      const issuesPagination = getEffectiveIssuesPagination();
+      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+      const reconciled = reconcileIssuesPanel(document, panelHtml);
+      if (reconciled) {
+        syncWorkspaceTabsNav();
+        if (highlightedIssueNumbers.size > 0) {
+          for (const num of highlightedIssueNumbers) {
+            document.querySelectorAll(`[data-issue-row-number="${num}"]`).forEach((el) => {
+              el.classList.add('is-highlighted');
+            });
           }
         }
-        applyMasonryLayout();
         bindWorkspaceEvents();
         return;
       }
@@ -739,9 +996,11 @@
     const workersCount = atomics.length;
     const issuesCount = countOpenWorkspaceIssues(ws);
     const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
+    const issuesList = getEffectiveWorkspaceIssues(ws);
+    const issuesPagination = getEffectiveIssuesPagination();
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -801,9 +1060,20 @@
         issuesSortMode = typeof persistIssuesSortMode === 'function'
           ? persistIssuesSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
           : nextMode;
-        render();
+        if (currentState?.workspace?.issuesDecoupled && issuesTabState.loaded) {
+          syncIssuesTabIfNeeded(currentState, { force: true });
+        } else {
+          render();
+        }
       };
     }
+
+    document.querySelectorAll('[data-load-more-issues]').forEach((btn) => {
+      btn.onclick = () => {
+        const secKey = btn.getAttribute('data-load-more-issues');
+        if (secKey) loadMoreIssuesSection(secKey);
+      };
+    });
 
     const refreshIssuesBtn = document.getElementById('btn-refresh-issues');
     if (refreshIssuesBtn) {
@@ -815,22 +1085,26 @@
           : null;
         lastIssueRefreshAt.delete('__default__');
         if (targetWsPath) lastIssueRefreshAt.delete(targetWsPath);
-        render();
+        render(true);
         try {
-          const refreshUrl = targetWsPath
-            ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(targetWsPath)}`
-            : '/api/github-issues?refresh=1';
-          const freshIssues = await apiCall(refreshUrl, 'GET');
-          if (Array.isArray(freshIssues) && currentState && window.SolonyChipPopovers) {
-            window.SolonyChipPopovers.applyFreshIssuesToState(currentState, null, freshIssues);
-            lastStateSignature = computeStateSignature(currentState);
+          if (currentState?.workspace?.issuesDecoupled) {
+            await syncIssuesTabIfNeeded(currentState, { force: true, refreshRemote: true });
+          } else {
+            const refreshUrl = targetWsPath
+              ? `/api/github-issues?refresh=1&workspacePath=${encodeURIComponent(targetWsPath)}`
+              : '/api/github-issues?refresh=1';
+            const freshIssues = await apiCall(refreshUrl, 'GET');
+            if (Array.isArray(freshIssues) && currentState && window.SolonyChipPopovers) {
+              window.SolonyChipPopovers.applyFreshIssuesToState(currentState, null, freshIssues);
+              lastStateSignature = computeStateSignature(currentState);
+            }
           }
           await refresh(false);
         } catch (err) {
           console.error('Failed to refresh GitHub issues:', err);
         } finally {
           isRefreshingIssuesTab = false;
-          render();
+          render(true);
         }
       };
     }
@@ -842,6 +1116,9 @@
           activeTab = targetTab;
           openGitDropdownId = null;
           openOverflowMenuId = null;
+          if (activeTab === 'issues') {
+            syncIssuesTabIfNeeded(currentState);
+          }
           render();
         }
       };
@@ -1001,7 +1278,7 @@
         let launchedIssueNums = [];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: currentState.workspace?.issues || [],
+          issues: getEffectiveWorkspaceIssues(currentState.workspace),
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
@@ -1125,7 +1402,7 @@
       openOverflowMenuId = null;
       openIssuePickerKey = null;
 
-      const issuesList = Array.isArray(currentState.workspace?.issues) ? currentState.workspace.issues : [];
+      const issuesList = getEffectiveWorkspaceIssues(currentState.workspace);
       if (typeof resolveIssueFocusPlan === 'function') {
         const plan = resolveIssueFocusPlan(targetNums, issuesList, issuesSectionState);
         if (plan.sectionStateChanged) {
@@ -1145,6 +1422,7 @@
       }
       highlightedIssueNumbers = new Set(targetNums);
       activeTab = 'issues';
+      syncIssuesTabIfNeeded(currentState);
       render();
 
       const matchedRows = [];
@@ -1744,7 +2022,7 @@
         let launchedIssueNums = [...bundleNums];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: currentState.workspace?.issues || [],
+          issues: getEffectiveWorkspaceIssues(currentState.workspace),
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
@@ -1949,7 +2227,7 @@
         let launchedIssueNums = [issueNum];
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: currentState.workspace?.issues || [],
+          issues: getEffectiveWorkspaceIssues(currentState.workspace),
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,

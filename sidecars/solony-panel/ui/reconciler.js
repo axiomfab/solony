@@ -393,6 +393,219 @@
     return true;
   }
 
+  function getIssueEntryKey(el) {
+    if (!el || typeof el.getAttribute !== 'function') return null;
+    const rowNum = el.getAttribute('data-issue-row-number');
+    if (rowNum) return `issue:${rowNum}`;
+    const bundleSlug = el.getAttribute('data-bundle-slug');
+    if (bundleSlug) return `bundle:${bundleSlug}`;
+    const subKey = el.getAttribute('data-issues-section');
+    if (subKey) return `sub:${subKey}`;
+    return null;
+  }
+
+  function syncElementAttributes(existingEl, freshEl) {
+    if (!existingEl || !freshEl) return;
+    if (existingEl.className !== freshEl.className) {
+      existingEl.className = freshEl.className;
+    }
+    if (!freshEl.attributes) return;
+    const freshNames = new Set();
+    for (let i = 0; i < freshEl.attributes.length; i += 1) {
+      const attr = freshEl.attributes[i];
+      freshNames.add(attr.name);
+      if (attr.name === 'class') continue;
+      if (existingEl.getAttribute(attr.name) !== attr.value) {
+        existingEl.setAttribute(attr.name, attr.value);
+      }
+    }
+    if (existingEl.attributes && typeof existingEl.removeAttribute === 'function') {
+      const stale = [];
+      for (let i = 0; i < existingEl.attributes.length; i += 1) {
+        const name = existingEl.attributes[i].name;
+        if (name !== 'class' && !freshNames.has(name)) stale.push(name);
+      }
+      for (const name of stale) existingEl.removeAttribute(name);
+    }
+  }
+
+  function reconcileKeyedChildren(existingContainer, freshContainer) {
+    const existingByKey = new Map();
+    for (const child of Array.from(existingContainer.children || [])) {
+      const key = getIssueEntryKey(child);
+      if (key) existingByKey.set(key, child);
+    }
+    const seen = new Set();
+    const freshChildren = Array.from(freshContainer.children || []);
+    for (let i = 0; i < freshChildren.length; i += 1) {
+      const freshChild = freshChildren[i];
+      const key = getIssueEntryKey(freshChild);
+      if (key && existingByKey.has(key)) {
+        seen.add(key);
+        const existingChild = existingByKey.get(key);
+        if (existingChild.innerHTML !== freshChild.innerHTML) {
+          existingChild.innerHTML = freshChild.innerHTML;
+        }
+        syncElementAttributes(existingChild, freshChild);
+        const currentAtPos = existingContainer.children[i];
+        if (currentAtPos !== existingChild) {
+          existingContainer.insertBefore(existingChild, currentAtPos || null);
+        }
+      } else {
+        if (key) seen.add(key);
+        const currentAtPos = existingContainer.children[i];
+        existingContainer.insertBefore(freshChild, currentAtPos || null);
+      }
+    }
+    for (const child of Array.from(existingContainer.children || [])) {
+      const key = getIssueEntryKey(child);
+      if (key && !seen.has(key)) {
+        existingContainer.removeChild(child);
+      }
+    }
+  }
+
+  /**
+   * Reconciles the Issues tab panel (`#tab-panel-issues`) in-place so appending paginated
+   * pages or applying background updates preserves scroll position, open pickers, and
+   * expanded sub-issue states without full innerHTML replacement or flickering.
+   * @param {Document} doc
+   * @param {string} nextPanelHtml
+   * @returns {boolean} True when reconciled in-place; false when a full render is required.
+   */
+  function reconcileIssuesPanel(doc, nextPanelHtml) {
+    if (!doc || typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') {
+      throw new TypeError('CRITICAL: doc must be a valid DOM Document.');
+    }
+    if (typeof nextPanelHtml !== 'string' || !nextPanelHtml.trim()) {
+      throw new TypeError('CRITICAL: nextPanelHtml must be a non-empty string.');
+    }
+    const existingPanel = doc.getElementById('tab-panel-issues');
+    if (!existingPanel) return false;
+
+    const temp = doc.createElement('div');
+    temp.innerHTML = nextPanelHtml.trim();
+    const freshPanel = temp.firstElementChild;
+    if (!freshPanel || freshPanel.id !== 'tab-panel-issues') return false;
+
+    // 1. Update section header title and refresh button in place
+    if (typeof existingPanel.querySelector === 'function' && typeof freshPanel.querySelector === 'function') {
+      const existingTitle = existingPanel.querySelector('.section-title');
+      const freshTitle = freshPanel.querySelector('.section-title');
+      if (existingTitle && freshTitle && existingTitle.textContent !== freshTitle.textContent) {
+        existingTitle.textContent = freshTitle.textContent;
+      }
+      const existingRefresh = existingPanel.querySelector('#btn-refresh-issues');
+      const freshRefresh = freshPanel.querySelector('#btn-refresh-issues');
+      if (existingRefresh && freshRefresh) {
+        if (existingRefresh.textContent !== freshRefresh.textContent) {
+          existingRefresh.textContent = freshRefresh.textContent;
+        }
+        existingRefresh.disabled = Boolean(freshRefresh.disabled || (typeof freshRefresh.hasAttribute === 'function' && freshRefresh.hasAttribute('disabled')));
+      }
+    }
+
+    // 2. Reconcile each top-level issues section (`open` and `completed`)
+    const existingSections = typeof existingPanel.querySelectorAll === 'function'
+      ? Array.from(existingPanel.querySelectorAll('section.issues-section[data-issues-section]'))
+      : [];
+    const freshSections = typeof freshPanel.querySelectorAll === 'function'
+      ? Array.from(freshPanel.querySelectorAll('section.issues-section[data-issues-section]'))
+      : [];
+    if (existingSections.length === 0 || existingSections.length !== freshSections.length) {
+      return false;
+    }
+
+    for (let s = 0; s < freshSections.length; s += 1) {
+      const existingSec = existingSections[s];
+      const freshSec = freshSections[s];
+      const secKey = freshSec.getAttribute('data-issues-section');
+      if (!secKey || existingSec.getAttribute('data-issues-section') !== secKey) {
+        return false;
+      }
+      syncElementAttributes(existingSec, freshSec);
+
+      const existingHeader = existingSec.querySelector('.roadmap-section-header');
+      const freshHeader = freshSec.querySelector('.roadmap-section-header');
+      if (existingHeader && freshHeader) {
+        syncElementAttributes(existingHeader, freshHeader);
+        if (existingHeader.innerHTML !== freshHeader.innerHTML) {
+          existingHeader.innerHTML = freshHeader.innerHTML;
+        }
+      }
+
+      const listId = `issues-list-${secKey}`;
+      const existingBody = existingSec.querySelector(`#${listId}`);
+      const freshBody = freshSec.querySelector(`#${listId}`);
+      if (!existingBody || !freshBody) return false;
+
+      const existingIsList = typeof existingBody.className === 'string' && /\bissues-list\b/.test(existingBody.className);
+      const freshIsList = typeof freshBody.className === 'string' && /\bissues-list\b/.test(freshBody.className);
+      const existingIsSub = typeof existingBody.className === 'string' && /\bissues-subsections\b/.test(existingBody.className);
+      const freshIsSub = typeof freshBody.className === 'string' && /\bissues-subsections\b/.test(freshBody.className);
+
+      if (existingIsList && freshIsList) {
+        syncElementAttributes(existingBody, freshBody);
+        reconcileKeyedChildren(existingBody, freshBody);
+      } else if (existingIsSub && freshIsSub) {
+        syncElementAttributes(existingBody, freshBody);
+        const existingSubs = Array.from(existingBody.children || []);
+        const freshSubs = Array.from(freshBody.children || []);
+        const existingSubMap = new Map();
+        for (const subEl of existingSubs) {
+          const k = getIssueEntryKey(subEl);
+          if (k) existingSubMap.set(k, subEl);
+        }
+        const seenSubs = new Set();
+        for (let i = 0; i < freshSubs.length; i += 1) {
+          const freshSub = freshSubs[i];
+          const k = getIssueEntryKey(freshSub);
+          if (k && existingSubMap.has(k)) {
+            seenSubs.add(k);
+            const existingSub = existingSubMap.get(k);
+            syncElementAttributes(existingSub, freshSub);
+            const existingSubList = existingSub.querySelector('.issues-list');
+            const freshSubList = freshSub.querySelector('.issues-list');
+            if (existingSubList && freshSubList) {
+              reconcileKeyedChildren(existingSubList, freshSubList);
+            } else if (existingSub.innerHTML !== freshSub.innerHTML) {
+              existingSub.innerHTML = freshSub.innerHTML;
+            }
+            const curPos = existingBody.children[i];
+            if (curPos !== existingSub) existingBody.insertBefore(existingSub, curPos || null);
+          } else {
+            if (k) seenSubs.add(k);
+            const curPos = existingBody.children[i];
+            existingBody.insertBefore(freshSub, curPos || null);
+          }
+        }
+        for (const subEl of Array.from(existingBody.children || [])) {
+          const k = getIssueEntryKey(subEl);
+          if (k && !seenSubs.has(k)) existingBody.removeChild(subEl);
+        }
+      } else {
+        // Container type changed (e.g. empty hint -> list, or list -> wave subsections)
+        existingSec.replaceChild(freshBody, existingBody);
+      }
+
+      // Reconcile the "Load more" footer row
+      const existingLoadMore = existingSec.querySelector('[data-issues-load-more-row]');
+      const freshLoadMore = freshSec.querySelector('[data-issues-load-more-row]');
+      if (existingLoadMore && freshLoadMore) {
+        syncElementAttributes(existingLoadMore, freshLoadMore);
+        if (existingLoadMore.innerHTML !== freshLoadMore.innerHTML) {
+          existingLoadMore.innerHTML = freshLoadMore.innerHTML;
+        }
+      } else if (!existingLoadMore && freshLoadMore) {
+        existingSec.appendChild(freshLoadMore);
+      } else if (existingLoadMore && !freshLoadMore) {
+        existingSec.removeChild(existingLoadMore);
+      }
+    }
+
+    return true;
+  }
+
   /**
    * Decides whether the background poll should run right now. Skips polling while the panel
    * (or IDE window) is hidden, during drag-and-drop, or while a modal is open.
@@ -415,6 +628,7 @@
     reconcileCardGrid,
     reconcileWorkersBoard,
     reconcileProgramPortfolioBoard,
+    reconcileIssuesPanel,
     shouldPollNow,
     syncBlinkPhase
   };
