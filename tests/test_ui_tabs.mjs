@@ -6766,3 +6766,48 @@ test('Collapsible Issues search/views drawer, toggle button, shortcuts, and acti
     { name: 'TypeError', message: /CRITICAL:/ }
   );
 });
+
+test('Font-Family Standardization (#147) - Happy Path: enforces single UI font-family across all buttons and controls', () => {
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  const tabsCss = fs.readFileSync(path.join(uiDir, 'tabs.css'), 'utf8');
+
+  // 1. styles.css enforces font-family: inherit on button, input, select, textarea
+  assert.match(
+    stylesCss,
+    /button,\s*input,\s*select,\s*textarea\s*\{[^}]*font-family:\s*inherit;/is,
+    'styles.css must enforce font-family: inherit on button, input, select, textarea'
+  );
+
+  // 2. tabs.css enforces font-family: inherit on .tab-btn
+  assert.match(
+    tabsCss,
+    /\.tab-btn\s*\{[^}]*font-family:\s*inherit;/is,
+    'tabs.css must enforce font-family: inherit on .tab-btn'
+  );
+
+  // 3. Audit all font-family declarations across UI CSS and JS files
+  const uiFiles = ['styles.css', 'tabs.css', 'app.js', 'modals.js', 'cards.js'];
+  const allowedFontFamilies = new Set([
+    'inherit',
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+  ]);
+  const violations = [];
+
+  for (const fileName of uiFiles) {
+    const content = fs.readFileSync(path.join(uiDir, fileName), 'utf8');
+    const pattern = fileName.endsWith('.css')
+      ? /\bfont-family\s*:\s*([^;}]+)/gi
+      : /\bfont-family\s*:\s*([^;}"']+)/gi;
+    const matches = [...content.matchAll(pattern)];
+    for (const m of matches) {
+      const val = m[1].replace(/\s+/g, ' ').trim();
+      if (!allowedFontFamilies.has(val)) {
+        violations.push(`${fileName}: font-family: ${val}`);
+      }
+    }
+  }
+
+  assert.deepEqual(violations, [], `Found non-standard font-family declarations:\n${violations.join('\n')}`);
+});
