@@ -521,6 +521,15 @@
         }
       }
 
+      const existingSortToggleBtn = existingPanel.querySelector('#btn-toggle-issues-sort');
+      const freshSortToggleBtn = freshPanel.querySelector('#btn-toggle-issues-sort');
+      if (existingSortToggleBtn && freshSortToggleBtn) {
+        syncElementAttributes(existingSortToggleBtn, freshSortToggleBtn);
+        if (existingSortToggleBtn.innerHTML !== freshSortToggleBtn.innerHTML) {
+          existingSortToggleBtn.innerHTML = freshSortToggleBtn.innerHTML;
+        }
+      }
+
       const existingHeaderActions = existingPanel.querySelector('.issues-header-actions');
       const freshHeaderActions = freshPanel.querySelector('.issues-header-actions');
       if (existingHeaderActions && freshHeaderActions) {
@@ -542,6 +551,15 @@
       const freshToolbarStack = freshPanel.querySelector('.issues-toolbar-stack');
       if (existingToolbarStack && freshToolbarStack) {
         syncElementAttributes(existingToolbarStack, freshToolbarStack);
+      }
+
+      const existingSortDrawer = existingPanel.querySelector('#issues-sort-drawer');
+      const freshSortDrawer = freshPanel.querySelector('#issues-sort-drawer');
+      if (existingSortDrawer && freshSortDrawer) {
+        syncElementAttributes(existingSortDrawer, freshSortDrawer);
+        if (existingSortDrawer.innerHTML !== freshSortDrawer.innerHTML) {
+          existingSortDrawer.innerHTML = freshSortDrawer.innerHTML;
+        }
       }
 
       const existingViewsBar = existingPanel.querySelector('[data-issues-views-bar]');
