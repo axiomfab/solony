@@ -4049,6 +4049,14 @@
     const displayCount = typeof opts.totalCount === 'number' && Number.isInteger(opts.totalCount) && opts.totalCount >= 0
       ? opts.totalCount
       : items.length;
+    const loadedCount = typeof opts.loadedCount === 'number' && Number.isInteger(opts.loadedCount) && opts.loadedCount >= 0
+      ? opts.loadedCount
+      : null;
+    const isCappedCount = loadedCount !== null && displayCount > loadedCount;
+    const countBadgeText = isCappedCount ? `(${loadedCount} of ${displayCount})` : `(${displayCount})`;
+    const countBadgeTitleAttr = isCappedCount
+      ? ` title="Showing ${loadedCount} most recent of ${displayCount} total"`
+      : '';
     const listHiddenCls = isExpanded ? '' : ' hidden';
     const sectionCollapsedCls = isExpanded ? '' : ' is-collapsed';
     const safeKey = escapeHtml(sectionKey.trim());
@@ -4072,7 +4080,7 @@
         <button type="button" class="roadmap-section-header" data-toggle-issues-section="${safeKey}" aria-expanded="${isExpanded}" aria-controls="${listId}">
           <span class="roadmap-section-chevron" aria-hidden="true">${isExpanded ? '▾' : '▸'}</span>
           <span class="roadmap-section-title">${escapeHtml(title)}</span>
-          <span class="roadmap-section-count">(${displayCount})</span>
+          <span class="roadmap-section-count"${countBadgeTitleAttr}>${countBadgeText}</span>
         </button>
         ${bodyHtml}
       </section>
@@ -4144,6 +4152,21 @@
 
       const rawOpenIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
       const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
+      const issuesMeta = (ws.issuesMeta && typeof ws.issuesMeta === 'object' && !Array.isArray(ws.issuesMeta))
+        ? ws.issuesMeta
+        : null;
+      const openTotalCount = (issuesMeta && issuesMeta.openTruncated && Number.isInteger(issuesMeta.openCount))
+        ? issuesMeta.openCount
+        : rawOpenIssues.length;
+      const openLoadedCount = (issuesMeta && issuesMeta.openTruncated) ? rawOpenIssues.length : undefined;
+      const closedTotalCount = (issuesMeta && issuesMeta.closedTruncated && Number.isInteger(issuesMeta.closedCount))
+        ? issuesMeta.closedCount
+        : closedIssues.length;
+      const closedLoadedCount = (issuesMeta && issuesMeta.closedTruncated) ? closedIssues.length : undefined;
+      const headerTotalCount = (issuesMeta && (issuesMeta.openTruncated || issuesMeta.closedTruncated) && Number.isInteger(issuesMeta.openCount) && Number.isInteger(issuesMeta.closedCount))
+        ? (issuesMeta.openCount + issuesMeta.closedCount)
+        : topLevelIssues.length;
+
       const bundledOpenEntries = groupOpenIssuesIntoBundles(rawOpenIssues, topLevelIssues);
       const openEntries = issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries;
       const waveGrouping = groupOpenIssuesByWave(openEntries);
@@ -4152,7 +4175,8 @@
         sectionKey: 'open',
         title: 'Open / In Progress',
         items: openEntries,
-        totalCount: rawOpenIssues.length,
+        totalCount: openTotalCount,
+        loadedCount: openLoadedCount,
         subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
@@ -4168,6 +4192,8 @@
         sectionKey: 'completed',
         title: 'Completed / Closed',
         items: closedIssues,
+        totalCount: closedTotalCount,
+        loadedCount: closedLoadedCount,
         isExpanded: completedExpanded,
         expandedIssues,
         pendingIssueNumbers,
@@ -4184,7 +4210,7 @@
           <div>
             <div class="section-header">
               <div>
-                <h4 class="section-title">Issues (${topLevelIssues.length})</h4>
+                <h4 class="section-title">Issues (${headerTotalCount})</h4>
                 ${repoHintHtml}
               </div>
               <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">

@@ -12,7 +12,7 @@ import {
   isSessionAlertSilenced,
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
-import { enrichIssuesWithSessions, extractIssueReferences, fetchGitHubIssues, getRepoRemoteInfo, hasCachedGitHubIssues } from './github-issues.mjs';
+import { enrichIssuesWithSessions, extractIssueReferences, fetchGitHubIssues, getGitHubIssuesMeta, getRepoRemoteInfo, hasCachedGitHubIssues } from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -446,6 +446,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
   const rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
   const issues = enrichIssuesWithSessions(rawIssues, atomicProjects);
+  const issuesMeta = getGitHubIssuesMeta(root);
 
   return {
     mode: 'WORKSPACE',
@@ -453,6 +454,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     workspace: {
       ...cleanWorkspace,
       issues,
+      ...(issuesMeta ? { issuesMeta } : {}),
       repoWebUrl: remoteInfo?.webUrl || null
     },
     atomicProjects,

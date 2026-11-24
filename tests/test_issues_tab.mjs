@@ -1703,3 +1703,52 @@ test('Inline Picker Popover Overflow & Z-Index Stacking (#130) - Happy Path: .ro
   });
   assert.match(modelPanel, /class="roadmap-list issues-list"[\s\S]*class="roadmap-row issue-row\s+has-open-picker"[\s\S]*data-issue-picker-menu="model:130"/);
 });
+
+test('renderIssuesSection & renderWorkspaceTabPanel (#139) - shows capped (loaded of total) badges when issuesMeta indicates truncation', () => {
+  const cappedSection = renderIssuesSection({
+    sectionKey: 'completed',
+    title: 'Completed / Closed',
+    items: [{ number: 500, title: 'Recent closed', state: 'CLOSED', labels: [] }],
+    totalCount: 250,
+    loadedCount: 1,
+    isExpanded: false
+  });
+  assert.match(cappedSection, /class="roadmap-section-count" title="Showing 1 most recent of 250 total">\(1 of 250\)<\/span>/);
+
+  const uncappedSection = renderIssuesSection({
+    sectionKey: 'open',
+    title: 'Open / In Progress',
+    items: [{ number: 12, title: 'Open bug', state: 'OPEN', labels: ['bug'] }],
+    totalCount: 1,
+    loadedCount: 1,
+    isExpanded: true
+  });
+  assert.match(uncappedSection, /class="roadmap-section-count">\(1\)<\/span>/);
+
+  const tabHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'LargeRepo',
+        repoWebUrl: 'https://github.com/axiomfab/large-repo',
+        issues: [
+          { number: 5, title: 'Old open bug', state: 'OPEN', labels: ['bug'], displayLabels: ['bug'] },
+          { number: 500, title: 'Recent closed', state: 'CLOSED', labels: [], displayLabels: [] }
+        ],
+        issuesMeta: {
+          openCount: 1,
+          closedCount: 250,
+          loadedOpenCount: 1,
+          loadedClosedCount: 1,
+          openTruncated: false,
+          closedTruncated: true
+        }
+      },
+      atomicProjects: [],
+      scratchSessions: []
+    },
+    { activeTab: 'issues', scratchExpanded: false }
+  );
+  assert.match(tabHtml, /<h4 class="section-title">Issues \(251\)<\/h4>/);
+  assert.match(tabHtml, /Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(1\)<\/span>/);
+  assert.match(tabHtml, /Completed \/ Closed<\/span>\s*<span class="roadmap-section-count" title="Showing 1 most recent of 250 total">\(1 of 250\)<\/span>/);
+});

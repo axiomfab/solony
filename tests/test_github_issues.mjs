@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
+  DEFAULT_CLOSED_ISSUES_LIMIT,
+  DEFAULT_OPEN_ISSUES_LIMIT,
   GH_GRAPHQL_ISSUES_QUERY,
+  GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY,
   GITHUB_ISSUE_STATE_REASONS,
   assembleIssueHierarchy,
   categorizeIssue,
@@ -15,11 +18,13 @@ import {
   refreshGitHubIssuesInBackground,
   extractIssueReferences,
   fetchGitHubIssues,
+  getGitHubIssuesMeta,
   getRepoRemoteInfo,
   hasCachedGitHubIssues,
   isGitHubRateLimitError,
   normalizeIssueStateReason,
   normalizeSessionIssues,
+  parseGitHubIssuesGraphQlPage,
   parseGitHubIssuesPayload,
   parseGitHubRemote,
   parseHttpHeadersAndBody,
@@ -375,7 +380,16 @@ test('fetchGitHubIssues nonBlocking (R33 / #66) - Happy Path: cold cache serves 
     mkdirSync(join(root, '.solony'), { recursive: true });
     writeFileSync(join(root, '.solony', 'issues.json'), JSON.stringify([{ number: 66, title: 'Local cached issue', state: 'OPEN' }]));
     let ghCallback = null;
-    const deferredGh = (_file, _args, _opts, cb) => { ghCallback = cb; };
+    let ghCallCount = 0;
+    const deferredGh = (_file, args, _opts, cb) => {
+      ghCallCount += 1;
+      if (ghCallCount === 1) {
+        ghCallback = cb;
+      } else {
+        // Subsequent split closed-state fallback resolves immediately with no closed issues
+        setImmediate(() => cb(null, JSON.stringify([])));
+      }
+    };
 
     assert.equal(hasCachedGitHubIssues(root), false);
     const cold = fetchGitHubIssues(root, { nonBlocking: true, refreshExecFileFn: deferredGh });
@@ -580,7 +594,7 @@ test('fetchGitHubIssues & refreshGitHubIssuesInBackground (#110) - Happy Path: f
         cb(null, JSON.stringify([{ number: 200, title: 'Fallback issue', state: 'OPEN', labels: [] }]));
       }
     });
-    assert.deepEqual(fallbackCalls, ['api', 'issue']);
+    assert.deepEqual(fallbackCalls, ['api', 'issue', 'issue']);
     assert.equal(bgResult.some((i) => i.number === 200), true);
   } finally {
     clearGitHubIssuesCache();
@@ -1053,6 +1067,204 @@ test('normalizeIssueStateReason & setGitHubIssueStateAsync (#128) - Failure Path
         message: /CRITICAL: params\.stateReason must be one of: COMPLETED, NOT_PLANNED, REOPENED\./
       }
     );
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseGitHubIssuesGraphQlPage (#139) - Happy Path & Failure Paths: parses split OPEN/CLOSED GraphQL responses with totalCount and pageInfo', () => {
+  // Verify split GraphQL queries omit nested subIssues and include states, totalCount, and pageInfo
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /openIssues:\s*issues\(states:\s*\[OPEN\]/);
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /closedIssues:\s*issues\(states:\s*\[CLOSED\]/);
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /\btotalCount\b/);
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /pageInfo\s*\{\s*hasNextPage\s+endCursor\s*\}/);
+  assert.match(GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY, /after:\s*\$after/);
+  assert.equal(/\bsubIssues\s*\(/.test(GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY), false);
+  assert.equal(DEFAULT_OPEN_ISSUES_LIMIT, 300);
+  assert.equal(DEFAULT_CLOSED_ISSUES_LIMIT, 50);
+
+  // Happy Path: split GraphQL payload
+  const splitPayload = JSON.stringify({
+    data: {
+      repository: {
+        openIssues: {
+          totalCount: 145,
+          pageInfo: { hasNextPage: true, endCursor: 'cursor-page-1' },
+          nodes: [
+            { number: 12, title: 'Old open bug', state: 'OPEN', url: 'https://github.com/o/r/issues/12', labels: { nodes: [{ name: 'bug' }] }, parent: null }
+          ]
+        },
+        closedIssues: {
+          totalCount: 420,
+          nodes: [
+            { number: 500, title: 'Recent closed issue', state: 'CLOSED', stateReason: 'COMPLETED', url: 'https://github.com/o/r/issues/500', labels: { nodes: [] }, parent: null }
+          ]
+        }
+      }
+    }
+  });
+  const parsed = parseGitHubIssuesGraphQlPage(splitPayload);
+  assert.ok(parsed);
+  assert.deepEqual(parsed.issues.map((i) => i.number), [12, 500]);
+  assert.equal(parsed.openTotalCount, 145);
+  assert.equal(parsed.closedTotalCount, 420);
+  assert.deepEqual(parsed.openPageInfo, { hasNextPage: true, endCursor: 'cursor-page-1' });
+
+  // Failure Path 1: non-string throws TypeError
+  assert.throws(() => parseGitHubIssuesGraphQlPage(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: rawOut must be a string\./
+  });
+  assert.throws(() => parseGitHubIssuesGraphQlPage(/** @type {any} */ ({})), {
+    name: 'TypeError',
+    message: /CRITICAL: rawOut must be a string\./
+  });
+
+  // Failure Path 2: empty, invalid JSON, or GraphQL error returns null
+  assert.equal(parseGitHubIssuesGraphQlPage(''), null);
+  assert.equal(parseGitHubIssuesGraphQlPage('{broken'), null);
+  assert.equal(parseGitHubIssuesGraphQlPage(JSON.stringify({ data: { repository: null }, errors: [{ message: 'fail' }] })), null);
+});
+
+test('Split OPEN/CLOSED pagination & getGitHubIssuesMeta (#139) - Happy Path: paginates OPEN issues past 100, caps CLOSED, tracks totalCount, and updates meta on close/reopen', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-split-fetch-');
+  const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+  try {
+    const gqlCalls = [];
+    const mockAsyncGh = (_cmd, args, _opts, cb) => {
+      gqlCalls.push(args);
+      const afterArg = args.find((a) => typeof a === 'string' && a.startsWith('after='));
+      if (!afterArg) {
+        // Page 1: 2 open issues (simulating page 1 of 3 total open) + 1 closed issue (of 250 total closed)
+        cb(null, JSON.stringify({
+          data: {
+            repository: {
+              openIssues: {
+                totalCount: 3,
+                pageInfo: { hasNextPage: true, endCursor: 'cursor-p1' },
+                nodes: [
+                  { number: 201, title: 'Open recent', state: 'OPEN', url: 'https://github.com/axiomfab/solony/issues/201', labels: { nodes: [] }, parent: null },
+                  { number: 200, title: 'Open mid', state: 'OPEN', url: 'https://github.com/axiomfab/solony/issues/200', labels: { nodes: [] }, parent: null }
+                ]
+              },
+              closedIssues: {
+                totalCount: 250,
+                nodes: [
+                  { number: 300, title: 'Closed recent', state: 'CLOSED', stateReason: 'COMPLETED', url: 'https://github.com/axiomfab/solony/issues/300', labels: { nodes: [] }, parent: null }
+                ]
+              }
+            }
+          }
+        }));
+        return;
+      }
+      assert.equal(afterArg, 'after=cursor-p1');
+      // Page 2: older open issue #5 that would have been truncated in a mixed 100-item query
+      cb(null, JSON.stringify({
+        data: {
+          repository: {
+            openIssues: {
+              totalCount: 3,
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                { number: 5, title: 'Old open bug #5', state: 'OPEN', url: 'https://github.com/axiomfab/solony/issues/5', labels: { nodes: [{ name: 'bug' }] }, parent: null }
+              ]
+            }
+          }
+        }
+      }));
+    };
+
+    const issues = await refreshGitHubIssuesInBackground(dir, {
+      remoteInfo,
+      openLimit: 10,
+      closedLimit: 25,
+      execFileFn: mockAsyncGh
+    });
+
+    assert.equal(gqlCalls.length, 2, 'fetches page 1 (open + closed) and page 2 (remaining open)');
+    assert.ok(gqlCalls[0].includes('openFirst=10'));
+    assert.ok(gqlCalls[0].includes('closedFirst=25'));
+    assert.deepEqual(issues.map((i) => i.number), [5, 200, 201, 300]);
+
+    const meta = getGitHubIssuesMeta(dir);
+    assert.deepEqual(meta, {
+      openCount: 3,
+      closedCount: 250,
+      loadedOpenCount: 3,
+      loadedClosedCount: 1,
+      openTruncated: false,
+      closedTruncated: true
+    });
+
+    // Closing #5 updates cached meta counts immediately
+    await setGitHubIssueStateAsync(dir, {
+      issueNumber: 5,
+      state: 'CLOSED',
+      remoteInfo,
+      execFileFn: (_cmd, _args, _opts, cb) => cb(null, '{}', '')
+    });
+    const metaAfterClose = getGitHubIssuesMeta(dir);
+    assert.equal(metaAfterClose?.openCount, 2);
+    assert.equal(metaAfterClose?.closedCount, 251);
+    assert.equal(metaAfterClose?.loadedOpenCount, 2);
+    assert.equal(metaAfterClose?.loadedClosedCount, 2);
+    assert.equal(metaAfterClose?.closedTruncated, true);
+
+    // Sync fetchGitHubIssues also paginates OPEN issues and splits CLI fallback into --state open & --state closed
+    const cliCalls = [];
+    const cliResult = fetchGitHubIssues(dir, {
+      openLimit: 150,
+      closedLimit: 30,
+      execFn: (_cmd, args) => {
+        cliCalls.push(args);
+        if (args.includes('open')) {
+          return JSON.stringify([{ number: 7, title: 'CLI open issue', state: 'OPEN', labels: [] }]);
+        }
+        return JSON.stringify([{ number: 99, title: 'CLI closed issue', state: 'CLOSED', labels: [] }]);
+      }
+    });
+    assert.equal(cliCalls.length, 2);
+    assert.ok(cliCalls[0].includes('--state') && cliCalls[0].includes('open') && cliCalls[0].includes('150'));
+    assert.ok(cliCalls[1].includes('--state') && cliCalls[1].includes('closed') && cliCalls[1].includes('30'));
+    assert.deepEqual(cliResult.map((i) => i.number), [5, 7, 99, 200, 201, 300]);
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getGitHubIssuesMeta & fetch limit options (#139) - Failure Paths 1 & 2: invalid root or openLimit/closedLimit throws TypeError', () => {
+  assert.throws(() => getGitHubIssuesMeta(/** @type {any} */ ('')), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+  assert.throws(() => getGitHubIssuesMeta(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: canonicalRoot must be a non-empty string\./
+  });
+
+  const dir = createTempDir('solony-limits-fail-');
+  try {
+    assert.equal(getGitHubIssuesMeta(dir), null);
+    assert.throws(() => fetchGitHubIssues(dir, { openLimit: 0 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.openLimit must be a positive integer/
+    });
+    assert.throws(() => fetchGitHubIssues(dir, { openLimit: 5000 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.openLimit must be a positive integer/
+    });
+    assert.throws(() => fetchGitHubIssues(dir, { closedLimit: -1 }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.closedLimit must be a non-negative integer/
+    });
+    assert.throws(() => refreshGitHubIssuesInBackground(dir, { closedLimit: /** @type {any} */ ('50') }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.closedLimit must be a non-negative integer/
+    });
   } finally {
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });
