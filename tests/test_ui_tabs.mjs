@@ -6224,3 +6224,82 @@ test('Workers tab working indicator ignores Scratch Tray sessions (#115) - Happy
   assert.equal(recordedTabsCounts[2].hasActiveWorking, true);
   assert.match(tabsNavEl.innerHTML, /class="working-dots"/);
 });
+
+test('renderIssueRow (#132) - Happy Path & Failure Paths: disables and grays out + launch button on closed and canceled issues', () => {
+  const closedDoneHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 132,
+    title: 'Closed completed issue',
+    state: 'CLOSED',
+    labels: ['bug']
+  });
+  assert.match(closedDoneHtml, /class="icon-btn is-disabled-closed"\s+disabled\s+aria-disabled="true"/);
+  assert.match(closedDoneHtml, /title="Closed issue — reopen to launch a worker"/);
+  assert.doesNotMatch(closedDoneHtml, /data-new-sess-issue="132"/);
+
+  const closedCanceledHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 133,
+    title: 'Closed canceled issue',
+    state: 'CLOSED',
+    stateReason: 'NOT_PLANNED',
+    labels: ['bug']
+  });
+  assert.match(closedCanceledHtml, /class="icon-btn is-disabled-closed"\s+disabled\s+aria-disabled="true"/);
+  assert.doesNotMatch(closedCanceledHtml, /data-new-sess-issue="133"/);
+
+  const openHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 134,
+    title: 'Open issue',
+    state: 'OPEN',
+    labels: ['bug']
+  });
+  assert.match(openHtml, /data-new-sess-issue="134"/);
+  assert.doesNotMatch(openHtml, /is-disabled-closed/);
+
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  assert.match(css, /\.icon-btn\.is-loading,\s*\.icon-btn:disabled:not\(\.is-disabled-closed\)/);
+  assert.match(css, /\.icon-btn\.is-disabled-closed[\s\S]*?cursor:\s*not-allowed;[\s\S]*?opacity:\s*0\.35;/);
+
+  const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+  assert.match(appJs, /if\s*\(btn\.disabled\s*\|\|\s*btn\.getAttribute\('aria-disabled'\)\s*===\s*'true'\)\s*return;/);
+
+  // Failure paths
+  assert.throws(() => globalThis.SolonyCards.renderIssueRow(null), /CRITICAL:/);
+  assert.throws(() => globalThis.SolonyCards.renderIssueRow({ number: 0, title: 'Bad' }), /CRITICAL:/);
+});
+
+test('renderIssueRow & styles.css (#135) - Happy Path & Failure Paths: aligns AI sparkle slots identically across idle, pending, bundle, and active rows', () => {
+  const idleRowHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 135,
+    title: 'Idle issue',
+    state: 'OPEN',
+    labels: ['bug', 'model:hydrogen']
+  });
+  assert.match(idleRowHtml, /class="issue-model-picker-btn"/);
+  assert.match(idleRowHtml, /data-new-sess-issue="135"/);
+
+  const activeRowHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 136,
+    title: 'Active issue',
+    state: 'OPEN',
+    labels: ['bug', 'model:hydrogen'],
+    isWorking: true,
+    progress: { percent: 45 },
+    activeAtomicProjects: [{ conversationId: 'conv-136', title: 'Worker 136', isWorking: true }]
+  });
+  assert.match(activeRowHtml, /class="active-worker-btn is-working"/);
+  assert.match(activeRowHtml, /class="active-worker-sparkle is-working"/);
+  assert.match(activeRowHtml, /class="active-worker-ring"/);
+
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  assert.match(css, /\.roadmap-model-icon\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;/);
+  assert.match(css, /\.issue-model-picker-btn\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;[\s\S]*?padding:\s*0;/);
+  assert.match(css, /\.active-worker-btn\s*\{[\s\S]*?justify-content:\s*space-between;[\s\S]*?width:\s*62px;[\s\S]*?height:\s*26px;[\s\S]*?padding:\s*0;/);
+  assert.match(css, /\.active-worker-sparkle\s*\{[\s\S]*?width:\s*24px;[\s\S]*?padding:\s*0;/);
+  assert.match(css, /\.active-worker-ring\s*\{[\s\S]*?width:\s*24px;[\s\S]*?padding:\s*0;/);
+
+  // Failure paths
+  assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), /CRITICAL:/);
+  assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, 'not-an-array'), /CRITICAL:/);
+});
