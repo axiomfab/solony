@@ -47,7 +47,8 @@ function summarizeWorkspaceConfig(workspace) {
     name: workspace.name,
     description: workspace.description ?? '',
     enabled: workspace.enabled !== false,
-    linear: workspace.linear ?? null
+    linear: workspace.linear ?? null,
+    issueViews: Array.isArray(workspace.issueViews) ? workspace.issueViews : []
   };
 }
 
@@ -122,7 +123,7 @@ export function executeToolCall(name, args, context = {}) {
     }
     case 'solony_update_workspace_config': {
       const patch = {};
-      for (const k of ['name', 'description', 'enabled', 'linear']) {
+      for (const k of ['name', 'description', 'enabled', 'linear', 'issueViews']) {
         if (args[k] !== undefined) patch[k] = args[k];
       }
       const record = updateWorkspaceConfig(workspacePath, patch);

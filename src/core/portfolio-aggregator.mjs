@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
+import { readPersistedIssueViews } from './initializers.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
   buildPostConflictWrapUpState,
@@ -438,6 +439,12 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     writeJsonAtomic(workspaceFile, workspace);
   }
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
+  const normalizedIssueViews = readPersistedIssueViews(cleanWorkspace.issueViews);
+  if (normalizedIssueViews.length > 0) {
+    cleanWorkspace.issueViews = normalizedIssueViews;
+  } else {
+    delete cleanWorkspace.issueViews;
+  }
 
   const sessionsDir = join(root, '.solony', 'sessions');
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;

@@ -43,6 +43,12 @@ export {
 } from './git-ui-actions.mjs';
 
 export {
+  ISSUE_VIEW_ID_RE,
+  BUILTIN_ISSUE_VIEWS,
+  normalizeIssueView,
+  normalizeIssueViews,
+  readPersistedIssueViews,
+  resolveWorkspaceIssueViews,
   normalizeLinearConfig,
   initWorkspace,
   getWorkspaceConfig,
@@ -182,6 +188,7 @@ export {
   MAX_CLOSED_ISSUES_LIMIT,
   DEFAULT_ISSUES_PAGE_SIZE,
   MAX_ISSUES_PAGE_SIZE,
+  MAX_SEARCH_PAGE_SIZE,
   GH_GRAPHQL_ISSUES_QUERY,
   GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY,
   GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY,
@@ -211,6 +218,12 @@ export {
   computeIssuesVersion,
   paginateGitHubIssues,
   fetchMoreGitHubIssuesAsync,
+  parseIssueSearchQuery,
+  buildGitHubSearchQuery,
+  filterIssuesBySearchQuery,
+  parseGitHubSearchIssuesResponse,
+  invalidateGitHubIssuesSearchCache,
+  searchGitHubIssuesAsync,
   enrichIssuesWithSessions,
   refreshGitHubIssuesInBackground,
   clearGitHubIssuesCache,
