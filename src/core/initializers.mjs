@@ -3,6 +3,165 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
 
+export const ISSUE_VIEW_ID_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+const MAX_ISSUE_VIEW_NAME_LEN = 60;
+const MAX_ISSUE_VIEW_QUERY_LEN = 500;
+const MAX_CUSTOM_ISSUE_VIEWS = 50;
+
+/**
+ * Built-in Linear-style Saved Views for the Workspace Issues tab (#140).
+ * Each view maps to a server-side GitHub Search query (`''` = full open/closed workspace view).
+ */
+export const BUILTIN_ISSUE_VIEWS = Object.freeze([
+  Object.freeze({ id: 'all', name: 'All Issues', query: '', builtIn: true }),
+  Object.freeze({ id: 'active-waved', name: 'Active / Waved', query: 'is:open wave:*', builtIn: true }),
+  Object.freeze({ id: 'high-priority', name: 'High Priority (<=P2)', query: 'is:open priority:<=P2', builtIn: true }),
+  Object.freeze({ id: 'assigned-to-me', name: 'Assigned to me', query: 'is:open assignee:@me', builtIn: true }),
+  Object.freeze({ id: 'all-open', name: 'All Open', query: 'is:open', builtIn: true })
+]);
+
+const BUILTIN_ISSUE_VIEW_IDS = new Set(BUILTIN_ISSUE_VIEWS.map((v) => v.id));
+
+function slugifyIssueViewId(name) {
+  const base = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const candidate = base || 'view';
+  return BUILTIN_ISSUE_VIEW_IDS.has(candidate) ? `custom-${candidate}` : candidate;
+}
+
+/**
+ * Validates and normalizes a single custom Saved View definition (`{ id?, name, query }`).
+ * @param {unknown} rawView
+ * @param {number} [index=0]
+ * @returns {{ id: string, name: string, query: string }}
+ */
+export function normalizeIssueView(rawView, index = 0) {
+  if (!rawView || typeof rawView !== 'object' || Array.isArray(rawView)) {
+    throw new TypeError(`CRITICAL: issueViews[${index}] must be a non-null plain object.`);
+  }
+  const allowedKeys = new Set(['id', 'name', 'query', 'builtIn']);
+  const unknownKeys = Object.keys(rawView).filter((k) => !allowedKeys.has(k));
+  if (unknownKeys.length > 0) {
+    throw new TypeError(`CRITICAL: Unsupported issueViews[${index}] field(s): ${unknownKeys.join(', ')}.`);
+  }
+  if (typeof rawView.name !== 'string' || !rawView.name.trim() || /[\r\n]/.test(rawView.name)) {
+    throw new TypeError(`CRITICAL: issueViews[${index}].name must be a non-empty single-line string.`);
+  }
+  const cleanName = rawView.name.trim();
+  if (cleanName.length > MAX_ISSUE_VIEW_NAME_LEN) {
+    throw new TypeError(`CRITICAL: issueViews[${index}].name must be at most ${MAX_ISSUE_VIEW_NAME_LEN} characters.`);
+  }
+  if (typeof rawView.query !== 'string' || !rawView.query.trim() || /[\r\n]/.test(rawView.query)) {
+    throw new TypeError(`CRITICAL: issueViews[${index}].query must be a non-empty single-line string.`);
+  }
+  const cleanQuery = rawView.query.trim();
+  if (cleanQuery.length > MAX_ISSUE_VIEW_QUERY_LEN) {
+    throw new TypeError(`CRITICAL: issueViews[${index}].query must be at most ${MAX_ISSUE_VIEW_QUERY_LEN} characters.`);
+  }
+
+  let cleanId;
+  if (rawView.id !== undefined && rawView.id !== null && String(rawView.id).trim() !== '') {
+    if (typeof rawView.id !== 'string' || /[\r\n]/.test(rawView.id)) {
+      throw new TypeError(`CRITICAL: issueViews[${index}].id must be a single-line string when provided.`);
+    }
+    cleanId = rawView.id.trim().toLowerCase();
+    if (!ISSUE_VIEW_ID_RE.test(cleanId)) {
+      throw new TypeError(`CRITICAL: issueViews[${index}].id '${rawView.id}' has invalid slug syntax.`);
+    }
+    if (BUILTIN_ISSUE_VIEW_IDS.has(cleanId)) {
+      throw new TypeError(`CRITICAL: issueViews[${index}].id '${cleanId}' is reserved by a built-in issue view.`);
+    }
+  } else {
+    cleanId = slugifyIssueViewId(cleanName);
+  }
+
+  return {
+    id: cleanId,
+    name: cleanName,
+    query: cleanQuery
+  };
+}
+
+/**
+ * Validates and normalizes optional workspace custom `issueViews` (`null`/`undefined` or Array of views).
+ * Deduplicates generated slugs and rejects explicit duplicate `id` values.
+ * @param {unknown} issueViews
+ * @returns {Array<{ id: string, name: string, query: string }>|null}
+ */
+export function normalizeIssueViews(issueViews) {
+  if (issueViews === undefined || issueViews === null) {
+    return null;
+  }
+  if (!Array.isArray(issueViews)) {
+    throw new TypeError('CRITICAL: issueViews must be an Array of view objects or null.');
+  }
+  if (issueViews.length > MAX_CUSTOM_ISSUE_VIEWS) {
+    throw new TypeError(`CRITICAL: issueViews cannot exceed ${MAX_CUSTOM_ISSUE_VIEWS} custom views.`);
+  }
+  const normalized = [];
+  const seenIds = new Set();
+  for (let i = 0; i < issueViews.length; i += 1) {
+    const raw = issueViews[i];
+    const hasExplicitId = Boolean(raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw.id === 'string' && raw.id.trim());
+    const entry = normalizeIssueView(raw, i);
+    let finalId = entry.id;
+    if (seenIds.has(finalId)) {
+      if (hasExplicitId) {
+        throw new TypeError(`CRITICAL: Duplicate issueViews id '${finalId}' at index ${i}.`);
+      }
+      let suffix = 2;
+      while (seenIds.has(`${finalId}-${suffix}`)) suffix += 1;
+      finalId = `${finalId}-${suffix}`;
+    }
+    seenIds.add(finalId);
+    normalized.push({ ...entry, id: finalId });
+  }
+  return normalized;
+}
+
+/**
+ * Safely reads persisted `issueViews` from `.solony/workspace.json`, skipping malformed entries without crashing.
+ * @param {unknown} rawIssueViews
+ * @returns {Array<{ id: string, name: string, query: string }>}
+ */
+export function readPersistedIssueViews(rawIssueViews) {
+  if (!Array.isArray(rawIssueViews)) return [];
+  const valid = [];
+  const seen = new Set();
+  for (let i = 0; i < rawIssueViews.length && valid.length < MAX_CUSTOM_ISSUE_VIEWS; i += 1) {
+    try {
+      const norm = normalizeIssueView(rawIssueViews[i], i);
+      if (!seen.has(norm.id)) {
+        seen.add(norm.id);
+        valid.push(norm);
+      }
+    } catch {
+      // Skip malformed legacy/hand-edited entry
+    }
+  }
+  return valid;
+}
+
+/**
+ * Combines `BUILTIN_ISSUE_VIEWS` with workspace custom `issueViews` into a unified Saved Views list.
+ * @param {Array<object>|null|undefined} [customViews=[]]
+ * @returns {Array<{ id: string, name: string, query: string, builtIn: boolean }>}
+ */
+export function resolveWorkspaceIssueViews(customViews = []) {
+  if (customViews !== null && customViews !== undefined && !Array.isArray(customViews)) {
+    throw new TypeError('CRITICAL: customViews must be an Array, null, or undefined.');
+  }
+  const safeCustom = Array.isArray(customViews) ? readPersistedIssueViews(customViews) : [];
+  return [
+    ...BUILTIN_ISSUE_VIEWS.map((v) => ({ ...v })),
+    ...safeCustom.map((v) => ({ ...v, builtIn: false }))
+  ];
+}
+
 /**
  * Validates and normalizes optional Linear workspace binding configuration.
  * Accepts `null`/`undefined` (unbound) or `{ team?, project?, githubSync? }`.
@@ -75,7 +234,7 @@ function readPersistedLinearConfig(rawLinear) {
 /**
  * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
- * @param {{ workspaceId: string, name: string, description: string, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} options
+ * @param {{ workspaceId: string, name: string, description: string, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null, issueViews?: Array<{ id?: string, name: string, query: string }>|null }} options
  * @returns {object} The created or updated workspace configuration.
  */
 export function initWorkspace(canonicalRoot, options) {
@@ -96,6 +255,7 @@ export function initWorkspace(canonicalRoot, options) {
   }
 
   const normalizedLinear = options.linear !== undefined ? normalizeLinearConfig(options.linear) : undefined;
+  const normalizedIssueViews = options.issueViews !== undefined ? normalizeIssueViews(options.issueViews) : undefined;
 
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
@@ -109,14 +269,19 @@ export function initWorkspace(canonicalRoot, options) {
 
   const workspaceFile = join(solonyDir, 'workspace.json');
   let existingLinear = null;
+  let existingIssueViews = [];
   if (existsSync(workspaceFile)) {
     const prev = readJsonSafe(workspaceFile, null);
     if (prev && typeof prev === 'object') {
       existingLinear = readPersistedLinearConfig(prev.linear);
+      existingIssueViews = readPersistedIssueViews(prev.issueViews);
     }
   }
 
   const effectiveLinear = normalizedLinear !== undefined ? normalizedLinear : existingLinear;
+  const effectiveIssueViews = normalizedIssueViews !== undefined
+    ? (normalizedIssueViews || [])
+    : existingIssueViews;
 
   const workspaceData = {
     schemaVersion: '0.2.0',
@@ -124,7 +289,8 @@ export function initWorkspace(canonicalRoot, options) {
     name: options.name.trim(),
     enabled: true,
     description: options.description.trim(),
-    ...(effectiveLinear ? { linear: effectiveLinear } : {})
+    ...(effectiveLinear ? { linear: effectiveLinear } : {}),
+    ...(effectiveIssueViews.length > 0 ? { issueViews: effectiveIssueViews } : {})
   };
 
   writeJsonAtomic(workspaceFile, workspaceData);
@@ -153,9 +319,11 @@ export function getWorkspaceConfig(workspacePath) {
   }
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...rest } = raw;
   const linear = readPersistedLinearConfig(rest.linear);
+  const issueViews = readPersistedIssueViews(rest.issueViews);
   const workspace = {
     ...rest,
-    linear
+    linear,
+    issueViews
   };
   return {
     canonicalRoot,
@@ -165,10 +333,10 @@ export function getWorkspaceConfig(workspacePath) {
 }
 
 /**
- * Updates mutable fields (`name`, `description`, `enabled`, `linear`) in `<canonicalRoot>/.solony/workspace.json`.
- * Passing `linear: null` removes the Linear binding.
+ * Updates mutable fields (`name`, `description`, `enabled`, `linear`, `issueViews`) in `<canonicalRoot>/.solony/workspace.json`.
+ * Passing `linear: null` removes the Linear binding; passing `issueViews: null` or `[]` clears custom issue views.
  * @param {string} workspacePath
- * @param {{ name?: string, description?: string, enabled?: boolean, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null }} patch
+ * @param {{ name?: string, description?: string, enabled?: boolean, linear?: { team?: string|null, project?: string|null, githubSync?: boolean }|null, issueViews?: Array<{ id?: string, name: string, query: string }>|null }} patch
  * @returns {{ canonicalRoot: string, workspaceFile: string, workspace: object }}
  */
 export function updateWorkspaceConfig(workspacePath, patch) {
@@ -179,7 +347,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     throw new TypeError('CRITICAL: patch must be a non-null plain object.');
   }
 
-  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear']);
+  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear', 'issueViews']);
   const unknownKeys = Object.keys(patch).filter((k) => !allowedKeys.has(k));
   if (unknownKeys.length > 0) {
     throw new TypeError(`CRITICAL: Unsupported workspace config patch field(s): ${unknownKeys.join(', ')}.`);
@@ -187,7 +355,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
 
   const providedKeys = Object.keys(patch).filter((k) => patch[k] !== undefined);
   if (providedKeys.length === 0) {
-    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, or linear).');
+    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, linear, or issueViews).');
   }
 
   if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim() || /[\r\n]/.test(patch.name))) {
@@ -200,11 +368,15 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     throw new TypeError('CRITICAL: patch.enabled must be a boolean.');
   }
   const normalizedLinear = patch.linear !== undefined ? normalizeLinearConfig(patch.linear) : undefined;
+  const normalizedIssueViews = patch.issueViews !== undefined ? normalizeIssueViews(patch.issueViews) : undefined;
 
   const { canonicalRoot, workspaceFile, workspace: current } = getWorkspaceConfig(workspacePath);
   const next = { ...current };
   if (next.linear === null) {
     delete next.linear;
+  }
+  if (!Array.isArray(next.issueViews) || next.issueViews.length === 0) {
+    delete next.issueViews;
   }
 
   if (patch.name !== undefined) {
@@ -223,6 +395,13 @@ export function updateWorkspaceConfig(workspacePath, patch) {
       next.linear = normalizedLinear;
     }
   }
+  if (normalizedIssueViews !== undefined) {
+    if (!normalizedIssueViews || normalizedIssueViews.length === 0) {
+      delete next.issueViews;
+    } else {
+      next.issueViews = normalizedIssueViews;
+    }
+  }
 
   writeJsonAtomic(workspaceFile, next);
 
@@ -231,7 +410,8 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     workspaceFile,
     workspace: {
       ...next,
-      linear: readPersistedLinearConfig(next.linear)
+      linear: readPersistedLinearConfig(next.linear),
+      issueViews: readPersistedIssueViews(next.issueViews)
     }
   };
 }

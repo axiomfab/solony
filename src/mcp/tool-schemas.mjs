@@ -39,7 +39,7 @@ const ISSUES_PROPERTY = Object.freeze({
 export const TOOLS = Object.freeze([
   {
     name: 'solony_get_workspace_config',
-    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, and optional Linear binding { team, project, githubSync }).',
+    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, optional Linear binding { team, project, githubSync }, and optional custom issueViews).',
     inputSchema: {
       type: 'object',
       properties: { ...WORKSPACE_PROPERTY },
@@ -49,7 +49,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_workspace_config',
-    description: 'Update Solony workspace metadata (name, description, enabled) and/or optional Linear project binding ({ team, project, githubSync }, or null to unbind) in .solony/workspace.json.',
+    description: 'Update Solony workspace metadata (name, description, enabled), optional Linear project binding ({ team, project, githubSync }, or null to unbind), and/or custom Saved Views (issueViews, or null to clear) in .solony/workspace.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -66,6 +66,20 @@ export const TOOLS = Object.freeze([
             githubSync: { type: 'boolean', description: 'Whether two-way Linear <-> GitHub issue sync is enabled (default true).' }
           },
           additionalProperties: false
+        },
+        issueViews: {
+          type: ['array', 'null'],
+          description: 'Optional custom Saved Views for the Issues tab ([{ id?, name, query }]), or null to clear custom views.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Optional view slug id.' },
+              name: { type: 'string', description: 'Display name of the saved view.' },
+              query: { type: 'string', description: 'GitHub/Solony search query for the view (e.g. "is:open priority:<=P2 label:bug").' }
+            },
+            required: ['name', 'query'],
+            additionalProperties: false
+          }
         }
       },
       required: ['workspacePath'],

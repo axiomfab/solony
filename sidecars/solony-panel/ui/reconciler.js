@@ -488,7 +488,7 @@
     const freshPanel = temp.firstElementChild;
     if (!freshPanel || freshPanel.id !== 'tab-panel-issues') return false;
 
-    // 1. Update section header title and refresh button in place
+    // 1. Update section header title, refresh button, Saved Views bar, and Search bar in place
     if (typeof existingPanel.querySelector === 'function' && typeof freshPanel.querySelector === 'function') {
       const existingTitle = existingPanel.querySelector('.section-title');
       const freshTitle = freshPanel.querySelector('.section-title');
@@ -502,6 +502,54 @@
           existingRefresh.textContent = freshRefresh.textContent;
         }
         existingRefresh.disabled = Boolean(freshRefresh.disabled || (typeof freshRefresh.hasAttribute === 'function' && freshRefresh.hasAttribute('disabled')));
+      }
+
+      const existingViewsBar = existingPanel.querySelector('[data-issues-views-bar]');
+      const freshViewsBar = freshPanel.querySelector('[data-issues-views-bar]');
+      if (existingViewsBar && freshViewsBar && existingViewsBar.innerHTML !== freshViewsBar.innerHTML) {
+        existingViewsBar.innerHTML = freshViewsBar.innerHTML;
+      }
+
+      const existingSearchBar = existingPanel.querySelector('[data-issues-search-bar]');
+      const freshSearchBar = freshPanel.querySelector('[data-issues-search-bar]');
+      if (existingSearchBar && freshSearchBar) {
+        syncElementAttributes(existingSearchBar, freshSearchBar);
+        const existingInput = existingSearchBar.querySelector('#inp-issues-search');
+        const freshInput = freshSearchBar.querySelector('#inp-issues-search');
+        const isInputFocused = Boolean(existingInput && doc.activeElement === existingInput);
+
+        if (!isInputFocused) {
+          if (existingSearchBar.innerHTML !== freshSearchBar.innerHTML) {
+            existingSearchBar.innerHTML = freshSearchBar.innerHTML;
+          }
+        } else if (existingInput && freshInput) {
+          // Preserve focused input node & cursor while updating leading icon, clear button, and Save View button
+          const existingWrap = existingSearchBar.querySelector('.issues-search-input-wrap');
+          const freshWrap = freshSearchBar.querySelector('.issues-search-input-wrap');
+          if (existingWrap && freshWrap) {
+            const existingLead = existingWrap.firstElementChild;
+            const freshLead = freshWrap.firstElementChild;
+            if (existingLead && freshLead && existingLead !== existingInput && freshLead !== freshInput) {
+              if (existingLead.outerHTML !== freshLead.outerHTML && typeof existingWrap.replaceChild === 'function') {
+                existingWrap.replaceChild(freshLead, existingLead);
+              }
+            }
+            const existingClear = existingWrap.querySelector('#btn-clear-issues-search');
+            const freshClear = freshWrap.querySelector('#btn-clear-issues-search');
+            if (!existingClear && freshClear && typeof existingWrap.appendChild === 'function') {
+              existingWrap.appendChild(freshClear);
+            } else if (existingClear && !freshClear && typeof existingWrap.removeChild === 'function') {
+              existingWrap.removeChild(existingClear);
+            }
+          }
+          const existingSaveBtn = existingSearchBar.querySelector('#btn-save-issue-view');
+          const freshSaveBtn = freshSearchBar.querySelector('#btn-save-issue-view');
+          if (!existingSaveBtn && freshSaveBtn && typeof existingSearchBar.appendChild === 'function') {
+            existingSearchBar.appendChild(freshSaveBtn);
+          } else if (existingSaveBtn && !freshSaveBtn && typeof existingSearchBar.removeChild === 'function') {
+            existingSearchBar.removeChild(existingSaveBtn);
+          }
+        }
       }
     }
 

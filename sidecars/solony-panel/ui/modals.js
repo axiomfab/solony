@@ -2025,6 +2025,121 @@
     });
   }
 
+  /**
+   * Builds the HTML form for saving a custom Issues tab Saved View (#140).
+   * @param {{ query?: string, name?: string }} [defaults={}]
+   * @returns {string}
+   */
+  function buildSaveIssueViewForm(defaults = {}) {
+    if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) {
+      throw new TypeError('CRITICAL: defaults must be a non-null plain object.');
+    }
+    if (defaults.query !== undefined && typeof defaults.query !== 'string') {
+      throw new TypeError('CRITICAL: defaults.query must be a string when provided.');
+    }
+    if (defaults.name !== undefined && typeof defaults.name !== 'string') {
+      throw new TypeError('CRITICAL: defaults.name must be a string when provided.');
+    }
+    const queryVal = typeof defaults.query === 'string' ? defaults.query.trim() : '';
+    const nameVal = typeof defaults.name === 'string' ? defaults.name.trim() : '';
+
+    return `
+      <div class="git-dropdown-error hidden" id="save-issue-view-error" role="alert" style="margin-bottom:10px"></div>
+      <div class="form-group">
+        <label for="inp-issue-view-name">View Name</label>
+        <input id="inp-issue-view-name" value="${escapeAttrHtml(nameVal)}" maxlength="60" placeholder="e.g. P0/P1 Bugs, Wave 1 Backend" />
+      </div>
+      <div class="form-group">
+        <label for="inp-issue-view-query">Search / Filter Query</label>
+        <input id="inp-issue-view-query" value="${escapeAttrHtml(queryVal)}" maxlength="500" placeholder="e.g. is:open priority <= P1 label:bug" />
+      </div>
+      <div class="meta-row" style="margin-top:4px;font-size:11px;opacity:0.8">
+        Saved in <code>.solony/workspace.json</code> and executed server-side via GitHub Search.
+      </div>
+    `;
+  }
+
+  /**
+   * Opens the Save Issue View modal and persists the custom view in `.solony/workspace.json` (#140).
+   * @param {object} ctx
+   * @returns {Function}
+   */
+  function promptSaveIssueView(ctx) {
+    if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+      throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
+    }
+    const { doc, workspace, initialQuery, initialName, apiCall, onCompleted } = ctx;
+    assertDocument(doc);
+    if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
+      throw new TypeError('CRITICAL: ctx.workspace must be a non-null plain object.');
+    }
+    if (typeof apiCall !== 'function' || typeof onCompleted !== 'function') {
+      throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
+    }
+
+    const action = openModal(
+      doc,
+      'Save Issue View',
+      buildSaveIssueViewForm({
+        query: typeof initialQuery === 'string' ? initialQuery : '',
+        name: typeof initialName === 'string' ? initialName : ''
+      }),
+      async () => {
+        const nameEl = doc.getElementById('inp-issue-view-name');
+        const queryEl = doc.getElementById('inp-issue-view-query');
+        const errEl = doc.getElementById('save-issue-view-error');
+
+        const name = nameEl && typeof nameEl.value === 'string' ? nameEl.value.trim() : '';
+        const query = queryEl && typeof queryEl.value === 'string' ? queryEl.value.trim() : '';
+
+        if (!name || !query) {
+          if (errEl) {
+            errEl.textContent = !name ? 'View name is required.' : 'Search query is required.';
+            if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+          }
+          return;
+        }
+
+        const existingViews = Array.isArray(workspace.issueViews) ? workspace.issueViews : [];
+        const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'view';
+        const reserved = new Set(['all', 'active-waved', 'high-priority', 'assigned-to-me', 'all-open']);
+        let viewId = reserved.has(baseSlug) ? `custom-${baseSlug}` : baseSlug;
+        const usedIds = new Set(existingViews.map((v) => String(v?.id || '').toLowerCase()));
+        let suffix = 2;
+        while (usedIds.has(viewId)) {
+          viewId = `${reserved.has(baseSlug) ? `custom-${baseSlug}` : baseSlug}-${suffix}`;
+          suffix += 1;
+        }
+
+        const nextViews = [
+          ...existingViews.map((v) => ({ id: v.id, name: v.name, query: v.query })),
+          { id: viewId, name, query }
+        ];
+
+        try {
+          const nextState = await apiCall('/api/workspace-config', 'POST', { issueViews: nextViews });
+          closeModal(doc);
+          onCompleted(nextState, { id: viewId, name, query });
+        } catch (err) {
+          const msg = String(err?.message || 'Failed to save view').replace(/^CRITICAL:\s*/i, '');
+          if (errEl) {
+            errEl.textContent = msg;
+            if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
+          }
+          if (typeof ctx.onError === 'function') {
+            ctx.onError(err);
+          }
+        }
+      }
+    );
+
+    const nameInput = doc.getElementById('inp-issue-view-name');
+    if (nameInput && typeof nameInput.focus === 'function') {
+      nameInput.focus();
+    }
+    return action;
+  }
+
   root.SolonyModals = {
     openModal,
     closeModal,
@@ -2044,10 +2159,12 @@
     buildArchiveSessionForm,
     buildEnrollWorkspaceForm,
     buildWorkspaceSettingsForm,
+    buildSaveIssueViewForm,
     promptEditSession,
     promptLaunchWorkerSession,
     promptArchiveSession,
     promptEnrollWorkspace,
-    promptWorkspaceSettings
+    promptWorkspaceSettings,
+    promptSaveIssueView
   };
 })();

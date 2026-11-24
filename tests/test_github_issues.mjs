@@ -35,6 +35,13 @@ import {
   parseGitHubIssuesPayload,
   parseGitHubRemote,
   parseHttpHeadersAndBody,
+  parseIssueSearchQuery,
+  buildGitHubSearchQuery,
+  filterIssuesBySearchQuery,
+  parseGitHubSearchIssuesResponse,
+  invalidateGitHubIssuesSearchCache,
+  searchGitHubIssuesAsync,
+  enrichIssuesWithSessions,
   setGitHubIssueStateAsync
 } from '../src/core/github-issues.mjs';
 import { buildWorkspaceIssuesSummary, getWorkspaceBoardState } from '../src/core/portfolio-aggregator.mjs';
@@ -1505,6 +1512,204 @@ test('buildWorkspaceIssuesSummary & getWorkspaceBoardState(issuesMode=summary) (
       name: 'TypeError',
       message: /CRITICAL: options\.issuesMode must be 'full' or 'summary'\./
     });
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseIssueSearchQuery & buildGitHubSearchQuery (#140) - Happy Path & Failure Paths', () => {
+  const remoteInfo = { owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+
+  const parsed = parseIssueSearchQuery('is:open priority <= P2 wave:3 bundle:ui-core model:carbon label:bug -label:wontfix assignee:@me #140 pagination "fast search"');
+  assert.equal(parsed.state, 'open');
+  assert.deepEqual(parsed.priorities, ['P0', 'P1', 'P2']);
+  assert.deepEqual(parsed.waves.values, ['3']);
+  assert.deepEqual(parsed.bundles, ['ui-core']);
+  assert.deepEqual(parsed.models, ['carbon']);
+  assert.deepEqual(parsed.labels, ['bug']);
+  assert.deepEqual(parsed.excludedLabels, ['wontfix']);
+  assert.deepEqual(parsed.assignees, ['@me']);
+  assert.deepEqual(parsed.issueNumbers, [140]);
+  assert.deepEqual(parsed.textTerms, ['pagination', '"fast search"']);
+
+  const compiled = buildGitHubSearchQuery(remoteInfo, 'is:open priority <= P2 wave:3 label:bug assignee:@me pagination');
+  assert.equal(
+    compiled,
+    'is:issue repo:axiomfab/solony is:open label:P0,P1,P2 label:"wave:3" label:bug assignee:@me pagination'
+  );
+
+  // Wildcard wave:* includes default waves + custom workspace waves
+  const compiledWaveWildcard = buildGitHubSearchQuery(remoteInfo, 'is:open wave:*', { knownWaves: ['1a', '20'] });
+  assert.match(compiledWaveWildcard, /^is:issue repo:axiomfab\/solony is:open label:"wave:1"/);
+  assert.match(compiledWaveWildcard, /"wave:1a"/);
+  assert.match(compiledWaveWildcard, /"wave:20"/);
+
+  // Failure paths (2+ per function)
+  assert.throws(() => parseIssueSearchQuery(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: rawQuery must be a string/ });
+  assert.throws(() => parseIssueSearchQuery(/** @type {any} */ (123)), { name: 'TypeError', message: /CRITICAL: rawQuery must be a string/ });
+
+  assert.throws(() => buildGitHubSearchQuery(/** @type {any} */ (null), 'is:open'), { name: 'TypeError', message: /CRITICAL: remoteInfo/ });
+  assert.throws(() => buildGitHubSearchQuery(remoteInfo, /** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: rawQuery must be a string/ });
+  assert.throws(() => buildGitHubSearchQuery(remoteInfo, 'is:open', /** @type {any} */ ([])), { name: 'TypeError', message: /CRITICAL: options must be a plain object/ });
+});
+
+test('filterIssuesBySearchQuery & parseGitHubSearchIssuesResponse (#140) - Happy Path & Failure Paths', () => {
+  const sampleIssues = [
+    categorizeIssue({ number: 10, title: 'Critical crash on startup', state: 'OPEN', labels: ['bug', 'P0', 'wave:1', 'model:carbon'], assignees: [{ login: 'marty' }] }),
+    categorizeIssue({ number: 20, title: 'Add saved views toolbar', state: 'OPEN', labels: ['enhancement', 'P2', 'wave:2', 'bundle:issues-ui'], assignees: [] }),
+    categorizeIssue({ number: 30, title: 'Polish spacing', state: 'OPEN', labels: ['P4'], assignees: [] }),
+    categorizeIssue({ number: 40, title: 'Legacy search cleanup', state: 'CLOSED', labels: ['P2'], assignees: [{ login: 'marty' }] })
+  ];
+
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'is:open priority <= P2').map((i) => i.number), [10, 20]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'is:open wave:*').map((i) => i.number), [10, 20]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'wave:<=1').map((i) => i.number), [10]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'bundle:issues-ui').map((i) => i.number), [20]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'assignee:marty is:open').map((i) => i.number), [10]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, 'no:assignee is:open -label:p4').map((i) => i.number), [20]);
+  assert.deepEqual(filterIssuesBySearchQuery(sampleIssues, '#40').map((i) => i.number), [40]);
+
+  // REST /search/issues parser normalizes html_url over api.github.com url and filters out pull_request entries
+  const parsedSearch = parseGitHubSearchIssuesResponse(JSON.stringify({
+    total_count: 2,
+    incomplete_results: false,
+    items: [
+      {
+        number: 140,
+        title: 'Server-side GitHub Search',
+        state: 'open',
+        url: 'https://api.github.com/repos/axiomfab/solony/issues/140',
+        html_url: 'https://github.com/axiomfab/solony/issues/140',
+        labels: [{ name: 'enhancement' }, { name: 'P2' }, { name: 'wave:3' }, { name: 'model:carbon' }],
+        assignees: [{ login: 'marty' }]
+      },
+      {
+        number: 141,
+        title: 'PR masquerading in search',
+        state: 'open',
+        pull_request: { url: 'https://api.github.com/repos/axiomfab/solony/pulls/141' },
+        labels: []
+      }
+    ]
+  }));
+  assert.ok(parsedSearch);
+  assert.equal(parsedSearch.totalCount, 2);
+  assert.equal(parsedSearch.items.length, 1);
+  assert.equal(parsedSearch.items[0].number, 140);
+  assert.equal(parsedSearch.items[0].url, 'https://github.com/axiomfab/solony/issues/140');
+  assert.equal(parsedSearch.items[0].priority, 'P2');
+  assert.equal(parsedSearch.items[0].wave, '3');
+  assert.equal(parsedSearch.items[0].recommendedModel, 'carbon');
+  assert.deepEqual(parsedSearch.items[0].assignees, ['marty']);
+  assert.equal(parseGitHubSearchIssuesResponse(''), null);
+  assert.equal(parseGitHubSearchIssuesResponse('not-json'), null);
+
+  // Failure paths
+  assert.throws(() => filterIssuesBySearchQuery(/** @type {any} */ (null), 'is:open'), { name: 'TypeError', message: /CRITICAL: issues must be an Array/ });
+  assert.throws(() => filterIssuesBySearchQuery([], /** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: rawQuery must be a string/ });
+  assert.throws(() => parseGitHubSearchIssuesResponse(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: rawOut must be a string/ });
+  assert.throws(() => parseGitHubSearchIssuesResponse(/** @type {any} */ ({})), { name: 'TypeError', message: /CRITICAL: rawOut must be a string/ });
+});
+
+test('searchGitHubIssuesAsync & invalidateGitHubIssuesSearchCache (#140) - Happy Path & Failure Paths: caches by query, augments #number, preserves worker enrichment, and falls back offline', async () => {
+  clearGitHubIssuesCache();
+  const dir = createTempDir('solony-search-issues-');
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    writeFileSync(
+      join(dir, '.solony', 'issues.json'),
+      JSON.stringify([
+        { number: 140, title: 'Feature: Add server-side GitHub Search', state: 'OPEN', labels: ['enhancement', 'P2', 'wave:3', 'model:carbon'] },
+        { number: 99, title: 'Minor backlog tweak', state: 'OPEN', labels: ['P4'] }
+      ]),
+      'utf8'
+    );
+    const remoteInfo = { host: 'github.com', owner: 'axiomfab', repo: 'solony', webUrl: 'https://github.com/axiomfab/solony' };
+
+    const apiCalls = [];
+    const mockExecFile = (_cmd, args, _opts, cb) => {
+      apiCalls.push(args);
+      const endpoint = args[1] || '';
+      if (endpoint.startsWith('search/issues?')) {
+        cb(null, JSON.stringify({
+          total_count: 1,
+          incomplete_results: false,
+          items: [
+            {
+              number: 140,
+              title: 'Feature: Add server-side GitHub Search',
+              state: 'open',
+              html_url: 'https://github.com/axiomfab/solony/issues/140',
+              labels: [{ name: 'enhancement' }, { name: 'P2' }, { name: 'wave:3' }, { name: 'model:carbon' }]
+            }
+          ]
+        }), '');
+        return;
+      }
+      cb(new Error('unexpected endpoint'), '', '');
+    };
+
+    // 1. Server-side search for `is:open priority <= P2` only queries OPEN (1 REST call, 0 CLOSED calls)
+    const res1 = await searchGitHubIssuesAsync(dir, {
+      query: 'is:open priority <= P2',
+      remoteInfo,
+      execFileFn: mockExecFile,
+      nowMs: 1_000_000
+    });
+    assert.equal(apiCalls.length, 1);
+    assert.match(decodeURIComponent(apiCalls[0][1]), /is:issue repo:axiomfab\/solony is:open label:P0,P1,P2/);
+    assert.equal(res1.isSearch, true);
+    assert.equal(res1.searchSource, 'github_rest');
+    assert.equal(res1.open.items.length, 1);
+    assert.equal(res1.closed.items.length, 0);
+
+    // 2. Second identical query within 30s hits query-keyed cache (0 extra REST calls)
+    const res2 = await searchGitHubIssuesAsync(dir, {
+      query: 'is:open priority <= P2',
+      remoteInfo,
+      execFileFn: mockExecFile,
+      nowMs: 1_010_000
+    });
+    assert.equal(apiCalls.length, 1);
+    assert.equal(res2.open.items[0].number, 140);
+
+    // 3. Local enrichment (`enrichIssuesWithSessions`) preserves active worker progress, priority, wave, and model
+    const enriched = enrichIssuesWithSessions(res2.open.items, [
+      { conversationId: 'conv-140', title: 'Search worker', issue: '#140', issues: ['#140'], isWorking: true, progress: { percent: 70, source: 'AGENT_MCP' } }
+    ]);
+    assert.equal(enriched[0].effectiveStatus, 'IN_PROGRESS');
+    assert.equal(enriched[0].isWorking, true);
+    assert.equal(enriched[0].progress.percent, 70);
+    assert.equal(enriched[0].priority, 'P2');
+    assert.equal(enriched[0].wave, '3');
+    assert.equal(enriched[0].recommendedModel, 'carbon');
+
+    // 4. invalidateGitHubIssuesSearchCache evicts cached search entries
+    assert.equal(invalidateGitHubIssuesSearchCache(dir), 1);
+    await searchGitHubIssuesAsync(dir, {
+      query: 'is:open priority <= P2',
+      remoteInfo,
+      execFileFn: mockExecFile,
+      nowMs: 1_011_000
+    });
+    assert.equal(apiCalls.length, 2);
+
+    // 5. Offline / network error falls back cleanly to local `.solony/issues.json` filtering
+    const offlineRes = await searchGitHubIssuesAsync(dir, {
+      query: 'is:open priority <= P2',
+      remoteInfo,
+      forceRefresh: true,
+      execFileFn: (_cmd, _args, _opts, cb) => cb(new Error('offline'), '', '')
+    });
+    assert.equal(offlineRes.searchSource, 'local_fallback');
+    assert.deepEqual(offlineRes.open.items.map((i) => i.number), [140]);
+
+    // Failure paths
+    await assert.rejects(() => searchGitHubIssuesAsync('', { query: 'is:open' }), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
+    await assert.rejects(() => searchGitHubIssuesAsync(dir, { query: '   ' }), { name: 'TypeError', message: /CRITICAL: options\.query/ });
+    assert.throws(() => invalidateGitHubIssuesSearchCache(''), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
+    assert.throws(() => invalidateGitHubIssuesSearchCache(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
   } finally {
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });

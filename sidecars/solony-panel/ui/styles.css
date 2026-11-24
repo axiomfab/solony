@@ -3596,6 +3596,204 @@ button.issue-worker-badge.is-working:hover {
   50% { opacity: 1; transform: scale(1.1); }
 }
 
+/* #140: Server-side GitHub Search & Saved Views toolbar on the Issues tab */
+.issues-toolbar-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.issues-views-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.issue-view-pill-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.issue-view-pill-group:hover {
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.issue-view-pill-group.is-active {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.issue-view-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.issue-view-pill.is-custom {
+  border: none;
+  background: transparent;
+  padding-right: 4px;
+}
+
+.issue-view-pill:hover {
+  color: #f8fafc;
+  border-color: rgba(148, 163, 184, 0.42);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.issue-view-pill.is-custom:hover {
+  background: transparent;
+}
+
+.issue-view-pill.active {
+  color: #e0f2fe;
+  font-weight: 600;
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.15);
+}
+
+.issue-view-pill.is-custom.active {
+  background: transparent;
+}
+
+.issue-view-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.issue-view-delete-btn:hover {
+  opacity: 1;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.issues-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.issues-search-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.22));
+  background: rgba(255, 255, 255, 0.06);
+  padding: 0 7px 0 9px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.issues-search-input-wrap:focus-within {
+  border-color: var(--accent-blue, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
+.issues-search-icon,
+.issues-search-spinner {
+  width: 13.5px;
+  height: 13.5px;
+  color: var(--text-muted, #94a3b8);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.issues-search-spinner {
+  color: var(--accent-blue, #38bdf8);
+}
+
+.issues-search-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-family: inherit;
+  padding: 6px 6px 6px 7px;
+  outline: none;
+}
+
+.issues-search-input::placeholder {
+  color: rgba(148, 163, 184, 0.68);
+}
+
+.issues-search-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.issues-search-clear-btn:hover {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.issues-save-view-btn {
+  flex-shrink: 0;
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.issues-save-view-btn:hover {
+  border-color: var(--accent-blue, #38bdf8);
+  background: rgba(56, 189, 248, 0.2);
+  color: #e0f2fe;
+}
+
 
 
 

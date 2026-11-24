@@ -4,6 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  BUILTIN_ISSUE_VIEWS,
+  normalizeIssueView,
+  normalizeIssueViews,
+  readPersistedIssueViews,
+  resolveWorkspaceIssueViews,
   normalizeLinearConfig,
   initWorkspace,
   getWorkspaceConfig,
@@ -289,4 +294,90 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
   elements['inp-ws-linear-project'].value = '';
   await confirmFn();
   assert.equal(apiPayload.body.linear, null);
+});
+
+test('normalizeIssueView, normalizeIssueViews, readPersistedIssueViews & resolveWorkspaceIssueViews (#140) - Happy Path & Failure Paths', () => {
+  assert.equal(BUILTIN_ISSUE_VIEWS.length, 5);
+  assert.deepEqual(
+    BUILTIN_ISSUE_VIEWS.map((v) => v.id),
+    ['all', 'active-waved', 'high-priority', 'assigned-to-me', 'all-open']
+  );
+
+  // Happy path: single view & array normalization + slug deduplication
+  assert.deepEqual(normalizeIssueView({ name: ' P0 Bugs ', query: ' is:open priority:P0 label:bug ' }), {
+    id: 'p0-bugs',
+    name: 'P0 Bugs',
+    query: 'is:open priority:P0 label:bug'
+  });
+  assert.equal(normalizeIssueViews(null), null);
+  assert.equal(normalizeIssueViews(undefined), null);
+  const views = normalizeIssueViews([
+    { name: 'My Bugs', query: 'is:open label:bug' },
+    { name: 'My Bugs', query: 'is:closed label:bug' },
+    { name: 'All Open', query: 'is:open label:frontend' }
+  ]);
+  assert.deepEqual(views, [
+    { id: 'my-bugs', name: 'My Bugs', query: 'is:open label:bug' },
+    { id: 'my-bugs-2', name: 'My Bugs', query: 'is:closed label:bug' },
+    { id: 'custom-all-open', name: 'All Open', query: 'is:open label:frontend' }
+  ]);
+
+  // readPersistedIssueViews skips malformed entries without crashing
+  const persisted = readPersistedIssueViews([
+    { id: 'v1', name: 'Valid View', query: 'is:open wave:1' },
+    { name: '', query: 'bad' },
+    null
+  ]);
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].id, 'v1');
+
+  const resolved = resolveWorkspaceIssueViews(persisted);
+  assert.equal(resolved.length, BUILTIN_ISSUE_VIEWS.length + 1);
+  assert.equal(resolved[resolved.length - 1].id, 'v1');
+  assert.equal(resolved[resolved.length - 1].builtIn, false);
+
+  // Failure paths (2+ per function)
+  assert.throws(() => normalizeIssueView(null), { name: 'TypeError', message: /CRITICAL: issueViews\[0\] must be a non-null plain object/ });
+  assert.throws(() => normalizeIssueView({ name: 'Valid', query: '' }), { name: 'TypeError', message: /CRITICAL: issueViews\[0\]\.query/ });
+  assert.throws(() => normalizeIssueView({ id: 'all', name: 'Override', query: 'is:open' }), { name: 'TypeError', message: /CRITICAL: .*reserved by a built-in issue view/ });
+
+  assert.throws(() => normalizeIssueViews('not-array'), { name: 'TypeError', message: /CRITICAL: issueViews must be an Array/ });
+  assert.throws(
+    () => normalizeIssueViews([{ id: 'dup', name: 'One', query: 'is:open' }, { id: 'dup', name: 'Two', query: 'is:closed' }]),
+    { name: 'TypeError', message: /CRITICAL: Duplicate issueViews id 'dup'/ }
+  );
+
+  assert.throws(() => resolveWorkspaceIssueViews(/** @type {any} */ ('invalid')), { name: 'TypeError', message: /CRITICAL: customViews must be an Array/ });
+  assert.throws(() => resolveWorkspaceIssueViews(/** @type {any} */ ({})), { name: 'TypeError', message: /CRITICAL: customViews must be an Array/ });
+});
+
+test('initWorkspace, getWorkspaceConfig & updateWorkspaceConfig issueViews (#140) - Happy Path: persists, updates, and clears custom issueViews', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-views-ws-'));
+  try {
+    initWorkspace(tmpDir, {
+      workspaceId: 'solony',
+      name: 'Solony',
+      description: '',
+      issueViews: [{ name: 'Urgent Wave 1', query: 'is:open priority <= P1 wave:1' }]
+    });
+    const loaded = getWorkspaceConfig(tmpDir);
+    assert.deepEqual(loaded.workspace.issueViews, [
+      { id: 'urgent-wave-1', name: 'Urgent Wave 1', query: 'is:open priority <= P1 wave:1' }
+    ]);
+
+    const updated = updateWorkspaceConfig(tmpDir, {
+      issueViews: [
+        { id: 'urgent-wave-1', name: 'Urgent Wave 1', query: 'is:open priority <= P1 wave:1' },
+        { name: 'My Triage', query: 'is:open no:assignee' }
+      ]
+    });
+    assert.equal(updated.workspace.issueViews.length, 2);
+
+    const cleared = updateWorkspaceConfig(tmpDir, { issueViews: null });
+    assert.deepEqual(cleared.workspace.issueViews, []);
+    const disk = JSON.parse(fs.readFileSync(path.join(tmpDir, '.solony', 'workspace.json'), 'utf8'));
+    assert.equal('issueViews' in disk, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

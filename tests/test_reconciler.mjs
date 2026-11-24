@@ -548,3 +548,100 @@ test('reconcileIssuesPanel (#141) - Failure Paths 1 & 2: invalid doc or nextPane
     message: /CRITICAL: nextPanelHtml must be a non-empty string\./
   });
 });
+
+test('reconcileIssuesPanel (#140) - preserves focused #inp-issues-search element while updating Saved Views bar and Save View button', () => {
+  function makeNode(tag, attrs = {}, innerHTML = '') {
+    const attrMap = new Map(Object.entries(attrs));
+    return {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      className: attrs.class || '',
+      innerHTML,
+      outerHTML: `<${tag}>${innerHTML}</${tag}>`,
+      textContent: innerHTML,
+      children: [],
+      get firstElementChild() { return this.children[0] || null; },
+      attributes: Array.from(attrMap.entries()).map(([name, value]) => ({ name, value: String(value) })),
+      getAttribute: (name) => (attrMap.has(name) ? String(attrMap.get(name)) : null),
+      setAttribute(name, value) {
+        attrMap.set(name, String(value));
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+      },
+      removeAttribute(name) { attrMap.delete(name); },
+      appendChild(child) { this.children.push(child); return child; },
+      insertBefore(n, ref) {
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+        return n;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return child;
+      },
+      replaceChild(nextChild, oldChild) {
+        const idx = this.children.indexOf(oldChild);
+        if (idx >= 0) this.children[idx] = nextChild;
+        return oldChild;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = (el) => {
+          if (sel === '[data-issues-views-bar]') return Boolean(el.getAttribute('data-issues-views-bar'));
+          if (sel === '[data-issues-search-bar]') return Boolean(el.getAttribute('data-issues-search-bar'));
+          if (sel === '.issues-search-input-wrap') return /\bissues-search-input-wrap\b/.test(el.className);
+          if (sel === 'section.issues-section[data-issues-section]') return el.tagName === 'SECTION' && Boolean(el.getAttribute('data-issues-section'));
+          if (sel === '.roadmap-section-header') return /\broadmap-section-header\b/.test(el.className);
+          if (sel.startsWith('#')) return el.id === sel.slice(1);
+          return false;
+        };
+        const walk = (p) => { for (const c of p.children) { if (match(c)) out.push(c); walk(c); } };
+        walk(this);
+        return out;
+      }
+    };
+  }
+
+  function buildSearchPanel({ viewsHtml, searching, hasSaveBtn }) {
+    const panel = makeNode('div', { id: 'tab-panel-issues', class: 'tab-panel' });
+    const viewsBar = makeNode('div', { 'data-issues-views-bar': 'true' }, viewsHtml);
+    const searchBar = makeNode('div', { class: `issues-search-bar has-query${searching ? ' is-searching' : ''}`, 'data-issues-search-bar': 'true' });
+    const wrap = makeNode('div', { class: 'issues-search-input-wrap' });
+    const lead = makeNode('span', { class: searching ? 'issues-search-spinner' : 'issues-search-icon' }, searching ? 'spin' : 'mag');
+    const inp = makeNode('input', { id: 'inp-issues-search', class: 'issues-search-input' });
+    inp.value = 'priority <= P1';
+    wrap.appendChild(lead);
+    wrap.appendChild(inp);
+    searchBar.appendChild(wrap);
+    if (hasSaveBtn) {
+      searchBar.appendChild(makeNode('button', { id: 'btn-save-issue-view' }, '+ Save view'));
+    }
+    const openSec = makeNode('section', { class: 'roadmap-section issues-section', 'data-issues-section': 'open' });
+    openSec.appendChild(makeNode('button', { class: 'roadmap-section-header' }, 'Open (1)'));
+    openSec.appendChild(makeNode('div', { id: 'issues-list-open', class: 'roadmap-list issues-list' }));
+    panel.appendChild(viewsBar);
+    panel.appendChild(searchBar);
+    panel.appendChild(openSec);
+    return { panel, viewsBar, searchBar, inp };
+  }
+
+  const existing = buildSearchPanel({ viewsHtml: 'old-views', searching: false, hasSaveBtn: false });
+  const fresh = buildSearchPanel({ viewsHtml: 'updated-views', searching: true, hasSaveBtn: true });
+  const focusedInputRef = existing.inp;
+  focusedInputRef.value = 'priority <= P1 in-progress-typing';
+
+  const mockDoc = {
+    activeElement: focusedInputRef,
+    getElementById: (id) => (id === 'tab-panel-issues' ? existing.panel : null),
+    createElement: () => ({ set innerHTML(_h) { this.firstElementChild = fresh.panel; } })
+  };
+
+  assert.equal(reconcileIssuesPanel(mockDoc, '<div id="tab-panel-issues"></div>'), true);
+  assert.equal(existing.viewsBar.innerHTML, 'updated-views');
+  assert.equal(existing.searchBar.querySelector('#inp-issues-search'), focusedInputRef, 'focused input DOM node is preserved');
+  assert.equal(focusedInputRef.value, 'priority <= P1 in-progress-typing', 'live user typing is not overwritten');
+  assert.ok(existing.searchBar.querySelector('#btn-save-issue-view'), '+ Save view button appended without dropping focus');
+});

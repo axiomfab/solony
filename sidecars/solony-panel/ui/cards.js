@@ -532,6 +532,419 @@
     `.trim();
   }
 
+  const SEARCH_SVG = `<svg class="issues-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>`;
+  const ISSUES_VIEW_STORAGE_KEY = 'solony.issuesViewState';
+  const BUILTIN_ISSUE_VIEWS = Object.freeze([
+    Object.freeze({ id: 'all', name: 'All Issues', query: '', builtIn: true }),
+    Object.freeze({ id: 'active-waved', name: 'Active / Waved', query: 'is:open wave:*', builtIn: true }),
+    Object.freeze({ id: 'high-priority', name: 'High Priority (<=P2)', query: 'is:open priority:<=P2', builtIn: true }),
+    Object.freeze({ id: 'assigned-to-me', name: 'Assigned to me', query: 'is:open assignee:@me', builtIn: true }),
+    Object.freeze({ id: 'all-open', name: 'All Open', query: 'is:open', builtIn: true })
+  ]);
+  const BUILTIN_ISSUE_VIEW_IDS_SET = new Set(BUILTIN_ISSUE_VIEWS.map((v) => v.id));
+
+  /**
+   * Combines built-in Saved Views with custom workspace `issueViews` (`[{ id, name, query }]`) (#140).
+   * @param {Array<object>|null|undefined} [customViews=[]]
+   * @returns {Array<{ id: string, name: string, query: string, builtIn: boolean }>}
+   */
+  function resolveWorkspaceIssueViews(customViews = []) {
+    if (customViews !== null && customViews !== undefined && !Array.isArray(customViews)) {
+      throw new TypeError('CRITICAL: customViews must be an Array, null, or undefined.');
+    }
+    const merged = BUILTIN_ISSUE_VIEWS.map((v) => ({ ...v }));
+    const seenIds = new Set(BUILTIN_ISSUE_VIEW_IDS_SET);
+    if (Array.isArray(customViews)) {
+      for (const raw of customViews) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+        const query = typeof raw.query === 'string' ? raw.query.trim() : '';
+        if (!name || !query) continue;
+        const fallbackId = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'custom-view';
+        let id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().toLowerCase() : fallbackId;
+        if (BUILTIN_ISSUE_VIEW_IDS_SET.has(id)) id = `custom-${id}`;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        merged.push({ id, name, query, builtIn: false });
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Resolves the initial Issues Saved View + search query state from localStorage (#140).
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ viewId: string, query: string }}
+   */
+  function resolveInitialIssuesViewState(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    const defaults = { viewId: 'all', query: '' };
+    if (!storage) return defaults;
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const raw = (trimmedWsId ? storage.getItem(`${ISSUES_VIEW_STORAGE_KEY}:${trimmedWsId}`) : null)
+      || storage.getItem(ISSUES_VIEW_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw.trim()) return defaults;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+      const viewId = typeof parsed.viewId === 'string' && parsed.viewId.trim() ? parsed.viewId.trim() : 'all';
+      const query = typeof parsed.query === 'string' ? parsed.query.trim() : '';
+      return { viewId, query };
+    } catch {
+      return defaults;
+    }
+  }
+
+  /**
+   * Persists the active Issues Saved View + search query state into localStorage (#140).
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {{ viewId?: string|null, query?: string }} viewState
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ viewId: string, query: string }}
+   */
+  function persistIssuesViewState(storage, viewState, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!viewState || typeof viewState !== 'object' || Array.isArray(viewState)) {
+      throw new TypeError('CRITICAL: viewState must be a non-null plain object.');
+    }
+    if (viewState.viewId !== undefined && viewState.viewId !== null && typeof viewState.viewId !== 'string') {
+      throw new TypeError('CRITICAL: viewState.viewId must be a string, null, or undefined.');
+    }
+    if (viewState.query !== undefined && typeof viewState.query !== 'string') {
+      throw new TypeError('CRITICAL: viewState.query must be a string when provided.');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    const normalized = {
+      viewId: typeof viewState.viewId === 'string' && viewState.viewId.trim() ? viewState.viewId.trim() : 'all',
+      query: typeof viewState.query === 'string' ? viewState.query.trim() : ''
+    };
+    if (storage) {
+      const serialized = JSON.stringify(normalized);
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ISSUES_VIEW_STORAGE_KEY}:${trimmedWsId}`, serialized);
+      }
+      storage.setItem(ISSUES_VIEW_STORAGE_KEY, serialized);
+    }
+    return normalized;
+  }
+
+  /**
+   * Determines which Saved View pill is currently active given `views`, `activeViewId`, and `searchQuery`.
+   * Returns `null` when the search bar holds an unsaved ad-hoc filter query.
+   * @param {Array<{ id: string, query: string }>} views
+   * @param {string|null|undefined} activeViewId
+   * @param {string|null|undefined} searchQuery
+   * @returns {string|null}
+   */
+  function resolveActiveIssueViewId(views, activeViewId = 'all', searchQuery = '') {
+    if (!Array.isArray(views)) {
+      throw new TypeError('CRITICAL: views must be an Array.');
+    }
+    if (activeViewId !== null && activeViewId !== undefined && typeof activeViewId !== 'string') {
+      throw new TypeError('CRITICAL: activeViewId must be a string, null, or undefined.');
+    }
+    if (searchQuery !== null && searchQuery !== undefined && typeof searchQuery !== 'string') {
+      throw new TypeError('CRITICAL: searchQuery must be a string, null, or undefined.');
+    }
+    const cleanQuery = typeof searchQuery === 'string' ? searchQuery.trim() : '';
+    const cleanId = typeof activeViewId === 'string' && activeViewId.trim() ? activeViewId.trim().toLowerCase() : '';
+    if (!cleanQuery) {
+      return 'all';
+    }
+    if (cleanId && cleanId !== 'all') {
+      const byId = views.find((v) => v && String(v.id || '').toLowerCase() === cleanId);
+      if (byId && String(byId.query || '').trim() === cleanQuery) {
+        return byId.id;
+      }
+    }
+    const byQuery = views.find((v) => v && v.id !== 'all' && String(v.query || '').trim() === cleanQuery);
+    return byQuery ? byQuery.id : null;
+  }
+
+  /**
+   * Evaluates a Solony/GitHub search query client-side against an array of issues (#140).
+   * Supports `#number`, title keywords, `priority <= P2`, `wave:*` / `wave:1`, `bundle:<slug>`,
+   * `model:<tag>`, `label:<name>`, `-label:<name>`, `assignee:<login>`, and `is:open`/`is:closed`.
+   * @param {Array<object>} issues
+   * @param {string} rawQuery
+   * @returns {Array<object>}
+   */
+  function filterIssuesForUi(issues, rawQuery) {
+    if (!Array.isArray(issues)) {
+      throw new TypeError('CRITICAL: issues must be an Array.');
+    }
+    if (typeof rawQuery !== 'string') {
+      throw new TypeError('CRITICAL: rawQuery must be a string.');
+    }
+    const trimmed = rawQuery.trim();
+    if (!trimmed) return issues;
+
+    let collapsed = trimmed.replace(
+      /\bpriority\s*(<=|>=|<|>|=|:)\s*(<=|>=|<|>|=)?\s*(P[0-4](?:\s*,\s*P[0-4])*)\b/gi,
+      (_m, op1, op2, pVal) => `priority:${op2 || (op1 === ':' ? '=' : op1)}${pVal.replace(/\s+/g, '')}`
+    );
+    collapsed = collapsed.replace(
+      /\bwave\s*(<=|>=|<|>|=)\s*(\*|[A-Za-z0-9._-]+)\b/gi,
+      (_m, op, wVal) => `wave:${op === '=' ? '' : op}${wVal}`
+    );
+
+    const tokens = [];
+    const tokRe = /(-?[A-Za-z_]+\s*:\s*"[^"]*")|("[^"]*")|(\S+)/g;
+    let tm;
+    while ((tm = tokRe.exec(collapsed)) !== null) tokens.push(tm[0]);
+
+    const unq = (s) => {
+      const t = s.trim();
+      return t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1).trim() : t;
+    };
+    const expandPrio = (op, lvl) => {
+      const all = ['P0', 'P1', 'P2', 'P3', 'P4'];
+      const idx = parseInt(lvl[1], 10);
+      if (op === '<=') return all.slice(0, idx + 1);
+      if (op === '<') return all.slice(0, idx);
+      if (op === '>=') return all.slice(idx);
+      if (op === '>') return all.slice(idx + 1);
+      return [all[idx]];
+    };
+
+    let stateFilter = null;
+    let allowedPrios = null;
+    let waveWildcard = false;
+    let maxWave = null;
+    let minWave = null;
+    const waveSet = new Set();
+    const bundleSet = new Set();
+    const modelSet = new Set();
+    const labelSetReq = new Set();
+    const labelSetEx = new Set();
+    const assigneeSet = new Set();
+    let unassigned = false;
+    const numSet = new Set();
+    const terms = [];
+
+    for (const rawTok of tokens) {
+      const tok = rawTok.trim();
+      if (!tok || /^(?:is|type):issue$/i.test(tok) || /^repo:\S+$/i.test(tok)) continue;
+      if (/^(?:is|state):open$/i.test(tok)) { stateFilter = 'open'; continue; }
+      if (/^(?:is|state):closed$/i.test(tok)) { stateFilter = 'closed'; continue; }
+      if (/^state:all$/i.test(tok)) { stateFilter = 'all'; continue; }
+      if (/^has:wave$/i.test(tok)) { waveWildcard = true; continue; }
+      if (/^no:assignee$/i.test(tok)) { unassigned = true; continue; }
+
+      const nm = tok.match(/^#([1-9]\d*)$/);
+      if (nm) { numSet.add(parseInt(nm[1], 10)); continue; }
+
+      const pm = tok.match(/^priority:(<=|>=|<|>|=)?(.+)$/i);
+      if (pm) {
+        const op = pm[1] || '=';
+        const parts = unq(pm[2]).toUpperCase().split(',').map((x) => x.trim()).filter(Boolean);
+        const expanded = [];
+        for (const p of parts) {
+          if (/^P[0-4]$/.test(p)) expanded.push(...expandPrio(parts.length === 1 ? op : '=', p));
+        }
+        if (expanded.length > 0 || (parts.length === 1 && /^P[0-4]$/.test(parts[0]))) {
+          allowedPrios = allowedPrios ? allowedPrios.filter((x) => expanded.includes(x)) : expanded;
+          continue;
+        }
+      }
+
+      const wm = tok.match(/^wave:(<=|>=|<|>|=)?(.+)$/i);
+      if (wm) {
+        const op = wm[1] || '=';
+        const val = unq(wm[2]);
+        if (val === '*') { waveWildcard = true; continue; }
+        if ((op === '<=' || op === '<' || op === '>=' || op === '>') && /^\d+$/.test(val)) {
+          const b = parseInt(val, 10);
+          if (op === '<=') maxWave = maxWave === null ? b : Math.min(maxWave, b);
+          else if (op === '<') maxWave = maxWave === null ? b - 1 : Math.min(maxWave, b - 1);
+          else if (op === '>=') minWave = minWave === null ? b : Math.max(minWave, b);
+          else if (op === '>') minWave = minWave === null ? b + 1 : Math.max(minWave, b + 1);
+          continue;
+        }
+        val.split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((w) => waveSet.add(w));
+        continue;
+      }
+
+      const bm = tok.match(/^bundle:(.+)$/i);
+      if (bm) { bm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((b) => bundleSet.add(b)); continue; }
+      const mm = tok.match(/^model:(.+)$/i);
+      if (mm) { mm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((m) => modelSet.add(m)); continue; }
+      const nlm = tok.match(/^-label:(.+)$/i);
+      if (nlm) { nlm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((l) => labelSetEx.add(l)); continue; }
+      const lm = tok.match(/^label:(.+)$/i);
+      if (lm) { lm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((l) => labelSetReq.add(l)); continue; }
+      const am = tok.match(/^assignee:(.+)$/i);
+      if (am) { am[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((a) => assigneeSet.add(a)); continue; }
+
+      if (!/^in:/i.test(tok) && !/^sort:/i.test(tok)) {
+        terms.push(unq(tok).toLowerCase());
+      }
+    }
+
+    return issues.filter((iss) => {
+      if (!iss || typeof iss !== 'object') return false;
+      const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
+      if (stateFilter === 'open' && isClosed) return false;
+      if (stateFilter === 'closed' && !isClosed) return false;
+
+      if (allowedPrios !== null) {
+        const prio = resolveEffectiveIssuePriority(iss);
+        if (!prio || !allowedPrios.includes(prio)) return false;
+      }
+      const wave = resolveEffectiveIssueWave(iss);
+      if (waveWildcard && !wave) return false;
+      if (maxWave !== null || minWave !== null) {
+        const lead = wave ? String(wave).match(/^(\d+)/) : null;
+        if (!lead) return false;
+        const wn = parseInt(lead[1], 10);
+        if (maxWave !== null && wn > maxWave) return false;
+        if (minWave !== null && wn < minWave) return false;
+      } else if (waveSet.size > 0) {
+        if (!wave || !waveSet.has(String(wave).toLowerCase())) return false;
+      }
+
+      if (bundleSet.size > 0) {
+        const b = resolveEffectiveIssueBundle(iss);
+        if (!b || !bundleSet.has(b.toLowerCase())) return false;
+      }
+      if (modelSet.size > 0) {
+        const m = resolveEffectiveIssueRecommendedModel(iss);
+        if (!m || !Array.from(modelSet).some((cand) => m.toLowerCase() === cand || m.toLowerCase().startsWith(cand))) return false;
+      }
+
+      const rawLabels = Array.isArray(iss.labels) ? iss.labels : [];
+      const lowerLabels = new Set(rawLabels.map((l) => (typeof l === 'string' ? l : (l && l.name ? l.name : '')).toLowerCase()).filter(Boolean));
+      if (labelSetReq.size > 0 && !Array.from(labelSetReq).some((l) => lowerLabels.has(l))) return false;
+      if (labelSetEx.size > 0 && Array.from(labelSetEx).some((l) => lowerLabels.has(l))) return false;
+
+      const assignees = Array.isArray(iss.assignees) ? iss.assignees.map((a) => String(typeof a === 'string' ? a : (a?.login || '')).toLowerCase()).filter(Boolean) : [];
+      if (unassigned && assignees.length > 0) return false;
+      if (assigneeSet.size > 0 && !assigneeSet.has('@me') && !Array.from(assigneeSet).some((a) => assignees.includes(a))) return false;
+
+      if (numSet.size > 0) {
+        const numHay = `${iss.number} ${iss.title || ''}`.toLowerCase();
+        if (!Array.from(numSet).some((n) => Number(iss.number) === n || numHay.includes(String(n)))) return false;
+      }
+      if (terms.length > 0) {
+        const hay = `#${iss.number} ${iss.title || ''} ${Array.from(lowerLabels).join(' ')}`.toLowerCase();
+        if (!terms.every((t) => hay.includes(t))) return false;
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Renders the Linear-style Saved Views pill bar for the Issues tab (#140).
+   * @param {{
+   *   views?: Array<{ id: string, name: string, query: string, builtIn?: boolean }>,
+   *   activeViewId?: string|null,
+   *   searchQuery?: string
+   * }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssueSavedViewsBar(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const views = Array.isArray(opts.views) && opts.views.length > 0
+      ? opts.views
+      : resolveWorkspaceIssueViews([]);
+    const searchQuery = typeof opts.searchQuery === 'string' ? opts.searchQuery : '';
+    const resolvedActiveId = resolveActiveIssueViewId(views, opts.activeViewId, searchQuery);
+
+    const pillsHtml = views.map((v) => {
+      if (!v || typeof v !== 'object' || typeof v.id !== 'string' || typeof v.name !== 'string') return '';
+      const isActive = resolvedActiveId === v.id;
+      const isCustom = v.builtIn === false && !BUILTIN_ISSUE_VIEW_IDS_SET.has(v.id);
+      const queryTitle = v.query ? `${v.name} — ${v.query}` : `${v.name} (All open & closed workspace issues)`;
+      if (isCustom) {
+        return `
+          <span class="issue-view-pill-group${isActive ? ' is-active' : ''}" data-custom-view-group="${escapeHtml(v.id)}">
+            <button type="button" class="issue-view-pill is-custom${isActive ? ' active' : ''}" data-issue-view="${escapeHtml(v.id)}" data-issue-view-query="${escapeHtml(v.query || '')}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(queryTitle)}">${escapeHtml(v.name)}</button>
+            <button type="button" class="issue-view-delete-btn" data-delete-issue-view="${escapeHtml(v.id)}" aria-label="Delete saved view ${escapeHtml(v.name)}" title="Delete saved view '${escapeHtml(v.name)}'">×</button>
+          </span>
+        `.trim();
+      }
+      return `<button type="button" class="issue-view-pill${isActive ? ' active' : ''}" data-issue-view="${escapeHtml(v.id)}" data-issue-view-query="${escapeHtml(v.query || '')}" aria-pressed="${isActive ? 'true' : 'false'}" title="${escapeHtml(queryTitle)}">${escapeHtml(v.name)}</button>`;
+    }).filter(Boolean).join('');
+
+    return `
+      <div class="issues-views-bar" data-issues-views-bar="true" role="toolbar" aria-label="Saved issue views">
+        ${pillsHtml}
+      </div>
+    `.trim();
+  }
+
+  /**
+   * Renders the server-side GitHub Search & structured filter bar for the Issues tab (#140).
+   * @param {{
+   *   searchQuery?: string,
+   *   isSearching?: boolean,
+   *   canSaveView?: boolean
+   * }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuesSearchBar(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.searchQuery !== undefined && typeof opts.searchQuery !== 'string') {
+      throw new TypeError('CRITICAL: opts.searchQuery must be a string when provided.');
+    }
+    if (opts.isSearching !== undefined && typeof opts.isSearching !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.isSearching must be a boolean when provided.');
+    }
+    if (opts.canSaveView !== undefined && typeof opts.canSaveView !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.canSaveView must be a boolean when provided.');
+    }
+
+    const searchQuery = typeof opts.searchQuery === 'string' ? opts.searchQuery : '';
+    const hasQuery = searchQuery.trim().length > 0;
+    const isSearching = Boolean(opts.isSearching);
+    const canSaveView = Boolean(opts.canSaveView && hasQuery);
+
+    const leadingIconHtml = isSearching
+      ? `<span class="issues-search-spinner" aria-hidden="true">${ARCHIVE_SPINNER_SVG}</span>`
+      : SEARCH_SVG;
+    const clearBtnHtml = hasQuery
+      ? `<button type="button" class="issues-search-clear-btn" id="btn-clear-issues-search" aria-label="Clear search filter" title="Clear search filter (Esc)">×</button>`
+      : '';
+    const saveViewBtnHtml = canSaveView
+      ? `<button type="button" class="btn btn-ghost issues-save-view-btn" id="btn-save-issue-view" title="Save current filter query as a Workspace View in .solony/workspace.json">+ Save view</button>`
+      : '';
+
+    return `
+      <div class="issues-search-bar${hasQuery ? ' has-query' : ''}${isSearching ? ' is-searching' : ''}" data-issues-search-bar="true">
+        <div class="issues-search-input-wrap">
+          ${leadingIconHtml}
+          <input
+            type="text"
+            id="inp-issues-search"
+            class="issues-search-input"
+            value="${escapeHtml(searchQuery)}"
+            placeholder="Search #number, keywords, priority &lt;= P2, wave:1, label:bug, assignee:@me…"
+            aria-label="Search and filter GitHub issues"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          ${clearBtnHtml}
+        </div>
+        ${saveViewBtnHtml}
+      </div>
+    `.trim();
+  }
+
   function extractInlineBundleTagUi(rawText) {
     if (typeof rawText !== 'string') {
       throw new TypeError('CRITICAL: rawText must be a string.');
@@ -4184,19 +4597,45 @@
         }
       }
       const issuesSections = viewOpts.issuesSections || {};
+      const rawSearchQuery = typeof viewOpts.issuesSearchQuery === 'string' ? viewOpts.issuesSearchQuery : '';
+      const trimmedSearchQuery = rawSearchQuery.trim();
+      const customViews = Array.isArray(viewOpts.issueViews)
+        ? viewOpts.issueViews
+        : (Array.isArray(ws.issueViews) ? ws.issueViews : []);
+      const allIssueViews = resolveWorkspaceIssueViews(customViews);
+      const requestedViewId = typeof viewOpts.activeIssueViewId === 'string' ? viewOpts.activeIssueViewId : 'all';
+      let effectiveSearchQuery = trimmedSearchQuery;
+      if (!effectiveSearchQuery && requestedViewId && requestedViewId !== 'all') {
+        const matchedReqView = allIssueViews.find((v) => v.id === requestedViewId.trim().toLowerCase());
+        if (matchedReqView && matchedReqView.query) {
+          effectiveSearchQuery = matchedReqView.query;
+        }
+      }
+      const displaySearchQuery = rawSearchQuery || effectiveSearchQuery;
+      const resolvedActiveViewId = resolveActiveIssueViewId(allIssueViews, requestedViewId, effectiveSearchQuery);
+      const isSearchActive = effectiveSearchQuery.length > 0;
+      const canSaveView = Boolean(isSearchActive && resolvedActiveViewId === null);
+      const isSearchingIssues = Boolean(viewOpts.isSearchingIssues);
+      const isClosedOnlyQuery = isSearchActive && /\b(?:is|state):closed\b/i.test(effectiveSearchQuery) && !/\b(?:is|state):open\b/i.test(effectiveSearchQuery);
+
       const openExpanded = typeof issuesSections.openExpanded === 'boolean' ? issuesSections.openExpanded : true;
-      const completedExpanded = typeof issuesSections.completedExpanded === 'boolean' ? issuesSections.completedExpanded : false;
+      const completedExpanded = isClosedOnlyQuery
+        ? true
+        : (typeof issuesSections.completedExpanded === 'boolean' ? issuesSections.completedExpanded : false);
 
       const sourceIssues = Array.isArray(viewOpts.issuesList) ? viewOpts.issuesList : ws.issues;
       const rawIssues = Array.isArray(sourceIssues) ? sourceIssues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
       const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : [];
       const allNumbersSet = new Set(rawIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
-      const topLevelIssues = rawIssues
+      const enrichedTopLevelIssues = rawIssues
         .filter((i) => {
           const parentNum = Number(i.parentIssueNumber);
           return !(Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
         })
         .map((i) => enrichIssueForUiIfNeeded(i, rawAtomicsForIssues));
+      const topLevelIssues = (isSearchActive && viewOpts.issuesSearchServerApplied !== true)
+        ? filterIssuesForUi(enrichedTopLevelIssues, effectiveSearchQuery)
+        : enrichedTopLevelIssues;
 
       const orderedIssues = issuesSortMode === 'wave'
         ? sortIssuesByWave(topLevelIssues).map((iss) => {
@@ -4228,7 +4667,7 @@
 
       const rawOpenIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
       const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
-      const issuesMeta = (ws.issuesMeta && typeof ws.issuesMeta === 'object' && !Array.isArray(ws.issuesMeta))
+      const issuesMeta = (!isSearchActive && ws.issuesMeta && typeof ws.issuesMeta === 'object' && !Array.isArray(ws.issuesMeta))
         ? ws.issuesMeta
         : null;
       const openPag = issuesPagination && issuesPagination.open && typeof issuesPagination.open === 'object'
@@ -4263,6 +4702,24 @@
       const openEntries = issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries;
       const waveGrouping = groupOpenIssuesByWave(openEntries);
 
+      const openEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
+        ? (isSearchActive ? 'Searching GitHub issues…' : 'Loading GitHub issues…')
+        : (isSearchActive ? 'No open issues match this search or view' : 'No open or in-progress issues');
+      const closedEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
+        ? (isSearchActive ? 'Searching closed issues…' : 'Loading closed issues…')
+        : (isSearchActive ? 'No closed issues match this search or view' : 'No closed issues');
+
+      const savedViewsHtml = renderIssueSavedViewsBar({
+        views: allIssueViews,
+        activeViewId: resolvedActiveViewId,
+        searchQuery: effectiveSearchQuery
+      });
+      const searchBarHtml = renderIssuesSearchBar({
+        searchQuery: displaySearchQuery,
+        isSearching: isSearchingIssues,
+        canSaveView
+      });
+
       const openSectionHtml = renderIssuesSection({
         sectionKey: 'open',
         title: 'Open / In Progress',
@@ -4279,7 +4736,7 @@
         openIssuePickerKey,
         availableModels,
         repoWebUrl,
-        emptyHint: isLoadingIssuesInitial ? 'Loading GitHub issues…' : 'No open or in-progress issues'
+        emptyHint: openEmptyHint
       });
       const completedSectionHtml = renderIssuesSection({
         sectionKey: 'completed',
@@ -4296,7 +4753,7 @@
         openIssuePickerKey,
         availableModels,
         repoWebUrl,
-        emptyHint: isLoadingIssuesInitial ? 'Loading closed issues…' : 'No closed issues'
+        emptyHint: closedEmptyHint
       });
 
       return `
@@ -4304,13 +4761,17 @@
           <div>
             <div class="section-header">
               <div>
-                <h4 class="section-title">Issues (${headerTotalCount})</h4>
+                <h4 class="section-title">${isSearchActive ? `Matching Issues (${headerTotalCount})` : `Issues (${headerTotalCount})`}</h4>
                 ${repoHintHtml}
               </div>
               <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
                 ${renderIssuesSortSelect(issuesSortMode)}
                 <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh GitHub issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
               </div>
+            </div>
+            <div class="issues-toolbar-stack">
+              ${savedViewsHtml}
+              ${searchBarHtml}
             </div>
             <div class="roadmap-sections issues-sections">
               ${openSectionHtml}
@@ -4955,6 +5416,14 @@
     resolveInitialIssuesSectionState,
     persistIssuesSectionState,
     renderIssuesSortSelect,
+    BUILTIN_ISSUE_VIEWS,
+    resolveWorkspaceIssueViews,
+    resolveInitialIssuesViewState,
+    persistIssuesViewState,
+    resolveActiveIssueViewId,
+    filterIssuesForUi,
+    renderIssueSavedViewsBar,
+    renderIssuesSearchBar,
     resolveEffectiveIssueWave,
     resolveEffectiveIssueRecommendedModel,
     resolveEffectiveIssueBundle,

@@ -15,6 +15,14 @@
   let issuesSectionState = typeof window.SolonyCards.resolveInitialIssuesSectionState === 'function'
     ? window.SolonyCards.resolveInitialIssuesSectionState(storageRef)
     : { openExpanded: true, completedExpanded: false };
+  let issuesViewState = typeof window.SolonyCards.resolveInitialIssuesViewState === 'function'
+    ? window.SolonyCards.resolveInitialIssuesViewState(storageRef)
+    : { viewId: 'all', query: '' };
+  let issuesSearchDraft = issuesViewState.query || '';
+  let issuesSearchDebounceTimer = null;
+  let isSearchingIssues = false;
+  let latestIssuesSearchSeq = 0;
+  let loadedIssuesViewWorkspaceId = '';
   let isRefreshingIssuesTab = false;
   let activeModalAction = null;
   let openGitDropdownId = null;
@@ -66,8 +74,8 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge } = window.SolonyCards;
-  const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings } = window.SolonyModals;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge } = window.SolonyCards;
+  const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { parseFocusIssueNumbers, resolveIssueFocusPlan } = window.SolonyChipPopovers || {};
@@ -78,6 +86,10 @@
   const issuesTabState = {
     workspaceRoot: '',
     version: '',
+    lastServerVersion: '',
+    appliedQuery: '',
+    appliedSort: 'default',
+    serverAppliedSearch: false,
     loaded: false,
     isLoadingInitial: false,
     openItems: [],
@@ -100,6 +112,10 @@
   function resetIssuesTabState(workspaceRoot = '') {
     issuesTabState.workspaceRoot = workspaceRoot;
     issuesTabState.version = '';
+    issuesTabState.lastServerVersion = '';
+    issuesTabState.appliedQuery = '';
+    issuesTabState.appliedSort = 'default';
+    issuesTabState.serverAppliedSearch = false;
     issuesTabState.loaded = false;
     issuesTabState.isLoadingInitial = false;
     issuesTabState.openItems = [];
@@ -119,8 +135,24 @@
     issuesTabState.inFlightPromise = null;
   }
 
+  function syncWorkspaceSavedViewSelection(ws) {
+    const wsId = typeof ws?.workspaceId === 'string' ? ws.workspaceId.trim() : '';
+    if (wsId && wsId !== loadedIssuesViewWorkspaceId) {
+      loadedIssuesViewWorkspaceId = wsId;
+      if (typeof resolveInitialIssuesViewState === 'function') {
+        issuesViewState = resolveInitialIssuesViewState(storageRef, wsId);
+        issuesSearchDraft = issuesViewState.query || '';
+      }
+    }
+  }
+
+  function getActiveIssuesQuery() {
+    return typeof issuesViewState?.query === 'string' ? issuesViewState.query.trim() : '';
+  }
+
   function getEffectiveWorkspaceIssues(ws) {
-    if (ws && ws.issuesDecoupled === true && issuesTabState.loaded && issuesTabState.workspaceRoot === (currentState?.canonicalRoot || '')) {
+    const hasSearchLoaded = Boolean(getActiveIssuesQuery() && issuesTabState.loaded && issuesTabState.serverAppliedSearch);
+    if (ws && (ws.issuesDecoupled === true || hasSearchLoaded) && issuesTabState.loaded && issuesTabState.workspaceRoot === (currentState?.canonicalRoot || '')) {
       return [...issuesTabState.openItems, ...issuesTabState.closedItems];
     }
     return Array.isArray(ws?.issues) ? ws.issues : [];
@@ -128,7 +160,8 @@
 
   function getEffectiveIssuesPagination() {
     const ws = currentState?.workspace;
-    if (!ws || ws.issuesDecoupled !== true || !issuesTabState.loaded || issuesTabState.workspaceRoot !== (currentState?.canonicalRoot || '')) {
+    const hasSearchLoaded = Boolean(getActiveIssuesQuery() && issuesTabState.loaded && issuesTabState.serverAppliedSearch);
+    if (!ws || (ws.issuesDecoupled !== true && !hasSearchLoaded) || !issuesTabState.loaded || issuesTabState.workspaceRoot !== (currentState?.canonicalRoot || '')) {
       return null;
     }
     return {
@@ -147,10 +180,20 @@
     };
   }
 
-  function applyPaginatedIssuesAllResponse(wsRoot, resp) {
+  function applyPaginatedIssuesAllResponse(wsRoot, resp, metaOpts = {}) {
     if (!resp || typeof resp !== 'object') return;
     issuesTabState.workspaceRoot = wsRoot;
     issuesTabState.version = typeof resp.version === 'string' ? resp.version : issuesTabState.version;
+    if (typeof metaOpts.serverVersion === 'string') {
+      issuesTabState.lastServerVersion = metaOpts.serverVersion;
+    }
+    if (typeof metaOpts.query === 'string') {
+      issuesTabState.appliedQuery = metaOpts.query;
+    }
+    if (typeof metaOpts.sort === 'string') {
+      issuesTabState.appliedSort = metaOpts.sort;
+    }
+    issuesTabState.serverAppliedSearch = Boolean(resp.isSearch || (typeof metaOpts.query === 'string' && metaOpts.query.length > 0));
     issuesTabState.loaded = true;
     issuesTabState.isLoadingInitial = false;
     if (resp.open && typeof resp.open === 'object') {
@@ -173,27 +216,36 @@
 
   async function syncIssuesTabIfNeeded(state, opts = {}) {
     if (!state || state.mode !== 'WORKSPACE' || !state.workspace) return;
+    syncWorkspaceSavedViewSelection(state.workspace);
     const wsRoot = typeof state.canonicalRoot === 'string' ? state.canonicalRoot.trim() : '';
     if (wsRoot !== issuesTabState.workspaceRoot) {
       resetIssuesTabState(wsRoot);
     }
     const force = Boolean(opts.force);
     const refreshRemote = Boolean(opts.refreshRemote);
+    const activeQuery = getActiveIssuesQuery();
+    const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
     const serverVersion = state.workspace?.issuesSummary?.version || state.workspace?.issuesVersion || '';
     const isDecoupled = state.workspace?.issuesDecoupled === true;
+    const queryOrSortChanged = issuesTabState.appliedQuery !== activeQuery || issuesTabState.appliedSort !== sortParam;
 
-    if (!force && !refreshRemote) {
-      if (!isDecoupled) return;
+    if (!force && !refreshRemote && !queryOrSortChanged) {
+      if (!isDecoupled && !activeQuery) return;
       if (activeTab !== 'issues') return;
-      if (issuesTabState.loaded && (!serverVersion || serverVersion === issuesTabState.version)) return;
+      if (issuesTabState.loaded && (!serverVersion || serverVersion === issuesTabState.lastServerVersion)) return;
     }
-    if (issuesTabState.inFlightPromise && !force && !refreshRemote) return issuesTabState.inFlightPromise;
+    if (issuesTabState.inFlightPromise && !force && !refreshRemote && !queryOrSortChanged) {
+      return issuesTabState.inFlightPromise;
+    }
 
+    const searchSeq = ++latestIssuesSearchSeq;
     const wasLoaded = issuesTabState.loaded;
     if (!wasLoaded) {
       issuesTabState.isLoadingInitial = true;
     }
-    const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
+    if (activeQuery) {
+      isSearchingIssues = true;
+    }
     const queryParts = [
       'section=all',
       `openPage=${Math.max(1, issuesTabState.openPage)}`,
@@ -202,21 +254,37 @@
       'upToPage=1',
       `sort=${sortParam}`
     ];
+    if (activeQuery) {
+      queryParts.push(`q=${encodeURIComponent(activeQuery)}`);
+      if (issuesViewState.viewId && issuesViewState.viewId !== 'all') {
+        queryParts.push(`view=${encodeURIComponent(issuesViewState.viewId)}`);
+      }
+    }
     if (refreshRemote) queryParts.push('refresh=1');
     if (wsRoot) queryParts.push(`workspacePath=${encodeURIComponent(wsRoot)}`);
     const url = `/api/github-issues?${queryParts.join('&')}`;
 
     const reqPromise = apiCall(url, 'GET')
       .then((resp) => {
+        if (searchSeq < latestIssuesSearchSeq) return;
         if (!currentState || currentState.mode !== 'WORKSPACE' || (currentState.canonicalRoot || '').trim() !== wsRoot) return;
-        applyPaginatedIssuesAllResponse(wsRoot, resp);
+        const latestServerVer = currentState.workspace?.issuesSummary?.version || currentState.workspace?.issuesVersion || serverVersion;
+        applyPaginatedIssuesAllResponse(wsRoot, resp, {
+          serverVersion: latestServerVer,
+          query: activeQuery,
+          sort: sortParam
+        });
+        isSearchingIssues = false;
         lastStateSignature = computeStateSignature(currentState);
         if (activeTab === 'issues') {
           render(true);
         }
       })
       .catch((err) => {
-        issuesTabState.isLoadingInitial = false;
+        if (searchSeq >= latestIssuesSearchSeq) {
+          issuesTabState.isLoadingInitial = false;
+          isSearchingIssues = false;
+        }
         console.error('Failed to load paginated GitHub issues:', err);
       })
       .finally(() => {
@@ -244,12 +312,19 @@
     const nextCursor = isClosed ? issuesTabState.closedNextCursor : issuesTabState.openNextCursor;
     const nextPage = (isClosed ? issuesTabState.closedPage : issuesTabState.openPage) + 1;
     const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
+    const activeQuery = getActiveIssuesQuery();
     const queryParts = [
       `section=${apiSection}`,
       nextCursor ? `cursor=${encodeURIComponent(nextCursor)}` : `page=${nextPage}`,
       `pageSize=${ISSUES_PAGE_SIZE}`,
       `sort=${sortParam}`
     ];
+    if (activeQuery) {
+      queryParts.push(`q=${encodeURIComponent(activeQuery)}`);
+      if (issuesViewState.viewId && issuesViewState.viewId !== 'all') {
+        queryParts.push(`view=${encodeURIComponent(issuesViewState.viewId)}`);
+      }
+    }
     if (wsRoot) queryParts.push(`workspacePath=${encodeURIComponent(wsRoot)}`);
 
     try {
@@ -368,6 +443,9 @@
       + '|' + issuesTabState.closedItems.length
       + '|' + (issuesTabState.loadingMoreOpen ? '1' : '0')
       + '|' + (issuesTabState.loadingMoreClosed ? '1' : '0')
+      + '|' + (isSearchingIssues ? '1' : '0')
+      + '|' + (issuesViewState.viewId || 'all')
+      + '|' + issuesSearchDraft
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingIssueUpdateNums].sort().join(',')
@@ -966,9 +1044,11 @@
 
     if (isLiveUpdate && activeTab === 'issues' && document.getElementById('tab-panel-issues') && typeof reconcileIssuesPanel === 'function') {
       const ws = currentState.workspace || {};
+      syncWorkspaceSavedViewSelection(ws);
       const issuesList = getEffectiveWorkspaceIssues(ws);
       const issuesPagination = getEffectiveIssuesPagination();
-      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+      const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
+      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
       const reconciled = reconcileIssuesPanel(document, panelHtml);
       if (reconciled) {
         syncWorkspaceTabsNav();
@@ -990,6 +1070,7 @@
 
   function renderWorkspaceView(main, headerTitle) {
     const ws = currentState.workspace;
+    syncWorkspaceSavedViewSelection(ws);
     const atomics = currentState.atomicProjects || [];
     headerTitle.textContent = ws.name;
 
@@ -998,9 +1079,10 @@
     const hasActiveWorking = atomics.some((a) => Boolean(a && a.isWorking));
     const issuesList = getEffectiveWorkspaceIssues(ws);
     const issuesPagination = getEffectiveIssuesPagination();
+    const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1074,6 +1156,124 @@
         if (secKey) loadMoreIssuesSection(secKey);
       };
     });
+
+    function commitIssuesSearchAndSync(nextViewId, nextQuery) {
+      if (issuesSearchDebounceTimer) {
+        clearTimeout(issuesSearchDebounceTimer);
+        issuesSearchDebounceTimer = null;
+      }
+      const cleanQ = typeof nextQuery === 'string' ? nextQuery.trim() : '';
+      const wsId = currentState?.workspace?.workspaceId || null;
+      issuesViewState = typeof persistIssuesViewState === 'function'
+        ? persistIssuesViewState(storageRef, { viewId: nextViewId || 'all', query: cleanQ }, wsId)
+        : { viewId: nextViewId || 'all', query: cleanQ };
+      issuesTabState.openPage = 1;
+      issuesTabState.closedPage = 1;
+      isSearchingIssues = Boolean(cleanQ);
+      render(true);
+      syncIssuesTabIfNeeded(currentState, { force: true });
+    }
+
+    document.querySelectorAll('[data-issue-view]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const viewId = (btn.getAttribute('data-issue-view') || 'all').trim();
+        const viewQuery = btn.getAttribute('data-issue-view-query') || '';
+        issuesSearchDraft = viewQuery;
+        commitIssuesSearchAndSync(viewId, viewQuery);
+      };
+    });
+
+    document.querySelectorAll('[data-delete-issue-view]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const deleteId = (btn.getAttribute('data-delete-issue-view') || '').trim().toLowerCase();
+        if (!deleteId || !currentState?.workspace) return;
+        const existingViews = Array.isArray(currentState.workspace.issueViews) ? currentState.workspace.issueViews : [];
+        const remaining = existingViews.filter((v) => String(v?.id || '').toLowerCase() !== deleteId);
+        try {
+          const nextState = await apiCall('/api/workspace-config', 'POST', { issueViews: remaining.length > 0 ? remaining : null });
+          applyNextState(nextState);
+          if (String(issuesViewState.viewId || '').toLowerCase() === deleteId) {
+            issuesSearchDraft = '';
+            commitIssuesSearchAndSync('all', '');
+          } else {
+            render(true);
+          }
+        } catch (err) {
+          console.error('Failed to delete saved issue view:', err);
+        }
+      };
+    });
+
+    const issuesSearchInput = document.getElementById('inp-issues-search');
+    if (issuesSearchInput) {
+      issuesSearchInput.oninput = () => {
+        issuesSearchDraft = issuesSearchInput.value;
+        const allViews = typeof resolveWorkspaceIssueViews === 'function'
+          ? resolveWorkspaceIssueViews(currentState?.workspace?.issueViews || [])
+          : [];
+        const matchedViewId = typeof resolveActiveIssueViewId === 'function'
+          ? resolveActiveIssueViewId(allViews, null, issuesSearchDraft)
+          : null;
+        if (issuesSearchDebounceTimer) {
+          clearTimeout(issuesSearchDebounceTimer);
+        }
+        render(true);
+        issuesSearchDebounceTimer = setTimeout(() => {
+          issuesSearchDebounceTimer = null;
+          commitIssuesSearchAndSync(matchedViewId || 'all', issuesSearchDraft);
+        }, 280);
+      };
+      issuesSearchInput.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const allViews = typeof resolveWorkspaceIssueViews === 'function'
+            ? resolveWorkspaceIssueViews(currentState?.workspace?.issueViews || [])
+            : [];
+          const matchedViewId = typeof resolveActiveIssueViewId === 'function'
+            ? resolveActiveIssueViewId(allViews, null, issuesSearchDraft)
+            : null;
+          commitIssuesSearchAndSync(matchedViewId || 'all', issuesSearchDraft);
+        } else if (e.key === 'Escape' && issuesSearchDraft) {
+          e.preventDefault();
+          e.stopPropagation();
+          issuesSearchDraft = '';
+          commitIssuesSearchAndSync('all', '');
+        }
+      };
+    }
+
+    const clearIssuesSearchBtn = document.getElementById('btn-clear-issues-search');
+    if (clearIssuesSearchBtn) {
+      clearIssuesSearchBtn.onclick = () => {
+        issuesSearchDraft = '';
+        commitIssuesSearchAndSync('all', '');
+      };
+    }
+
+    const saveIssueViewBtn = document.getElementById('btn-save-issue-view');
+    if (saveIssueViewBtn && typeof promptSaveIssueView === 'function') {
+      saveIssueViewBtn.onclick = () => {
+        if (!currentState?.workspace || !issuesSearchDraft.trim()) return;
+        activeModalAction = promptSaveIssueView({
+          doc: document,
+          workspace: currentState.workspace,
+          initialQuery: issuesSearchDraft.trim(),
+          apiCall,
+          onCompleted: (nextState, savedView) => {
+            activeModalAction = null;
+            applyNextState(nextState);
+            if (savedView && savedView.id) {
+              issuesSearchDraft = savedView.query;
+              commitIssuesSearchAndSync(savedView.id, savedView.query);
+            } else {
+              render();
+            }
+          }
+        });
+      };
+    }
 
     const refreshIssuesBtn = document.getElementById('btn-refresh-issues');
     if (refreshIssuesBtn) {

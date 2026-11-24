@@ -77,6 +77,7 @@ export function compareWaveValues(waveA, waveB) {
 }
 
 const CACHE_TTL_MS = 60_000;
+const SEARCH_CACHE_TTL_MS = 30_000;
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
 export const DEFAULT_OPEN_ISSUES_LIMIT = 300;
 export const DEFAULT_CLOSED_ISSUES_LIMIT = 50;
@@ -84,11 +85,14 @@ export const MAX_OPEN_ISSUES_LIMIT = 1000;
 export const MAX_CLOSED_ISSUES_LIMIT = 500;
 export const DEFAULT_ISSUES_PAGE_SIZE = 50;
 export const MAX_ISSUES_PAGE_SIZE = 200;
+export const MAX_SEARCH_PAGE_SIZE = 100;
 const GRAPHQL_PAGE_SIZE = 100;
 const remoteCache = new Map();
 const issuesCache = new Map();
 const issuesEtagCache = new Map();
 const inflightRefresh = new Map();
+const searchIssuesCache = new Map();
+const inflightSearch = new Map();
 let rateLimitedUntilMs = 0;
 
 function buildIssueListArgs(state, limit) {
@@ -643,7 +647,29 @@ export function clearGitHubIssuesCache() {
   issuesCache.clear();
   issuesEtagCache.clear();
   inflightRefresh.clear();
+  searchIssuesCache.clear();
+  inflightSearch.clear();
   rateLimitedUntilMs = 0;
+}
+
+/**
+ * Invalidates cached `/search/issues` entries for a specific workspace root (e.g. after closing/updating an issue).
+ * @param {string} canonicalRoot
+ * @returns {number} Number of cached search entries evicted.
+ */
+export function invalidateGitHubIssuesSearchCache(canonicalRoot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const prefix = `${normalizePath(canonicalRoot)}::`;
+  let removed = 0;
+  for (const key of Array.from(searchIssuesCache.keys())) {
+    if (key.startsWith(prefix)) {
+      searchIssuesCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 /**
@@ -1871,7 +1897,24 @@ function categorizeIssueAtDepth(issue, depth) {
   const state = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
   const rawStateReason = issue.stateReason !== undefined ? issue.stateReason : issue.state_reason;
   const stateReason = typeof rawStateReason === 'string' ? normalizeIssueStateReason(rawStateReason) : null;
-  const url = typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : '';
+  const rawHtmlUrl = typeof issue.html_url === 'string' && issue.html_url.trim() ? issue.html_url.trim() : '';
+  const rawUrl = typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : '';
+  const url = rawHtmlUrl || (
+    !/^https?:\/\/api\.github\.com\//i.test(rawUrl)
+      ? rawUrl
+      : rawUrl.replace(/^https?:\/\/api\.github\.com\/repos\//i, 'https://github.com/')
+  );
+
+  const rawAssignees = Array.isArray(issue.assignees)
+    ? issue.assignees
+    : (issue.assignee ? [issue.assignee] : []);
+  const assignees = rawAssignees
+    .map((a) => {
+      if (typeof a === 'string') return a.trim().toLowerCase();
+      if (a && typeof a.login === 'string') return a.login.trim().toLowerCase();
+      return '';
+    })
+    .filter(Boolean);
 
   const rawLabels = Array.isArray(issue.labels) ? issue.labels : [];
   const labelNames = rawLabels.map((l) => {
@@ -1917,8 +1960,13 @@ function categorizeIssueAtDepth(issue, depth) {
   else if (hasBugTitle) type = 'bug';
   else if (hasFeatTitle) type = 'feature';
 
+  const parentUrlMatch = typeof issue.parent_issue_url === 'string'
+    ? issue.parent_issue_url.match(/\/issues\/([1-9]\d*)\/?$/i)
+    : null;
   const parentIssueNumber = parseOptionalPositiveIssueNumber(
-    issue.parentIssueNumber !== undefined ? issue.parentIssueNumber : issue.parent?.number
+    issue.parentIssueNumber !== undefined
+      ? issue.parentIssueNumber
+      : (issue.parent?.number ?? (parentUrlMatch ? parentUrlMatch[1] : null))
   );
 
   const subIssues = (depth < MAX_SUBISSUE_DEPTH && Array.isArray(issue.subIssues))
@@ -1931,6 +1979,7 @@ function categorizeIssueAtDepth(issue, depth) {
     : [];
 
   let subIssuesSummary = null;
+  const rawSubSummary = issue.subIssuesSummary !== undefined ? issue.subIssuesSummary : issue.sub_issues_summary;
   if (subIssues.length > 0) {
     const completed = subIssues.filter((s) => s.state === 'CLOSED').length;
     const total = subIssues.length;
@@ -1939,9 +1988,9 @@ function categorizeIssueAtDepth(issue, depth) {
       completed,
       percent: Math.round((completed / total) * 100)
     };
-  } else if (issue.subIssuesSummary && typeof issue.subIssuesSummary === 'object' && !Array.isArray(issue.subIssuesSummary)) {
-    const total = Number(issue.subIssuesSummary.total) || 0;
-    const completed = Math.min(total, Math.max(0, Number(issue.subIssuesSummary.completed) || 0));
+  } else if (rawSubSummary && typeof rawSubSummary === 'object' && !Array.isArray(rawSubSummary)) {
+    const total = Number(rawSubSummary.total) || 0;
+    const completed = Math.min(total, Math.max(0, Number(rawSubSummary.completed) || 0));
     if (total > 0) {
       subIssuesSummary = {
         total,
@@ -1967,7 +2016,8 @@ function categorizeIssueAtDepth(issue, depth) {
     priority,
     parentIssueNumber,
     subIssues,
-    subIssuesSummary
+    subIssuesSummary,
+    ...(assignees.length > 0 ? { assignees } : {})
   };
 }
 
@@ -2431,6 +2481,7 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
   if (cached) {
     cached.localMtimeMs = getLocalIssuesMtimeMs(root);
   }
+  invalidateGitHubIssuesSearchCache(root);
 }
 
 function applyClosedIssueCacheUpdate(root, parsedNum, stateReason = 'COMPLETED') {
@@ -2667,4 +2718,959 @@ export async function closeGitHubIssueAsync(canonicalRoot, params) {
   issuesEtagCache.delete(root);
   applyClosedIssueCacheUpdate(root, parsedNum);
   return { number: parsedNum, state: 'CLOSED', comment: cleanComment, ghClosed: true };
+}
+
+const DEFAULT_WILDCARD_WAVES = Object.freeze(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']);
+
+function expandPriorityComparison(op, rawLevel) {
+  const idx = Number.parseInt(rawLevel[1], 10);
+  if (!Number.isInteger(idx) || idx < 0 || idx > 4) return [];
+  const all = ISSUE_PRIORITY_VALUES;
+  switch (op) {
+    case '<=':
+      return all.slice(0, idx + 1);
+    case '<':
+      return all.slice(0, idx);
+    case '>=':
+      return all.slice(idx);
+    case '>':
+      return all.slice(idx + 1);
+    case '=':
+    case ':':
+    default:
+      return [all[idx]];
+  }
+}
+
+function tokenizeSearchString(normalized) {
+  const tokens = [];
+  const re = /(-?[A-Za-z_]+\s*:\s*"[^"]*")|("[^"]*")|(\S+)/g;
+  let match;
+  while ((match = re.exec(normalized)) !== null) {
+    tokens.push(match[0]);
+  }
+  return tokens;
+}
+
+function unquoteSearchValue(val) {
+  const trimmed = val.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function splitCommaSearchValues(rawVal) {
+  const values = [];
+  const re = /"([^"]*)"|([^,]+)/g;
+  let m;
+  while ((m = re.exec(rawVal)) !== null) {
+    const item = (m[1] !== undefined ? m[1] : m[2]).trim();
+    if (item) values.push(item);
+  }
+  return values;
+}
+
+function formatGitHubLabelQualifierValue(labelName) {
+  const clean = labelName.trim().replace(/"/g, '');
+  if (!clean) return '';
+  return /[\s,:]/.test(clean) ? `"${clean}"` : clean;
+}
+
+/**
+ * Parses a user or Saved View search string into structured Solony + GitHub qualifiers (#140).
+ * Supports `#number`, title keywords, `priority <= P2` / `priority:<=P2` / `priority:P1`,
+ * `wave:*` / `has:wave` / `wave:3` / `wave:<=2`, `bundle:<slug>`, `model:<tag>`, `label:<name>`,
+ * `-label:<name>`, `assignee:<login>` / `no:assignee`, and `is:open` / `is:closed` / `state:...`.
+ *
+ * @param {string} rawQuery
+ * @returns {{
+ *   raw: string,
+ *   isEmpty: boolean,
+ *   state: 'open' | 'closed' | 'all' | null,
+ *   priorities: string[] | null,
+ *   waves: { wildcard: boolean, values: string[], maxWaveInt: number | null, minWaveInt: number | null },
+ *   bundles: string[],
+ *   models: string[],
+ *   labels: string[],
+ *   excludedLabels: string[],
+ *   assignees: string[],
+ *   unassigned: boolean,
+ *   issueNumbers: number[],
+ *   textTerms: string[]
+ * }}
+ */
+export function parseIssueSearchQuery(rawQuery) {
+  if (typeof rawQuery !== 'string') {
+    throw new TypeError('CRITICAL: rawQuery must be a string.');
+  }
+  const trimmed = rawQuery.trim();
+  const emptyWaves = { wildcard: false, values: [], maxWaveInt: null, minWaveInt: null };
+  if (!trimmed) {
+    return {
+      raw: '',
+      isEmpty: true,
+      state: null,
+      priorities: null,
+      waves: emptyWaves,
+      bundles: [],
+      models: [],
+      labels: [],
+      excludedLabels: [],
+      assignees: [],
+      unassigned: false,
+      issueNumbers: [],
+      textTerms: []
+    };
+  }
+
+  // Collapse space-separated comparisons like `priority <= P2` or `wave <= 3` into single tokens
+  let collapsed = trimmed.replace(
+    /\bpriority\s*(<=|>=|<|>|=|:)\s*(<=|>=|<|>|=)?\s*(P[0-4](?:\s*,\s*P[0-4])*)\b/gi,
+    (_m, op1, op2, pVal) => {
+      const op = op2 || (op1 === ':' ? '=' : op1);
+      return `priority:${op}${pVal.replace(/\s+/g, '')}`;
+    }
+  );
+  collapsed = collapsed.replace(
+    /\bwave\s*(<=|>=|<|>|=)\s*(\*|[A-Za-z0-9._-]+)\b/gi,
+    (_m, op, wVal) => `wave:${op === '=' ? '' : op}${wVal}`
+  );
+
+  const tokens = tokenizeSearchString(collapsed);
+  let state = null;
+  let prioritiesSet = null;
+  let waveWildcard = false;
+  const waveValues = new Set();
+  let maxWaveInt = null;
+  let minWaveInt = null;
+  const bundles = new Set();
+  const models = new Set();
+  const labels = new Set();
+  const excludedLabels = new Set();
+  const assignees = new Set();
+  let unassigned = false;
+  const issueNumbers = new Set();
+  const textTerms = [];
+
+  for (const rawTok of tokens) {
+    const tok = rawTok.trim();
+    if (!tok) continue;
+
+    // Strip redundant `is:issue`, `type:issue`, or `repo:owner/name`
+    if (/^(?:is|type):issue$/i.test(tok) || /^repo:\S+$/i.test(tok)) {
+      continue;
+    }
+
+    if (/^(?:is|state):open$/i.test(tok)) {
+      state = 'open';
+      continue;
+    }
+    if (/^(?:is|state):closed$/i.test(tok)) {
+      state = 'closed';
+      continue;
+    }
+    if (/^state:all$/i.test(tok)) {
+      state = 'all';
+      continue;
+    }
+    if (/^has:wave$/i.test(tok)) {
+      waveWildcard = true;
+      continue;
+    }
+    if (/^no:assignee$/i.test(tok)) {
+      unassigned = true;
+      continue;
+    }
+
+    const numMatch = tok.match(/^#([1-9]\d*)$/);
+    if (numMatch) {
+      issueNumbers.add(Number.parseInt(numMatch[1], 10));
+      continue;
+    }
+
+    const prioMatch = tok.match(/^priority:(<=|>=|<|>|=)?(.+)$/i);
+    if (prioMatch) {
+      const op = prioMatch[1] || '=';
+      const rawVal = unquoteSearchValue(prioMatch[2]).toUpperCase();
+      const parts = rawVal.split(',').map((s) => s.trim()).filter(Boolean);
+      const matched = [];
+      for (const p of parts) {
+        if (/^P[0-4]$/.test(p)) {
+          matched.push(...expandPriorityComparison(parts.length === 1 ? op : '=', p));
+        }
+      }
+      if (matched.length > 0 || (parts.length === 1 && /^P[0-4]$/.test(parts[0]))) {
+        prioritiesSet = prioritiesSet
+          ? new Set([...prioritiesSet].filter((x) => matched.includes(x)))
+          : new Set(matched);
+        continue;
+      }
+    }
+
+    const waveMatch = tok.match(/^wave:(<=|>=|<|>|=)?(.+)$/i);
+    if (waveMatch) {
+      const op = waveMatch[1] || '=';
+      const rawVal = unquoteSearchValue(waveMatch[2]);
+      if (rawVal === '*') {
+        waveWildcard = true;
+        continue;
+      }
+      if ((op === '<=' || op === '<' || op === '>=' || op === '>') && /^\d+$/.test(rawVal)) {
+        const bound = Number.parseInt(rawVal, 10);
+        if (op === '<=') maxWaveInt = maxWaveInt === null ? bound : Math.min(maxWaveInt, bound);
+        else if (op === '<') maxWaveInt = maxWaveInt === null ? bound - 1 : Math.min(maxWaveInt, bound - 1);
+        else if (op === '>=') minWaveInt = minWaveInt === null ? bound : Math.max(minWaveInt, bound);
+        else if (op === '>') minWaveInt = minWaveInt === null ? bound + 1 : Math.max(minWaveInt, bound + 1);
+        const hi = maxWaveInt !== null ? Math.min(maxWaveInt, 20) : 12;
+        const lo = minWaveInt !== null ? Math.max(1, minWaveInt) : 1;
+        for (let w = lo; w <= hi; w += 1) {
+          if (w >= 1) waveValues.add(String(w));
+        }
+        continue;
+      }
+      for (const part of splitCommaSearchValues(rawVal)) {
+        if (part === '*') waveWildcard = true;
+        else if (WAVE_VALUE_REGEX.test(part)) waveValues.add(part);
+      }
+      continue;
+    }
+
+    const bundleMatch = tok.match(/^bundle:(.+)$/i);
+    if (bundleMatch) {
+      for (const part of splitCommaSearchValues(bundleMatch[1])) {
+        const clean = part.toLowerCase();
+        if (ISSUE_BUNDLE_SLUG_RE.test(clean)) bundles.add(clean);
+      }
+      continue;
+    }
+
+    const modelMatch = tok.match(/^model:(.+)$/i);
+    if (modelMatch) {
+      for (const part of splitCommaSearchValues(modelMatch[1])) {
+        const clean = part.toLowerCase();
+        if (ISSUE_MODEL_TAG_RE.test(clean)) models.add(clean);
+      }
+      continue;
+    }
+
+    const negLabelMatch = tok.match(/^-label:(.+)$/i);
+    if (negLabelMatch) {
+      for (const part of splitCommaSearchValues(negLabelMatch[1])) {
+        if (part) excludedLabels.add(part.toLowerCase());
+      }
+      continue;
+    }
+
+    const labelMatch = tok.match(/^label:(.+)$/i);
+    if (labelMatch) {
+      for (const part of splitCommaSearchValues(labelMatch[1])) {
+        if (part) labels.add(part.toLowerCase());
+      }
+      continue;
+    }
+
+    const assigneeMatch = tok.match(/^assignee:(.+)$/i);
+    if (assigneeMatch) {
+      for (const part of splitCommaSearchValues(assigneeMatch[1])) {
+        if (part) assignees.add(part);
+      }
+      continue;
+    }
+
+    textTerms.push(tok);
+  }
+
+  return {
+    raw: trimmed,
+    isEmpty: false,
+    state,
+    priorities: prioritiesSet ? Array.from(prioritiesSet) : null,
+    waves: {
+      wildcard: waveWildcard,
+      values: Array.from(waveValues),
+      maxWaveInt,
+      minWaveInt
+    },
+    bundles: Array.from(bundles),
+    models: Array.from(models),
+    labels: Array.from(labels),
+    excludedLabels: Array.from(excludedLabels),
+    assignees: Array.from(assignees),
+    unassigned,
+    issueNumbers: Array.from(issueNumbers).sort((a, b) => a - b),
+    textTerms
+  };
+}
+
+/**
+ * Compiles a user or Saved View search query into a server-side GitHub REST `/search/issues` `q` string
+ * (`is:issue repo:owner/name ...`), translating Solony structured filters (`priority:<=P2`, `wave:*`,
+ * `wave:3`, `bundle:<slug>`, `model:<tag>`) into native GitHub `label:` OR/AND qualifiers (#140).
+ *
+ * @param {{ owner: string, repo: string }} remoteInfo
+ * @param {string} rawQuery
+ * @param {{ state?: 'open' | 'closed' | 'all' | null, knownWaves?: string[] }} [options={}]
+ * @returns {string}
+ */
+export function buildGitHubSearchQuery(remoteInfo, rawQuery, options = {}) {
+  if (!remoteInfo || typeof remoteInfo !== 'object' || Array.isArray(remoteInfo) || typeof remoteInfo.owner !== 'string' || !remoteInfo.owner.trim() || typeof remoteInfo.repo !== 'string' || !remoteInfo.repo.trim()) {
+    throw new TypeError('CRITICAL: remoteInfo with non-empty owner and repo strings is required.');
+  }
+  if (typeof rawQuery !== 'string') {
+    throw new TypeError('CRITICAL: rawQuery must be a string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+
+  const parsed = parseIssueSearchQuery(rawQuery);
+  const parts = [`is:issue`, `repo:${remoteInfo.owner.trim()}/${remoteInfo.repo.trim()}`];
+
+  const effectiveState = options.state !== undefined && options.state !== null
+    ? options.state
+    : parsed.state;
+  if (effectiveState === 'open') {
+    parts.push('is:open');
+  } else if (effectiveState === 'closed') {
+    parts.push('is:closed');
+  }
+
+  if (parsed.priorities !== null) {
+    if (parsed.priorities.length === 0) {
+      parts.push('label:__solony_impossible_priority__');
+    } else {
+      parts.push(`label:${parsed.priorities.map(formatGitHubLabelQualifierValue).join(',')}`);
+    }
+  }
+
+  if (parsed.waves.wildcard) {
+    const wavePool = new Set(DEFAULT_WILDCARD_WAVES);
+    if (Array.isArray(options.knownWaves)) {
+      for (const w of options.knownWaves) {
+        if (typeof w === 'string' && w.trim() && WAVE_VALUE_REGEX.test(w.trim())) {
+          wavePool.add(w.trim());
+        }
+      }
+    }
+    const waveLabels = Array.from(wavePool).map((w) => formatGitHubLabelQualifierValue(`wave:${w}`));
+    parts.push(`label:${waveLabels.join(',')}`);
+  } else if (parsed.waves.values.length > 0) {
+    const waveLabels = parsed.waves.values.map((w) => formatGitHubLabelQualifierValue(`wave:${w}`));
+    parts.push(`label:${waveLabels.join(',')}`);
+  } else if (parsed.waves.maxWaveInt !== null && parsed.waves.maxWaveInt < 1) {
+    parts.push('label:__solony_impossible_wave__');
+  }
+
+  if (parsed.bundles.length > 0) {
+    parts.push(`label:${parsed.bundles.map((b) => formatGitHubLabelQualifierValue(`bundle:${b}`)).join(',')}`);
+  }
+  if (parsed.models.length > 0) {
+    parts.push(`label:${parsed.models.map((m) => formatGitHubLabelQualifierValue(`model:${m}`)).join(',')}`);
+  }
+  if (parsed.labels.length > 0) {
+    parts.push(`label:${parsed.labels.map(formatGitHubLabelQualifierValue).join(',')}`);
+  }
+  for (const ex of parsed.excludedLabels) {
+    parts.push(`-label:${formatGitHubLabelQualifierValue(ex)}`);
+  }
+  if (parsed.unassigned) {
+    parts.push('no:assignee');
+  }
+  for (const a of parsed.assignees) {
+    const cleanA = unquoteSearchValue(a);
+    if (cleanA) parts.push(`assignee:${/\s/.test(cleanA) ? `"${cleanA}"` : cleanA}`);
+  }
+  for (const num of parsed.issueNumbers) {
+    parts.push(String(num));
+  }
+  for (const term of parsed.textTerms) {
+    parts.push(term);
+  }
+
+  return parts.join(' ');
+}
+
+/**
+ * Evaluates a parsed Solony/GitHub search query locally against an array of issues (used for offline
+ * `.solony/issues.json` fallback, exact `#number` matching, and wildcard/inequality verification).
+ *
+ * @param {Array<object>} issues
+ * @param {string} rawQuery
+ * @param {{ stateOverride?: 'open' | 'closed' | 'all' | null, currentViewerLogin?: string | null }} [options={}]
+ * @returns {Array<object>}
+ */
+export function filterIssuesBySearchQuery(issues, rawQuery, options = {}) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (typeof rawQuery !== 'string') {
+    throw new TypeError('CRITICAL: rawQuery must be a string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+
+  const parsed = parseIssueSearchQuery(rawQuery);
+  const effectiveState = options.stateOverride !== undefined && options.stateOverride !== null
+    ? options.stateOverride
+    : parsed.state;
+  const viewerLogin = typeof options.currentViewerLogin === 'string' && options.currentViewerLogin.trim()
+    ? options.currentViewerLogin.trim().toLowerCase()
+    : null;
+
+  return issues.filter((rawIss) => {
+    if (!rawIss || typeof rawIss !== 'object' || Array.isArray(rawIss)) return false;
+    const iss = typeof rawIss.number === 'number' && Array.isArray(rawIss.labels)
+      ? rawIss
+      : categorizeIssue(rawIss);
+
+    const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
+    if (effectiveState === 'open' && isClosed) return false;
+    if (effectiveState === 'closed' && !isClosed) return false;
+
+    if (parsed.priorities !== null) {
+      if (!iss.priority || !parsed.priorities.includes(String(iss.priority).toUpperCase())) {
+        return false;
+      }
+    }
+
+    if (parsed.waves.wildcard) {
+      if (!iss.wave) return false;
+    } else if (parsed.waves.maxWaveInt !== null || parsed.waves.minWaveInt !== null) {
+      if (!iss.wave) return false;
+      const leadMatch = String(iss.wave).match(/^(\d+)/);
+      if (!leadMatch) return false;
+      const wNum = Number.parseInt(leadMatch[1], 10);
+      if (parsed.waves.maxWaveInt !== null && wNum > parsed.waves.maxWaveInt) return false;
+      if (parsed.waves.minWaveInt !== null && wNum < parsed.waves.minWaveInt) return false;
+    } else if (parsed.waves.values.length > 0) {
+      const lowerWave = iss.wave ? String(iss.wave).toLowerCase() : '';
+      if (!lowerWave || !parsed.waves.values.some((v) => v.toLowerCase() === lowerWave)) return false;
+    }
+
+    if (parsed.bundles.length > 0) {
+      const b = iss.bundle ? String(iss.bundle).toLowerCase() : '';
+      if (!b || !parsed.bundles.includes(b)) return false;
+    }
+
+    if (parsed.models.length > 0) {
+      const m = iss.recommendedModel ? String(iss.recommendedModel).toLowerCase() : '';
+      if (!m || !parsed.models.some((cand) => m === cand || m.startsWith(cand))) return false;
+    }
+
+    const labelSet = new Set((Array.isArray(iss.labels) ? iss.labels : []).map((l) => String(l).toLowerCase()));
+    if (parsed.labels.length > 0) {
+      if (!parsed.labels.some((l) => labelSet.has(l))) return false;
+    }
+    if (parsed.excludedLabels.length > 0) {
+      if (parsed.excludedLabels.some((l) => labelSet.has(l))) return false;
+    }
+
+    if (parsed.unassigned) {
+      if (Array.isArray(iss.assignees) && iss.assignees.length > 0) return false;
+    }
+    if (parsed.assignees.length > 0) {
+      const issAssignees = Array.isArray(iss.assignees) ? iss.assignees.map((a) => String(a).toLowerCase()) : [];
+      const wanted = parsed.assignees.map((a) => {
+        const lower = a.toLowerCase();
+        return (lower === '@me' && viewerLogin) ? viewerLogin : lower;
+      });
+      if (!wanted.includes('@me') && !wanted.some((w) => issAssignees.includes(w))) {
+        return false;
+      }
+    }
+
+    if (parsed.issueNumbers.length > 0) {
+      const hayNum = `${iss.number} ${iss.title || ''}`.toLowerCase();
+      const matchesNum = parsed.issueNumbers.some((n) => iss.number === n || hayNum.includes(String(n)));
+      if (!matchesNum) return false;
+    }
+
+    if (parsed.textTerms.length > 0) {
+      const hay = `#${iss.number} ${iss.title || ''} ${(iss.labels || []).join(' ')}`.toLowerCase();
+      for (const rawTerm of parsed.textTerms) {
+        if (/^in:/i.test(rawTerm) || /^sort:/i.test(rawTerm)) continue;
+        const cleanTerm = unquoteSearchValue(rawTerm).toLowerCase();
+        if (cleanTerm && !hay.includes(cleanTerm)) return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+/**
+ * Parses raw `gh api search/issues` stdout (plain JSON or `-i` with HTTP headers) into normalized
+ * categorized issue items and total count metadata (#140).
+ * Returns `null` when `rawOut` is empty or malformed.
+ *
+ * @param {string} rawOut
+ * @returns {{ totalCount: number, incompleteResults: boolean, items: Array<object>, etag: string|null }|null}
+ */
+export function parseGitHubSearchIssuesResponse(rawOut) {
+  if (typeof rawOut !== 'string') {
+    throw new TypeError('CRITICAL: rawOut must be a string.');
+  }
+  if (!rawOut.trim()) return null;
+  const { etag, body } = parseHttpHeadersAndBody(rawOut);
+  if (!body.trim()) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.items)) {
+    return null;
+  }
+  const items = [];
+  for (const rawItem of parsed.items) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+    if (rawItem.pull_request) continue;
+    try {
+      items.push(categorizeIssue(rawItem));
+    } catch {
+      // Skip malformed item
+    }
+  }
+  const rawTotal = parsed.total_count;
+  const totalCount = (typeof rawTotal === 'number' && Number.isInteger(rawTotal) && rawTotal >= 0)
+    ? Math.max(rawTotal, items.length)
+    : items.length;
+  return {
+    totalCount,
+    incompleteResults: Boolean(parsed.incomplete_results),
+    items,
+    etag: etag || null
+  };
+}
+
+function buildRestSearchIssuesArgs(ghQuery, perPage, page) {
+  return [
+    'api',
+    `search/issues?q=${encodeURIComponent(ghQuery)}&per_page=${perPage}&page=${page}`
+  ];
+}
+
+function overlayKnownHierarchyAndLocalState(items, root, remoteInfo) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const cachedEntry = issuesCache.get(root);
+  const cachedByNum = new Map();
+  if (cachedEntry && Array.isArray(cachedEntry.value)) {
+    for (const c of cachedEntry.value) {
+      if (c && typeof c.number === 'number') cachedByNum.set(c.number, c);
+    }
+  }
+  const localByNum = new Map();
+  const localFile = join(root, '.solony', 'issues.json');
+  if (existsSync(localFile)) {
+    const localData = readJsonSafe(localFile, null);
+    if (Array.isArray(localData)) {
+      for (const item of localData) {
+        try {
+          const cat = categorizeIssue(item);
+          localByNum.set(cat.number, cat);
+        } catch { /* skip malformed */ }
+      }
+    }
+  }
+
+  const merged = items.map((iss) => {
+    const cached = cachedByNum.get(iss.number);
+    const local = localByNum.get(iss.number);
+    const next = { ...iss };
+    if (!next.url && remoteInfo?.webUrl) {
+      next.url = `${remoteInfo.webUrl}/issues/${next.number}`;
+    }
+    if (!next.parentIssueNumber && cached && Number.isInteger(cached.parentIssueNumber)) {
+      next.parentIssueNumber = cached.parentIssueNumber;
+    }
+    if ((!Array.isArray(next.subIssues) || next.subIssues.length === 0) && cached && Array.isArray(cached.subIssues) && cached.subIssues.length > 0) {
+      next.subIssues = cached.subIssues;
+      next.subIssuesSummary = cached.subIssuesSummary || next.subIssuesSummary;
+    }
+    if (local && cachedEntry && getLocalIssuesMtimeMs(root) > (cachedEntry.localMtimeMs || 0)) {
+      next.state = local.state || next.state;
+      next.stateReason = local.stateReason || next.stateReason;
+    }
+    return next;
+  });
+
+  // Preserve search result ordering while assembling parent/child relationships when both appear
+  const orderIndex = new Map(merged.map((it, idx) => [it.number, idx]));
+  const assembled = assembleIssueHierarchy(merged);
+  return assembled.sort((a, b) => (orderIndex.get(a.number) ?? 0) - (orderIndex.get(b.number) ?? 0));
+}
+
+/**
+ * Executes a server-side GitHub REST `/search/issues` query for a Solony workspace with a 30s
+ * query-keyed cache, in-flight deduplication, direct `#number` lookup augmentation, and graceful
+ * local fallback when offline or rate-limited (#140).
+ *
+ * Returns the exact same paginated section contract as {@link paginateGitHubIssues} (`open`, `closed`,
+ * `items`, `meta`, `version`) so the Sidecar UI can render search and Saved Views seamlessly.
+ *
+ * @param {string} canonicalRoot
+ * @param {{
+ *   query: string,
+ *   section?: 'open' | 'closed' | 'completed' | 'all',
+ *   page?: number,
+ *   openPage?: number,
+ *   closedPage?: number,
+ *   pageSize?: number,
+ *   cursor?: string | null,
+ *   upToPage?: boolean,
+ *   sort?: 'default' | 'wave',
+ *   forceRefresh?: boolean,
+ *   remoteInfo?: object | null,
+ *   execFileFn?: Function,
+ *   nowMs?: number
+ * }} options
+ * @returns {Promise<object>}
+ */
+export async function searchGitHubIssuesAsync(canonicalRoot, options) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (typeof options.query !== 'string' || !options.query.trim()) {
+    throw new TypeError('CRITICAL: options.query must be a non-empty search string.');
+  }
+  if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
+  }
+  if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs))) {
+    throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
+  }
+
+  let section = 'all';
+  if (options.section !== undefined && options.section !== null && options.section !== '') {
+    if (typeof options.section !== 'string') {
+      throw new TypeError("CRITICAL: options.section must be one of: 'open', 'closed', 'completed', 'all'.");
+    }
+    const normSec = options.section.trim().toLowerCase();
+    if (normSec === 'completed') section = 'closed';
+    else if (normSec === 'open' || normSec === 'closed' || normSec === 'all') section = normSec;
+    else throw new TypeError("CRITICAL: options.section must be one of: 'open', 'closed', 'completed', 'all'.");
+  }
+
+  const parsePositiveInt = (val, name, fallback, maxVal = Infinity) => {
+    if (val === undefined || val === null || val === '') return fallback;
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 1 || val > maxVal) {
+      throw new TypeError(`CRITICAL: options.${name} must be a positive integer${Number.isFinite(maxVal) ? ` <= ${maxVal}` : ''}.`);
+    }
+    return val;
+  };
+
+  const page = parsePositiveInt(options.page, 'page', 1);
+  const openPage = parsePositiveInt(options.openPage, 'openPage', page);
+  const closedPage = parsePositiveInt(options.closedPage, 'closedPage', page);
+  const pageSize = parsePositiveInt(options.pageSize, 'pageSize', DEFAULT_ISSUES_PAGE_SIZE, MAX_SEARCH_PAGE_SIZE);
+
+  let cursorOffset = null;
+  if (options.cursor !== undefined && options.cursor !== null && options.cursor !== '') {
+    if (typeof options.cursor !== 'string' || !ISSUES_CURSOR_RE.test(options.cursor.trim())) {
+      throw new TypeError("CRITICAL: options.cursor must be a valid cursor string (e.g. 'o:50').");
+    }
+    cursorOffset = Number.parseInt(options.cursor.trim().slice(2), 10);
+  }
+
+  let sortMode = 'default';
+  if (options.sort !== undefined && options.sort !== null && options.sort !== '') {
+    if (options.sort !== 'default' && options.sort !== 'wave') {
+      throw new TypeError("CRITICAL: options.sort must be 'default' or 'wave' when provided.");
+    }
+    sortMode = options.sort;
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const cleanQuery = options.query.trim();
+  const parsedQuery = parseIssueSearchQuery(cleanQuery);
+  const upToPage = Boolean(options.upToPage);
+  const forceRefresh = Boolean(options.forceRefresh);
+  const now = options.nowMs !== undefined ? options.nowMs : Date.now();
+  const runner = options.execFileFn || execFile;
+
+  let remoteInfo = options.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+
+  const runLocalFallback = () => {
+    const cached = issuesCache.get(root);
+    const localPool = cached && Array.isArray(cached.value)
+      ? cached.value
+      : collectIssues(root, remoteInfo, null);
+    const matched = filterIssuesBySearchQuery(localPool, cleanQuery);
+    const fallbackMeta = buildIssuesMeta(matched);
+    const queryTag = createHash('sha1').update(cleanQuery).digest('hex').slice(0, 8);
+    const paged = paginateGitHubIssues(matched, {
+      section,
+      page,
+      openPage,
+      closedPage,
+      pageSize,
+      ...(cursorOffset !== null ? { cursor: `o:${cursorOffset}` } : {}),
+      upToPage,
+      sort: sortMode,
+      meta: fallbackMeta,
+      version: `${computeIssuesVersion(matched, fallbackMeta)}:q:${queryTag}`
+    });
+    return {
+      ...paged,
+      query: cleanQuery,
+      isSearch: true,
+      searchSource: 'local_fallback'
+    };
+  };
+
+  if (!remoteInfo || !remoteInfo.owner || !remoteInfo.repo || isRateLimitBackoffActive(now)) {
+    return runLocalFallback();
+  }
+
+  const knownWaves = [];
+  const cachedWorkspaceIssues = issuesCache.get(root);
+  if (cachedWorkspaceIssues && Array.isArray(cachedWorkspaceIssues.value)) {
+    for (const iss of cachedWorkspaceIssues.value) {
+      if (iss && typeof iss.wave === 'string' && iss.wave.trim()) {
+        knownWaves.push(iss.wave.trim());
+      }
+    }
+  }
+
+  const fetchDirectIssueByNumber = async (issueNum) => {
+    if (cachedWorkspaceIssues && Array.isArray(cachedWorkspaceIssues.value)) {
+      const found = cachedWorkspaceIssues.value.find((i) => i && i.number === issueNum);
+      if (found) return found;
+    }
+    const step = await runGhStepAsync(runner, root, ['api', `repos/${remoteInfo.owner}/${remoteInfo.repo}/issues/${issueNum}`], 4000);
+    if (step.err || !step.stdout.trim()) return null;
+    try {
+      const rawObj = JSON.parse(parseHttpHeadersAndBody(step.stdout).body);
+      if (!rawObj || typeof rawObj !== 'object' || rawObj.pull_request) return null;
+      return categorizeIssue(rawObj);
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchSearchStatePage = async (targetState, pageNum) => {
+    const ghQuery = buildGitHubSearchQuery(remoteInfo, cleanQuery, {
+      state: targetState,
+      knownWaves
+    });
+    const cacheKey = `${root}::q=${ghQuery}::per_page=${pageSize}::page=${pageNum}`;
+    const diskMtime = getLocalIssuesMtimeMs(root);
+
+    if (!forceRefresh && !options.execFileFn) {
+      const hit = searchIssuesCache.get(cacheKey);
+      if (hit && (now - hit.at < SEARCH_CACHE_TTL_MS)) {
+        const items = hit.localMtimeMs !== diskMtime
+          ? overlayKnownHierarchyAndLocalState(hit.items, root, remoteInfo)
+          : hit.items;
+        return { items, totalCount: hit.totalCount, ghQuery, failed: false };
+      }
+    } else if (!forceRefresh && options.execFileFn && options.nowMs !== undefined) {
+      const hit = searchIssuesCache.get(cacheKey);
+      if (hit && (now - hit.at < SEARCH_CACHE_TTL_MS)) {
+        return { items: hit.items, totalCount: hit.totalCount, ghQuery, failed: false };
+      }
+    }
+
+    if (inflightSearch.has(cacheKey) && !forceRefresh) {
+      return inflightSearch.get(cacheKey);
+    }
+
+    const runPromise = (async () => {
+      const step = await runGhStepAsync(runner, root, buildRestSearchIssuesArgs(ghQuery, pageSize, pageNum), 6000);
+      if (step.rateLimited || step.err) {
+        return { items: [], totalCount: 0, ghQuery, failed: true };
+      }
+      const parsedResp = parseGitHubSearchIssuesResponse(step.stdout);
+      if (!parsedResp) {
+        return { items: [], totalCount: 0, ghQuery, failed: true };
+      }
+
+      let items = overlayKnownHierarchyAndLocalState(parsedResp.items, root, remoteInfo);
+      let totalCount = parsedResp.totalCount;
+
+      // Ensure explicit `#number` queries always surface the exact issue on page 1 even if the number isn't in body text
+      if (pageNum === 1 && parsedQuery.issueNumbers.length > 0) {
+        const seenNums = new Set(items.map((i) => i.number));
+        const prepended = [];
+        for (const targetNum of parsedQuery.issueNumbers) {
+          if (seenNums.has(targetNum)) continue;
+          const direct = await fetchDirectIssueByNumber(targetNum);
+          if (direct && filterIssuesBySearchQuery([direct], cleanQuery, { stateOverride: targetState }).length > 0) {
+            prepended.push(direct);
+            seenNums.add(targetNum);
+          }
+        }
+        if (prepended.length > 0) {
+          items = [...prepended, ...items];
+          totalCount = Math.max(totalCount + prepended.length, items.length);
+        }
+      }
+
+      searchIssuesCache.set(cacheKey, {
+        at: now,
+        localMtimeMs: diskMtime,
+        items,
+        totalCount
+      });
+      return { items, totalCount, ghQuery, failed: false };
+    })().finally(() => {
+      inflightSearch.delete(cacheKey);
+    });
+
+    inflightSearch.set(cacheKey, runPromise);
+    return runPromise;
+  };
+
+  const buildEmptySlice = (secName) => ({
+    section: secName,
+    items: [],
+    page: 1,
+    pageSize,
+    offset: 0,
+    shownCount: 0,
+    loadedCount: 0,
+    totalCount: 0,
+    hasMore: false,
+    hasMoreRemote: false,
+    nextPage: null,
+    nextCursor: null
+  });
+
+  const buildRemoteSlice = async (secName, secPage, useCursorOffset) => {
+    const targetState = secName === 'closed' ? 'closed' : 'open';
+    if (parsedQuery.state === 'open' && targetState === 'closed') {
+      return { slice: buildEmptySlice(secName), failed: false, ghQuery: '' };
+    }
+    if (parsedQuery.state === 'closed' && targetState === 'open') {
+      return { slice: buildEmptySlice(secName), failed: false, ghQuery: '' };
+    }
+
+    const effectivePage = useCursorOffset !== null
+      ? (Math.floor(useCursorOffset / pageSize) + 1)
+      : secPage;
+    const pagesToFetch = upToPage && useCursorOffset === null
+      ? Array.from({ length: effectivePage }, (_, idx) => idx + 1)
+      : [effectivePage];
+
+    const pageResults = [];
+    for (const p of pagesToFetch) {
+      const res = await fetchSearchStatePage(targetState, p);
+      if (res.failed) {
+        return { slice: buildEmptySlice(secName), failed: true, ghQuery: res.ghQuery };
+      }
+      pageResults.push(res);
+    }
+
+    const seen = new Set();
+    let mergedItems = [];
+    let totalCount = 0;
+    const lastGhQuery = pageResults[pageResults.length - 1]?.ghQuery || '';
+    for (const pr of pageResults) {
+      totalCount = Math.max(totalCount, pr.totalCount);
+      for (const it of pr.items) {
+        if (it && typeof it.number === 'number' && !seen.has(it.number)) {
+          seen.add(it.number);
+          mergedItems.push(it);
+        }
+      }
+    }
+
+    if (sortMode === 'wave') {
+      mergedItems = sortIssuesByWave(mergedItems);
+    }
+
+    // Filter out sub-issues whose parent is already present in this slice so top-level rows expand cleanly
+    const sliceNumSet = new Set(mergedItems.map((i) => i.number));
+    const topItems = mergedItems.filter((i) => {
+      const pNum = Number(i.parentIssueNumber);
+      return !(Number.isInteger(pNum) && pNum > 0 && sliceNumSet.has(pNum));
+    });
+
+    const startOffset = useCursorOffset !== null
+      ? useCursorOffset
+      : (upToPage ? 0 : (effectivePage - 1) * pageSize);
+    const shownCount = upToPage ? topItems.length : Math.min(startOffset + topItems.length, Math.max(totalCount, topItems.length));
+    const effectiveTotal = Math.max(totalCount, shownCount);
+    const hasMore = (effectivePage * pageSize) < effectiveTotal && pageResults[pageResults.length - 1].items.length > 0;
+    const nextPage = hasMore ? (effectivePage + 1) : null;
+    const nextCursor = hasMore ? `o:${effectivePage * pageSize}` : null;
+
+    return {
+      failed: false,
+      ghQuery: lastGhQuery,
+      slice: {
+        section: secName,
+        items: topItems,
+        page: effectivePage,
+        pageSize,
+        offset: startOffset,
+        shownCount,
+        loadedCount: topItems.length,
+        totalCount: effectiveTotal,
+        hasMore,
+        hasMoreRemote: hasMore,
+        nextPage,
+        nextCursor
+      }
+    };
+  };
+
+  const queryTag = createHash('sha1').update(`${cleanQuery}|${sortMode}`).digest('hex').slice(0, 8);
+
+  if (section === 'open' || section === 'closed') {
+    const res = await buildRemoteSlice(section, page, cursorOffset);
+    if (res.failed) return runLocalFallback();
+    const meta = buildIssuesMeta(
+      res.slice.items,
+      section === 'open' ? res.slice.totalCount : 0,
+      section === 'closed' ? res.slice.totalCount : 0
+    );
+    const version = `${computeIssuesVersion(res.slice.items, meta)}:q:${queryTag}`;
+    return {
+      ...res.slice,
+      meta,
+      version,
+      query: cleanQuery,
+      compiledQuery: res.ghQuery,
+      isSearch: true,
+      searchSource: 'github_rest'
+    };
+  }
+
+  const [openRes, closedRes] = await Promise.all([
+    buildRemoteSlice('open', openPage, null),
+    buildRemoteSlice('closed', closedPage, null)
+  ]);
+  if (openRes.failed || closedRes.failed) {
+    return runLocalFallback();
+  }
+
+  const combinedItems = [...openRes.slice.items, ...closedRes.slice.items];
+  const meta = buildIssuesMeta(combinedItems, openRes.slice.totalCount, closedRes.slice.totalCount);
+  const version = `${computeIssuesVersion(combinedItems, meta)}:q:${queryTag}`;
+  return {
+    section: 'all',
+    open: openRes.slice,
+    closed: closedRes.slice,
+    issues: combinedItems,
+    meta,
+    version,
+    query: cleanQuery,
+    compiledQuery: openRes.ghQuery || closedRes.ghQuery,
+    isSearch: true,
+    searchSource: 'github_rest'
+  };
 }

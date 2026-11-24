@@ -6429,3 +6429,132 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.throws(() => renderStartupLoadingView({ step: -1 }), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderStartupLoadingView({ elapsedMs: Number.NaN }), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('Server-side GitHub Search Bar & Saved Views UI (#140) - Happy Path & Failure Paths', async () => {
+  const {
+    BUILTIN_ISSUE_VIEWS,
+    resolveWorkspaceIssueViews,
+    resolveInitialIssuesViewState,
+    persistIssuesViewState,
+    resolveActiveIssueViewId,
+    filterIssuesForUi,
+    renderIssueSavedViewsBar,
+    renderIssuesSearchBar,
+    renderWorkspaceTabPanel
+  } = globalThis.SolonyCards;
+  const { buildSaveIssueViewForm, promptSaveIssueView } = globalThis.SolonyModals;
+
+  // 1. Built-in & custom Saved Views resolution + localStorage persistence
+  assert.equal(BUILTIN_ISSUE_VIEWS.length, 5);
+  const views = resolveWorkspaceIssueViews([{ id: 'p0-bugs', name: 'P0 Bugs', query: 'is:open priority:P0 label:bug' }]);
+  assert.equal(views.length, 6);
+  assert.equal(resolveActiveIssueViewId(views, 'all', ''), 'all');
+  assert.equal(resolveActiveIssueViewId(views, 'high-priority', 'is:open priority:<=P2'), 'high-priority');
+  assert.equal(resolveActiveIssueViewId(views, null, 'is:open priority:P0 label:bug'), 'p0-bugs');
+  assert.equal(resolveActiveIssueViewId(views, null, 'is:open custom keyword'), null);
+
+  const memStore = new Map();
+  const mockStorage = {
+    getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => { memStore.set(k, v); }
+  };
+  assert.deepEqual(resolveInitialIssuesViewState(mockStorage, 'solony'), { viewId: 'all', query: '' });
+  persistIssuesViewState(mockStorage, { viewId: 'high-priority', query: 'is:open priority:<=P2' }, 'solony');
+  assert.deepEqual(resolveInitialIssuesViewState(mockStorage, 'solony'), { viewId: 'high-priority', query: 'is:open priority:<=P2' });
+
+  // 2. Client-side filter evaluator (`filterIssuesForUi`)
+  const uiIssues = [
+    { number: 1, title: 'Urgent crash', state: 'OPEN', labels: ['bug', 'P0', 'wave:1', 'model:carbon'] },
+    { number: 2, title: 'Search bar UI', state: 'OPEN', labels: ['enhancement', 'P2', 'wave:2', 'bundle:search-ui'] },
+    { number: 3, title: 'Minor polish', state: 'OPEN', labels: ['P4'] },
+    { number: 4, title: 'Shipped feature', state: 'CLOSED', labels: ['P1'] }
+  ];
+  assert.deepEqual(filterIssuesForUi(uiIssues, 'is:open priority <= P2').map((i) => i.number), [1, 2]);
+  assert.deepEqual(filterIssuesForUi(uiIssues, 'is:open wave:*').map((i) => i.number), [1, 2]);
+  assert.deepEqual(filterIssuesForUi(uiIssues, '#4').map((i) => i.number), [4]);
+
+  // 3. Saved Views bar & Search bar rendering inside renderWorkspaceTabPanel
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'Solony',
+        issueViews: [{ id: 'p0-bugs', name: 'P0 Bugs', query: 'is:open priority:P0 label:bug' }],
+        issues: uiIssues
+      },
+      atomicProjects: [
+        { conversationId: 'conv-search', title: 'Worker', issue: '#2', issues: ['#2'], isWorking: true, progress: { percent: 55 } }
+      ],
+      scratchSessions: []
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesSearchQuery: 'is:open priority <= P2',
+      isSearchingIssues: false
+    }
+  );
+  assert.match(panelHtml, /data-issues-views-bar="true"/);
+  assert.match(panelHtml, /data-issue-view="active-waved"/);
+  assert.match(panelHtml, /data-issue-view="high-priority"/);
+  assert.match(panelHtml, /data-issue-view="assigned-to-me"/);
+  assert.match(panelHtml, /data-issue-view="all-open"/);
+  assert.match(panelHtml, /data-issue-view="p0-bugs"/);
+  assert.match(panelHtml, /data-delete-issue-view="p0-bugs"/);
+  assert.match(panelHtml, /id="inp-issues-search"/);
+  assert.match(panelHtml, /id="btn-clear-issues-search"/);
+  assert.match(panelHtml, /id="btn-save-issue-view"/);
+  assert.match(panelHtml, /Matching Issues \(2\)/);
+  assert.match(panelHtml, /data-issue-row-number="1"/);
+  assert.match(panelHtml, /data-issue-row-number="2"/);
+  assert.doesNotMatch(panelHtml, /data-issue-row-number="3"/);
+
+  // 4. Save Issue View modal form & submission
+  const saveFormHtml = buildSaveIssueViewForm({ query: 'is:open priority <= P1', name: 'Top Priority' });
+  assert.match(saveFormHtml, /id="inp-issue-view-name" value="Top Priority"/);
+  assert.match(saveFormHtml, /id="inp-issue-view-query" value="is:open priority &lt;= P1"/);
+
+  const modalEls = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { add() {}, remove() {} } },
+    'inp-issue-view-name': { value: 'Critical Bugs', focus() {} },
+    'inp-issue-view-query': { value: 'is:open priority:P0 label:bug' },
+    'save-issue-view-error': { textContent: '', classList: { add() {}, remove() {} } }
+  };
+  let savedConfigBody = null;
+  let savedViewMeta = null;
+  const submitSaveView = promptSaveIssueView({
+    doc: { getElementById: (id) => modalEls[id] || null },
+    workspace: { name: 'Solony', issueViews: [] },
+    initialQuery: 'is:open priority:P0 label:bug',
+    apiCall: async (_url, _method, body) => {
+      savedConfigBody = body;
+      return { mode: 'WORKSPACE', workspace: { name: 'Solony', issueViews: body.issueViews } };
+    },
+    onCompleted: (_st, viewMeta) => { savedViewMeta = viewMeta; }
+  });
+  await submitSaveView();
+  assert.deepEqual(savedConfigBody, {
+    issueViews: [{ id: 'critical-bugs', name: 'Critical Bugs', query: 'is:open priority:P0 label:bug' }]
+  });
+  assert.equal(savedViewMeta.id, 'critical-bugs');
+
+  // 5. Failure paths (2+ per new UI helper)
+  assert.throws(() => resolveWorkspaceIssueViews('bad'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveInitialIssuesViewState('bad'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveInitialIssuesViewState(null, 123), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistIssuesViewState(null, null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistIssuesViewState('bad', { viewId: 'all', query: '' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveActiveIssueViewId('bad'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveActiveIssueViewId([], 123), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => filterIssuesForUi(null, 'is:open'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => filterIssuesForUi([], null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueSavedViewsBar(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueSavedViewsBar([]), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSearchBar(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSearchBar({ searchQuery: 123 }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => buildSaveIssueViewForm(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => buildSaveIssueViewForm({ query: 42 }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => promptSaveIssueView(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => promptSaveIssueView({ doc: { getElementById: () => null }, workspace: null, apiCall: () => {}, onCompleted: () => {} }), { name: 'TypeError', message: /CRITICAL:/ });
+});

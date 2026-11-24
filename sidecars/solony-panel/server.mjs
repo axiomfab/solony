@@ -20,6 +20,8 @@ import {
   GIT_UI_ACTIONS,
   initProgram,
   initWorkspace,
+  getWorkspaceConfig,
+  resolveWorkspaceIssueViews,
   updateWorkspaceConfig,
   invalidateSessionGitStateCache,
   mergeSessionWithAutoConflictResolutionAsync,
@@ -39,6 +41,7 @@ import {
   getGitHubIssuesMeta,
   getGitHubIssuesVersion,
   paginateGitHubIssues,
+  searchGitHubIssuesAsync,
   enrichIssuesWithSessions,
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync,
@@ -346,8 +349,15 @@ app.api('/api/init-workspace', (data) => {
   const name = (data && data.name) ? String(data.name).trim() : folderName;
   const description = (data && typeof data.description === 'string') ? data.description : '';
   const linear = (data && data.linear !== undefined) ? data.linear : undefined;
+  const issueViews = (data && data.issueViews !== undefined) ? data.issueViews : undefined;
 
-  initWorkspace(canonicalRoot, { workspaceId, name, description, ...(linear !== undefined ? { linear } : {}) });
+  initWorkspace(canonicalRoot, {
+    workspaceId,
+    name,
+    description,
+    ...(linear !== undefined ? { linear } : {}),
+    ...(issueViews !== undefined ? { issueViews } : {})
+  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 
@@ -358,7 +368,7 @@ app.api('/api/workspace-config', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const patch = {};
-  for (const key of ['name', 'description', 'enabled', 'linear']) {
+  for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews']) {
     if (data[key] !== undefined) patch[key] = data[key];
   }
   updateWorkspaceConfig(canonicalRoot, patch);
@@ -663,12 +673,45 @@ function parseOptionalPositiveIntParam(raw) {
   return parsed;
 }
 
+function resolveEffectiveIssuesSearchQuery(canonicalRoot, data) {
+  const rawQ = (data && typeof data.q === 'string') ? data.q.trim() : '';
+  const rawViewId = (data && typeof data.view === 'string' && data.view.trim()) ? data.view.trim().toLowerCase() : '';
+  let matchedView = null;
+  if (rawViewId && rawViewId !== 'all') {
+    let customViews = [];
+    try {
+      const cfg = getWorkspaceConfig(canonicalRoot);
+      customViews = Array.isArray(cfg.workspace?.issueViews) ? cfg.workspace.issueViews : [];
+    } catch {
+      // Uninitialized workspace: built-in views still work
+    }
+    const allViews = resolveWorkspaceIssueViews(customViews);
+    matchedView = allViews.find((v) => v.id === rawViewId) || null;
+  }
+  const viewQuery = matchedView && typeof matchedView.query === 'string' ? matchedView.query.trim() : '';
+  let effectiveQuery = rawQ;
+  if (viewQuery) {
+    if (!rawQ || rawQ === viewQuery) {
+      effectiveQuery = viewQuery;
+    } else {
+      effectiveQuery = `${viewQuery} ${rawQ}`;
+    }
+  }
+  return {
+    effectiveQuery,
+    viewId: matchedView ? matchedView.id : (rawViewId === 'all' ? 'all' : null)
+  };
+}
+
 app.api('/api/github-issues', async (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const wantsRefresh = Boolean(data && (data.refresh === '1' || data.refresh === 'true' || data.refresh === true));
+  const { effectiveQuery, viewId } = resolveEffectiveIssuesSearchQuery(canonicalRoot, data);
+  const wantsSearch = effectiveQuery.length > 0;
   const wantsPagination = Boolean(
-    data && (
+    wantsSearch ||
+    (data && (
       data.paginated === '1' ||
       data.paginated === 'true' ||
       data.paginated === true ||
@@ -678,8 +721,9 @@ app.api('/api/github-issues', async (data) => {
       data.pageSize !== undefined ||
       data.limit !== undefined ||
       data.cursor !== undefined ||
-      data.section !== undefined
-    )
+      data.section !== undefined ||
+      data.view !== undefined
+    ))
   );
 
   if (!wantsPagination) {
@@ -689,6 +733,60 @@ app.api('/api/github-issues', async (data) => {
     return fetchGitHubIssues(canonicalRoot);
   }
 
+  const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
+  const section = sectionRaw === 'completed' ? 'closed' : sectionRaw;
+  const page = parseOptionalPositiveIntParam(data?.page);
+  const openPage = parseOptionalPositiveIntParam(data?.openPage);
+  const closedPage = parseOptionalPositiveIntParam(data?.closedPage);
+  const pageSize = parseOptionalPositiveIntParam(data?.pageSize !== undefined ? data?.pageSize : data?.limit);
+  const cursor = (typeof data?.cursor === 'string' && data.cursor.trim()) ? data.cursor.trim() : undefined;
+  const upToPage = Boolean(data && (data.upToPage === '1' || data.upToPage === 'true' || data.upToPage === true));
+  const sort = data?.sort === 'wave' ? 'wave' : 'default';
+
+  let atomicProjects = [];
+  try {
+    const board = getWorkspaceBoardState(canonicalRoot, { hydration: 'background', issuesMode: 'summary' });
+    atomicProjects = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
+  } catch {
+    // Workspace may not be initialized yet
+  }
+
+  if (wantsSearch) {
+    const searched = await searchGitHubIssuesAsync(canonicalRoot, {
+      query: effectiveQuery,
+      section,
+      ...(page !== undefined ? { page } : {}),
+      ...(openPage !== undefined ? { openPage } : {}),
+      ...(closedPage !== undefined ? { closedPage } : {}),
+      ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
+      ...(cursor !== undefined ? { cursor } : {}),
+      upToPage,
+      sort,
+      forceRefresh: wantsRefresh
+    });
+
+    if (searched.section === 'all') {
+      return {
+        ...searched,
+        ...(viewId ? { view: viewId } : {}),
+        open: {
+          ...searched.open,
+          items: enrichIssuesWithSessions(searched.open.items, atomicProjects)
+        },
+        closed: {
+          ...searched.closed,
+          items: enrichIssuesWithSessions(searched.closed.items, atomicProjects)
+        },
+        issues: enrichIssuesWithSessions(searched.issues, atomicProjects)
+      };
+    }
+    return {
+      ...searched,
+      ...(viewId ? { view: viewId } : {}),
+      items: enrichIssuesWithSessions(searched.items, atomicProjects)
+    };
+  }
+
   if (wantsRefresh) {
     await refreshGitHubIssuesInBackground(canonicalRoot);
   }
@@ -696,16 +794,6 @@ app.api('/api/github-issues', async (data) => {
   let rawIssues = fetchGitHubIssues(canonicalRoot, { nonBlocking: false });
   let meta = getGitHubIssuesMeta(canonicalRoot);
   let version = getGitHubIssuesVersion(canonicalRoot);
-
-  const sectionRaw = typeof data.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
-  const section = sectionRaw === 'completed' ? 'closed' : sectionRaw;
-  const page = parseOptionalPositiveIntParam(data.page);
-  const openPage = parseOptionalPositiveIntParam(data.openPage);
-  const closedPage = parseOptionalPositiveIntParam(data.closedPage);
-  const pageSize = parseOptionalPositiveIntParam(data.pageSize !== undefined ? data.pageSize : data.limit);
-  const cursor = (typeof data.cursor === 'string' && data.cursor.trim()) ? data.cursor.trim() : undefined;
-  const upToPage = data.upToPage === '1' || data.upToPage === 'true' || data.upToPage === true;
-  const sort = data.sort === 'wave' ? 'wave' : 'default';
 
   // If the user paginates beyond the currently cached window and GitHub has more remote pages, fetch on demand.
   if ((section === 'open' || section === 'closed') && meta) {
@@ -721,14 +809,6 @@ app.api('/api/github-issues', async (data) => {
       meta = more.meta;
       version = more.version;
     }
-  }
-
-  let atomicProjects = [];
-  try {
-    const board = getWorkspaceBoardState(canonicalRoot, { hydration: 'background', issuesMode: 'summary' });
-    atomicProjects = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
-  } catch {
-    // Workspace may not be initialized yet
   }
 
   const paged = paginateGitHubIssues(rawIssues, {
@@ -747,6 +827,7 @@ app.api('/api/github-issues', async (data) => {
   if (paged.section === 'all') {
     return {
       ...paged,
+      ...(viewId ? { view: viewId } : {}),
       open: {
         ...paged.open,
         items: enrichIssuesWithSessions(paged.open.items, atomicProjects)
@@ -761,6 +842,7 @@ app.api('/api/github-issues', async (data) => {
 
   return {
     ...paged,
+    ...(viewId ? { view: viewId } : {}),
     items: enrichIssuesWithSessions(paged.items, atomicProjects)
   };
 }, 'GET');
