@@ -1791,6 +1791,7 @@
     document.querySelectorAll('[data-new-sess-issue]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
         const issueNum = parseInt(btn.getAttribute('data-new-sess-issue') || '', 10);
         if (!Number.isInteger(issueNum) || issueNum <= 0) return;
         const issueTitle = btn.getAttribute('data-issue-title') || `Issue #${issueNum}`;

@@ -3789,6 +3789,8 @@
         availableModels,
         recommendedModel
       });
+    } else if (isClosed) {
+      rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn is-disabled-closed" disabled aria-disabled="true" title="Closed issue — reopen to launch a worker" aria-label="Closed issue — reopen to launch a worker">${PLUS_SVG}</button>`;
     } else {
       rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
     }
