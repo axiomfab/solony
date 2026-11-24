@@ -6303,3 +6303,45 @@ test('renderIssueRow & styles.css (#135) - Happy Path & Failure Paths: aligns AI
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), /CRITICAL:/);
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, 'not-an-array'), /CRITICAL:/);
 });
+
+test('renderIssueRow, renderIssueBundleRow & styles.css (#136) - Happy Path & Failure Paths: removes left spacer on standalone issues and delineates bundle children with indent + slate hairline', () => {
+  // Standalone issue without sub-issues has no .roadmap-chevron.is-spacer
+  const standaloneHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 136,
+    title: 'Standalone issue',
+    state: 'OPEN',
+    labels: ['bug']
+  });
+  assert.doesNotMatch(standaloneHtml, /roadmap-chevron/);
+  assert.doesNotMatch(standaloneHtml, /is-spacer/);
+
+  // Standalone issue WITH sub-issues still renders the expand chevron
+  const parentHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 137,
+    title: 'Parent issue',
+    state: 'OPEN',
+    subIssues: [{ number: 138, title: 'Sub issue', state: 'OPEN' }]
+  });
+  assert.match(parentHtml, /<span class="roadmap-chevron">/);
+
+  // Bundle renders .issue-bundle-sublist with .issue-subrow children
+  const bundleHtml = globalThis.SolonyCards.renderIssueBundleRow({
+    bundle: 'ui-polish',
+    items: [
+      { number: 139, title: 'Bundled item 1', state: 'OPEN' },
+      { number: 140, title: 'Bundled item 2', state: 'OPEN' }
+    ]
+  });
+  assert.match(bundleHtml, /class="roadmap-sublist issue-bundle-sublist"/);
+  assert.match(bundleHtml, /class="roadmap-subrow issue-subrow/);
+
+  // CSS enforces 1.5px slate hairline and child indent
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  assert.match(css, /\.issue-bundle-sublist::before\s*\{[\s\S]*?width:\s*1\.5px;[\s\S]*?background:\s*rgba\(148,\s*163,\s*184,\s*0\.22\);/);
+  assert.match(css, /\.issue-bundle-sublist\s*>\s*\.issue-subrow\s*\{[\s\S]*?padding-left:\s*34px;/);
+
+  // Failure paths
+  assert.throws(() => globalThis.SolonyCards.renderIssueRow(null), /CRITICAL:/);
+  assert.throws(() => globalThis.SolonyCards.renderIssueBundleRow({ bundle: '', items: [{}] }), /CRITICAL:/);
+});
