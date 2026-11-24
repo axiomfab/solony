@@ -775,7 +775,7 @@
         </div>
         <div class="form-group" style="min-width:0;margin-bottom:0">
           <label for="inp-lw-instructions">Additional Instructions (Optional)</label>
-          <textarea id="inp-lw-instructions" rows="2" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:12px;padding:7px 9px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
+          <textarea id="inp-lw-instructions" rows="2" style="width:100%;box-sizing:border-box;resize:vertical;font-family:inherit;font-size:var(--font-size-normal);padding:7px 9px" placeholder="Specific focus areas, test requirements, or constraints..."></textarea>
         </div>
       </div>
     `;
@@ -1953,11 +1953,11 @@
             <input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />
           </div>
         </div>
-        <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;cursor:pointer">
+        <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
           <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
           <span>Two-way Linear ↔ GitHub issue sync is active</span>
         </label>
-        <div class="meta-row" style="margin-top:4px;font-size:11px;opacity:0.78">
+        <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
           Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
         </div>
       </div>
@@ -2053,7 +2053,7 @@
         <label for="inp-issue-view-query">Search / Filter Query</label>
         <input id="inp-issue-view-query" value="${escapeAttrHtml(queryVal)}" maxlength="500" placeholder="e.g. is:open priority <= P1 label:bug" />
       </div>
-      <div class="meta-row" style="margin-top:4px;font-size:11px;opacity:0.8">
+      <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.8">
         Saved in <code>.solony/workspace.json</code> and executed server-side via GitHub Search.
       </div>
     `;

@@ -900,7 +900,7 @@
           ? `Workspace Settings • Linear: ${linearLabel} (${linearSyncText})`
           : 'Workspace Settings (Linear binding & metadata)';
         const linearPillHtml = linearLabel
-          ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:11px;opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
+          ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:var(--font-size-small);opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
           : '';
         const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
           ? renderHydrationStatusBadge(state)
@@ -946,7 +946,7 @@
       headerTitle.textContent = currentState.suggestedName || 'Solony';
       main.innerHTML = `
         <div class="project-card" style="max-width:460px">
-          <h3 style="margin:0;font-size:14px">Uninitialized Repository</h3>
+          <h3 style="margin:0;font-size:var(--font-size-normal)">Uninitialized Repository</h3>
           <div class="meta-row">Root: ${escapeHtml(currentState.canonicalRoot)}</div>
           <div style="display:flex;gap:8px;margin-top:8px">
             <button class="btn btn-primary" id="btn-init-ws">[ Activate Solony Workspace ]</button>
