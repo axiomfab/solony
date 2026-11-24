@@ -14,7 +14,7 @@
   const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
   const BUNDLE_LAYERS_SVG = `<svg class="issue-bundle-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z"/><path d="M2.25 8 8 11l5.75-3"/><path d="M2.25 10.75 8 13.75l5.75-3"/></svg>`;
-  const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
+  const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"/></svg>';
 
   function getAiModelSvg() {
     const rootObj = typeof window !== 'undefined' ? window : globalThis;

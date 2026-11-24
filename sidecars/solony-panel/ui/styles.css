@@ -455,6 +455,11 @@ textarea {
   animation: solony-sparkle-opacity-blink 1.8s ease-in-out infinite;
 }
 
+.roadmap-model-icon.is-working .ai-model-icon {
+  fill: currentColor;
+  stroke: none;
+}
+
 .roadmap-model-icon .meta-icon {
   width: 13px;
   height: 13px;
@@ -691,6 +696,11 @@ textarea {
   flex-shrink: 0;
 }
 
+.meta-icon.ai-model-icon {
+  stroke-width: 1.45;
+  stroke-linejoin: round;
+}
+
 .sortable-ghost {
   opacity: 0.35;
   border: 1px dashed var(--accent-blue) !important;
@@ -781,6 +791,11 @@ textarea {
 .card-progress-sparkle .meta-icon {
   width: 13px;
   height: 13px;
+}
+
+.card-progress-sparkle .ai-model-icon {
+  fill: currentColor;
+  stroke: none;
 }
 
 .card-inline-progress.is-active .card-progress-track::after {
@@ -1435,6 +1450,11 @@ textarea {
 .active-worker-sparkle.is-working {
   color: #22c55e;
   animation: solony-sparkle-opacity-blink 1.8s ease-in-out infinite;
+}
+
+.active-worker-sparkle.is-working .ai-model-icon {
+  fill: currentColor;
+  stroke: none;
 }
 
 .active-worker-sparkle.is-waiting {

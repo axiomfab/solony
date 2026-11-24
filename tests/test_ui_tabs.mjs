@@ -7026,3 +7026,45 @@ test('Issues tab live worker overlay (#148) - Happy Path & Failure Paths: cached
   assert.throws(() => computeWorkerIssuesOverlaySignature('not-an-array'), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => computeWorkerIssuesOverlaySignature(['bad-entry']), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('Single 4-point AI spark icon with hybrid outlined/filled states (#149) - Happy Path & Failure Paths', () => {
+  const expectedPath = 'M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z';
+  const aiSvg = globalThis.SolonyChipPicker.AI_MODEL_SVG;
+
+  // 1. Single 4-point spark SVG in SolonyChipPicker, cards, and modals
+  assert.match(aiSvg, /viewBox="0 0 16 16"/);
+  assert.match(aiSvg, /fill="none"/);
+  assert.match(aiSvg, /stroke="currentColor"/);
+  assert.match(aiSvg, /stroke-width="1\.45"/);
+  assert.match(aiSvg, /stroke-linejoin="round"/);
+  assert.equal(aiSvg.includes(expectedPath), true);
+  assert.equal((aiSvg.match(/<path\b/g) || []).length, 1);
+  assert.doesNotMatch(aiSvg, /M19 15/);
+
+  // 2. Consistent across Issues tab idle icon, active worker button, and Workers tab active card
+  const idleIconHtml = renderRecommendedModelIcon('hydrogen', [], { showDefault: true });
+  const activeBtnHtml = globalThis.SolonyCards.renderActiveWorkerButton(50, [{ conversationId: 'w-149', title: 'Spark worker', isWorking: true }]);
+  const activeCardHtml = renderSessionCard({
+    conversationId: 'w-149',
+    title: '[#149] Spark worker',
+    isWorking: true,
+    progress: { percent: 50, status: 'IN_PROGRESS' },
+    git: { branch: 'feat/issue-149', uncommittedFiles: 0 }
+  }, false);
+  for (const snippet of [idleIconHtml, activeBtnHtml, activeCardHtml]) {
+    assert.equal(snippet.includes(expectedPath), true);
+    assert.doesNotMatch(snippet, /M19 15/);
+  }
+
+  // 3. CSS hybrid fill rules: outlined by default, solid filled when active/working
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  assert.match(css, /\.meta-icon\.ai-model-icon\s*\{[^}]*stroke-width:\s*1\.45;[^}]*stroke-linejoin:\s*round;/s);
+  assert.match(css, /\.roadmap-model-icon\.is-working \.ai-model-icon\s*\{[^}]*fill:\s*currentColor;[^}]*stroke:\s*none;/s);
+  assert.match(css, /\.card-progress-sparkle \.ai-model-icon\s*\{[^}]*fill:\s*currentColor;[^}]*stroke:\s*none;/s);
+  assert.match(css, /\.active-worker-sparkle\.is-working \.ai-model-icon\s*\{[^}]*fill:\s*currentColor;[^}]*stroke:\s*none;/s);
+
+  // 4. Failure paths
+  assert.throws(() => renderRecommendedModelIcon('hydrogen', [], 'bad-opts'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), { name: 'TypeError', message: /CRITICAL:/ });
+});
