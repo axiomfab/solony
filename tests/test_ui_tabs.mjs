@@ -7068,3 +7068,103 @@ test('Single 4-point AI spark icon with hybrid outlined/filled states (#149) - H
   assert.throws(() => renderRecommendedModelIcon('hydrogen', [], 'bad-opts'), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('Compact [⇅] button and 2-part Group By / Order By drawer on Issues tab (#150) - Happy Path & Failure Paths', () => {
+  const {
+    resolveInitialIssuesGroupOrder,
+    persistIssuesGroupOrder,
+    isNonDefaultIssuesGroupOrder,
+    renderIssuesSortToggleButton,
+    renderIssuesSortDrawer,
+    sortIssueEntriesByOrder,
+    groupOpenIssuesByMode
+  } = globalThis.SolonyCards;
+
+  // 1. Per-workspace localStorage persistence & defaults (Wave + Issue #)
+  const storeMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); }
+  };
+  assert.deepEqual(resolveInitialIssuesGroupOrder(mockStorage, 'solony'), { groupBy: 'wave', orderBy: 'number' });
+  assert.deepEqual(persistIssuesGroupOrder(mockStorage, { groupBy: 'priority', orderBy: 'newest' }, 'solony'), { groupBy: 'priority', orderBy: 'newest' });
+  assert.deepEqual(resolveInitialIssuesGroupOrder(mockStorage, 'solony'), { groupBy: 'priority', orderBy: 'newest' });
+  assert.equal(isNonDefaultIssuesGroupOrder('wave', 'number'), false);
+  assert.equal(isNonDefaultIssuesGroupOrder('priority', 'number'), true);
+  assert.equal(isNonDefaultIssuesGroupOrder('wave', 'oldest'), true);
+
+  // 2. Compact [⇅] toggle button shows Solony Teal dot only when non-default AND collapsed
+  const defaultBtnHtml = renderIssuesSortToggleButton({ isExpanded: false, groupBy: 'wave', orderBy: 'number' });
+  assert.match(defaultBtnHtml, /id="btn-toggle-issues-sort"/);
+  assert.doesNotMatch(defaultBtnHtml, /issues-sort-active-dot/);
+
+  const customCollapsedBtnHtml = renderIssuesSortToggleButton({ isExpanded: false, groupBy: 'priority', orderBy: 'newest' });
+  assert.match(customCollapsedBtnHtml, /has-active-filter/);
+  assert.match(customCollapsedBtnHtml, /issues-sort-active-dot/);
+
+  const customExpandedBtnHtml = renderIssuesSortToggleButton({ isExpanded: true, groupBy: 'priority', orderBy: 'newest' });
+  assert.match(customExpandedBtnHtml, /is-expanded/);
+  assert.doesNotMatch(customExpandedBtnHtml, /issues-sort-active-dot/);
+
+  // 3. 2-part inline drawer renders GROUP BY, ORDER BY, and Reset button
+  const defaultDrawerHtml = renderIssuesSortDrawer({ isExpanded: true, groupBy: 'wave', orderBy: 'number' });
+  assert.match(defaultDrawerHtml, /GROUP BY/);
+  assert.match(defaultDrawerHtml, /ORDER BY/);
+  assert.match(defaultDrawerHtml, /data-issues-group-by="wave"[^>]*aria-pressed="true"/);
+  assert.match(defaultDrawerHtml, /data-issues-order-by="number"[^>]*aria-pressed="true"/);
+  assert.match(defaultDrawerHtml, /id="btn-reset-issues-sort"[^>]*disabled/);
+
+  const activeDrawerHtml = renderIssuesSortDrawer({ isExpanded: true, groupBy: 'created', orderBy: 'oldest' });
+  assert.match(activeDrawerHtml, /data-issues-group-by="created"[^>]*aria-pressed="true"/);
+  assert.match(activeDrawerHtml, /data-issues-order-by="oldest"[^>]*aria-pressed="true"/);
+  assert.doesNotMatch(activeDrawerHtml, /id="btn-reset-issues-sort"[^>]*disabled/);
+
+  // 4. Client-side ordering & grouping helpers (priority, created, none)
+  const nowMs = Date.parse('2026-11-24T12:00:00Z');
+  const sampleIssues = [
+    { number: 30, title: 'Low older', state: 'OPEN', priority: 'P3', createdAt: '2026-09-01T00:00:00Z', subIssues: [] },
+    { number: 10, title: 'Urgent today', state: 'OPEN', priority: 'P0', createdAt: '2026-11-24T10:00:00Z', subIssues: [] },
+    { number: 20, title: 'No priority week', state: 'OPEN', priority: null, createdAt: '2026-11-20T00:00:00Z', subIssues: [] }
+  ];
+  assert.deepEqual(sortIssueEntriesByOrder(sampleIssues, 'priority').map((i) => i.number), [10, 30, 20]);
+  assert.deepEqual(sortIssueEntriesByOrder(sampleIssues, 'newest').map((i) => i.number), [10, 20, 30]);
+  assert.deepEqual(sortIssueEntriesByOrder(sampleIssues, 'oldest').map((i) => i.number), [30, 20, 10]);
+  assert.deepEqual(sortIssueEntriesByOrder(sampleIssues, 'number').map((i) => i.number), [10, 20, 30]);
+
+  const prioGroups = groupOpenIssuesByMode(sampleIssues, 'priority', { nowMs });
+  assert.equal(prioGroups.hasGroups, true);
+  assert.deepEqual(prioGroups.groups.map((g) => g.title), ['P0 · Urgent', 'P3 · Low', 'No Priority']);
+
+  const createdGroups = groupOpenIssuesByMode(sampleIssues, 'created', { nowMs });
+  assert.equal(createdGroups.hasGroups, true);
+  assert.deepEqual(createdGroups.groups.map((g) => g.title), ['Today', 'This Week', 'Older']);
+
+  const noneGroups = groupOpenIssuesByMode(sampleIssues, 'none', { nowMs });
+  assert.equal(noneGroups.hasGroups, false);
+  assert.equal(noneGroups.groups.length, 0);
+
+  // 5. renderWorkspaceTabPanel replaces select-issues-sort with compact button + drawer
+  const panelHtml = renderWorkspaceTabPanel(
+    { workspace: { name: 'Solony', issues: sampleIssues } },
+    { activeTab: 'issues', scratchExpanded: false, issuesGroupBy: 'priority', issuesOrderBy: 'newest', issuesSortDrawerExpanded: true, nowMs }
+  );
+  assert.doesNotMatch(panelHtml, /id="select-issues-sort"/);
+  assert.match(panelHtml, /id="btn-toggle-issues-sort"/);
+  assert.match(panelHtml, /id="issues-sort-drawer"/);
+  assert.match(panelHtml, /P0 · Urgent/);
+  assert.match(panelHtml, /No Priority/);
+
+  // 6. Failure paths (2+ per exported helper)
+  assert.throws(() => resolveInitialIssuesGroupOrder(/** @type {any} */ ({}), 'solony'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveInitialIssuesGroupOrder(null, /** @type {any} */ (123)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistIssuesGroupOrder(null, { groupBy: 'invalid', orderBy: 'number' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => persistIssuesGroupOrder(null, { groupBy: 'wave', orderBy: 'invalid' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSortToggleButton(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSortToggleButton(/** @type {any} */ ([])), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSortDrawer({ groupBy: 'bogus' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesSortDrawer({ orderBy: 'bogus' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => sortIssueEntriesByOrder(/** @type {any} */ ('bad'), 'number'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => sortIssueEntriesByOrder([], /** @type {any} */ ('bogus')), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => groupOpenIssuesByMode(/** @type {any} */ (null), 'wave'), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => groupOpenIssuesByMode([], /** @type {any} */ ('bogus')), { name: 'TypeError', message: /CRITICAL:/ });
+});

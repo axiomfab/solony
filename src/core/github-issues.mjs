@@ -96,7 +96,7 @@ const inflightSearch = new Map();
 let rateLimitedUntilMs = 0;
 
 function buildIssueListArgs(state, limit) {
-  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url', '--limit', String(limit)];
+  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url,createdAt,updatedAt', '--limit', String(limit)];
 }
 
 /**
@@ -119,6 +119,8 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        state',
   '        stateReason',
   '        url',
+  '        createdAt',
+  '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -133,6 +135,8 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        state',
   '        stateReason',
   '        url',
+  '        createdAt',
+  '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -157,6 +161,8 @@ export const GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY = [
   '        state',
   '        stateReason',
   '        url',
+  '        createdAt',
+  '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -181,6 +187,8 @@ export const GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY = [
   '        state',
   '        stateReason',
   '        url',
+  '        createdAt',
+  '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -296,7 +304,23 @@ function resolveFetchLimits(options = {}) {
   return { openLimit, closedLimit };
 }
 
-function buildGraphqlIssuesArgs(remoteInfo, openFirst = GRAPHQL_PAGE_SIZE, closedFirst = DEFAULT_CLOSED_ISSUES_LIMIT) {
+function applyGraphqlOrderClause(queryStr, orderBy = null) {
+  if (orderBy === 'oldest') {
+    return queryStr.replaceAll(
+      'orderBy: {field: UPDATED_AT, direction: DESC}',
+      'orderBy: {field: CREATED_AT, direction: ASC}'
+    );
+  }
+  if (orderBy === 'newest') {
+    return queryStr.replaceAll(
+      'orderBy: {field: UPDATED_AT, direction: DESC}',
+      'orderBy: {field: CREATED_AT, direction: DESC}'
+    );
+  }
+  return queryStr;
+}
+
+function buildGraphqlIssuesArgs(remoteInfo, openFirst = GRAPHQL_PAGE_SIZE, closedFirst = DEFAULT_CLOSED_ISSUES_LIMIT, orderBy = null) {
   return [
     'api',
     'graphql',
@@ -309,11 +333,11 @@ function buildGraphqlIssuesArgs(remoteInfo, openFirst = GRAPHQL_PAGE_SIZE, close
     '-F',
     `closedFirst=${closedFirst}`,
     '-f',
-    `query=${GH_GRAPHQL_ISSUES_QUERY}`
+    `query=${applyGraphqlOrderClause(GH_GRAPHQL_ISSUES_QUERY, orderBy)}`
   ];
 }
 
-function buildGraphqlOpenIssuesPageArgs(remoteInfo, first, after) {
+function buildGraphqlOpenIssuesPageArgs(remoteInfo, first, after, orderBy = null) {
   return [
     'api',
     'graphql',
@@ -326,11 +350,11 @@ function buildGraphqlOpenIssuesPageArgs(remoteInfo, first, after) {
     '-f',
     `after=${after}`,
     '-f',
-    `query=${GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY}`
+    `query=${applyGraphqlOrderClause(GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY, orderBy)}`
   ];
 }
 
-function buildGraphqlClosedIssuesPageArgs(remoteInfo, first, after) {
+function buildGraphqlClosedIssuesPageArgs(remoteInfo, first, after, orderBy = null) {
   return [
     'api',
     'graphql',
@@ -343,7 +367,7 @@ function buildGraphqlClosedIssuesPageArgs(remoteInfo, first, after) {
     '-f',
     `after=${after}`,
     '-f',
-    `query=${GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY}`
+    `query=${applyGraphqlOrderClause(GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY, orderBy)}`
   ];
 }
 
@@ -425,12 +449,19 @@ function normalizeGraphQlIssueNode(node) {
     ? node.parentIssueNumber
     : (node.parent?.number ?? null);
 
+  const createdAtRaw = node.createdAt ?? node.created_at ?? null;
+  const createdAt = typeof createdAtRaw === 'string' && createdAtRaw.trim() ? createdAtRaw.trim() : null;
+  const updatedAtRaw = node.updatedAt ?? node.updated_at ?? null;
+  const updatedAt = typeof updatedAtRaw === 'string' && updatedAtRaw.trim() ? updatedAtRaw.trim() : null;
+
   return {
     number: node.number,
     title: node.title,
     state: node.state,
     stateReason: normalizeIssueStateReason(node.stateReason ?? node.state_reason),
     url: node.url,
+    createdAt,
+    updatedAt,
     labels,
     parentIssueNumber,
     subIssues: subIssueNodes,
@@ -836,6 +867,19 @@ export function paginateGitHubIssues(issues, options = {}) {
     sortMode = options.sort;
   }
 
+  const hasExplicitGroupOrOrder =
+    (options.groupBy !== undefined && options.groupBy !== null && options.groupBy !== '') ||
+    (options.orderBy !== undefined && options.orderBy !== null && options.orderBy !== '');
+  const groupBy = hasExplicitGroupOrOrder
+    ? validateIssueGroupByOption(options.groupBy, sortMode === 'wave' ? 'wave' : DEFAULT_ISSUE_GROUP_BY)
+    : null;
+  const orderBy = hasExplicitGroupOrOrder
+    ? validateIssueOrderByOption(options.orderBy, DEFAULT_ISSUE_ORDER_BY)
+    : null;
+  if (options.nowMs !== undefined && (typeof options.nowMs !== 'number' || !Number.isFinite(options.nowMs))) {
+    throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
+  }
+
   if (options.meta !== undefined && options.meta !== null && (typeof options.meta !== 'object' || Array.isArray(options.meta))) {
     throw new TypeError('CRITICAL: options.meta must be a plain object, null, or undefined.');
   }
@@ -850,7 +894,13 @@ export function paginateGitHubIssues(issues, options = {}) {
     const parentNum = Number(i.parentIssueNumber);
     return !(Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
   });
-  if (sortMode === 'wave') {
+  if (hasExplicitGroupOrOrder) {
+    topLevel = sortIssuesByGroupAndOrder(topLevel, {
+      groupBy,
+      orderBy,
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {})
+    });
+  } else if (sortMode === 'wave') {
     topLevel = sortIssuesByWave(topLevel);
   }
 
@@ -982,9 +1032,12 @@ export async function fetchMoreGitHubIssuesAsync(canonicalRoot, options = {}) {
   }
 
   const runner = options.execFileFn || execFile;
+  const fetchOrderBy = options.orderBy !== undefined && options.orderBy !== null && options.orderBy !== ''
+    ? validateIssueOrderByOption(options.orderBy, DEFAULT_ISSUE_ORDER_BY)
+    : null;
   const args = section === 'open'
-    ? buildGraphqlOpenIssuesPageArgs(remoteInfo, count, pageInfo.endCursor)
-    : buildGraphqlClosedIssuesPageArgs(remoteInfo, count, pageInfo.endCursor);
+    ? buildGraphqlOpenIssuesPageArgs(remoteInfo, count, pageInfo.endCursor, fetchOrderBy)
+    : buildGraphqlClosedIssuesPageArgs(remoteInfo, count, pageInfo.endCursor, fetchOrderBy);
   const step = await runGhStepAsync(runner, root, args, 5000);
   if (step.rateLimited || step.err) {
     const meta = cached.meta || buildIssuesMeta(cached.value);
@@ -2000,6 +2053,11 @@ function categorizeIssueAtDepth(issue, depth) {
     }
   }
 
+  const rawCreatedAt = issue.createdAt !== undefined ? issue.createdAt : issue.created_at;
+  const createdAt = (typeof rawCreatedAt === 'string' && rawCreatedAt.trim()) ? rawCreatedAt.trim() : null;
+  const rawUpdatedAt = issue.updatedAt !== undefined ? issue.updatedAt : issue.updated_at;
+  const updatedAt = (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) ? rawUpdatedAt.trim() : null;
+
   return {
     number: rawNum,
     title,
@@ -2007,6 +2065,8 @@ function categorizeIssueAtDepth(issue, depth) {
     stateReason,
     type,
     url,
+    createdAt,
+    updatedAt,
     labels: labelNames,
     displayLabels: parsedLabels.displayLabels,
     recommendedModel,
@@ -2023,6 +2083,186 @@ function categorizeIssueAtDepth(issue, depth) {
 
 export function categorizeIssue(issue) {
   return categorizeIssueAtDepth(issue, 0);
+}
+
+export const VALID_ISSUE_GROUP_BY = Object.freeze(['wave', 'priority', 'created', 'none']);
+export const VALID_ISSUE_ORDER_BY = Object.freeze(['priority', 'newest', 'oldest', 'number']);
+export const DEFAULT_ISSUE_GROUP_BY = 'wave';
+export const DEFAULT_ISSUE_ORDER_BY = 'number';
+
+const VALID_ISSUE_GROUP_BY_SET = new Set(VALID_ISSUE_GROUP_BY);
+const VALID_ISSUE_ORDER_BY_SET = new Set(VALID_ISSUE_ORDER_BY);
+const PRIORITY_RANK_MAP = Object.freeze({ P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 });
+const CREATED_BUCKET_RANK_MAP = Object.freeze({ today: 0, week: 1, month: 2, older: 3 });
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Returns a numeric priority rank (`0` for `P0` through `4` for `P4`, `5` when unset)
+ * for sorting and grouping GitHub issues.
+ *
+ * @param {string|object|null|undefined} priorityOrIssue
+ * @returns {number}
+ */
+export function getIssuePriorityRank(priorityOrIssue) {
+  let raw = null;
+  if (typeof priorityOrIssue === 'string') {
+    raw = priorityOrIssue;
+  } else if (priorityOrIssue && typeof priorityOrIssue === 'object' && !Array.isArray(priorityOrIssue)) {
+    if (typeof priorityOrIssue.priority === 'string' && priorityOrIssue.priority.trim()) {
+      raw = priorityOrIssue.priority;
+    } else if (Array.isArray(priorityOrIssue.labels)) {
+      raw = parseIssueWorkerLabels(priorityOrIssue.labels).priority;
+    }
+  } else if (priorityOrIssue !== null && priorityOrIssue !== undefined) {
+    throw new TypeError('CRITICAL: priorityOrIssue must be a string, issue object, null, or undefined.');
+  }
+  if (!raw) return 5;
+  const norm = raw.trim().toUpperCase();
+  return Object.prototype.hasOwnProperty.call(PRIORITY_RANK_MAP, norm) ? PRIORITY_RANK_MAP[norm] : 5;
+}
+
+function parseIssueTimestampMs(issueOrTs) {
+  const raw = (issueOrTs && typeof issueOrTs === 'object' && !Array.isArray(issueOrTs))
+    ? (issueOrTs.createdAt ?? issueOrTs.created_at ?? null)
+    : issueOrTs;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const ms = Date.parse(raw.trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Classifies an issue (or ISO timestamp string) into a recency bucket relative to `nowMs`:
+ * `'today'` (≤24h), `'week'` (≤7d), `'month'` (≤30d), or `'older'` (>30d or missing/invalid timestamp).
+ *
+ * @param {object|string|null|undefined} issueOrTimestamp
+ * @param {number} [nowMs=Date.now()]
+ * @returns {'today'|'week'|'month'|'older'}
+ */
+export function getIssueCreatedBucket(issueOrTimestamp, nowMs = Date.now()) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('CRITICAL: nowMs must be a finite number.');
+  }
+  if (
+    issueOrTimestamp !== null &&
+    issueOrTimestamp !== undefined &&
+    typeof issueOrTimestamp !== 'string' &&
+    (typeof issueOrTimestamp !== 'object' || Array.isArray(issueOrTimestamp))
+  ) {
+    throw new TypeError('CRITICAL: issueOrTimestamp must be a string, plain object, null, or undefined.');
+  }
+  const ts = parseIssueTimestampMs(issueOrTimestamp);
+  if (ts === null) return 'older';
+  const ageMs = nowMs - ts;
+  if (ageMs <= MS_PER_DAY) return 'today';
+  if (ageMs <= 7 * MS_PER_DAY) return 'week';
+  if (ageMs <= 30 * MS_PER_DAY) return 'month';
+  return 'older';
+}
+
+function validateIssueGroupByOption(rawGroupBy, fallback = DEFAULT_ISSUE_GROUP_BY) {
+  if (rawGroupBy === undefined || rawGroupBy === null || rawGroupBy === '') return fallback;
+  if (typeof rawGroupBy !== 'string') {
+    throw new TypeError(`CRITICAL: options.groupBy must be one of: ${VALID_ISSUE_GROUP_BY.join(', ')}.`);
+  }
+  const norm = rawGroupBy.trim().toLowerCase();
+  if (!VALID_ISSUE_GROUP_BY_SET.has(norm)) {
+    throw new TypeError(`CRITICAL: options.groupBy must be one of: ${VALID_ISSUE_GROUP_BY.join(', ')}.`);
+  }
+  return norm;
+}
+
+function validateIssueOrderByOption(rawOrderBy, fallback = DEFAULT_ISSUE_ORDER_BY) {
+  if (rawOrderBy === undefined || rawOrderBy === null || rawOrderBy === '') return fallback;
+  if (typeof rawOrderBy !== 'string') {
+    throw new TypeError(`CRITICAL: options.orderBy must be one of: ${VALID_ISSUE_ORDER_BY.join(', ')}.`);
+  }
+  const norm = rawOrderBy.trim().toLowerCase();
+  if (!VALID_ISSUE_ORDER_BY_SET.has(norm)) {
+    throw new TypeError(`CRITICAL: options.orderBy must be one of: ${VALID_ISSUE_ORDER_BY.join(', ')}.`);
+  }
+  return norm;
+}
+
+/**
+ * Returns a new shallow-copied array of GitHub issues sorted first by `groupBy` bucket
+ * (for open issues: `'wave' | 'priority' | 'created' | 'none'`) and then by `orderBy`
+ * (`'priority' | 'newest' | 'oldest' | 'number'`) within each group and across closed issues.
+ * Always places open issues before closed issues.
+ *
+ * @param {Array<object>} issues
+ * @param {{ groupBy?: 'wave'|'priority'|'created'|'none', orderBy?: 'priority'|'newest'|'oldest'|'number', nowMs?: number }} [options={}]
+ * @returns {Array<object>}
+ */
+export function sortIssuesByGroupAndOrder(issues, options = {}) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  for (let i = 0; i < issues.length; i += 1) {
+    const entry = issues[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
+    }
+  }
+  const groupBy = validateIssueGroupByOption(options.groupBy, DEFAULT_ISSUE_GROUP_BY);
+  const orderBy = validateIssueOrderByOption(options.orderBy, DEFAULT_ISSUE_ORDER_BY);
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
+  }
+
+  const compareOrder = (a, b) => {
+    const numA = Number(a.number) || 0;
+    const numB = Number(b.number) || 0;
+    if (orderBy === 'priority') {
+      const pDiff = getIssuePriorityRank(a) - getIssuePriorityRank(b);
+      if (pDiff !== 0) return pDiff;
+      return numA - numB;
+    }
+    if (orderBy === 'newest') {
+      const tsA = parseIssueTimestampMs(a);
+      const tsB = parseIssueTimestampMs(b);
+      if (tsA !== null && tsB !== null && tsA !== tsB) return tsB - tsA;
+      if (tsA !== null && tsB === null) return -1;
+      if (tsA === null && tsB !== null) return 1;
+      return numB - numA;
+    }
+    if (orderBy === 'oldest') {
+      const tsA = parseIssueTimestampMs(a);
+      const tsB = parseIssueTimestampMs(b);
+      if (tsA !== null && tsB !== null && tsA !== tsB) return tsA - tsB;
+      if (tsA !== null && tsB === null) return -1;
+      if (tsA === null && tsB !== null) return 1;
+      return numA - numB;
+    }
+    return numA - numB;
+  };
+
+  return [...issues].sort((a, b) => {
+    const aClosed = String(a.state || 'OPEN').toUpperCase() === 'CLOSED';
+    const bClosed = String(b.state || 'OPEN').toUpperCase() === 'CLOSED';
+    if (aClosed !== bClosed) return aClosed ? 1 : -1;
+
+    if (!aClosed && !bClosed && groupBy !== 'none') {
+      if (groupBy === 'wave') {
+        const waveA = a.wave !== undefined ? a.wave : categorizeIssue(a).wave;
+        const waveB = b.wave !== undefined ? b.wave : categorizeIssue(b).wave;
+        const waveDiff = compareWaveValues(waveA, waveB);
+        if (waveDiff !== 0) return waveDiff;
+      } else if (groupBy === 'priority') {
+        const pDiff = getIssuePriorityRank(a) - getIssuePriorityRank(b);
+        if (pDiff !== 0) return pDiff;
+      } else if (groupBy === 'created') {
+        const bucketA = CREATED_BUCKET_RANK_MAP[getIssueCreatedBucket(a, nowMs)] ?? 3;
+        const bucketB = CREATED_BUCKET_RANK_MAP[getIssueCreatedBucket(b, nowMs)] ?? 3;
+        if (bucketA !== bucketB) return bucketA - bucketB;
+      }
+    }
+
+    return compareOrder(a, b);
+  });
 }
 
 /**
@@ -3246,10 +3486,16 @@ export function parseGitHubSearchIssuesResponse(rawOut) {
   };
 }
 
-function buildRestSearchIssuesArgs(ghQuery, perPage, page) {
+function buildRestSearchIssuesArgs(ghQuery, perPage, page, orderBy = null) {
+  let suffix = '';
+  if (orderBy === 'oldest') {
+    suffix = '&sort=created&order=asc';
+  } else if (orderBy === 'newest') {
+    suffix = '&sort=created&order=desc';
+  }
   return [
     'api',
-    `search/issues?q=${encodeURIComponent(ghQuery)}&per_page=${perPage}&page=${page}`
+    `search/issues?q=${encodeURIComponent(ghQuery)}&per_page=${perPage}&page=${page}${suffix}`
   ];
 }
 
@@ -3282,6 +3528,12 @@ function overlayKnownHierarchyAndLocalState(items, root, remoteInfo) {
     const next = { ...iss };
     if (!next.url && remoteInfo?.webUrl) {
       next.url = `${remoteInfo.webUrl}/issues/${next.number}`;
+    }
+    if (!next.createdAt && cached && typeof cached.createdAt === 'string' && cached.createdAt) {
+      next.createdAt = cached.createdAt;
+    }
+    if (!next.updatedAt && cached && typeof cached.updatedAt === 'string' && cached.updatedAt) {
+      next.updatedAt = cached.updatedAt;
     }
     if (!next.parentIssueNumber && cached && Number.isInteger(cached.parentIssueNumber)) {
       next.parentIssueNumber = cached.parentIssueNumber;
@@ -3386,6 +3638,16 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
     sortMode = options.sort;
   }
 
+  const hasExplicitGroupOrOrder =
+    (options.groupBy !== undefined && options.groupBy !== null && options.groupBy !== '') ||
+    (options.orderBy !== undefined && options.orderBy !== null && options.orderBy !== '');
+  const groupBy = hasExplicitGroupOrOrder
+    ? validateIssueGroupByOption(options.groupBy, sortMode === 'wave' ? 'wave' : DEFAULT_ISSUE_GROUP_BY)
+    : null;
+  const orderBy = hasExplicitGroupOrOrder
+    ? validateIssueOrderByOption(options.orderBy, DEFAULT_ISSUE_ORDER_BY)
+    : null;
+
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
@@ -3420,6 +3682,9 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
       ...(cursorOffset !== null ? { cursor: `o:${cursorOffset}` } : {}),
       upToPage,
       sort: sortMode,
+      ...(groupBy ? { groupBy } : {}),
+      ...(orderBy ? { orderBy } : {}),
+      nowMs: now,
       meta: fallbackMeta,
       version: `${computeIssuesVersion(matched, fallbackMeta)}:q:${queryTag}`
     });
@@ -3466,7 +3731,8 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
       state: targetState,
       knownWaves
     });
-    const cacheKey = `${root}::q=${ghQuery}::per_page=${pageSize}::page=${pageNum}`;
+    const restSortKey = (orderBy === 'oldest' || orderBy === 'newest') ? `::order=${orderBy}` : '';
+    const cacheKey = `${root}::q=${ghQuery}::per_page=${pageSize}::page=${pageNum}${restSortKey}`;
     const diskMtime = getLocalIssuesMtimeMs(root);
 
     if (!forceRefresh && !options.execFileFn) {
@@ -3489,7 +3755,7 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
     }
 
     const runPromise = (async () => {
-      const step = await runGhStepAsync(runner, root, buildRestSearchIssuesArgs(ghQuery, pageSize, pageNum), 6000);
+      const step = await runGhStepAsync(runner, root, buildRestSearchIssuesArgs(ghQuery, pageSize, pageNum, orderBy), 6000);
       if (step.rateLimited || step.err) {
         return { items: [], totalCount: 0, ghQuery, failed: true };
       }
@@ -3588,7 +3854,9 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
       }
     }
 
-    if (sortMode === 'wave') {
+    if (hasExplicitGroupOrOrder) {
+      mergedItems = sortIssuesByGroupAndOrder(mergedItems, { groupBy, orderBy, nowMs: now });
+    } else if (sortMode === 'wave') {
       mergedItems = sortIssuesByWave(mergedItems);
     }
 
@@ -3628,7 +3896,7 @@ export async function searchGitHubIssuesAsync(canonicalRoot, options) {
     };
   };
 
-  const queryTag = createHash('sha1').update(`${cleanQuery}|${sortMode}`).digest('hex').slice(0, 8);
+  const queryTag = createHash('sha1').update(`${cleanQuery}|${sortMode}|${groupBy || ''}|${orderBy || ''}`).digest('hex').slice(0, 8);
 
   if (section === 'open' || section === 'closed') {
     const res = await buildRemoteSlice(section, page, cursorOffset);

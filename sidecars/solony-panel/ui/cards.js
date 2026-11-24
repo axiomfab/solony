@@ -377,6 +377,11 @@
   const ISSUES_SORT_STORAGE_KEY = 'solony.issuesSortMode';
   const VALID_ISSUES_SORT_MODES = new Set(['default', 'wave']);
   const DEFAULT_ISSUES_SORT_MODE = 'default';
+  const ISSUES_GROUP_ORDER_STORAGE_KEY = 'solony.issuesGroupOrder';
+  const VALID_ISSUES_GROUP_BY = new Set(['wave', 'priority', 'created', 'none']);
+  const VALID_ISSUES_ORDER_BY = new Set(['priority', 'newest', 'oldest', 'number']);
+  const DEFAULT_ISSUES_GROUP_BY = 'wave';
+  const DEFAULT_ISSUES_ORDER_BY = 'number';
   const ISSUES_SECTIONS_STORAGE_KEY = 'solony.issuesSectionsState';
 
   /**
@@ -529,6 +534,172 @@
           ${opt('default', 'Default Order')}
           ${opt('wave', 'Execution Wave')}
         </select>
+      </div>
+    `.trim();
+  }
+
+  /**
+   * Resolves per-workspace Issues tab `groupBy` and `orderBy` selections from localStorage (#150),
+   * defaulting to `{ groupBy: 'wave', orderBy: 'number' }`.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ groupBy: string, orderBy: string }}
+   */
+  function resolveInitialIssuesGroupOrder(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    const defaults = { groupBy: DEFAULT_ISSUES_GROUP_BY, orderBy: DEFAULT_ISSUES_ORDER_BY };
+    if (!storage) return defaults;
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const raw = (trimmedWsId ? storage.getItem(`${ISSUES_GROUP_ORDER_STORAGE_KEY}:${trimmedWsId}`) : null)
+      || storage.getItem(ISSUES_GROUP_ORDER_STORAGE_KEY);
+    if (typeof raw !== 'string' || !raw.trim()) return defaults;
+
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+      const groupBy = typeof parsed.groupBy === 'string' && VALID_ISSUES_GROUP_BY.has(parsed.groupBy.trim().toLowerCase())
+        ? parsed.groupBy.trim().toLowerCase()
+        : DEFAULT_ISSUES_GROUP_BY;
+      const orderBy = typeof parsed.orderBy === 'string' && VALID_ISSUES_ORDER_BY.has(parsed.orderBy.trim().toLowerCase())
+        ? parsed.orderBy.trim().toLowerCase()
+        : DEFAULT_ISSUES_ORDER_BY;
+      return { groupBy, orderBy };
+    } catch {
+      return defaults;
+    }
+  }
+
+  /**
+   * Persists per-workspace Issues tab `groupBy` and `orderBy` selections to localStorage (#150).
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {{ groupBy: string, orderBy: string }} groupOrderState
+   * @param {string|null} [workspaceId=null]
+   * @returns {{ groupBy: string, orderBy: string }}
+   */
+  function persistIssuesGroupOrder(storage, groupOrderState, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!groupOrderState || typeof groupOrderState !== 'object' || Array.isArray(groupOrderState)) {
+      throw new TypeError('CRITICAL: groupOrderState must be a non-null plain object.');
+    }
+    if (typeof groupOrderState.groupBy !== 'string' || !VALID_ISSUES_GROUP_BY.has(groupOrderState.groupBy.trim().toLowerCase())) {
+      throw new TypeError(`CRITICAL: groupOrderState.groupBy must be one of: ${Array.from(VALID_ISSUES_GROUP_BY).join(', ')}.`);
+    }
+    if (typeof groupOrderState.orderBy !== 'string' || !VALID_ISSUES_ORDER_BY.has(groupOrderState.orderBy.trim().toLowerCase())) {
+      throw new TypeError(`CRITICAL: groupOrderState.orderBy must be one of: ${Array.from(VALID_ISSUES_ORDER_BY).join(', ')}.`);
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+
+    const normalized = {
+      groupBy: groupOrderState.groupBy.trim().toLowerCase(),
+      orderBy: groupOrderState.orderBy.trim().toLowerCase()
+    };
+    if (storage) {
+      const serialized = JSON.stringify(normalized);
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ISSUES_GROUP_ORDER_STORAGE_KEY}:${trimmedWsId}`, serialized);
+      }
+      storage.setItem(ISSUES_GROUP_ORDER_STORAGE_KEY, serialized);
+    }
+    return normalized;
+  }
+
+  function isNonDefaultIssuesGroupOrder(groupBy = DEFAULT_ISSUES_GROUP_BY, orderBy = DEFAULT_ISSUES_ORDER_BY) {
+    return groupBy !== DEFAULT_ISSUES_GROUP_BY || orderBy !== DEFAULT_ISSUES_ORDER_BY;
+  }
+
+  /**
+   * Renders the compact `[⇅]` icon toggle button for the Issues Group By / Order By drawer (#150).
+   * Displays a subtle Solony Teal indicator dot when a non-default grouping or ordering is active
+   * while the drawer is collapsed.
+   *
+   * @param {{ isExpanded?: boolean, groupBy?: string, orderBy?: string }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuesSortToggleButton(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const isExpanded = Boolean(opts.isExpanded);
+    const groupBy = (typeof opts.groupBy === 'string' && VALID_ISSUES_GROUP_BY.has(opts.groupBy.trim().toLowerCase()))
+      ? opts.groupBy.trim().toLowerCase()
+      : DEFAULT_ISSUES_GROUP_BY;
+    const orderBy = (typeof opts.orderBy === 'string' && VALID_ISSUES_ORDER_BY.has(opts.orderBy.trim().toLowerCase()))
+      ? opts.orderBy.trim().toLowerCase()
+      : DEFAULT_ISSUES_ORDER_BY;
+    const hasActiveCustom = !isExpanded && isNonDefaultIssuesGroupOrder(groupBy, orderBy);
+    return `<button type="button" class="btn btn-ghost issues-filter-toggle-btn issues-sort-toggle-btn${isExpanded ? ' is-expanded' : ''}${hasActiveCustom ? ' has-active-filter' : ''}" id="btn-toggle-issues-sort" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="issues-sort-drawer" aria-label="Group and order GitHub issues" title="Group &amp; Order issues">${SORT_SVG}${hasActiveCustom ? '<span class="issues-filter-active-dot issues-sort-active-dot" aria-hidden="true"></span>' : ''}</button>`;
+  }
+
+  const ISSUE_GROUP_BY_OPTIONS = Object.freeze([
+    Object.freeze({ value: 'wave', label: 'Wave' }),
+    Object.freeze({ value: 'priority', label: 'Priority' }),
+    Object.freeze({ value: 'created', label: 'Created' }),
+    Object.freeze({ value: 'none', label: 'None' })
+  ]);
+
+  const ISSUE_ORDER_BY_OPTIONS = Object.freeze([
+    Object.freeze({ value: 'priority', label: 'Priority' }),
+    Object.freeze({ value: 'newest', label: 'Newest' }),
+    Object.freeze({ value: 'oldest', label: 'Oldest' }),
+    Object.freeze({ value: 'number', label: 'Issue #' })
+  ]);
+
+  /**
+   * Renders the 2-part inline Group By / Order By drawer for the Issues tab (#150).
+   *
+   * @param {{ isExpanded?: boolean, groupBy?: string, orderBy?: string }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuesSortDrawer(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    const isExpanded = Boolean(opts.isExpanded);
+    const groupBy = opts.groupBy !== undefined && opts.groupBy !== null
+      ? String(opts.groupBy).trim().toLowerCase()
+      : DEFAULT_ISSUES_GROUP_BY;
+    if (!VALID_ISSUES_GROUP_BY.has(groupBy)) {
+      throw new TypeError(`CRITICAL: opts.groupBy must be one of: ${Array.from(VALID_ISSUES_GROUP_BY).join(', ')}.`);
+    }
+    const orderBy = opts.orderBy !== undefined && opts.orderBy !== null
+      ? String(opts.orderBy).trim().toLowerCase()
+      : DEFAULT_ISSUES_ORDER_BY;
+    if (!VALID_ISSUES_ORDER_BY.has(orderBy)) {
+      throw new TypeError(`CRITICAL: opts.orderBy must be one of: ${Array.from(VALID_ISSUES_ORDER_BY).join(', ')}.`);
+    }
+
+    const isModified = isNonDefaultIssuesGroupOrder(groupBy, orderBy);
+    const groupPills = ISSUE_GROUP_BY_OPTIONS.map((opt) => {
+      const isActive = opt.value === groupBy;
+      return `<button type="button" class="issues-sort-pill${isActive ? ' is-active' : ''}" data-issues-group-by="${opt.value}" aria-pressed="${isActive ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
+    }).join('');
+    const orderPills = ISSUE_ORDER_BY_OPTIONS.map((opt) => {
+      const isActive = opt.value === orderBy;
+      return `<button type="button" class="issues-sort-pill${isActive ? ' is-active' : ''}" data-issues-order-by="${opt.value}" aria-pressed="${isActive ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
+    }).join('');
+
+    return `
+      <div id="issues-sort-drawer" class="issues-sort-drawer${isExpanded ? '' : ' is-collapsed'}" data-issues-sort-drawer="true"${isExpanded ? '' : ' hidden aria-hidden="true"'}>
+        <div class="issues-sort-drawer-row">
+          <span class="issues-sort-drawer-label">GROUP BY</span>
+          <div class="issues-sort-pills" role="group" aria-label="Group issues by">${groupPills}</div>
+          <button type="button" class="issues-sort-reset-btn${isModified ? '' : ' is-default'}" id="btn-reset-issues-sort" ${isModified ? '' : 'disabled'} title="Reset to Wave + Issue #">Reset</button>
+        </div>
+        <div class="issues-sort-drawer-row">
+          <span class="issues-sort-drawer-label">ORDER BY</span>
+          <div class="issues-sort-pills" role="group" aria-label="Order issues by">${orderPills}</div>
+        </div>
       </div>
     `.trim();
   }
@@ -3726,6 +3897,209 @@
     return { hasWaves: true, groups };
   }
 
+  const ISSUE_PRIORITY_RANK_UI = Object.freeze({ P0: 0, P1: 1, P2: 2, P3: 3, P4: 4 });
+  const ISSUE_PRIORITY_GROUP_DEFS = Object.freeze([
+    Object.freeze({ key: 'P0', sectionKey: 'priority-p0', title: 'P0 · Urgent' }),
+    Object.freeze({ key: 'P1', sectionKey: 'priority-p1', title: 'P1 · High' }),
+    Object.freeze({ key: 'P2', sectionKey: 'priority-p2', title: 'P2 · Medium' }),
+    Object.freeze({ key: 'P3', sectionKey: 'priority-p3', title: 'P3 · Low' }),
+    Object.freeze({ key: 'P4', sectionKey: 'priority-p4', title: 'P4 · Backlog' }),
+    Object.freeze({ key: null, sectionKey: 'priority-none', title: 'No Priority' })
+  ]);
+  const ISSUE_CREATED_GROUP_DEFS = Object.freeze([
+    Object.freeze({ key: 'today', sectionKey: 'created-today', title: 'Today' }),
+    Object.freeze({ key: 'week', sectionKey: 'created-week', title: 'This Week' }),
+    Object.freeze({ key: 'month', sectionKey: 'created-month', title: 'This Month' }),
+    Object.freeze({ key: 'older', sectionKey: 'created-older', title: 'Older' })
+  ]);
+  const MS_PER_DAY_UI = 24 * 60 * 60 * 1000;
+
+  function resolveEntryPriorityRankUi(entry) {
+    if (!entry || typeof entry !== 'object') return 5;
+    if (entry.isBundleGroup === true && Array.isArray(entry.items) && entry.items.length > 0) {
+      let best = 5;
+      for (const m of entry.items) {
+        const r = resolveEntryPriorityRankUi(m);
+        if (r < best) best = r;
+      }
+      return best;
+    }
+    const p = resolveEffectiveIssuePriority(entry);
+    if (!p) return 5;
+    return Object.prototype.hasOwnProperty.call(ISSUE_PRIORITY_RANK_UI, p) ? ISSUE_PRIORITY_RANK_UI[p] : 5;
+  }
+
+  function resolveEntryPriorityKeyUi(entry) {
+    const rank = resolveEntryPriorityRankUi(entry);
+    const keys = ['P0', 'P1', 'P2', 'P3', 'P4'];
+    return rank >= 0 && rank < keys.length ? keys[rank] : null;
+  }
+
+  function resolveEntryNumberUi(entry) {
+    if (!entry || typeof entry !== 'object') return 0;
+    if (entry.isBundleGroup === true && Array.isArray(entry.openIssueNumbers) && entry.openIssueNumbers.length > 0) {
+      return Number(entry.openIssueNumbers[0]) || 0;
+    }
+    return Number(entry.number) || 0;
+  }
+
+  function resolveEntryCreatedAtMsUi(entry, pickOldest = false) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (entry.isBundleGroup === true && Array.isArray(entry.items) && entry.items.length > 0) {
+      let chosen = null;
+      for (const m of entry.items) {
+        const ms = resolveEntryCreatedAtMsUi(m, pickOldest);
+        if (ms === null) continue;
+        if (chosen === null || (pickOldest ? ms < chosen : ms > chosen)) {
+          chosen = ms;
+        }
+      }
+      return chosen;
+    }
+    const raw = entry.createdAt ?? entry.created_at ?? null;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const ms = Date.parse(raw.trim());
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function resolveEntryCreatedBucketUi(entry, nowMs = Date.now()) {
+    const ms = resolveEntryCreatedAtMsUi(entry, false);
+    if (ms === null) return 'older';
+    const ageMs = nowMs - ms;
+    if (ageMs <= MS_PER_DAY_UI) return 'today';
+    if (ageMs <= 7 * MS_PER_DAY_UI) return 'week';
+    if (ageMs <= 30 * MS_PER_DAY_UI) return 'month';
+    return 'older';
+  }
+
+  /**
+   * Returns a shallow-copied array of issue or bundle entries ordered by `orderBy`
+   * (`'priority' | 'newest' | 'oldest' | 'number'`) (#150).
+   *
+   * @param {Array<object>} entries
+   * @param {'priority'|'newest'|'oldest'|'number'} [orderBy='number']
+   * @returns {Array<object>}
+   */
+  function sortIssueEntriesByOrder(entries, orderBy = DEFAULT_ISSUES_ORDER_BY) {
+    if (!Array.isArray(entries)) {
+      throw new TypeError('CRITICAL: entries must be an Array.');
+    }
+    const normOrder = typeof orderBy === 'string' ? orderBy.trim().toLowerCase() : '';
+    if (!VALID_ISSUES_ORDER_BY.has(normOrder)) {
+      throw new TypeError(`CRITICAL: orderBy must be one of: ${Array.from(VALID_ISSUES_ORDER_BY).join(', ')}.`);
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      if (!entries[i] || typeof entries[i] !== 'object' || Array.isArray(entries[i])) {
+        throw new TypeError(`CRITICAL: entries[${i}] must be a non-null plain object.`);
+      }
+    }
+
+    return [...entries].sort((a, b) => {
+      const numA = resolveEntryNumberUi(a);
+      const numB = resolveEntryNumberUi(b);
+      if (normOrder === 'priority') {
+        const pDiff = resolveEntryPriorityRankUi(a) - resolveEntryPriorityRankUi(b);
+        if (pDiff !== 0) return pDiff;
+        return numA - numB;
+      }
+      if (normOrder === 'newest') {
+        const tsA = resolveEntryCreatedAtMsUi(a, false);
+        const tsB = resolveEntryCreatedAtMsUi(b, false);
+        if (tsA !== null && tsB !== null && tsA !== tsB) return tsB - tsA;
+        if (tsA !== null && tsB === null) return -1;
+        if (tsA === null && tsB !== null) return 1;
+        return numB - numA;
+      }
+      if (normOrder === 'oldest') {
+        const tsA = resolveEntryCreatedAtMsUi(a, true);
+        const tsB = resolveEntryCreatedAtMsUi(b, true);
+        if (tsA !== null && tsB !== null && tsA !== tsB) return tsA - tsB;
+        if (tsA !== null && tsB === null) return -1;
+        if (tsA === null && tsB !== null) return 1;
+        return numA - numB;
+      }
+      return numA - numB;
+    });
+  }
+
+  /**
+   * Groups open issue/bundle entries into subsection buckets according to `groupBy`
+   * (`'wave' | 'priority' | 'created' | 'none'`) while preserving within-group ordering (#150).
+   *
+   * @param {Array<object>} openEntries
+   * @param {'wave'|'priority'|'created'|'none'} [groupBy='wave']
+   * @param {{ nowMs?: number }} [opts={}]
+   * @returns {{ hasGroups: boolean, groups: Array<{ sectionKey: string, title: string, items: Array<object> }> }}
+   */
+  function groupOpenIssuesByMode(openEntries, groupBy = DEFAULT_ISSUES_GROUP_BY, opts = {}) {
+    if (!Array.isArray(openEntries)) {
+      throw new TypeError('CRITICAL: openEntries must be an Array.');
+    }
+    const normGroup = typeof groupBy === 'string' ? groupBy.trim().toLowerCase() : '';
+    if (!VALID_ISSUES_GROUP_BY.has(normGroup)) {
+      throw new TypeError(`CRITICAL: groupBy must be one of: ${Array.from(VALID_ISSUES_GROUP_BY).join(', ')}.`);
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('CRITICAL: opts must be a plain object when provided.');
+    }
+    const nowMs = opts && opts.nowMs !== undefined ? opts.nowMs : Date.now();
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+      throw new TypeError('CRITICAL: opts.nowMs must be a finite number when provided.');
+    }
+
+    if (normGroup === 'none' || openEntries.length === 0) {
+      return { hasGroups: false, groups: [] };
+    }
+    if (normGroup === 'wave') {
+      const waveGrouping = groupOpenIssuesByWave(openEntries);
+      return { hasGroups: waveGrouping.hasWaves, groups: waveGrouping.groups };
+    }
+    if (normGroup === 'priority') {
+      const buckets = new Map();
+      for (const def of ISSUE_PRIORITY_GROUP_DEFS) {
+        buckets.set(def.key, []);
+      }
+      for (let i = 0; i < openEntries.length; i += 1) {
+        const entry = openEntries[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new TypeError(`CRITICAL: openEntries[${i}] must be a non-null plain object.`);
+        }
+        const key = resolveEntryPriorityKeyUi(entry);
+        buckets.get(key).push(entry);
+      }
+      const groups = [];
+      for (const def of ISSUE_PRIORITY_GROUP_DEFS) {
+        const items = buckets.get(def.key);
+        if (items.length > 0) {
+          groups.push({ sectionKey: def.sectionKey, title: def.title, items });
+        }
+      }
+      return { hasGroups: groups.length > 0, groups };
+    }
+
+    // groupBy === 'created'
+    const buckets = new Map();
+    for (const def of ISSUE_CREATED_GROUP_DEFS) {
+      buckets.set(def.key, []);
+    }
+    for (let i = 0; i < openEntries.length; i += 1) {
+      const entry = openEntries[i];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError(`CRITICAL: openEntries[${i}] must be a non-null plain object.`);
+      }
+      const key = resolveEntryCreatedBucketUi(entry, nowMs);
+      buckets.get(key).push(entry);
+    }
+    const groups = [];
+    for (const def of ISSUE_CREATED_GROUP_DEFS) {
+      const items = buckets.get(def.key);
+      if (items.length > 0) {
+        groups.push({ sectionKey: def.sectionKey, title: def.title, items });
+      }
+    }
+    return { hasGroups: groups.length > 0, groups };
+  }
+
   function renderIssueTypeAndLabels(issue, options = {}) {
     const pills = [];
     const rawType = typeof issue.type === 'string' ? issue.type.trim().toLowerCase() : 'task';
@@ -4724,7 +5098,25 @@
       if (viewOpts.issuesFiltersExpanded !== undefined && viewOpts.issuesFiltersExpanded !== null && typeof viewOpts.issuesFiltersExpanded !== 'boolean') {
         throw new TypeError('CRITICAL: viewOpts.issuesFiltersExpanded must be a boolean when provided.');
       }
+      if (viewOpts.issuesSortDrawerExpanded !== undefined && viewOpts.issuesSortDrawerExpanded !== null && typeof viewOpts.issuesSortDrawerExpanded !== 'boolean') {
+        throw new TypeError('CRITICAL: viewOpts.issuesSortDrawerExpanded must be a boolean when provided.');
+      }
+      const issuesGroupBy = (viewOpts.issuesGroupBy !== undefined && viewOpts.issuesGroupBy !== null)
+        ? String(viewOpts.issuesGroupBy).trim().toLowerCase()
+        : DEFAULT_ISSUES_GROUP_BY;
+      if (!VALID_ISSUES_GROUP_BY.has(issuesGroupBy)) {
+        throw new TypeError(`CRITICAL: viewOpts.issuesGroupBy must be one of: ${Array.from(VALID_ISSUES_GROUP_BY).join(', ')}.`);
+      }
+      const issuesOrderBy = (viewOpts.issuesOrderBy !== undefined && viewOpts.issuesOrderBy !== null)
+        ? String(viewOpts.issuesOrderBy).trim().toLowerCase()
+        : DEFAULT_ISSUES_ORDER_BY;
+      if (!VALID_ISSUES_ORDER_BY.has(issuesOrderBy)) {
+        throw new TypeError(`CRITICAL: viewOpts.issuesOrderBy must be one of: ${Array.from(VALID_ISSUES_ORDER_BY).join(', ')}.`);
+      }
+      const hasExplicitOrderBy = viewOpts.issuesOrderBy !== undefined && viewOpts.issuesOrderBy !== null;
       const issuesFiltersExpanded = Boolean(viewOpts.issuesFiltersExpanded);
+      const issuesSortDrawerExpanded = Boolean(viewOpts.issuesSortDrawerExpanded);
+      const issuesNowMs = (typeof viewOpts.nowMs === 'number' && Number.isFinite(viewOpts.nowMs)) ? viewOpts.nowMs : Date.now();
       const issuesSections = viewOpts.issuesSections || {};
       const rawSearchQuery = typeof viewOpts.issuesSearchQuery === 'string' ? viewOpts.issuesSearchQuery : '';
       const trimmedSearchQuery = rawSearchQuery.trim();
@@ -4766,7 +5158,7 @@
         ? filterIssuesForUi(enrichedTopLevelIssues, effectiveSearchQuery)
         : enrichedTopLevelIssues;
 
-      const orderedIssues = issuesSortMode === 'wave'
+      const orderedIssues = (issuesSortMode === 'wave' && !hasExplicitOrderBy)
         ? sortIssuesByWave(topLevelIssues).map((iss) => {
             if (Array.isArray(iss.subIssues) && iss.subIssues.some((sub) => sub && resolveEffectiveIssueWave(sub))) {
               return { ...iss, subIssues: sortIssuesByWave(iss.subIssues) };
@@ -4828,8 +5220,16 @@
             : topLevelIssues.length);
 
       const bundledOpenEntries = groupOpenIssuesIntoBundles(rawOpenIssues, topLevelIssues);
-      const openEntries = issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries;
-      const waveGrouping = groupOpenIssuesByWave(openEntries);
+      const orderedOpenEntries = hasExplicitOrderBy
+        ? sortIssueEntriesByOrder(bundledOpenEntries, issuesOrderBy)
+        : (issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries);
+      const openEntries = (issuesGroupBy === 'wave' && !hasExplicitOrderBy && issuesSortMode === 'wave')
+        ? orderedOpenEntries
+        : orderedOpenEntries;
+      const issueGrouping = groupOpenIssuesByMode(openEntries, issuesGroupBy, { nowMs: issuesNowMs });
+      const orderedClosedIssues = hasExplicitOrderBy
+        ? sortIssueEntriesByOrder(closedIssues, issuesOrderBy)
+        : closedIssues;
 
       const openEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
         ? (isSearchActive ? 'Searching GitHub issues…' : 'Loading GitHub issues…')
@@ -4865,7 +5265,7 @@
         totalCount: openTotalCount,
         loadedCount: openLoadedCount,
         pagination: openPag ? { ...openPag, shownCount: rawOpenIssues.length, totalCount: openTotalCount } : undefined,
-        subsections: waveGrouping.hasWaves ? waveGrouping.groups : undefined,
+        subsections: issueGrouping.hasGroups ? issueGrouping.groups : undefined,
         isExpanded: openExpanded,
         expandedIssues,
         pendingIssueNumbers,
@@ -4879,10 +5279,10 @@
       const completedSectionHtml = renderIssuesSection({
         sectionKey: 'completed',
         title: 'Completed / Closed',
-        items: closedIssues,
+        items: orderedClosedIssues,
         totalCount: closedTotalCount,
         loadedCount: closedLoadedCount,
-        pagination: closedPag ? { ...closedPag, shownCount: closedIssues.length, totalCount: closedTotalCount } : undefined,
+        pagination: closedPag ? { ...closedPag, shownCount: orderedClosedIssues.length, totalCount: closedTotalCount } : undefined,
         isExpanded: completedExpanded,
         expandedIssues,
         pendingIssueNumbers,
@@ -4892,6 +5292,17 @@
         availableModels,
         repoWebUrl,
         emptyHint: closedEmptyHint
+      });
+
+      const sortToggleBtnHtml = renderIssuesSortToggleButton({
+        isExpanded: issuesSortDrawerExpanded,
+        groupBy: issuesGroupBy,
+        orderBy: issuesOrderBy
+      });
+      const sortDrawerHtml = renderIssuesSortDrawer({
+        isExpanded: issuesSortDrawerExpanded,
+        groupBy: issuesGroupBy,
+        orderBy: issuesOrderBy
       });
 
       return `
@@ -4905,7 +5316,7 @@
               <div class="header-actions-row issues-header-actions">
                 ${activeFilterChipHtml}
                 <button type="button" class="btn btn-ghost issues-filter-toggle-btn${issuesFiltersExpanded ? ' is-expanded' : ''}${hasCollapsedActiveFilter ? ' has-active-filter' : ''}" id="btn-toggle-issues-filters" aria-expanded="${issuesFiltersExpanded ? 'true' : 'false'}" aria-label="Toggle search and saved views (/)" title="Search &amp; Saved Views (/)">${SEARCH_SVG}${hasCollapsedActiveFilter ? '<span class="issues-filter-active-dot" aria-hidden="true"></span>' : ''}</button>
-                ${renderIssuesSortSelect(issuesSortMode)}
+                ${sortToggleBtnHtml}
                 <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh GitHub issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
               </div>
             </div>
@@ -4913,6 +5324,7 @@
               ${savedViewsHtml}
               ${searchBarHtml}
             </div>
+            ${sortDrawerHtml}
             <div class="roadmap-sections issues-sections">
               ${openSectionHtml}
               ${completedSectionHtml}
@@ -5546,6 +5958,17 @@
     DEFAULT_ISSUES_SORT_MODE,
     resolveInitialIssuesSortMode,
     persistIssuesSortMode,
+    VALID_ISSUES_GROUP_BY,
+    VALID_ISSUES_ORDER_BY,
+    DEFAULT_ISSUES_GROUP_BY,
+    DEFAULT_ISSUES_ORDER_BY,
+    resolveInitialIssuesGroupOrder,
+    persistIssuesGroupOrder,
+    isNonDefaultIssuesGroupOrder,
+    renderIssuesSortToggleButton,
+    renderIssuesSortDrawer,
+    sortIssueEntriesByOrder,
+    groupOpenIssuesByMode,
     resolveInitialIssuesSectionState,
     persistIssuesSectionState,
     renderIssuesSortSelect,

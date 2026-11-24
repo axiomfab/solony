@@ -105,7 +105,8 @@ test('renderWaveBadge, Issues Sort Persistence & renderWorkspaceTabPanel - Happy
     { workspace: { name: 'Solony', issues } },
     { activeTab: 'issues', scratchExpanded: false, issuesSortMode: 'wave' }
   );
-  assert.match(panelHtml, /id="select-issues-sort"/);
+  assert.match(panelHtml, /id="btn-toggle-issues-sort"/);
+  assert.match(panelHtml, /id="issues-sort-drawer"/);
   assert.match(panelHtml, /data-issues-section="wave-1"/);
   assert.match(panelHtml, /data-issues-section="wave-10"/);
   assert.match(panelHtml, /data-issues-section="wave-unassigned"/);

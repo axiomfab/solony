@@ -15,6 +15,9 @@ import {
   MAX_ISSUES_PAGE_SIZE,
   assembleIssueHierarchy,
   categorizeIssue,
+  getIssuePriorityRank,
+  getIssueCreatedBucket,
+  sortIssuesByGroupAndOrder,
   clearGitHubIssuesCache,
   closeGitHubIssue,
   closeGitHubIssueAsync,
@@ -1710,6 +1713,138 @@ test('searchGitHubIssuesAsync & invalidateGitHubIssuesSearchCache (#140) - Happy
     await assert.rejects(() => searchGitHubIssuesAsync(dir, { query: '   ' }), { name: 'TypeError', message: /CRITICAL: options\.query/ });
     assert.throws(() => invalidateGitHubIssuesSearchCache(''), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
     assert.throws(() => invalidateGitHubIssuesSearchCache(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL: canonicalRoot/ });
+  } finally {
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Server-side sort-before-slice groupBy / orderBy & createdAt extraction (#150) - Happy Path & Failure Paths', async () => {
+  // 1. GraphQL queries include createdAt and updatedAt
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /\bcreatedAt\b/);
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /\bupdatedAt\b/);
+  assert.match(GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY, /\bcreatedAt\b/);
+  assert.match(GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY, /\bcreatedAt\b/);
+
+  // 2. categorizeIssue preserves createdAt & updatedAt (camelCase & snake_case)
+  const catCamel = categorizeIssue({
+    number: 150,
+    title: 'Sort drawer',
+    state: 'OPEN',
+    createdAt: '2026-11-24T10:00:00Z',
+    updatedAt: '2026-11-24T12:00:00Z'
+  });
+  assert.equal(catCamel.createdAt, '2026-11-24T10:00:00Z');
+  assert.equal(catCamel.updatedAt, '2026-11-24T12:00:00Z');
+
+  const catSnake = categorizeIssue({
+    number: 151,
+    title: 'REST issue',
+    state: 'OPEN',
+    created_at: '2026-11-01T08:00:00Z',
+    updated_at: '2026-11-02T09:00:00Z'
+  });
+  assert.equal(catSnake.createdAt, '2026-11-01T08:00:00Z');
+  assert.equal(catSnake.updatedAt, '2026-11-02T09:00:00Z');
+
+  // 3. getIssuePriorityRank & getIssueCreatedBucket
+  const nowMs = Date.parse('2026-11-24T12:00:00Z');
+  assert.equal(getIssuePriorityRank('P0'), 0);
+  assert.equal(getIssuePriorityRank({ priority: 'P2' }), 2);
+  assert.equal(getIssuePriorityRank({ labels: ['P3'] }), 3);
+  assert.equal(getIssuePriorityRank(null), 5);
+  assert.throws(() => getIssuePriorityRank(/** @type {any} */ (123)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => getIssuePriorityRank(/** @type {any} */ ([])), { name: 'TypeError', message: /CRITICAL:/ });
+
+  assert.equal(getIssueCreatedBucket('2026-11-24T06:00:00Z', nowMs), 'today');
+  assert.equal(getIssueCreatedBucket('2026-11-20T06:00:00Z', nowMs), 'week');
+  assert.equal(getIssueCreatedBucket('2026-11-01T06:00:00Z', nowMs), 'month');
+  assert.equal(getIssueCreatedBucket('2026-09-01T06:00:00Z', nowMs), 'older');
+  assert.equal(getIssueCreatedBucket(null, nowMs), 'older');
+  assert.throws(() => getIssueCreatedBucket('2026-11-24T06:00:00Z', Number.NaN), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => getIssueCreatedBucket(/** @type {any} */ (42), nowMs), { name: 'TypeError', message: /CRITICAL:/ });
+
+  // 4. sortIssuesByGroupAndOrder & paginateGitHubIssues sort-before-slice:
+  //    Create 70 open issues where #65 is P0 and #68 is the oldest issue; both sit past index 50!
+  const pool = [];
+  for (let i = 1; i <= 70; i += 1) {
+    const day = String(Math.max(1, 24 - (i % 20))).padStart(2, '0');
+    pool.push(categorizeIssue({
+      number: i,
+      title: `Issue ${i}`,
+      state: 'OPEN',
+      labels: i === 65 ? ['P0'] : ['P2'],
+      createdAt: i === 68 ? '2025-01-01T00:00:00Z' : `2026-11-${day}T10:00:00Z`
+    }));
+  }
+
+  const byPriorityPage1 = paginateGitHubIssues(pool, {
+    section: 'open',
+    page: 1,
+    pageSize: 50,
+    groupBy: 'priority',
+    orderBy: 'number'
+  });
+  assert.equal(byPriorityPage1.items.length, 50);
+  assert.equal(byPriorityPage1.items[0].number, 65, 'P0 issue beyond index 50 must surface first on Page 1');
+
+  const byOldestPage1 = paginateGitHubIssues(pool, {
+    section: 'open',
+    page: 1,
+    pageSize: 50,
+    groupBy: 'none',
+    orderBy: 'oldest'
+  });
+  assert.equal(byOldestPage1.items[0].number, 68, 'Oldest issue beyond index 50 must surface first on Page 1');
+
+  const byCreatedBuckets = sortIssuesByGroupAndOrder([
+    categorizeIssue({ number: 1, title: 'Old', state: 'OPEN', createdAt: '2026-08-01T00:00:00Z' }),
+    categorizeIssue({ number: 2, title: 'Today', state: 'OPEN', createdAt: '2026-11-24T10:00:00Z' }),
+    categorizeIssue({ number: 3, title: 'Week', state: 'OPEN', createdAt: '2026-11-21T00:00:00Z' })
+  ], { groupBy: 'created', orderBy: 'number', nowMs });
+  assert.deepEqual(byCreatedBuckets.map((i) => i.number), [2, 3, 1]);
+
+  // Failure paths for sortIssuesByGroupAndOrder & paginateGitHubIssues
+  assert.throws(() => sortIssuesByGroupAndOrder(/** @type {any} */ ('bad')), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => sortIssuesByGroupAndOrder([], { groupBy: /** @type {any} */ ('bogus') }), { name: 'TypeError', message: /CRITICAL: options\.groupBy/ });
+  assert.throws(() => sortIssuesByGroupAndOrder([], { orderBy: /** @type {any} */ ('bogus') }), { name: 'TypeError', message: /CRITICAL: options\.orderBy/ });
+  assert.throws(() => paginateGitHubIssues(pool, { groupBy: /** @type {any} */ ('invalid') }), { name: 'TypeError', message: /CRITICAL: options\.groupBy/ });
+  assert.throws(() => paginateGitHubIssues(pool, { orderBy: /** @type {any} */ ('invalid') }), { name: 'TypeError', message: /CRITICAL: options\.orderBy/ });
+
+  // 5. searchGitHubIssuesAsync passes sort=created&order=asc for orderBy='oldest'
+  clearGitHubIssuesCache();
+  const dir = mkdtempSync(join(tmpdir(), 'solony-search-order-150-'));
+  try {
+    const remoteInfo = { owner: 'lukas', repo: 'solony', webUrl: 'https://github.com/lukas/solony' };
+    const capturedEndpoints = [];
+    const mockExecFile = (_cmd, args, _opts, cb) => {
+      capturedEndpoints.push(String(args[1] || ''));
+      cb(null, JSON.stringify({
+        total_count: 1,
+        incomplete_results: false,
+        items: [{ number: 5, title: 'Oldest match', state: 'open', labels: [{ name: 'P1' }], created_at: '2025-01-01T00:00:00Z', html_url: 'https://github.com/lukas/solony/issues/5' }]
+      }), '');
+    };
+    const res = await searchGitHubIssuesAsync(dir, {
+      query: 'is:open',
+      section: 'open',
+      groupBy: 'none',
+      orderBy: 'oldest',
+      remoteInfo,
+      execFileFn: mockExecFile,
+      nowMs
+    });
+    assert.equal(res.searchSource, 'github_rest');
+    assert.equal(capturedEndpoints.length, 1);
+    assert.match(capturedEndpoints[0], /&sort=created&order=asc$/);
+    await assert.rejects(() => searchGitHubIssuesAsync(dir, { query: 'is:open', groupBy: /** @type {any} */ ('bad'), remoteInfo }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.groupBy/
+    });
+    await assert.rejects(() => searchGitHubIssuesAsync(dir, { query: 'is:open', orderBy: /** @type {any} */ ('bad'), remoteInfo }), {
+      name: 'TypeError',
+      message: /CRITICAL: options\.orderBy/
+    });
   } finally {
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });
