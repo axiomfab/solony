@@ -3826,7 +3826,7 @@
       <div class="roadmap-group issue-group" data-issue-group="${num}">
         <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
-            ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : `<span class="roadmap-chevron is-spacer" aria-hidden="true"></span>`}
+            ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : ''}
             ${statusPickerHtml}
             ${issueBadgeHtml}
             ${priorityBadgeHtml}

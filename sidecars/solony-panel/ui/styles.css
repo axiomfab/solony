@@ -3085,6 +3085,28 @@ button.issue-worker-badge.is-working:hover {
   background: rgba(251, 191, 36, 0.05);
 }
 
+/* #136: Visually delineate bundled child rows with indent + subtle 1.5px slate hairline */
+.issue-bundle-sublist {
+  position: relative;
+}
+
+.issue-bundle-sublist::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 4px;
+  bottom: 4px;
+  width: 1.5px;
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.issue-bundle-sublist > .issue-subrow {
+  padding-left: 34px;
+  border-bottom-color: rgba(148, 163, 184, 0.05);
+}
+
 /* #118, #126: Issue Priority Badges (P0-P4 + muted P? unset, rendered left of issue title) */
 .issue-priority-badge {
   display: inline-flex;
