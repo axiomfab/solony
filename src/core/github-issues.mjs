@@ -77,23 +77,72 @@ export function compareWaveValues(waveA, waveB) {
 
 const CACHE_TTL_MS = 60_000;
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
+export const DEFAULT_OPEN_ISSUES_LIMIT = 300;
+export const DEFAULT_CLOSED_ISSUES_LIMIT = 50;
+export const MAX_OPEN_ISSUES_LIMIT = 1000;
+export const MAX_CLOSED_ISSUES_LIMIT = 500;
+const GRAPHQL_PAGE_SIZE = 100;
 const remoteCache = new Map();
 const issuesCache = new Map();
 const issuesEtagCache = new Map();
 const inflightRefresh = new Map();
 let rateLimitedUntilMs = 0;
-const GH_ISSUE_LIST_ARGS = ['issue', 'list', '--state', 'all', '--json', 'number,title,state,stateReason,labels,url', '--limit', '100'];
+
+function buildIssueListArgs(state, limit) {
+  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url', '--limit', String(limit)];
+}
 
 /**
- * Lean GitHub GraphQL query for workspace issues.
- * Intentionally omits nested `subIssues(first: 100)` (which previously multiplied cost to ~2,000+
- * GraphQL points per call and exhausted the 5,000/hr quota); `parent { number }` is already
- * returned on every node and `assembleIssueHierarchy` builds the `subIssues` tree in memory (~20 pts/call).
+ * Lean split GitHub GraphQL query for workspace issues.
+ * Fetches `OPEN` and `CLOSED` issues in separate aliased connections with `totalCount` and
+ * pagination cursor (`pageInfo`) on `OPEN` so older open issues are never silently truncated
+ * by closed history. Intentionally omits nested `subIssues(first: 100)` to keep GraphQL point
+ * cost low; `parent { number }` is returned on every node and `assembleIssueHierarchy` builds
+ * the `subIssues` tree in memory.
  */
 export const GH_GRAPHQL_ISSUES_QUERY = [
-  'query($owner: String!, $name: String!) {',
+  'query($owner: String!, $name: String!, $openFirst: Int!, $closedFirst: Int!) {',
   '  repository(owner: $owner, name: $name) {',
-  '    issues(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) {',
+  '    openIssues: issues(states: [OPEN], first: $openFirst, orderBy: {field: UPDATED_AT, direction: DESC}) {',
+  '      totalCount',
+  '      pageInfo { hasNextPage endCursor }',
+  '      nodes {',
+  '        number',
+  '        title',
+  '        state',
+  '        stateReason',
+  '        url',
+  '        labels(first: 20) { nodes { name } }',
+  '        parent { number }',
+  '        subIssuesSummary { total completed }',
+  '      }',
+  '    }',
+  '    closedIssues: issues(states: [CLOSED], first: $closedFirst, orderBy: {field: UPDATED_AT, direction: DESC}) {',
+  '      totalCount',
+  '      nodes {',
+  '        number',
+  '        title',
+  '        state',
+  '        stateReason',
+  '        url',
+  '        labels(first: 20) { nodes { name } }',
+  '        parent { number }',
+  '        subIssuesSummary { total completed }',
+  '      }',
+  '    }',
+  '  }',
+  '}'
+].join(' ');
+
+/**
+ * Follow-up GraphQL pagination query for additional pages of `OPEN` issues beyond the first 100.
+ */
+export const GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY = [
+  'query($owner: String!, $name: String!, $first: Int!, $after: String!) {',
+  '  repository(owner: $owner, name: $name) {',
+  '    openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {',
+  '      totalCount',
+  '      pageInfo { hasNextPage endCursor }',
   '      nodes {',
   '        number',
   '        title',
@@ -197,7 +246,25 @@ export function parseHttpHeadersAndBody(rawOut) {
   };
 }
 
-function buildGraphqlIssuesArgs(remoteInfo) {
+function resolveFetchLimits(options = {}) {
+  let openLimit = DEFAULT_OPEN_ISSUES_LIMIT;
+  if (options.openLimit !== undefined) {
+    if (typeof options.openLimit !== 'number' || !Number.isInteger(options.openLimit) || options.openLimit <= 0 || options.openLimit > MAX_OPEN_ISSUES_LIMIT) {
+      throw new TypeError(`CRITICAL: options.openLimit must be a positive integer <= ${MAX_OPEN_ISSUES_LIMIT} when provided.`);
+    }
+    openLimit = options.openLimit;
+  }
+  let closedLimit = DEFAULT_CLOSED_ISSUES_LIMIT;
+  if (options.closedLimit !== undefined) {
+    if (typeof options.closedLimit !== 'number' || !Number.isInteger(options.closedLimit) || options.closedLimit < 0 || options.closedLimit > MAX_CLOSED_ISSUES_LIMIT) {
+      throw new TypeError(`CRITICAL: options.closedLimit must be a non-negative integer <= ${MAX_CLOSED_ISSUES_LIMIT} when provided.`);
+    }
+    closedLimit = options.closedLimit;
+  }
+  return { openLimit, closedLimit };
+}
+
+function buildGraphqlIssuesArgs(remoteInfo, openFirst = GRAPHQL_PAGE_SIZE, closedFirst = DEFAULT_CLOSED_ISSUES_LIMIT) {
   return [
     'api',
     'graphql',
@@ -205,8 +272,29 @@ function buildGraphqlIssuesArgs(remoteInfo) {
     `owner=${remoteInfo.owner}`,
     '-F',
     `name=${remoteInfo.repo}`,
+    '-F',
+    `openFirst=${openFirst}`,
+    '-F',
+    `closedFirst=${closedFirst}`,
     '-f',
     `query=${GH_GRAPHQL_ISSUES_QUERY}`
+  ];
+}
+
+function buildGraphqlOpenIssuesPageArgs(remoteInfo, first, after) {
+  return [
+    'api',
+    'graphql',
+    '-F',
+    `owner=${remoteInfo.owner}`,
+    '-F',
+    `name=${remoteInfo.repo}`,
+    '-F',
+    `first=${first}`,
+    '-f',
+    `after=${after}`,
+    '-f',
+    `query=${GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY}`
   ];
 }
 
@@ -302,12 +390,14 @@ function normalizeGraphQlIssueNode(node) {
 }
 
 /**
- * Parses raw `gh` stdout from either `gh api graphql` or `gh issue list --json ...`.
+ * Parses raw `gh` stdout from split GraphQL (`openIssues` / `closedIssues`), legacy GraphQL
+ * (`issues`), or `gh issue list --json ...` into normalized issues plus `totalCount` and
+ * `pageInfo` pagination metadata.
  * Returns `null` when `rawOut` is empty, malformed, or a GraphQL error without issue nodes.
  * @param {string} rawOut
- * @returns {Array<object>|null}
+ * @returns {{ issues: Array<object>, openTotalCount: number|null, closedTotalCount: number|null, openPageInfo: { hasNextPage: boolean, endCursor: string|null }|null }|null}
  */
-export function parseGitHubIssuesPayload(rawOut) {
+export function parseGitHubIssuesGraphQlPage(rawOut) {
   if (typeof rawOut !== 'string') {
     throw new TypeError('CRITICAL: rawOut must be a string.');
   }
@@ -319,15 +409,83 @@ export function parseGitHubIssuesPayload(rawOut) {
     return null;
   }
   if (Array.isArray(parsed)) {
-    return parsed;
+    return {
+      issues: parsed,
+      openTotalCount: null,
+      closedTotalCount: null,
+      openPageInfo: null
+    };
   }
   if (parsed && typeof parsed === 'object') {
-    const nodes = parsed.data?.repository?.issues?.nodes;
-    if (Array.isArray(nodes)) {
-      return nodes.map(normalizeGraphQlIssueNode);
+    const repo = parsed.data?.repository;
+    if (!repo || typeof repo !== 'object') return null;
+
+    const hasOpen = Array.isArray(repo.openIssues?.nodes);
+    const hasClosed = Array.isArray(repo.closedIssues?.nodes);
+    if (hasOpen || hasClosed) {
+      const byNum = new Map();
+      const extra = [];
+      const addNodes = (rawNodes) => {
+        for (const node of rawNodes) {
+          const norm = normalizeGraphQlIssueNode(node);
+          if (norm && typeof norm.number === 'number') {
+            if (!byNum.has(norm.number)) byNum.set(norm.number, norm);
+          } else if (norm) {
+            extra.push(norm);
+          }
+        }
+      };
+      if (hasOpen) addNodes(repo.openIssues.nodes);
+      if (hasClosed) addNodes(repo.closedIssues.nodes);
+
+      const rawOpenTotal = repo.openIssues?.totalCount;
+      const openTotalCount = (typeof rawOpenTotal === 'number' && Number.isInteger(rawOpenTotal) && rawOpenTotal >= 0)
+        ? rawOpenTotal
+        : null;
+      const rawClosedTotal = repo.closedIssues?.totalCount;
+      const closedTotalCount = (typeof rawClosedTotal === 'number' && Number.isInteger(rawClosedTotal) && rawClosedTotal >= 0)
+        ? rawClosedTotal
+        : null;
+      const rawPageInfo = repo.openIssues?.pageInfo;
+      const openPageInfo = (rawPageInfo && typeof rawPageInfo === 'object')
+        ? {
+            hasNextPage: Boolean(rawPageInfo.hasNextPage),
+            endCursor: typeof rawPageInfo.endCursor === 'string' && rawPageInfo.endCursor.trim()
+              ? rawPageInfo.endCursor
+              : null
+          }
+        : null;
+
+      return {
+        issues: [...byNum.values(), ...extra],
+        openTotalCount,
+        closedTotalCount,
+        openPageInfo
+      };
+    }
+
+    const legacyNodes = repo.issues?.nodes;
+    if (Array.isArray(legacyNodes)) {
+      return {
+        issues: legacyNodes.map(normalizeGraphQlIssueNode),
+        openTotalCount: null,
+        closedTotalCount: null,
+        openPageInfo: null
+      };
     }
   }
   return null;
+}
+
+/**
+ * Parses raw `gh` stdout from either `gh api graphql` or `gh issue list --json ...`.
+ * Returns `null` when `rawOut` is empty, malformed, or a GraphQL error without issue nodes.
+ * @param {string} rawOut
+ * @returns {Array<object>|null}
+ */
+export function parseGitHubIssuesPayload(rawOut) {
+  const page = parseGitHubIssuesGraphQlPage(rawOut);
+  return page ? page.issues : null;
 }
 
 /**
@@ -446,18 +604,60 @@ export function hasCachedGitHubIssues(canonicalRoot) {
   return issuesCache.has(normalizePath(canonicalRoot));
 }
 
+function buildIssuesMeta(issuesList, openTotalCount = null, closedTotalCount = null) {
+  const list = Array.isArray(issuesList) ? issuesList : [];
+  let loadedOpenCount = 0;
+  let loadedClosedCount = 0;
+  for (const iss of list) {
+    if (!iss || typeof iss !== 'object') continue;
+    if (String(iss.state || 'OPEN').toUpperCase() === 'CLOSED') loadedClosedCount += 1;
+    else loadedOpenCount += 1;
+  }
+  const openCount = (typeof openTotalCount === 'number' && Number.isInteger(openTotalCount) && openTotalCount >= 0)
+    ? Math.max(openTotalCount, loadedOpenCount)
+    : loadedOpenCount;
+  const closedCount = (typeof closedTotalCount === 'number' && Number.isInteger(closedTotalCount) && closedTotalCount >= 0)
+    ? Math.max(closedTotalCount, loadedClosedCount)
+    : loadedClosedCount;
+  return {
+    openCount,
+    closedCount,
+    loadedOpenCount,
+    loadedClosedCount,
+    openTruncated: openCount > loadedOpenCount,
+    closedTruncated: closedCount > loadedClosedCount
+  };
+}
+
 /**
- * Builds the sorted issue list from raw `gh issue list` JSON output plus the optional
- * `.solony/issues.json` fallback file.
+ * Returns cached GitHub issue total/loaded counts and truncation flags for a workspace,
+ * or `null` when no live/cached metadata is available yet.
+ * @param {string} canonicalRoot
+ * @returns {{ openCount: number, closedCount: number, loadedOpenCount: number, loadedClosedCount: number, openTruncated: boolean, closedTruncated: boolean }|null}
+ */
+export function getGitHubIssuesMeta(canonicalRoot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const cached = issuesCache.get(normalizePath(canonicalRoot));
+  if (!cached || !cached.meta) return null;
+  return { ...cached.meta };
+}
+
+/**
+ * Builds the sorted issue list from parsed live GitHub issue nodes (or raw `gh` stdout)
+ * plus the optional `.solony/issues.json` fallback file.
  * @param {string} root Normalized canonical root.
  * @param {object|null} remoteInfo
- * @param {string} rawOut Raw gh stdout (empty string when gh is unavailable).
+ * @param {string|Array<object>|null} livePayload Pre-parsed issue nodes or raw gh stdout.
  * @returns {Array<object>}
  */
-function collectIssues(root, remoteInfo, rawOut) {
+function collectIssues(root, remoteInfo, livePayload) {
   const results = [];
-  if (typeof rawOut === 'string' && rawOut.trim()) {
-    const parsed = parseGitHubIssuesPayload(rawOut);
+  if (Array.isArray(livePayload)) {
+    for (const item of livePayload) results.push(categorizeIssue(item));
+  } else if (typeof livePayload === 'string' && livePayload.trim()) {
+    const parsed = parseGitHubIssuesPayload(livePayload);
     if (Array.isArray(parsed)) {
       for (const item of parsed) results.push(categorizeIssue(item));
     }
@@ -524,84 +724,224 @@ function probeRestIssuesEtagAsync(runner, root, remoteInfo, previousEtag) {
   });
 }
 
-function execGhIssuesAsync(runner, root, remoteInfo) {
-  const runListFallback = () => new Promise((resolveRaw) => {
-    runner('gh', GH_ISSUE_LIST_ARGS, { cwd: root, encoding: 'utf8', timeout: 3500, windowsHide: true }, (err, stdout, stderr) => {
+function mergeIssueNodesByNumber(targetMap, nodes) {
+  let addedOpen = 0;
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    const num = typeof node.number === 'number' ? node.number : null;
+    if (num !== null) {
+      if (!targetMap.has(num)) {
+        targetMap.set(num, node);
+        if (String(node.state || 'OPEN').toUpperCase() !== 'CLOSED') addedOpen += 1;
+      }
+    }
+  }
+  return addedOpen;
+}
+
+function runGhStepAsync(runner, root, args, timeoutMs) {
+  return new Promise((resolveStep) => {
+    runner('gh', args, { cwd: root, encoding: 'utf8', timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
       const outStr = String(stdout || '');
       const errStr = String(stderr || '');
       if (isGitHubRateLimitError(err, outStr, errStr)) {
         recordRateLimitBackoff();
-        resolveRaw(null);
+        resolveStep({ err: err || new Error('rate limited'), stdout: outStr, stderr: errStr, rateLimited: true });
         return;
       }
-      resolveRaw(err ? null : outStr);
+      resolveStep({ err: err || null, stdout: outStr, stderr: errStr, rateLimited: false });
     });
   });
+}
+
+async function execGhIssuesAsync(runner, root, remoteInfo, limits = { openLimit: DEFAULT_OPEN_ISSUES_LIMIT, closedLimit: DEFAULT_CLOSED_ISSUES_LIMIT }) {
+  const runListFallback = async () => {
+    const openStep = await runGhStepAsync(runner, root, buildIssueListArgs('open', limits.openLimit), 3500);
+    if (openStep.rateLimited || openStep.err) return null;
+    const openNodes = parseGitHubIssuesPayload(openStep.stdout);
+    if (!Array.isArray(openNodes)) return null;
+
+    const byNumber = new Map();
+    mergeIssueNodesByNumber(byNumber, openNodes);
+
+    if (limits.closedLimit > 0) {
+      const closedStep = await runGhStepAsync(runner, root, buildIssueListArgs('closed', limits.closedLimit), 3500);
+      if (!closedStep.rateLimited && !closedStep.err) {
+        const closedNodes = parseGitHubIssuesPayload(closedStep.stdout);
+        if (Array.isArray(closedNodes)) {
+          mergeIssueNodesByNumber(byNumber, closedNodes);
+        }
+      }
+    }
+    return {
+      issues: Array.from(byNumber.values()),
+      openTotalCount: null,
+      closedTotalCount: null
+    };
+  };
 
   if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
-    return new Promise((resolveRaw) => {
-      runner('gh', buildGraphqlIssuesArgs(remoteInfo), { cwd: root, encoding: 'utf8', timeout: 5000, windowsHide: true }, (err, stdout, stderr) => {
-        const outStr = String(stdout || '');
-        const errStr = String(stderr || '');
-        if (!err && parseGitHubIssuesPayload(outStr) !== null) {
-          resolveRaw(outStr);
-          return;
-        }
-        if (isGitHubRateLimitError(err, outStr, errStr)) {
-          // Do not fall back to `gh issue list` (which also consumes GraphQL quota); back off and keep cache.
-          recordRateLimitBackoff();
-          resolveRaw(null);
-          return;
-        }
-        runListFallback().then(resolveRaw);
-      });
-    });
+    const openFirst = Math.min(GRAPHQL_PAGE_SIZE, limits.openLimit);
+    const closedFirst = Math.min(GRAPHQL_PAGE_SIZE, limits.closedLimit);
+    const page1Step = await runGhStepAsync(runner, root, buildGraphqlIssuesArgs(remoteInfo, openFirst, closedFirst), 5000);
+    if (page1Step.rateLimited) {
+      // Do not fall back to `gh issue list` (which also consumes GraphQL quota); back off and keep cache.
+      return null;
+    }
+    const page1 = !page1Step.err ? parseGitHubIssuesGraphQlPage(page1Step.stdout) : null;
+    if (page1) {
+      const byNumber = new Map();
+      let openCollected = mergeIssueNodesByNumber(byNumber, page1.issues);
+      let openTotalCount = page1.openTotalCount;
+      const closedTotalCount = page1.closedTotalCount;
+      let pageInfo = page1.openPageInfo;
+      const visitedCursors = new Set();
+
+      while (
+        pageInfo &&
+        pageInfo.hasNextPage &&
+        pageInfo.endCursor &&
+        openCollected < limits.openLimit &&
+        !visitedCursors.has(pageInfo.endCursor)
+      ) {
+        visitedCursors.add(pageInfo.endCursor);
+        const remaining = limits.openLimit - openCollected;
+        const nextFirst = Math.min(GRAPHQL_PAGE_SIZE, remaining);
+        const nextStep = await runGhStepAsync(runner, root, buildGraphqlOpenIssuesPageArgs(remoteInfo, nextFirst, pageInfo.endCursor), 5000);
+        if (nextStep.rateLimited || nextStep.err) break;
+        const nextPage = parseGitHubIssuesGraphQlPage(nextStep.stdout);
+        if (!nextPage) break;
+        const addedOpen = mergeIssueNodesByNumber(byNumber, nextPage.issues);
+        openCollected += addedOpen;
+        if (nextPage.openTotalCount !== null) openTotalCount = nextPage.openTotalCount;
+        pageInfo = nextPage.openPageInfo;
+        if (addedOpen === 0 && nextPage.issues.length === 0) break;
+      }
+
+      return {
+        issues: Array.from(byNumber.values()),
+        openTotalCount,
+        closedTotalCount
+      };
+    }
+    return runListFallback();
   }
   return runListFallback();
 }
 
-function execGhIssuesSync(exec, root, remoteInfo) {
+function execGhIssuesSync(exec, root, remoteInfo, limits = { openLimit: DEFAULT_OPEN_ISSUES_LIMIT, closedLimit: DEFAULT_CLOSED_ISSUES_LIMIT }) {
+  const execOpts = (timeout) => ({
+    cwd: root,
+    encoding: 'utf8',
+    timeout,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
   if (remoteInfo && remoteInfo.owner && remoteInfo.repo) {
     try {
-      const gqlOut = String(exec('gh', buildGraphqlIssuesArgs(remoteInfo), {
-        cwd: root,
-        encoding: 'utf8',
-        timeout: 5000,
-        stdio: ['ignore', 'pipe', 'pipe']
-      }) || '');
-      if (parseGitHubIssuesPayload(gqlOut) !== null) {
-        return gqlOut;
+      const openFirst = Math.min(GRAPHQL_PAGE_SIZE, limits.openLimit);
+      const closedFirst = Math.min(GRAPHQL_PAGE_SIZE, limits.closedLimit);
+      const gqlOut = String(exec('gh', buildGraphqlIssuesArgs(remoteInfo, openFirst, closedFirst), execOpts(5000)) || '');
+      const page1 = parseGitHubIssuesGraphQlPage(gqlOut);
+      if (page1) {
+        const byNumber = new Map();
+        let openCollected = mergeIssueNodesByNumber(byNumber, page1.issues);
+        let openTotalCount = page1.openTotalCount;
+        const closedTotalCount = page1.closedTotalCount;
+        let pageInfo = page1.openPageInfo;
+        const visitedCursors = new Set();
+
+        while (
+          pageInfo &&
+          pageInfo.hasNextPage &&
+          pageInfo.endCursor &&
+          openCollected < limits.openLimit &&
+          !visitedCursors.has(pageInfo.endCursor)
+        ) {
+          visitedCursors.add(pageInfo.endCursor);
+          const remaining = limits.openLimit - openCollected;
+          const nextFirst = Math.min(GRAPHQL_PAGE_SIZE, remaining);
+          try {
+            const nextOut = String(exec('gh', buildGraphqlOpenIssuesPageArgs(remoteInfo, nextFirst, pageInfo.endCursor), execOpts(5000)) || '');
+            if (isGitHubRateLimitError(null, nextOut, '')) {
+              recordRateLimitBackoff();
+              break;
+            }
+            const nextPage = parseGitHubIssuesGraphQlPage(nextOut);
+            if (!nextPage) break;
+            const addedOpen = mergeIssueNodesByNumber(byNumber, nextPage.issues);
+            openCollected += addedOpen;
+            if (nextPage.openTotalCount !== null) openTotalCount = nextPage.openTotalCount;
+            pageInfo = nextPage.openPageInfo;
+            if (addedOpen === 0 && nextPage.issues.length === 0) break;
+          } catch (pageErr) {
+            if (isGitHubRateLimitError(pageErr)) {
+              recordRateLimitBackoff();
+            }
+            break;
+          }
+        }
+
+        return {
+          issues: Array.from(byNumber.values()),
+          openTotalCount,
+          closedTotalCount
+        };
       }
       if (isGitHubRateLimitError(null, gqlOut, '')) {
         recordRateLimitBackoff();
-        return '';
+        return null;
       }
     } catch (err) {
       if (isGitHubRateLimitError(err)) {
         // Do not fall back to `gh issue list` (which also consumes GraphQL quota); back off and keep cache.
         recordRateLimitBackoff();
-        return '';
+        return null;
       }
       /* non-rate-limit error: fall back to gh issue list */
     }
   }
+
   try {
-    const listOut = String(exec('gh', GH_ISSUE_LIST_ARGS, {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: 3500,
-      stdio: ['ignore', 'pipe', 'pipe']
-    }) || '');
-    if (isGitHubRateLimitError(null, listOut, '')) {
+    const openOut = String(exec('gh', buildIssueListArgs('open', limits.openLimit), execOpts(3500)) || '');
+    if (isGitHubRateLimitError(null, openOut, '')) {
       recordRateLimitBackoff();
-      return '';
+      return null;
     }
-    return listOut;
+    const openNodes = parseGitHubIssuesPayload(openOut);
+    if (!Array.isArray(openNodes)) return null;
+
+    const byNumber = new Map();
+    mergeIssueNodesByNumber(byNumber, openNodes);
+
+    if (limits.closedLimit > 0) {
+      try {
+        const closedOut = String(exec('gh', buildIssueListArgs('closed', limits.closedLimit), execOpts(3500)) || '');
+        if (isGitHubRateLimitError(null, closedOut, '')) {
+          recordRateLimitBackoff();
+        } else {
+          const closedNodes = parseGitHubIssuesPayload(closedOut);
+          if (Array.isArray(closedNodes)) {
+            mergeIssueNodesByNumber(byNumber, closedNodes);
+          }
+        }
+      } catch (closedErr) {
+        if (isGitHubRateLimitError(closedErr)) {
+          recordRateLimitBackoff();
+        }
+      }
+    }
+
+    return {
+      issues: Array.from(byNumber.values()),
+      openTotalCount: null,
+      closedTotalCount: null
+    };
   } catch (err) {
     if (isGitHubRateLimitError(err)) {
       recordRateLimitBackoff();
     }
-    return '';
+    return null;
   }
 }
 
@@ -694,6 +1034,7 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
   if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
     throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
   }
+  const limits = resolveFetchLimits(options);
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
     throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
@@ -708,8 +1049,9 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
   const now = Date.now();
   const previous = issuesCache.get(root);
   if (isRateLimitBackoffActive(now)) {
-    const preserved = previous ? previous.value : collectIssues(root, remoteInfo, '');
-    issuesCache.set(root, { at: now, value: preserved, localMtimeMs: getLocalIssuesMtimeMs(root) });
+    const preserved = previous ? previous.value : collectIssues(root, remoteInfo, null);
+    const preservedMeta = previous ? previous.meta : buildIssuesMeta(preserved);
+    issuesCache.set(root, { at: now, value: preserved, localMtimeMs: getLocalIssuesMtimeMs(root), meta: preservedMeta });
     return Promise.resolve(preserved);
   }
 
@@ -722,21 +1064,31 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
       const probe = await probeRestIssuesEtagAsync(runner, root, remoteInfo, previousEtag);
       if (probe.rateLimited || probe.notModified) {
         if (probe.etag) issuesEtagCache.set(root, probe.etag);
-        issuesCache.set(root, { at: Date.now(), value: previous.value, localMtimeMs: getLocalIssuesMtimeMs(root) });
+        issuesCache.set(root, {
+          at: Date.now(),
+          value: previous.value,
+          localMtimeMs: getLocalIssuesMtimeMs(root),
+          meta: previous.meta || buildIssuesMeta(previous.value)
+        });
         return previous.value;
       }
       if (probe.etag) pendingEtag = probe.etag;
     }
 
-    const rawOut = await execGhIssuesAsync(runner, root, remoteInfo);
+    const liveResult = await execGhIssuesAsync(runner, root, remoteInfo, limits);
     const latestPrev = issuesCache.get(root) || previous;
-    const hasValidLivePayload = rawOut !== null && parseGitHubIssuesPayload(rawOut) !== null;
-    const list = (rawOut === null && latestPrev) ? latestPrev.value : collectIssues(root, remoteInfo, rawOut || '');
+    const hasValidLivePayload = Boolean(liveResult && Array.isArray(liveResult.issues));
+    const list = (!hasValidLivePayload && latestPrev)
+      ? latestPrev.value
+      : collectIssues(root, remoteInfo, hasValidLivePayload ? liveResult.issues : null);
+    const meta = hasValidLivePayload
+      ? buildIssuesMeta(list, liveResult.openTotalCount, liveResult.closedTotalCount)
+      : (latestPrev?.meta || buildIssuesMeta(list));
     if (hasValidLivePayload) {
       persistIssuesSnapshotIfAppropriate(root, list);
       if (pendingEtag) issuesEtagCache.set(root, pendingEtag);
     }
-    issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root) });
+    issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root), meta });
     return list;
   };
 
@@ -1327,6 +1679,7 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
   if (options.nonBlocking !== undefined && typeof options.nonBlocking !== 'boolean') {
     throw new TypeError('CRITICAL: options.nonBlocking must be a boolean when provided.');
   }
+  const limits = resolveFetchLimits(options);
   const useCache = !options.execFn && !options.forceRefresh;
   const now = options.nowMs !== undefined ? options.nowMs : Date.now();
   if (useCache) {
@@ -1336,11 +1689,16 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
       if (diskMtimeMs > (cached.localMtimeMs || 0)) {
         cached.value = mergeLocalIssuesSnapshot(cached.value, root, options.remoteInfo || null);
         cached.localMtimeMs = diskMtimeMs;
+        if (cached.meta) {
+          cached.meta = buildIssuesMeta(cached.value, cached.meta.openTruncated ? cached.meta.openCount : null, cached.meta.closedTruncated ? cached.meta.closedCount : null);
+        }
       }
       // Stale-while-revalidate: never block a poll on gh once a list exists.
       if (now - cached.at >= CACHE_TTL_MS && !isRateLimitBackoffActive(now)) {
         refreshGitHubIssuesInBackground(root, {
           remoteInfo: options.remoteInfo || null,
+          openLimit: limits.openLimit,
+          closedLimit: limits.closedLimit,
           ...(options.refreshExecFileFn ? { execFileFn: options.refreshExecFileFn } : {})
         });
       }
@@ -1351,7 +1709,7 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
       if (!localRemote) {
         try { localRemote = getRepoRemoteInfo(root); } catch { /* optional remote */ }
       }
-      return collectIssues(root, localRemote, '');
+      return collectIssues(root, localRemote, null);
     }
   }
 
@@ -1365,18 +1723,25 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     // Cold start (R33): serve `.solony/issues.json` now, hydrate from `gh` in the background.
     refreshGitHubIssuesInBackground(root, {
       remoteInfo,
+      openLimit: limits.openLimit,
+      closedLimit: limits.closedLimit,
       ...(options.refreshExecFileFn ? { execFileFn: options.refreshExecFileFn } : {})
     });
-    return collectIssues(root, remoteInfo, '');
+    return collectIssues(root, remoteInfo, null);
   }
 
-  const rawOut = execGhIssuesSync(exec, root, remoteInfo);
-
-  const sorted = collectIssues(root, remoteInfo, rawOut);
-  if (rawOut && parseGitHubIssuesPayload(rawOut) !== null) {
+  const liveResult = execGhIssuesSync(exec, root, remoteInfo, limits);
+  const hasValidLivePayload = Boolean(liveResult && Array.isArray(liveResult.issues));
+  const sorted = collectIssues(root, remoteInfo, hasValidLivePayload ? liveResult.issues : null);
+  if (hasValidLivePayload) {
     persistIssuesSnapshotIfAppropriate(root, sorted);
   }
-  if (useCache) issuesCache.set(root, { at: now, value: sorted, localMtimeMs: getLocalIssuesMtimeMs(root) });
+  const meta = buildIssuesMeta(
+    sorted,
+    hasValidLivePayload ? liveResult.openTotalCount : null,
+    hasValidLivePayload ? liveResult.closedTotalCount : null
+  );
+  if (useCache) issuesCache.set(root, { at: now, value: sorted, localMtimeMs: getLocalIssuesMtimeMs(root), meta });
   return sorted;
 }
 
@@ -1578,8 +1943,12 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
   const cached = issuesCache.get(root);
   if (cached && Array.isArray(cached.value)) {
     let found = false;
+    let prevState = null;
     const nextList = cached.value.map((iss) => {
-      if (iss && iss.number === parsedNum) found = true;
+      if (iss && iss.number === parsedNum) {
+        found = true;
+        prevState = String(iss.state || 'OPEN').toUpperCase();
+      }
       return updateIssueTree(iss);
     });
     if (!found) {
@@ -1588,6 +1957,23 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
     }
     cached.value = nextList;
     cached.at = Date.now();
+    if (cached.meta) {
+      let nextOpenTotal = cached.meta.openCount;
+      let nextClosedTotal = cached.meta.closedCount;
+      if (found && prevState && prevState !== nextState) {
+        if (nextState === 'CLOSED') {
+          nextOpenTotal = Math.max(0, nextOpenTotal - 1);
+          nextClosedTotal += 1;
+        } else {
+          nextOpenTotal += 1;
+          nextClosedTotal = Math.max(0, nextClosedTotal - 1);
+        }
+      } else if (!found) {
+        if (nextState === 'CLOSED') nextClosedTotal += 1;
+        else nextOpenTotal += 1;
+      }
+      cached.meta = buildIssuesMeta(nextList, nextOpenTotal, nextClosedTotal);
+    }
   }
 
   const localFile = join(root, '.solony', 'issues.json');
