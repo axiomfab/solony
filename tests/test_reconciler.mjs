@@ -645,3 +645,176 @@ test('reconcileIssuesPanel (#140) - preserves focused #inp-issues-search element
   assert.equal(focusedInputRef.value, 'priority <= P1 in-progress-typing', 'live user typing is not overwritten');
   assert.ok(existing.searchBar.querySelector('#btn-save-issue-view'), '+ Save view button appended without dropping focus');
 });
+
+test('reconcileIssuesPanel (#144) - deduplicates and preserves data-issue-group and data-issue-bundle-group rows inside Wave subsections across repeated polls', () => {
+  function makeNode(tag, attrs = {}, innerHTML = '') {
+    const attrMap = new Map(Object.entries(attrs));
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      className: attrs.class || '',
+      innerHTML,
+      textContent: innerHTML,
+      children: [],
+      attributes: Array.from(attrMap.entries()).map(([name, value]) => ({ name, value: String(value) })),
+      getAttribute(name) {
+        return attrMap.has(name) ? String(attrMap.get(name)) : null;
+      },
+      setAttribute(name, value) {
+        attrMap.set(name, String(value));
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+        this.attributes = Array.from(attrMap.entries()).map(([k, v]) => ({ name: k, value: String(v) }));
+      },
+      removeAttribute(name) {
+        attrMap.delete(name);
+        this.attributes = Array.from(attrMap.entries()).map(([k, v]) => ({ name: k, value: String(v) }));
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(newNode, refNode) {
+        const curIdx = this.children.indexOf(newNode);
+        if (curIdx >= 0) this.children.splice(curIdx, 1);
+        const idx = refNode ? this.children.indexOf(refNode) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, newNode);
+        else this.children.push(newNode);
+        return newNode;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return child;
+      },
+      replaceChild(nextChild, oldChild) {
+        const idx = this.children.indexOf(oldChild);
+        if (idx >= 0) this.children[idx] = nextChild;
+        return oldChild;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const matchNode = (el) => {
+          if (sel === '.section-title') return /\bsection-title\b/.test(el.className);
+          if (sel === '#btn-refresh-issues') return el.id === 'btn-refresh-issues';
+          if (sel === 'section.issues-section[data-issues-section]') return el.tagName === 'SECTION' && /\bissues-section\b/.test(el.className) && Boolean(el.getAttribute('data-issues-section'));
+          if (sel === '.roadmap-section-header') return /\broadmap-section-header\b/.test(el.className);
+          if (sel === '.issues-list') return /\bissues-list\b/.test(el.className);
+          if (sel.startsWith('#')) return el.id === sel.slice(1);
+          if (sel === '[data-issues-load-more-row]') return Boolean(el.getAttribute('data-issues-load-more-row'));
+          return false;
+        };
+        const walk = (parent) => {
+          for (const ch of parent.children) {
+            if (matchNode(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    return node;
+  }
+
+  function makeIssueGroupNode(num, label = `Issue #${num}`) {
+    const group = makeNode('div', { class: 'roadmap-group issue-group', 'data-issue-group': String(num) });
+    group.appendChild(makeNode('div', { class: 'roadmap-row issue-row', 'data-issue-row-number': String(num) }, label));
+    group.innerHTML = `<div class="roadmap-row issue-row" data-issue-row-number="${num}">${label}</div>`;
+    return group;
+  }
+
+  function makeBundleGroupNode(slug, label = `Bundle ${slug}`) {
+    const group = makeNode('div', { class: 'roadmap-group issue-group issue-bundle-group', 'data-issue-bundle-group': slug });
+    group.appendChild(makeNode('div', { class: 'roadmap-row issue-row issue-bundle-row', 'data-issue-bundle': slug }, label));
+    group.innerHTML = `<div class="roadmap-row issue-row issue-bundle-row" data-issue-bundle="${slug}">${label}</div>`;
+    return group;
+  }
+
+  function buildWavePanel(waveSpecs) {
+    const panel = makeNode('div', { id: 'tab-panel-issues', class: 'tab-panel' });
+    panel.appendChild(makeNode('h4', { class: 'section-title' }, 'Issues (7)'));
+    panel.appendChild(makeNode('button', { id: 'btn-refresh-issues' }, '↻ Refresh'));
+
+    const openSec = makeNode('section', { class: 'roadmap-section issues-section', 'data-issues-section': 'open' });
+    openSec.appendChild(makeNode('button', { class: 'roadmap-section-header', 'aria-expanded': 'true' }, 'Open / In Progress (7)'));
+    const subsWrap = makeNode('div', { id: 'issues-list-open', class: 'roadmap-subsections issues-subsections' });
+
+    for (const spec of waveSpecs) {
+      const sub = makeNode('div', { class: 'roadmap-subsection issues-subsection', 'data-issues-section': spec.key });
+      sub.appendChild(makeNode('div', { class: 'roadmap-subsection-header' }, spec.title));
+      const list = makeNode('div', { id: `issues-list-${spec.key}`, class: 'roadmap-list issues-list' });
+      for (const entry of spec.entries) {
+        list.appendChild(entry.bundle ? makeBundleGroupNode(entry.bundle, entry.label) : makeIssueGroupNode(entry.num, entry.label));
+      }
+      sub.appendChild(list);
+      subsWrap.appendChild(sub);
+    }
+
+    openSec.appendChild(subsWrap);
+    panel.appendChild(openSec);
+    return { panel, subsWrap };
+  }
+
+  const waveSpec = [
+    {
+      key: 'wave-1',
+      title: 'Wave 1',
+      entries: [{ num: 3 }, { num: 4 }, { num: 5 }, { bundle: 'core-ui' }]
+    },
+    {
+      key: 'wave-2',
+      title: 'Wave 2',
+      entries: [{ num: 6 }, { num: 7 }]
+    }
+  ];
+
+  const existing = buildWavePanel(waveSpec);
+  const wave1List = existing.subsWrap.children[0].querySelector('.issues-list');
+  const wave2List = existing.subsWrap.children[1].querySelector('.issues-list');
+  const issue3Ref = wave1List.children[0];
+  const bundleRef = wave1List.children[3];
+  const issue6Ref = wave2List.children[0];
+
+  // Inject pre-existing duplicate and unkeyed stale nodes to verify cleanup as well
+  wave1List.appendChild(makeIssueGroupNode(3, 'Duplicate #3'));
+  wave1List.appendChild(makeNode('div', { class: 'stale-unkeyed' }, 'Stale'));
+
+  for (let tick = 0; tick < 5; tick += 1) {
+    const fresh = buildWavePanel([
+      {
+        key: 'wave-1',
+        title: 'Wave 1',
+        entries: [
+          { num: 3, label: `Issue #3 tick-${tick}` },
+          { num: 4 },
+          { num: 5 },
+          { bundle: 'core-ui', label: `Bundle core-ui tick-${tick}` }
+        ]
+      },
+      {
+        key: 'wave-2',
+        title: 'Wave 2',
+        entries: [{ num: 6 }, { num: 7 }]
+      }
+    ]);
+
+    const mockDoc = {
+      getElementById: (id) => (id === 'tab-panel-issues' ? existing.panel : null),
+      createElement: () => ({ set innerHTML(_h) { this.firstElementChild = fresh.panel; } })
+    };
+
+    assert.equal(reconcileIssuesPanel(mockDoc, '<div id="tab-panel-issues"></div>'), true);
+  }
+
+  assert.equal(wave1List.children.length, 4, 'Wave 1 should have exactly 4 unique entries after 5 polls');
+  assert.equal(wave2List.children.length, 2, 'Wave 2 should have exactly 2 unique entries after 5 polls');
+  assert.equal(wave1List.children[0], issue3Ref, 'Issue #3 DOM node preserved in-place');
+  assert.equal(wave1List.children[3], bundleRef, 'Bundle group DOM node preserved in-place');
+  assert.equal(wave2List.children[0], issue6Ref, 'Issue #6 DOM node preserved in-place');
+  assert.match(issue3Ref.innerHTML, /tick-4/);
+  assert.match(bundleRef.innerHTML, /tick-4/);
+});

@@ -395,8 +395,14 @@
 
   function getIssueEntryKey(el) {
     if (!el || typeof el.getAttribute !== 'function') return null;
+    const groupNum = el.getAttribute('data-issue-group');
+    if (groupNum) return `issue:${groupNum}`;
     const rowNum = el.getAttribute('data-issue-row-number');
     if (rowNum) return `issue:${rowNum}`;
+    const bundleGroupSlug = el.getAttribute('data-issue-bundle-group');
+    if (bundleGroupSlug) return `bundle:${bundleGroupSlug}`;
+    const bundleAttrSlug = el.getAttribute('data-issue-bundle');
+    if (bundleAttrSlug) return `bundle:${bundleAttrSlug}`;
     const bundleSlug = el.getAttribute('data-bundle-slug');
     if (bundleSlug) return `bundle:${bundleSlug}`;
     const subKey = el.getAttribute('data-issues-section');
@@ -433,16 +439,19 @@
     const existingByKey = new Map();
     for (const child of Array.from(existingContainer.children || [])) {
       const key = getIssueEntryKey(child);
-      if (key) existingByKey.set(key, child);
+      if (key && !existingByKey.has(key)) {
+        existingByKey.set(key, child);
+      }
     }
-    const seen = new Set();
+    const keptNodes = new Set();
     const freshChildren = Array.from(freshContainer.children || []);
     for (let i = 0; i < freshChildren.length; i += 1) {
       const freshChild = freshChildren[i];
       const key = getIssueEntryKey(freshChild);
       if (key && existingByKey.has(key)) {
-        seen.add(key);
         const existingChild = existingByKey.get(key);
+        existingByKey.delete(key);
+        keptNodes.add(existingChild);
         if (existingChild.innerHTML !== freshChild.innerHTML) {
           existingChild.innerHTML = freshChild.innerHTML;
         }
@@ -452,14 +461,13 @@
           existingContainer.insertBefore(existingChild, currentAtPos || null);
         }
       } else {
-        if (key) seen.add(key);
+        keptNodes.add(freshChild);
         const currentAtPos = existingContainer.children[i];
         existingContainer.insertBefore(freshChild, currentAtPos || null);
       }
     }
     for (const child of Array.from(existingContainer.children || [])) {
-      const key = getIssueEntryKey(child);
-      if (key && !seen.has(key)) {
+      if (!keptNodes.has(child)) {
         existingContainer.removeChild(child);
       }
     }
