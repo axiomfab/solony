@@ -15,7 +15,7 @@
   const FALLBACK_ISSUE_ICON = '⊙';
   const FALLBACK_GIT_BRANCH_SVG = '<svg class="meta-icon git-icon-repo" data-git-icon="canonical" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>';
   const FALLBACK_GIT_WORKTREE_SVG = '<svg class="meta-icon git-icon-worktree" data-git-icon="worktree" viewBox="0 0 24 24"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5"/><circle cx="13" cy="12" r="2"/><path d="M18 19c-2.8 0-5-2.2-5-5v8"/><circle cx="20" cy="19" r="2"/></svg>';
-  const AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
+  const AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"/></svg>';
 
   function getIssueIcon() {
     return (root.SolonyChipPopovers && root.SolonyChipPopovers.ISSUE_ICON) || FALLBACK_ISSUE_ICON;
