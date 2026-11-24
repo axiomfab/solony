@@ -948,7 +948,7 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
   assert.match(bundleHtml, /data-issue-row-number="122"/);
   assert.doesNotMatch(bundleHtml, /data-expand-bundle/);
   assert.doesNotMatch(bundleHtml, /issue-bundle-status/);
-  const bundleHeaderMatch = bundleHtml.match(/<div class="roadmap-row issue-row issue-bundle-row"[\s\S]*?<div class="roadmap-sublist issue-bundle-sublist">/);
+  const bundleHeaderMatch = bundleHtml.match(/<div class="roadmap-row issue-row issue-bundle-row"[\s\S]*?<div[^>]*class="roadmap-sublist issue-bundle-sublist"/);
   assert.ok(bundleHeaderMatch, 'Expected bundle header before sublist');
   assert.doesNotMatch(bundleHeaderMatch[0], /roadmap-chevron/);
   assert.doesNotMatch(bundleHeaderMatch[0], /roadmap-check/);
