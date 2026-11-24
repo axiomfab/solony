@@ -3656,12 +3656,102 @@ button.issue-worker-badge.is-working:hover {
   50% { opacity: 1; transform: scale(1.1); }
 }
 
-/* #140: Server-side GitHub Search & Saved Views toolbar on the Issues tab */
+/* #140 & #146: Server-side GitHub Search & Saved Views collapsible toolbar on the Issues tab */
+.issues-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.issues-filter-toggle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  font-size: var(--font-size-normal);
+}
+
+.issues-filter-toggle-btn.is-expanded {
+  border-color: rgba(45, 212, 191, 0.45);
+  background: rgba(45, 212, 191, 0.12);
+  color: #ccfbf1;
+}
+
+.issues-filter-toggle-btn.has-active-filter {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #ccfbf1;
+}
+
+.issues-filter-active-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #2dd4bf;
+  box-shadow: 0 0 0 1.5px var(--bg-panel, #0f172a);
+  pointer-events: none;
+}
+
+.issues-active-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 190px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(45, 212, 191, 0.4);
+  background: rgba(45, 212, 191, 0.1);
+  color: #ccfbf1;
+  font-size: var(--font-size-small);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.issues-active-filter-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.issues-active-filter-chip-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #99f6e4;
+  font-size: var(--font-size-small);
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.issues-active-filter-chip-clear:hover {
+  background: rgba(45, 212, 191, 0.22);
+  color: #ffffff;
+}
+
 .issues-toolbar-stack {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.issues-toolbar-stack.is-collapsed {
+  display: none;
 }
 
 .issues-views-bar {

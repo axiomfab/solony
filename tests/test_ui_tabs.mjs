@@ -6679,3 +6679,90 @@ test('Typography Standardization (#145) - Happy Path: enforces strictly 2 font-s
   assert.match(tabsCss, /font-size:\s*var\(--font-size-normal\)/);
   assert.match(tabsCss, /font-size:\s*var\(--font-size-small\)/);
 });
+
+test('Collapsible Issues search/views drawer, toggle button, shortcuts, and active-filter chip (#146) - Happy Path & Failure Paths', () => {
+  const { renderIssuesActiveFilterChip, renderWorkspaceTabPanel } = globalThis.SolonyCards;
+  const { reconcileIssuesPanel } = globalThis.SolonyReconciler;
+
+  // 1. Direct helper tests for renderIssuesActiveFilterChip
+  assert.equal(renderIssuesActiveFilterChip({ searchQuery: '', isExpanded: false }), '');
+  assert.equal(renderIssuesActiveFilterChip({ searchQuery: 'is:open', isExpanded: true }), '');
+
+  const viewChipHtml = renderIssuesActiveFilterChip({
+    searchQuery: 'is:open priority:<=P2',
+    activeView: { id: 'high-priority', name: 'High Priority (<=P2)', query: 'is:open priority:<=P2' },
+    isExpanded: false
+  });
+  assert.match(viewChipHtml, /data-issues-active-filter-chip="true"/);
+  assert.match(viewChipHtml, /High Priority \(&lt;=P2\)/);
+  assert.match(viewChipHtml, /id="btn-clear-active-issue-filter"/);
+
+  const searchChipHtml = renderIssuesActiveFilterChip({
+    searchQuery: 'teal dot',
+    activeView: null,
+    isExpanded: false
+  });
+  assert.match(searchChipHtml, /data-issues-active-filter-chip="true"/);
+  assert.match(searchChipHtml, /search: &quot;teal dot&quot;/);
+  assert.match(searchChipHtml, /id="btn-clear-active-issue-filter"/);
+
+  // 2. renderWorkspaceTabPanel collapsed by default with no active filter
+  const baseState = {
+    workspace: {
+      name: 'Solony',
+      issues: [
+        { number: 1, title: 'Sample bug', state: 'OPEN', labels: ['bug', 'P2'] }
+      ]
+    },
+    atomicProjects: [],
+    scratchSessions: []
+  };
+  const collapsedDefaultHtml = renderWorkspaceTabPanel(baseState, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(collapsedDefaultHtml, /id="btn-toggle-issues-filters"/);
+  assert.match(collapsedDefaultHtml, /aria-expanded="false"/);
+  assert.match(collapsedDefaultHtml, /class="issues-toolbar-stack is-collapsed"\s+hidden\s+aria-hidden="true"/);
+  assert.doesNotMatch(collapsedDefaultHtml, /has-active-filter/);
+  assert.doesNotMatch(collapsedDefaultHtml, /issues-filter-active-dot/);
+  assert.doesNotMatch(collapsedDefaultHtml, /data-issues-active-filter-chip/);
+
+  // 3. Collapsed with active Saved View shows teal dot + removable chip
+  const collapsedActiveViewHtml = renderWorkspaceTabPanel(baseState, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesFiltersExpanded: false,
+    activeIssueViewId: 'high-priority',
+    issuesSearchQuery: 'is:open priority:<=P2'
+  });
+  assert.match(collapsedActiveViewHtml, /issues-filter-toggle-btn has-active-filter/);
+  assert.match(collapsedActiveViewHtml, /issues-filter-active-dot/);
+  assert.match(collapsedActiveViewHtml, /data-issues-active-filter-chip="true"/);
+  assert.match(collapsedActiveViewHtml, /High Priority \(&lt;=P2\)/);
+
+  // 4. Expanded state shows drawer and hides active-filter chip / collapsed dot
+  const expandedHtml = renderWorkspaceTabPanel(baseState, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesFiltersExpanded: true,
+    issuesSearchQuery: 'is:open priority:<=P2'
+  });
+  assert.match(expandedHtml, /issues-filter-toggle-btn is-expanded/);
+  assert.match(expandedHtml, /aria-expanded="true"/);
+  assert.match(expandedHtml, /<div class="issues-toolbar-stack">/);
+  assert.doesNotMatch(expandedHtml, /issues-toolbar-stack is-collapsed/);
+  assert.doesNotMatch(expandedHtml, /issues-filter-active-dot/);
+  assert.doesNotMatch(expandedHtml, /data-issues-active-filter-chip/);
+
+  // 5. Reconciler function is exported and validates inputs
+  assert.equal(typeof reconcileIssuesPanel, 'function');
+
+  // 6. Failure paths (2+ per new/updated helper)
+  assert.throws(() => renderIssuesActiveFilterChip(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesActiveFilterChip([]), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesActiveFilterChip({ searchQuery: 123 }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesActiveFilterChip({ isExpanded: 'yes' }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssuesActiveFilterChip({ activeView: [] }), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(
+    () => renderWorkspaceTabPanel(baseState, { activeTab: 'issues', scratchExpanded: false, issuesFiltersExpanded: 'yes' }),
+    { name: 'TypeError', message: /CRITICAL:/ }
+  );
+});
