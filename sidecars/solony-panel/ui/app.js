@@ -12,6 +12,9 @@
   let issuesSortMode = typeof window.SolonyCards.resolveInitialIssuesSortMode === 'function'
     ? window.SolonyCards.resolveInitialIssuesSortMode(storageRef)
     : 'default';
+  let issuesGroupOrder = typeof window.SolonyCards.resolveInitialIssuesGroupOrder === 'function'
+    ? window.SolonyCards.resolveInitialIssuesGroupOrder(storageRef)
+    : { groupBy: 'wave', orderBy: 'number' };
   let issuesSectionState = typeof window.SolonyCards.resolveInitialIssuesSectionState === 'function'
     ? window.SolonyCards.resolveInitialIssuesSectionState(storageRef)
     : { openExpanded: true, completedExpanded: false };
@@ -20,6 +23,7 @@
     : { viewId: 'all', query: '' };
   let issuesSearchDraft = issuesViewState.query || '';
   let issuesFiltersExpanded = false;
+  let issuesSortDrawerExpanded = false;
   let issuesSearchDebounceTimer = null;
   let isSearchingIssues = false;
   let latestIssuesSearchSeq = 0;
@@ -75,7 +79,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, persistIssuesSectionState, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, resolveInitialIssuesGroupOrder, persistIssuesGroupOrder, DEFAULT_ISSUES_GROUP_BY, DEFAULT_ISSUES_ORDER_BY, persistIssuesSectionState, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
   const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -90,6 +94,8 @@
     lastServerVersion: '',
     appliedQuery: '',
     appliedSort: 'default',
+    appliedGroupBy: 'wave',
+    appliedOrderBy: 'number',
     serverAppliedSearch: false,
     loaded: false,
     isLoadingInitial: false,
@@ -116,6 +122,8 @@
     issuesTabState.lastServerVersion = '';
     issuesTabState.appliedQuery = '';
     issuesTabState.appliedSort = 'default';
+    issuesTabState.appliedGroupBy = 'wave';
+    issuesTabState.appliedOrderBy = 'number';
     issuesTabState.serverAppliedSearch = false;
     issuesTabState.loaded = false;
     issuesTabState.isLoadingInitial = false;
@@ -143,6 +151,9 @@
       if (typeof resolveInitialIssuesViewState === 'function') {
         issuesViewState = resolveInitialIssuesViewState(storageRef, wsId);
         issuesSearchDraft = issuesViewState.query || '';
+      }
+      if (typeof resolveInitialIssuesGroupOrder === 'function') {
+        issuesGroupOrder = resolveInitialIssuesGroupOrder(storageRef, wsId);
       }
     }
   }
@@ -194,6 +205,12 @@
     if (typeof metaOpts.sort === 'string') {
       issuesTabState.appliedSort = metaOpts.sort;
     }
+    if (typeof metaOpts.groupBy === 'string') {
+      issuesTabState.appliedGroupBy = metaOpts.groupBy;
+    }
+    if (typeof metaOpts.orderBy === 'string') {
+      issuesTabState.appliedOrderBy = metaOpts.orderBy;
+    }
     issuesTabState.serverAppliedSearch = Boolean(resp.isSearch || (typeof metaOpts.query === 'string' && metaOpts.query.length > 0));
     issuesTabState.loaded = true;
     issuesTabState.isLoadingInitial = false;
@@ -225,10 +242,18 @@
     const force = Boolean(opts.force);
     const refreshRemote = Boolean(opts.refreshRemote);
     const activeQuery = getActiveIssuesQuery();
+    const groupByParam = issuesGroupOrder?.groupBy || DEFAULT_ISSUES_GROUP_BY || 'wave';
+    const orderByParam = issuesGroupOrder?.orderBy || DEFAULT_ISSUES_ORDER_BY || 'number';
     const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
     const serverVersion = state.workspace?.issuesSummary?.version || state.workspace?.issuesVersion || '';
     const isDecoupled = state.workspace?.issuesDecoupled === true;
-    const queryOrSortChanged = issuesTabState.appliedQuery !== activeQuery || issuesTabState.appliedSort !== sortParam;
+    const queryOrSortChanged =
+      issuesTabState.appliedQuery !== activeQuery ||
+      (issuesTabState.loaded && (
+        issuesTabState.appliedSort !== sortParam ||
+        issuesTabState.appliedGroupBy !== groupByParam ||
+        issuesTabState.appliedOrderBy !== orderByParam
+      ));
 
     if (!force && !refreshRemote && !queryOrSortChanged) {
       if (!isDecoupled && !activeQuery) return;
@@ -253,7 +278,9 @@
       `closedPage=${Math.max(1, issuesTabState.closedPage)}`,
       `pageSize=${ISSUES_PAGE_SIZE}`,
       'upToPage=1',
-      `sort=${sortParam}`
+      `sort=${sortParam}`,
+      `groupBy=${encodeURIComponent(groupByParam)}`,
+      `orderBy=${encodeURIComponent(orderByParam)}`
     ];
     if (activeQuery) {
       queryParts.push(`q=${encodeURIComponent(activeQuery)}`);
@@ -273,7 +300,9 @@
         applyPaginatedIssuesAllResponse(wsRoot, resp, {
           serverVersion: latestServerVer,
           query: activeQuery,
-          sort: sortParam
+          sort: sortParam,
+          groupBy: groupByParam,
+          orderBy: orderByParam
         });
         isSearchingIssues = false;
         lastStateSignature = computeStateSignature(currentState);
@@ -312,13 +341,17 @@
     const wsRoot = typeof currentState.canonicalRoot === 'string' ? currentState.canonicalRoot.trim() : '';
     const nextCursor = isClosed ? issuesTabState.closedNextCursor : issuesTabState.openNextCursor;
     const nextPage = (isClosed ? issuesTabState.closedPage : issuesTabState.openPage) + 1;
+    const groupByParam = issuesGroupOrder?.groupBy || DEFAULT_ISSUES_GROUP_BY || 'wave';
+    const orderByParam = issuesGroupOrder?.orderBy || DEFAULT_ISSUES_ORDER_BY || 'number';
     const sortParam = issuesSortMode === 'wave' ? 'wave' : 'default';
     const activeQuery = getActiveIssuesQuery();
     const queryParts = [
       `section=${apiSection}`,
       nextCursor ? `cursor=${encodeURIComponent(nextCursor)}` : `page=${nextPage}`,
       `pageSize=${ISSUES_PAGE_SIZE}`,
-      `sort=${sortParam}`
+      `sort=${sortParam}`,
+      `groupBy=${encodeURIComponent(groupByParam)}`,
+      `orderBy=${encodeURIComponent(orderByParam)}`
     ];
     if (activeQuery) {
       queryParts.push(`q=${encodeURIComponent(activeQuery)}`);
@@ -452,6 +485,9 @@
       + '|' + (issuesViewState.viewId || 'all')
       + '|' + issuesSearchDraft
       + '|' + (issuesFiltersExpanded ? '1' : '0')
+      + '|' + (issuesSortDrawerExpanded ? '1' : '0')
+      + '|' + (issuesGroupOrder?.groupBy || 'wave')
+      + '|' + (issuesGroupOrder?.orderBy || 'number')
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingIssueUpdateNums].sort().join(',')
@@ -1054,7 +1090,7 @@
       const issuesList = getEffectiveWorkspaceIssues(ws);
       const issuesPagination = getEffectiveIssuesPagination();
       const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
-      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesSortDrawerExpanded, issuesGroupBy: issuesGroupOrder.groupBy, issuesOrderBy: issuesGroupOrder.orderBy, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
       const reconciled = reconcileIssuesPanel(document, panelHtml);
       if (reconciled) {
         syncWorkspaceTabsNav();
@@ -1088,7 +1124,7 @@
     const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesSortDrawerExpanded, issuesGroupBy: issuesGroupOrder.groupBy, issuesOrderBy: issuesGroupOrder.orderBy, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1165,6 +1201,9 @@
 
     function setIssuesFiltersExpanded(expanded, { focusInput = false } = {}) {
       issuesFiltersExpanded = Boolean(expanded);
+      if (issuesFiltersExpanded) {
+        issuesSortDrawerExpanded = false;
+      }
       render(true);
       if (issuesFiltersExpanded && focusInput) {
         const input = document.getElementById('inp-issues-search');
@@ -1178,12 +1217,75 @@
       }
     }
 
+    function setIssuesSortDrawerExpanded(expanded) {
+      issuesSortDrawerExpanded = Boolean(expanded);
+      if (issuesSortDrawerExpanded) {
+        issuesFiltersExpanded = false;
+      }
+      render(true);
+    }
+
+    function commitIssuesGroupOrderAndSync(nextGroupBy, nextOrderBy) {
+      const wsId = currentState?.workspace?.workspaceId || null;
+      const nextState = {
+        groupBy: nextGroupBy || issuesGroupOrder?.groupBy || DEFAULT_ISSUES_GROUP_BY || 'wave',
+        orderBy: nextOrderBy || issuesGroupOrder?.orderBy || DEFAULT_ISSUES_ORDER_BY || 'number'
+      };
+      issuesGroupOrder = typeof persistIssuesGroupOrder === 'function'
+        ? persistIssuesGroupOrder(storageRef, nextState, wsId)
+        : nextState;
+      issuesTabState.openPage = 1;
+      issuesTabState.closedPage = 1;
+      issuesTabState.openNextCursor = null;
+      issuesTabState.closedNextCursor = null;
+      if (currentState?.workspace?.issuesDecoupled || getActiveIssuesQuery()) {
+        render(true);
+        syncIssuesTabIfNeeded(currentState, { force: true });
+      } else {
+        render(true);
+      }
+    }
+
     const toggleIssuesFiltersBtn = document.getElementById('btn-toggle-issues-filters');
     if (toggleIssuesFiltersBtn) {
       toggleIssuesFiltersBtn.onclick = (e) => {
         e.stopPropagation();
         const nextExpanded = !issuesFiltersExpanded;
         setIssuesFiltersExpanded(nextExpanded, { focusInput: nextExpanded });
+      };
+    }
+
+    const toggleIssuesSortBtn = document.getElementById('btn-toggle-issues-sort');
+    if (toggleIssuesSortBtn) {
+      toggleIssuesSortBtn.onclick = (e) => {
+        e.stopPropagation();
+        setIssuesSortDrawerExpanded(!issuesSortDrawerExpanded);
+      };
+    }
+
+    document.querySelectorAll('[data-issues-group-by]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const nextGroupBy = (btn.getAttribute('data-issues-group-by') || '').trim().toLowerCase();
+        if (!nextGroupBy || nextGroupBy === issuesGroupOrder.groupBy) return;
+        commitIssuesGroupOrderAndSync(nextGroupBy, issuesGroupOrder.orderBy);
+      };
+    });
+
+    document.querySelectorAll('[data-issues-order-by]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const nextOrderBy = (btn.getAttribute('data-issues-order-by') || '').trim().toLowerCase();
+        if (!nextOrderBy || nextOrderBy === issuesGroupOrder.orderBy) return;
+        commitIssuesGroupOrderAndSync(issuesGroupOrder.groupBy, nextOrderBy);
+      };
+    });
+
+    const resetIssuesSortBtn = document.getElementById('btn-reset-issues-sort');
+    if (resetIssuesSortBtn) {
+      resetIssuesSortBtn.onclick = (e) => {
+        e.stopPropagation();
+        commitIssuesGroupOrderAndSync(DEFAULT_ISSUES_GROUP_BY || 'wave', DEFAULT_ISSUES_ORDER_BY || 'number');
       };
     }
 
@@ -2575,6 +2677,7 @@
     if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingInEditableTarget(e.target)) {
       e.preventDefault();
       issuesFiltersExpanded = true;
+      issuesSortDrawerExpanded = false;
       render(true);
       const input = document.getElementById('inp-issues-search');
       if (input && typeof input.focus === 'function') {
@@ -2584,13 +2687,14 @@
           input.setSelectionRange(len, len);
         }
       }
-    } else if (e.key === 'Escape' && issuesFiltersExpanded) {
+    } else if (e.key === 'Escape' && (issuesFiltersExpanded || issuesSortDrawerExpanded)) {
       e.preventDefault();
       const activeEl = document.activeElement;
       if (activeEl && activeEl.id === 'inp-issues-search' && typeof activeEl.blur === 'function') {
         activeEl.blur();
       }
       issuesFiltersExpanded = false;
+      issuesSortDrawerExpanded = false;
       render(true);
     }
   });

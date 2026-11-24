@@ -40,6 +40,8 @@ import {
   fetchMoreGitHubIssuesAsync,
   getGitHubIssuesMeta,
   getGitHubIssuesVersion,
+  VALID_ISSUE_GROUP_BY,
+  VALID_ISSUE_ORDER_BY,
   paginateGitHubIssues,
   searchGitHubIssuesAsync,
   enrichIssuesWithSessions,
@@ -722,7 +724,9 @@ app.api('/api/github-issues', async (data) => {
       data.limit !== undefined ||
       data.cursor !== undefined ||
       data.section !== undefined ||
-      data.view !== undefined
+      data.view !== undefined ||
+      data.groupBy !== undefined ||
+      data.orderBy !== undefined
     ))
   );
 
@@ -742,6 +746,10 @@ app.api('/api/github-issues', async (data) => {
   const cursor = (typeof data?.cursor === 'string' && data.cursor.trim()) ? data.cursor.trim() : undefined;
   const upToPage = Boolean(data && (data.upToPage === '1' || data.upToPage === 'true' || data.upToPage === true));
   const sort = data?.sort === 'wave' ? 'wave' : 'default';
+  const rawGroupBy = typeof data?.groupBy === 'string' && data.groupBy.trim() ? data.groupBy.trim().toLowerCase() : undefined;
+  const groupBy = rawGroupBy && VALID_ISSUE_GROUP_BY.includes(rawGroupBy) ? rawGroupBy : undefined;
+  const rawOrderBy = typeof data?.orderBy === 'string' && data.orderBy.trim() ? data.orderBy.trim().toLowerCase() : undefined;
+  const orderBy = rawOrderBy && VALID_ISSUE_ORDER_BY.includes(rawOrderBy) ? rawOrderBy : undefined;
 
   let atomicProjects = [];
   try {
@@ -762,6 +770,8 @@ app.api('/api/github-issues', async (data) => {
       ...(cursor !== undefined ? { cursor } : {}),
       upToPage,
       sort,
+      ...(groupBy !== undefined ? { groupBy } : {}),
+      ...(orderBy !== undefined ? { orderBy } : {}),
       forceRefresh: wantsRefresh
     });
 
@@ -804,7 +814,10 @@ app.api('/api/github-issues', async (data) => {
     const loadedCount = section === 'open' ? meta.loadedOpenCount : meta.loadedClosedCount;
     const isTruncated = section === 'open' ? meta.openTruncated : meta.closedTruncated;
     if (isTruncated && requestedEnd > loadedCount) {
-      const more = await fetchMoreGitHubIssuesAsync(canonicalRoot, { section });
+      const more = await fetchMoreGitHubIssuesAsync(canonicalRoot, {
+        section,
+        ...(orderBy !== undefined ? { orderBy } : {})
+      });
       rawIssues = more.issues;
       meta = more.meta;
       version = more.version;
@@ -820,6 +833,8 @@ app.api('/api/github-issues', async (data) => {
     ...(cursor !== undefined ? { cursor } : {}),
     upToPage,
     sort,
+    ...(groupBy !== undefined ? { groupBy } : {}),
+    ...(orderBy !== undefined ? { orderBy } : {}),
     meta,
     version
   });
