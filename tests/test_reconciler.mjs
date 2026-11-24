@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../sidecars/solony-panel/ui/reconciler.js';
 
-const { reconcileCardGrid, reconcileWorkersBoard, reconcileProgramPortfolioBoard } = globalThis.SolonyReconciler;
+const { reconcileCardGrid, reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel } = globalThis.SolonyReconciler;
 
 // Lightweight mock element builder for node testing
 function createMockElement(tagName = 'div', attributes = {}) {
@@ -417,4 +417,134 @@ test('reconcileProgramPortfolioBoard (R10 / #33) - Happy Path: toggles .has-open
 
   // When ws overflow menu opens while DOM has it closed, bail out to full render
   assert.equal(reconcileProgramPortfolioBoard(mockDoc, state, renderers, { openOverflowMenuId: 'ws:ws-1' }), false);
+});
+
+test('reconcileIssuesPanel (#141) - Happy Path: appends paginated rows and updates Load more in-place without recreating existing DOM nodes', () => {
+  function makeNode(tag, attrs = {}, innerHTML = '') {
+    const attrMap = new Map(Object.entries(attrs));
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      className: attrs.class || '',
+      innerHTML,
+      textContent: innerHTML,
+      children: [],
+      attributes: Array.from(attrMap.entries()).map(([name, value]) => ({ name, value: String(value) })),
+      getAttribute(name) {
+        return attrMap.has(name) ? String(attrMap.get(name)) : null;
+      },
+      setAttribute(name, value) {
+        attrMap.set(name, String(value));
+        if (name === 'id') this.id = String(value);
+        if (name === 'class') this.className = String(value);
+        this.attributes = Array.from(attrMap.entries()).map(([k, v]) => ({ name: k, value: String(v) }));
+      },
+      removeAttribute(name) {
+        attrMap.delete(name);
+        this.attributes = Array.from(attrMap.entries()).map(([k, v]) => ({ name: k, value: String(v) }));
+      },
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(newNode, refNode) {
+        const curIdx = this.children.indexOf(newNode);
+        if (curIdx >= 0) this.children.splice(curIdx, 1);
+        const idx = refNode ? this.children.indexOf(refNode) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, newNode);
+        else this.children.push(newNode);
+        return newNode;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return child;
+      },
+      replaceChild(nextChild, oldChild) {
+        const idx = this.children.indexOf(oldChild);
+        if (idx >= 0) this.children[idx] = nextChild;
+        return oldChild;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const matchNode = (el) => {
+          if (sel === '.section-title') return /\bsection-title\b/.test(el.className);
+          if (sel === '#btn-refresh-issues') return el.id === 'btn-refresh-issues';
+          if (sel === 'section.issues-section[data-issues-section]') return el.tagName === 'SECTION' && /\bissues-section\b/.test(el.className) && Boolean(el.getAttribute('data-issues-section'));
+          if (sel === '.roadmap-section-header') return /\broadmap-section-header\b/.test(el.className);
+          if (sel.startsWith('#')) return el.id === sel.slice(1);
+          if (sel === '[data-issues-load-more-row]') return Boolean(el.getAttribute('data-issues-load-more-row'));
+          return false;
+        };
+        const walk = (parent) => {
+          for (const ch of parent.children) {
+            if (matchNode(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    };
+    return node;
+  }
+
+  function buildPanelTree(issueNums, loadMoreText) {
+    const panel = makeNode('div', { id: 'tab-panel-issues', class: 'tab-panel' });
+    const title = makeNode('h4', { class: 'section-title' }, `Issues (${issueNums.length})`);
+    const refreshBtn = makeNode('button', { id: 'btn-refresh-issues' }, '↻ Refresh');
+    panel.appendChild(title);
+    panel.appendChild(refreshBtn);
+
+    const openSec = makeNode('section', { class: 'roadmap-section issues-section', 'data-issues-section': 'open' });
+    const openHdr = makeNode('button', { class: 'roadmap-section-header', 'aria-expanded': 'true' }, `Open (${issueNums.length})`);
+    const openList = makeNode('div', { id: 'issues-list-open', class: 'roadmap-list issues-list' });
+    for (const num of issueNums) {
+      openList.appendChild(makeNode('div', { 'data-issue-row-number': String(num), class: 'issue-row' }, `Issue #${num}`));
+    }
+    openSec.appendChild(openHdr);
+    openSec.appendChild(openList);
+    if (loadMoreText) {
+      openSec.appendChild(makeNode('div', { class: 'issues-load-more-row', 'data-issues-load-more-row': 'open' }, loadMoreText));
+    }
+    panel.appendChild(openSec);
+    return { panel, openList, openSec };
+  }
+
+  const existing = buildPanelTree([1, 2], 'Load more (showing 2 of 4)');
+  const row1Ref = existing.openList.children[0];
+  const row2Ref = existing.openList.children[1];
+
+  const nextBuilt = buildPanelTree([1, 2, 3, 4], null);
+  const mockDoc = {
+    getElementById: (id) => (id === 'tab-panel-issues' ? existing.panel : null),
+    createElement: () => ({
+      set innerHTML(_html) {
+        this.firstElementChild = nextBuilt.panel;
+      }
+    })
+  };
+
+  const ok = reconcileIssuesPanel(mockDoc, '<div id="tab-panel-issues"></div>');
+  assert.equal(ok, true);
+  assert.equal(existing.openList.children.length, 4);
+  assert.equal(existing.openList.children[0], row1Ref, 'existing row #1 DOM node is preserved in-place');
+  assert.equal(existing.openList.children[1], row2Ref, 'existing row #2 DOM node is preserved in-place');
+  assert.equal(existing.openList.children[2].getAttribute('data-issue-row-number'), '3');
+  assert.equal(existing.openList.children[3].getAttribute('data-issue-row-number'), '4');
+  assert.equal(existing.openSec.querySelector('[data-issues-load-more-row]'), null, 'Load more row removed once all loaded');
+});
+
+test('reconcileIssuesPanel (#141) - Failure Paths 1 & 2: invalid doc or nextPanelHtml throw TypeError', () => {
+  assert.throws(() => reconcileIssuesPanel(null, '<div id="tab-panel-issues"></div>'), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a valid DOM Document\./
+  });
+  assert.throws(() => reconcileIssuesPanel({ getElementById: () => null, createElement: () => ({}) }, ''), {
+    name: 'TypeError',
+    message: /CRITICAL: nextPanelHtml must be a non-empty string\./
+  });
 });

@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
@@ -81,6 +82,8 @@ export const DEFAULT_OPEN_ISSUES_LIMIT = 300;
 export const DEFAULT_CLOSED_ISSUES_LIMIT = 50;
 export const MAX_OPEN_ISSUES_LIMIT = 1000;
 export const MAX_CLOSED_ISSUES_LIMIT = 500;
+export const DEFAULT_ISSUES_PAGE_SIZE = 50;
+export const MAX_ISSUES_PAGE_SIZE = 200;
 const GRAPHQL_PAGE_SIZE = 100;
 const remoteCache = new Map();
 const issuesCache = new Map();
@@ -119,6 +122,7 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '    }',
   '    closedIssues: issues(states: [CLOSED], first: $closedFirst, orderBy: {field: UPDATED_AT, direction: DESC}) {',
   '      totalCount',
+  '      pageInfo { hasNextPage endCursor }',
   '      nodes {',
   '        number',
   '        title',
@@ -141,6 +145,30 @@ export const GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY = [
   'query($owner: String!, $name: String!, $first: Int!, $after: String!) {',
   '  repository(owner: $owner, name: $name) {',
   '    openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {',
+  '      totalCount',
+  '      pageInfo { hasNextPage endCursor }',
+  '      nodes {',
+  '        number',
+  '        title',
+  '        state',
+  '        stateReason',
+  '        url',
+  '        labels(first: 20) { nodes { name } }',
+  '        parent { number }',
+  '        subIssuesSummary { total completed }',
+  '      }',
+  '    }',
+  '  }',
+  '}'
+].join(' ');
+
+/**
+ * Follow-up GraphQL pagination query for additional pages of `CLOSED` issues on demand ("Load more").
+ */
+export const GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY = [
+  'query($owner: String!, $name: String!, $first: Int!, $after: String!) {',
+  '  repository(owner: $owner, name: $name) {',
+  '    closedIssues: issues(states: [CLOSED], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {',
   '      totalCount',
   '      pageInfo { hasNextPage endCursor }',
   '      nodes {',
@@ -295,6 +323,23 @@ function buildGraphqlOpenIssuesPageArgs(remoteInfo, first, after) {
     `after=${after}`,
     '-f',
     `query=${GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY}`
+  ];
+}
+
+function buildGraphqlClosedIssuesPageArgs(remoteInfo, first, after) {
+  return [
+    'api',
+    'graphql',
+    '-F',
+    `owner=${remoteInfo.owner}`,
+    '-F',
+    `name=${remoteInfo.repo}`,
+    '-F',
+    `first=${first}`,
+    '-f',
+    `after=${after}`,
+    '-f',
+    `query=${GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY}`
   ];
 }
 
@@ -455,12 +500,22 @@ export function parseGitHubIssuesGraphQlPage(rawOut) {
               : null
           }
         : null;
+      const rawClosedPageInfo = repo.closedIssues?.pageInfo;
+      const closedPageInfo = (rawClosedPageInfo && typeof rawClosedPageInfo === 'object')
+        ? {
+            hasNextPage: Boolean(rawClosedPageInfo.hasNextPage),
+            endCursor: typeof rawClosedPageInfo.endCursor === 'string' && rawClosedPageInfo.endCursor.trim()
+              ? rawClosedPageInfo.endCursor
+              : null
+          }
+        : null;
 
       return {
         issues: [...byNum.values(), ...extra],
         openTotalCount,
         closedTotalCount,
-        openPageInfo
+        openPageInfo,
+        closedPageInfo
       };
     }
 
@@ -626,6 +681,340 @@ function buildIssuesMeta(issuesList, openTotalCount = null, closedTotalCount = n
     loadedClosedCount,
     openTruncated: openCount > loadedOpenCount,
     closedTruncated: closedCount > loadedClosedCount
+  };
+}
+
+/**
+ * Computes a deterministic, lightweight version fingerprint for a GitHub issues list and its metadata.
+ * Used by `/api/state` so the 3-second poll can transmit a ~20-byte version token instead of
+ * hundreds/thousands of issue objects, allowing the UI to re-fetch `/api/github-issues` only on changes.
+ * @param {Array<object>} issues
+ * @param {object|null} [meta=null]
+ * @returns {string}
+ */
+export function computeIssuesVersion(issues, meta = null) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (meta !== null && meta !== undefined && (typeof meta !== 'object' || Array.isArray(meta))) {
+    throw new TypeError('CRITICAL: meta must be a plain object, null, or undefined.');
+  }
+  const hasher = createHash('sha1');
+  if (meta) {
+    hasher.update(`m:${meta.openCount ?? ''}:${meta.closedCount ?? ''}:${meta.openTruncated ? 1 : 0}:${meta.closedTruncated ? 1 : 0}\n`);
+  }
+  for (const iss of issues) {
+    if (!iss || typeof iss !== 'object') continue;
+    const labelStr = Array.isArray(iss.labels)
+      ? iss.labels.map((l) => (typeof l === 'string' ? l : (l && typeof l.name === 'string' ? l.name : ''))).join(',')
+      : '';
+    const subLen = Array.isArray(iss.subIssues) ? iss.subIssues.length : 0;
+    hasher.update(`${iss.number ?? ''}|${iss.state ?? ''}|${iss.stateReason ?? ''}|${iss.title ?? ''}|${labelStr}|${iss.parentIssueNumber ?? ''}|${subLen}\n`);
+  }
+  return `v1:${issues.length}:${hasher.digest('hex').slice(0, 12)}`;
+}
+
+/**
+ * Returns the cached GitHub issues version token for a workspace, or `null` when not cached yet.
+ * @param {string} canonicalRoot
+ * @returns {string|null}
+ */
+export function getGitHubIssuesVersion(canonicalRoot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const cached = issuesCache.get(normalizePath(canonicalRoot));
+  if (!cached) return null;
+  if (typeof cached.version === 'string' && cached.version) return cached.version;
+  cached.version = computeIssuesVersion(Array.isArray(cached.value) ? cached.value : [], cached.meta || null);
+  return cached.version;
+}
+
+const ISSUES_CURSOR_RE = /^o:(\d+)$/;
+
+/**
+ * Slices a workspace's GitHub issue list into deterministic pages for `open`, `closed`, or `all`
+ * sections while preserving parent/child `subIssues` hierarchy and remote truncation totals.
+ * Supports either 1-based `page` or opaque `cursor` (`o:<offset>`) pagination, as well as
+ * `upToPage: true` (cumulative `0..page*pageSize` slice for smooth UI refreshes).
+ *
+ * @param {Array<object>} issues
+ * @param {{
+ *   section?: 'open' | 'closed' | 'completed' | 'all',
+ *   page?: number,
+ *   openPage?: number,
+ *   closedPage?: number,
+ *   pageSize?: number,
+ *   cursor?: string | null,
+ *   upToPage?: boolean,
+ *   sort?: 'default' | 'wave',
+ *   meta?: object | null,
+ *   version?: string | null
+ * }} [options={}]
+ * @returns {object}
+ */
+export function paginateGitHubIssues(issues, options = {}) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+
+  let section = 'all';
+  if (options.section !== undefined && options.section !== null && options.section !== '') {
+    if (typeof options.section !== 'string') {
+      throw new TypeError("CRITICAL: options.section must be one of: 'open', 'closed', 'completed', 'all'.");
+    }
+    const normSec = options.section.trim().toLowerCase();
+    if (normSec === 'completed') section = 'closed';
+    else if (normSec === 'open' || normSec === 'closed' || normSec === 'all') section = normSec;
+    else throw new TypeError("CRITICAL: options.section must be one of: 'open', 'closed', 'completed', 'all'.");
+  }
+
+  const parsePositiveInt = (val, name, fallback, maxVal = Infinity) => {
+    if (val === undefined || val === null || val === '') return fallback;
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 1 || val > maxVal) {
+      throw new TypeError(`CRITICAL: options.${name} must be a positive integer${Number.isFinite(maxVal) ? ` <= ${maxVal}` : ''}.`);
+    }
+    return val;
+  };
+
+  const page = parsePositiveInt(options.page, 'page', 1);
+  const openPage = parsePositiveInt(options.openPage, 'openPage', page);
+  const closedPage = parsePositiveInt(options.closedPage, 'closedPage', page);
+  const pageSize = parsePositiveInt(options.pageSize, 'pageSize', DEFAULT_ISSUES_PAGE_SIZE, MAX_ISSUES_PAGE_SIZE);
+
+  let cursorOffset = null;
+  if (options.cursor !== undefined && options.cursor !== null && options.cursor !== '') {
+    if (typeof options.cursor !== 'string') {
+      throw new TypeError("CRITICAL: options.cursor must be a valid cursor string (e.g. 'o:50').");
+    }
+    const m = options.cursor.trim().match(ISSUES_CURSOR_RE);
+    if (!m) {
+      throw new TypeError("CRITICAL: options.cursor must be a valid cursor string (e.g. 'o:50').");
+    }
+    cursorOffset = Number.parseInt(m[1], 10);
+  }
+
+  if (options.upToPage !== undefined && typeof options.upToPage !== 'boolean') {
+    throw new TypeError('CRITICAL: options.upToPage must be a boolean when provided.');
+  }
+  const upToPage = Boolean(options.upToPage);
+
+  let sortMode = 'default';
+  if (options.sort !== undefined && options.sort !== null && options.sort !== '') {
+    if (options.sort !== 'default' && options.sort !== 'wave') {
+      throw new TypeError("CRITICAL: options.sort must be 'default' or 'wave' when provided.");
+    }
+    sortMode = options.sort;
+  }
+
+  if (options.meta !== undefined && options.meta !== null && (typeof options.meta !== 'object' || Array.isArray(options.meta))) {
+    throw new TypeError('CRITICAL: options.meta must be a plain object, null, or undefined.');
+  }
+  const meta = options.meta || buildIssuesMeta(issues);
+  const version = (typeof options.version === 'string' && options.version.trim())
+    ? options.version.trim()
+    : computeIssuesVersion(issues, meta);
+
+  const validIssues = issues.filter((i) => i && typeof i === 'object' && !Array.isArray(i));
+  const allNumbersSet = new Set(validIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
+  let topLevel = validIssues.filter((i) => {
+    const parentNum = Number(i.parentIssueNumber);
+    return !(Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
+  });
+  if (sortMode === 'wave') {
+    topLevel = sortIssuesByWave(topLevel);
+  }
+
+  const openList = topLevel.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
+  const closedList = topLevel.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
+
+  const buildSectionSlice = (secName, list, secPage, useCursorOffset) => {
+    const loadedCount = list.length;
+    const isRemoteTruncated = secName === 'open' ? Boolean(meta.openTruncated) : Boolean(meta.closedTruncated);
+    const metaTotal = secName === 'open' ? meta.openCount : meta.closedCount;
+    const totalCount = (isRemoteTruncated && Number.isInteger(metaTotal))
+      ? Math.max(metaTotal, loadedCount)
+      : loadedCount;
+
+    const start = useCursorOffset !== null
+      ? useCursorOffset
+      : (upToPage ? 0 : (secPage - 1) * pageSize);
+    const end = useCursorOffset !== null
+      ? (useCursorOffset + pageSize)
+      : (secPage * pageSize);
+
+    const items = list.slice(start, end);
+    const consumedEnd = Math.min(end, loadedCount);
+    const hasMoreCached = end < loadedCount;
+    const hasMoreRemote = isRemoteTruncated && end >= loadedCount;
+    const hasMore = hasMoreCached || hasMoreRemote;
+    const nextPage = hasMore ? (Math.floor(consumedEnd / pageSize) + 1) : null;
+    const nextCursor = hasMore ? `o:${consumedEnd}` : null;
+
+    return {
+      section: secName,
+      items,
+      page: useCursorOffset !== null ? (Math.floor(useCursorOffset / pageSize) + 1) : secPage,
+      pageSize,
+      offset: start,
+      shownCount: consumedEnd,
+      loadedCount,
+      totalCount,
+      hasMore,
+      hasMoreRemote,
+      nextPage,
+      nextCursor
+    };
+  };
+
+  if (section === 'open') {
+    return {
+      ...buildSectionSlice('open', openList, page, cursorOffset),
+      meta,
+      version
+    };
+  }
+  if (section === 'closed') {
+    return {
+      ...buildSectionSlice('closed', closedList, page, cursorOffset),
+      meta,
+      version
+    };
+  }
+
+  const openSlice = buildSectionSlice('open', openList, openPage, null);
+  const closedSlice = buildSectionSlice('closed', closedList, closedPage, null);
+  return {
+    section: 'all',
+    open: openSlice,
+    closed: closedSlice,
+    issues: [...openSlice.items, ...closedSlice.items],
+    meta,
+    version
+  };
+}
+
+/**
+ * Fetches an additional remote GitHub GraphQL page for `open` or `closed` issues when the user
+ * paginates past the currently cached window and GitHub reports `hasNextPage: true`.
+ * Appends new issues into `issuesCache` and `.solony/issues.json` and updates cached `meta` & `version`.
+ *
+ * @param {string} canonicalRoot
+ * @param {{ section: 'open' | 'closed', count?: number, remoteInfo?: object|null, execFileFn?: Function }} options
+ * @returns {Promise<{ fetchedCount: number, issues: Array<object>, meta: object, version: string, hasNextPage: boolean }>}
+ */
+export async function fetchMoreGitHubIssuesAsync(canonicalRoot, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object.');
+  }
+  const section = typeof options.section === 'string' ? options.section.trim().toLowerCase() : '';
+  if (section !== 'open' && section !== 'closed') {
+    throw new TypeError("CRITICAL: options.section must be 'open' or 'closed'.");
+  }
+  const count = options.count !== undefined ? options.count : GRAPHQL_PAGE_SIZE;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > GRAPHQL_PAGE_SIZE) {
+    throw new TypeError(`CRITICAL: options.count must be a positive integer <= ${GRAPHQL_PAGE_SIZE}.`);
+  }
+  if (options.execFileFn !== undefined && typeof options.execFileFn !== 'function') {
+    throw new TypeError('CRITICAL: options.execFileFn must be a function when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+
+  const cached = issuesCache.get(root);
+  if (!cached || !Array.isArray(cached.value)) {
+    const list = fetchGitHubIssues(root, { remoteInfo: options.remoteInfo || null });
+    const meta = getGitHubIssuesMeta(root) || buildIssuesMeta(list);
+    const version = getGitHubIssuesVersion(root) || computeIssuesVersion(list, meta);
+    return { fetchedCount: 0, issues: list, meta, version, hasNextPage: false };
+  }
+
+  const pageInfo = section === 'open' ? cached.openPageInfo : cached.closedPageInfo;
+  if (!pageInfo || !pageInfo.hasNextPage || !pageInfo.endCursor || isRateLimitBackoffActive()) {
+    const meta = cached.meta || buildIssuesMeta(cached.value);
+    const version = cached.version || computeIssuesVersion(cached.value, meta);
+    return { fetchedCount: 0, issues: cached.value, meta, version, hasNextPage: Boolean(pageInfo?.hasNextPage) };
+  }
+
+  let remoteInfo = options.remoteInfo || null;
+  if (!remoteInfo) {
+    try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
+  }
+  if (!remoteInfo || !remoteInfo.owner || !remoteInfo.repo) {
+    const meta = cached.meta || buildIssuesMeta(cached.value);
+    const version = cached.version || computeIssuesVersion(cached.value, meta);
+    return { fetchedCount: 0, issues: cached.value, meta, version, hasNextPage: false };
+  }
+
+  const runner = options.execFileFn || execFile;
+  const args = section === 'open'
+    ? buildGraphqlOpenIssuesPageArgs(remoteInfo, count, pageInfo.endCursor)
+    : buildGraphqlClosedIssuesPageArgs(remoteInfo, count, pageInfo.endCursor);
+  const step = await runGhStepAsync(runner, root, args, 5000);
+  if (step.rateLimited || step.err) {
+    const meta = cached.meta || buildIssuesMeta(cached.value);
+    const version = cached.version || computeIssuesVersion(cached.value, meta);
+    return { fetchedCount: 0, issues: cached.value, meta, version, hasNextPage: Boolean(pageInfo.hasNextPage) };
+  }
+
+  const parsed = parseGitHubIssuesGraphQlPage(step.stdout);
+  if (!parsed) {
+    const meta = cached.meta || buildIssuesMeta(cached.value);
+    const version = cached.version || computeIssuesVersion(cached.value, meta);
+    return { fetchedCount: 0, issues: cached.value, meta, version, hasNextPage: Boolean(pageInfo.hasNextPage) };
+  }
+
+  const byNumber = new Map();
+  for (const existing of cached.value) {
+    if (existing && typeof existing.number === 'number') byNumber.set(existing.number, existing);
+  }
+  let fetchedCount = 0;
+  for (const rawNode of parsed.issues) {
+    const cat = categorizeIssue(rawNode);
+    if (!byNumber.has(cat.number)) {
+      fetchedCount += 1;
+    }
+    byNumber.set(cat.number, cat);
+  }
+
+  const nextList = assembleIssueHierarchy(Array.from(byNumber.values()));
+  const nextOpenTotal = section === 'open' && parsed.openTotalCount !== null
+    ? parsed.openTotalCount
+    : (cached.meta ? cached.meta.openCount : null);
+  const nextClosedTotal = section === 'closed' && parsed.closedTotalCount !== null
+    ? parsed.closedTotalCount
+    : (cached.meta ? cached.meta.closedCount : null);
+  const nextMeta = buildIssuesMeta(nextList, nextOpenTotal, nextClosedTotal);
+  const nextVersion = computeIssuesVersion(nextList, nextMeta);
+
+  if (section === 'open') {
+    cached.openPageInfo = parsed.openPageInfo || { hasNextPage: false, endCursor: null };
+  } else {
+    cached.closedPageInfo = parsed.closedPageInfo || { hasNextPage: false, endCursor: null };
+  }
+  cached.value = nextList;
+  cached.meta = nextMeta;
+  cached.version = nextVersion;
+  cached.at = Date.now();
+  persistIssuesSnapshotIfAppropriate(root, nextList);
+  cached.localMtimeMs = getLocalIssuesMtimeMs(root);
+
+  const nextPageInfo = section === 'open' ? cached.openPageInfo : cached.closedPageInfo;
+  return {
+    fetchedCount,
+    issues: nextList,
+    meta: nextMeta,
+    version: nextVersion,
+    hasNextPage: Boolean(nextPageInfo?.hasNextPage)
   };
 }
 
@@ -821,7 +1210,9 @@ async function execGhIssuesAsync(runner, root, remoteInfo, limits = { openLimit:
       return {
         issues: Array.from(byNumber.values()),
         openTotalCount,
-        closedTotalCount
+        closedTotalCount,
+        openPageInfo: pageInfo || null,
+        closedPageInfo: page1.closedPageInfo || null
       };
     }
     return runListFallback();
@@ -885,7 +1276,9 @@ function execGhIssuesSync(exec, root, remoteInfo, limits = { openLimit: DEFAULT_
         return {
           issues: Array.from(byNumber.values()),
           openTotalCount,
-          closedTotalCount
+          closedTotalCount,
+          openPageInfo: pageInfo || null,
+          closedPageInfo: page1.closedPageInfo || null
         };
       }
       if (isGitHubRateLimitError(null, gqlOut, '')) {
@@ -1051,7 +1444,16 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
   if (isRateLimitBackoffActive(now)) {
     const preserved = previous ? previous.value : collectIssues(root, remoteInfo, null);
     const preservedMeta = previous ? previous.meta : buildIssuesMeta(preserved);
-    issuesCache.set(root, { at: now, value: preserved, localMtimeMs: getLocalIssuesMtimeMs(root), meta: preservedMeta });
+    const preservedVersion = previous?.version || computeIssuesVersion(preserved, preservedMeta);
+    issuesCache.set(root, {
+      at: now,
+      value: preserved,
+      localMtimeMs: getLocalIssuesMtimeMs(root),
+      meta: preservedMeta,
+      version: preservedVersion,
+      openPageInfo: previous?.openPageInfo || null,
+      closedPageInfo: previous?.closedPageInfo || null
+    });
     return Promise.resolve(preserved);
   }
 
@@ -1064,11 +1466,15 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
       const probe = await probeRestIssuesEtagAsync(runner, root, remoteInfo, previousEtag);
       if (probe.rateLimited || probe.notModified) {
         if (probe.etag) issuesEtagCache.set(root, probe.etag);
+        const keptMeta = previous.meta || buildIssuesMeta(previous.value);
         issuesCache.set(root, {
           at: Date.now(),
           value: previous.value,
           localMtimeMs: getLocalIssuesMtimeMs(root),
-          meta: previous.meta || buildIssuesMeta(previous.value)
+          meta: keptMeta,
+          version: previous.version || computeIssuesVersion(previous.value, keptMeta),
+          openPageInfo: previous.openPageInfo || null,
+          closedPageInfo: previous.closedPageInfo || null
         });
         return previous.value;
       }
@@ -1084,11 +1490,20 @@ export function refreshGitHubIssuesInBackground(canonicalRoot, options = {}) {
     const meta = hasValidLivePayload
       ? buildIssuesMeta(list, liveResult.openTotalCount, liveResult.closedTotalCount)
       : (latestPrev?.meta || buildIssuesMeta(list));
+    const version = computeIssuesVersion(list, meta);
     if (hasValidLivePayload) {
       persistIssuesSnapshotIfAppropriate(root, list);
       if (pendingEtag) issuesEtagCache.set(root, pendingEtag);
     }
-    issuesCache.set(root, { at: Date.now(), value: list, localMtimeMs: getLocalIssuesMtimeMs(root), meta });
+    issuesCache.set(root, {
+      at: Date.now(),
+      value: list,
+      localMtimeMs: getLocalIssuesMtimeMs(root),
+      meta,
+      version,
+      openPageInfo: hasValidLivePayload ? (liveResult.openPageInfo || null) : (latestPrev?.openPageInfo || null),
+      closedPageInfo: hasValidLivePayload ? (liveResult.closedPageInfo || null) : (latestPrev?.closedPageInfo || null)
+    });
     return list;
   };
 
@@ -1692,6 +2107,7 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
         if (cached.meta) {
           cached.meta = buildIssuesMeta(cached.value, cached.meta.openTruncated ? cached.meta.openCount : null, cached.meta.closedTruncated ? cached.meta.closedCount : null);
         }
+        cached.version = computeIssuesVersion(cached.value, cached.meta || null);
       }
       // Stale-while-revalidate: never block a poll on gh once a list exists.
       if (now - cached.at >= CACHE_TTL_MS && !isRateLimitBackoffActive(now)) {
@@ -1741,7 +2157,18 @@ export function fetchGitHubIssues(canonicalRoot, options = {}) {
     hasValidLivePayload ? liveResult.openTotalCount : null,
     hasValidLivePayload ? liveResult.closedTotalCount : null
   );
-  if (useCache) issuesCache.set(root, { at: now, value: sorted, localMtimeMs: getLocalIssuesMtimeMs(root), meta });
+  const version = computeIssuesVersion(sorted, meta);
+  if (useCache) {
+    issuesCache.set(root, {
+      at: now,
+      value: sorted,
+      localMtimeMs: getLocalIssuesMtimeMs(root),
+      meta,
+      version,
+      openPageInfo: hasValidLivePayload ? (liveResult.openPageInfo || null) : null,
+      closedPageInfo: hasValidLivePayload ? (liveResult.closedPageInfo || null) : null
+    });
+  }
   return sorted;
 }
 
@@ -1974,6 +2401,7 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
       }
       cached.meta = buildIssuesMeta(nextList, nextOpenTotal, nextClosedTotal);
     }
+    cached.version = computeIssuesVersion(nextList, cached.meta || null);
   }
 
   const localFile = join(root, '.solony', 'issues.json');

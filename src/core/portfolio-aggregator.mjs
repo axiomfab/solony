@@ -12,7 +12,16 @@ import {
   isSessionAlertSilenced,
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
-import { enrichIssuesWithSessions, extractIssueReferences, fetchGitHubIssues, getGitHubIssuesMeta, getRepoRemoteInfo, hasCachedGitHubIssues } from './github-issues.mjs';
+import {
+  computeIssuesVersion,
+  enrichIssuesWithSessions,
+  extractIssueReferences,
+  fetchGitHubIssues,
+  getGitHubIssuesMeta,
+  getGitHubIssuesVersion,
+  getRepoRemoteInfo,
+  hasCachedGitHubIssues
+} from './github-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -99,6 +108,114 @@ function resolveHydrationMode(options) {
     throw new TypeError("CRITICAL: options.hydration must be 'sync' or 'background'.");
   }
   return options.hydration;
+}
+
+function resolveIssuesMode(options) {
+  if (options.issuesMode === undefined) return 'full';
+  if (options.issuesMode !== 'full' && options.issuesMode !== 'summary') {
+    throw new TypeError("CRITICAL: options.issuesMode must be 'full' or 'summary'.");
+  }
+  return options.issuesMode;
+}
+
+/**
+ * Builds a lightweight issues summary + active-worker linked issue subset for lean `/api/state`
+ * polling so large repositories (hundreds/thousands of issues) are not re-serialized every 3 seconds.
+ * @param {Array<object>} rawIssues
+ * @param {Array<object>} atomicProjects
+ * @param {Array<object>} scratchSessions
+ * @param {object|null} issuesMeta
+ * @param {string|null} issuesVersion
+ * @returns {{ linkedIssues: Array<object>, issuesSummary: object }}
+ */
+export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scratchSessions = [], issuesMeta = null, issuesVersion = null) {
+  if (!Array.isArray(rawIssues)) {
+    throw new TypeError('CRITICAL: rawIssues must be an Array.');
+  }
+  if (!Array.isArray(atomicProjects)) {
+    throw new TypeError('CRITICAL: atomicProjects must be an Array.');
+  }
+  if (!Array.isArray(scratchSessions)) {
+    throw new TypeError('CRITICAL: scratchSessions must be an Array.');
+  }
+  if (issuesMeta !== null && issuesMeta !== undefined && (typeof issuesMeta !== 'object' || Array.isArray(issuesMeta))) {
+    throw new TypeError('CRITICAL: issuesMeta must be a plain object, null, or undefined.');
+  }
+
+  const allNumbersSet = new Set();
+  for (const iss of rawIssues) {
+    if (iss && typeof iss === 'object' && Number.isInteger(iss.number) && iss.number > 0) {
+      allNumbersSet.add(iss.number);
+    }
+  }
+
+  let topLevelOpenCount = 0;
+  let topLevelClosedCount = 0;
+  let loadedOpenCount = 0;
+  let loadedClosedCount = 0;
+  for (const iss of rawIssues) {
+    if (!iss || typeof iss !== 'object') continue;
+    const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
+    if (isClosed) loadedClosedCount += 1;
+    else loadedOpenCount += 1;
+    const parentNum = Number(iss.parentIssueNumber);
+    const isChild = Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum);
+    if (!isChild) {
+      if (isClosed) topLevelClosedCount += 1;
+      else topLevelOpenCount += 1;
+    }
+  }
+
+  const linkedNumSet = new Set();
+  for (const sess of [...atomicProjects, ...scratchSessions]) {
+    if (!sess || typeof sess !== 'object') continue;
+    const refs = [
+      ...(Array.isArray(sess.issues) ? sess.issues : []),
+      ...(sess.issue ? [sess.issue] : [])
+    ];
+    for (const ref of refs) {
+      if (typeof ref === 'number' && Number.isInteger(ref) && ref > 0) {
+        linkedNumSet.add(ref);
+      } else if (typeof ref === 'string' && ref.trim()) {
+        for (const n of extractIssueReferences(ref)) linkedNumSet.add(n);
+      }
+    }
+  }
+
+  const linkedRaw = linkedNumSet.size > 0
+    ? rawIssues.filter((iss) => iss && Number.isInteger(iss.number) && linkedNumSet.has(iss.number))
+    : [];
+  const linkedIssues = linkedRaw.length > 0
+    ? enrichIssuesWithSessions(linkedRaw, atomicProjects)
+    : [];
+
+  const openTruncated = Boolean(issuesMeta?.openTruncated);
+  const closedTruncated = Boolean(issuesMeta?.closedTruncated);
+  const openCount = (openTruncated && Number.isInteger(issuesMeta?.openCount))
+    ? Math.max(issuesMeta.openCount, topLevelOpenCount)
+    : topLevelOpenCount;
+  const closedCount = (closedTruncated && Number.isInteger(issuesMeta?.closedCount))
+    ? Math.max(issuesMeta.closedCount, topLevelClosedCount)
+    : topLevelClosedCount;
+  const version = (typeof issuesVersion === 'string' && issuesVersion.trim())
+    ? issuesVersion.trim()
+    : computeIssuesVersion(rawIssues, issuesMeta || null);
+
+  return {
+    linkedIssues,
+    issuesSummary: {
+      version,
+      openCount,
+      closedCount,
+      topLevelOpenCount,
+      topLevelClosedCount,
+      loadedOpenCount,
+      loadedClosedCount,
+      openTruncated,
+      closedTruncated,
+      linkedIssueNumbers: Array.from(linkedNumSet).sort((a, b) => a - b)
+    }
+  };
 }
 
 /**
@@ -301,6 +418,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
   }
   const hydration = resolveHydrationMode(options);
+  const issuesMode = resolveIssuesMode(options);
   const root = normalizePath(canonicalRoot);
   const workspaceFile = join(root, '.solony', 'workspace.json');
   if (!existsSync(workspaceFile)) {
@@ -445,16 +563,39 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
   const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
   const rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
-  const issues = enrichIssuesWithSessions(rawIssues, atomicProjects);
   const issuesMeta = getGitHubIssuesMeta(root);
+  const issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
+
+  let workspaceIssuesPayload;
+  if (issuesMode === 'summary') {
+    const { linkedIssues, issuesSummary } = buildWorkspaceIssuesSummary(
+      rawIssues,
+      atomicProjects,
+      scratchSessions,
+      issuesMeta,
+      issuesVersion
+    );
+    workspaceIssuesPayload = {
+      issues: linkedIssues,
+      issuesSummary,
+      issuesDecoupled: true,
+      ...(issuesMeta ? { issuesMeta } : {})
+    };
+  } else {
+    const issues = enrichIssuesWithSessions(rawIssues, atomicProjects);
+    workspaceIssuesPayload = {
+      issues,
+      issuesVersion,
+      ...(issuesMeta ? { issuesMeta } : {})
+    };
+  }
 
   return {
     mode: 'WORKSPACE',
     canonicalRoot: root,
     workspace: {
       ...cleanWorkspace,
-      issues,
-      ...(issuesMeta ? { issuesMeta } : {}),
+      ...workspaceIssuesPayload,
       repoWebUrl: remoteInfo?.webUrl || null
     },
     atomicProjects,
@@ -472,7 +613,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   };
 }
 
-function buildProgramWorkspaceRollup(entry, hydration) {
+function buildProgramWorkspaceRollup(entry, hydration, issuesMode = 'full') {
   const wsPath = entry.path ? normalizePath(entry.path) : '';
   const wsConfigPath = wsPath ? join(wsPath, '.solony', 'workspace.json') : '';
   if (!wsPath || !existsSync(wsConfigPath)) {
@@ -488,7 +629,7 @@ function buildProgramWorkspaceRollup(entry, hydration) {
       board: null
     };
   }
-  const board = getWorkspaceBoardState(wsPath, { hydration });
+  const board = getWorkspaceBoardState(wsPath, { hydration, issuesMode });
   const allActiveSessions = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
   const activeWorkersCount = allActiveSessions.length;
   const waitingForUserCount = allActiveSessions.filter(
@@ -595,6 +736,7 @@ export function getProgramPortfolioState(programRoot, options = {}) {
     throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
   }
   const hydration = resolveHydrationMode(options);
+  const issuesMode = resolveIssuesMode(options);
   const { root, program } = readProgramManifestForPortfolio(programRoot);
   const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
@@ -612,7 +754,7 @@ export function getProgramPortfolioState(programRoot, options = {}) {
         workspaceName: displayName
       });
     }
-    return buildProgramWorkspaceRollup(entry, hydration);
+    return buildProgramWorkspaceRollup(entry, hydration, issuesMode);
   });
 
   return finalizeProgramPortfolioState(root, program, workspaceRollups, hydration);
@@ -630,6 +772,7 @@ export async function getProgramPortfolioStateAsync(programRoot, options = {}) {
     throw new TypeError('CRITICAL: programRoot must be a non-empty string.');
   }
   const hydration = resolveHydrationMode(options);
+  const issuesMode = resolveIssuesMode(options);
   const { root, program } = readProgramManifestForPortfolio(programRoot);
   const enrolled = Array.isArray(program.workspaces) ? program.workspaces : [];
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
@@ -650,7 +793,7 @@ export async function getProgramPortfolioStateAsync(programRoot, options = {}) {
       });
     }
     await new Promise((resolve) => setImmediate(resolve));
-    workspaceRollups.push(buildProgramWorkspaceRollup(entry, hydration));
+    workspaceRollups.push(buildProgramWorkspaceRollup(entry, hydration, issuesMode));
   }
 
   return finalizeProgramPortfolioState(root, program, workspaceRollups, hydration);

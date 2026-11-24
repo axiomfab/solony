@@ -35,6 +35,11 @@ import {
   updateSessionInline,
   setSessionAlertSilence,
   fetchGitHubIssues,
+  fetchMoreGitHubIssuesAsync,
+  getGitHubIssuesMeta,
+  getGitHubIssuesVersion,
+  paginateGitHubIssues,
+  enrichIssuesWithSessions,
   refreshGitHubIssuesInBackground,
   setGitHubIssueStateAsync,
   updateWorkspaceIssue,
@@ -133,13 +138,14 @@ function yieldEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function buildStateSnapshot(wsPath) {
+function buildStateSnapshot(wsPath, options = {}) {
+  const issuesMode = options.issuesMode === 'full' ? 'full' : 'summary';
   const modeInfo = detectWorkspaceMode(wsPath);
 
   if (modeInfo.mode === 'PROGRAM') {
     resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
     const modelCatalog = getModelCatalogForState();
-    const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background' });
+    const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background', issuesMode });
     const hydrationDetails = {
       git: Boolean(portfolio.hydrationDetails?.git),
       issues: Boolean(portfolio.hydrationDetails?.issues),
@@ -160,7 +166,7 @@ function buildStateSnapshot(wsPath) {
       // Non-fatal auto-resume scan error during state read
     }
     const modelCatalog = getModelCatalogForState();
-    const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background' });
+    const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background', issuesMode });
     const hydrationDetails = {
       git: Boolean(board.hydrationDetails?.git),
       issues: Boolean(board.hydrationDetails?.issues),
@@ -186,13 +192,16 @@ function buildStateSnapshot(wsPath) {
 }
 
 /**
- * Async state snapshot builder for `/api/state` (#137).
+ * Async state snapshot builder for `/api/state` (#137, #141).
  * Reports live stage progress into `loadingTracker` and yields between stages/workspaces
  * so concurrent `/api/loading-status` polls return real-time startup feedback.
+ * Uses `issuesMode: 'summary'` by default so large issue lists are decoupled from the 3s poll.
  * @param {string} wsPath
+ * @param {{ issuesMode?: 'summary' | 'full' }} [options={}]
  * @returns {Promise<object>}
  */
-async function buildStateSnapshotAsync(wsPath) {
+async function buildStateSnapshotAsync(wsPath, options = {}) {
+  const issuesMode = options.issuesMode === 'full' ? 'full' : 'summary';
   loadingTracker.begin(wsPath, {
     phase: 'detecting',
     step: 1,
@@ -218,6 +227,7 @@ async function buildStateSnapshotAsync(wsPath) {
 
     const portfolio = await getProgramPortfolioStateAsync(modeInfo.canonicalRoot, {
       hydration: 'background',
+      issuesMode,
       onProgress: (stage) => {
         const wsIdx = Number.isInteger(stage.workspaceIndex) ? stage.workspaceIndex : 1;
         loadingTracker.update(wsPath, {
@@ -272,6 +282,7 @@ async function buildStateSnapshotAsync(wsPath) {
 
     const board = getWorkspaceBoardState(modeInfo.canonicalRoot, {
       hydration: 'background',
+      issuesMode,
       onProgress: (stage) => {
         const step = stage.phase === 'issues' ? 3 : 2;
         loadingTracker.update(wsPath, {
@@ -322,7 +333,10 @@ async function buildStateSnapshotAsync(wsPath) {
 }
 
 app.api('/api/loading-status', (data) => loadingTracker.getStatus(resolveTargetWorkspace(data)), 'GET');
-app.api('/api/state', (data) => buildStateSnapshotAsync(resolveTargetWorkspace(data)), 'GET');
+app.api('/api/state', (data) => {
+  const includeIssues = data && (data.includeIssues === '1' || data.includeIssues === 'true' || data.includeIssues === true);
+  return buildStateSnapshotAsync(resolveTargetWorkspace(data), { issuesMode: includeIssues ? 'full' : 'summary' });
+}, 'GET');
 
 app.api('/api/init-workspace', (data) => {
   const wsPath = resolveTargetWorkspace(data);
@@ -642,13 +656,113 @@ app.api('/api/prepare-launch', async (data) => {
   }
 }, 'POST');
 
+function parseOptionalPositiveIntParam(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw).trim(), 10);
+  if (!Number.isInteger(parsed) || parsed < 1) return undefined;
+  return parsed;
+}
+
 app.api('/api/github-issues', async (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  if (data && (data.refresh === '1' || data.refresh === 'true' || data.refresh === true)) {
-    return refreshGitHubIssuesInBackground(canonicalRoot);
+  const wantsRefresh = Boolean(data && (data.refresh === '1' || data.refresh === 'true' || data.refresh === true));
+  const wantsPagination = Boolean(
+    data && (
+      data.paginated === '1' ||
+      data.paginated === 'true' ||
+      data.paginated === true ||
+      data.page !== undefined ||
+      data.openPage !== undefined ||
+      data.closedPage !== undefined ||
+      data.pageSize !== undefined ||
+      data.limit !== undefined ||
+      data.cursor !== undefined ||
+      data.section !== undefined
+    )
+  );
+
+  if (!wantsPagination) {
+    if (wantsRefresh) {
+      return refreshGitHubIssuesInBackground(canonicalRoot);
+    }
+    return fetchGitHubIssues(canonicalRoot);
   }
-  return fetchGitHubIssues(canonicalRoot);
+
+  if (wantsRefresh) {
+    await refreshGitHubIssuesInBackground(canonicalRoot);
+  }
+
+  let rawIssues = fetchGitHubIssues(canonicalRoot, { nonBlocking: false });
+  let meta = getGitHubIssuesMeta(canonicalRoot);
+  let version = getGitHubIssuesVersion(canonicalRoot);
+
+  const sectionRaw = typeof data.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
+  const section = sectionRaw === 'completed' ? 'closed' : sectionRaw;
+  const page = parseOptionalPositiveIntParam(data.page);
+  const openPage = parseOptionalPositiveIntParam(data.openPage);
+  const closedPage = parseOptionalPositiveIntParam(data.closedPage);
+  const pageSize = parseOptionalPositiveIntParam(data.pageSize !== undefined ? data.pageSize : data.limit);
+  const cursor = (typeof data.cursor === 'string' && data.cursor.trim()) ? data.cursor.trim() : undefined;
+  const upToPage = data.upToPage === '1' || data.upToPage === 'true' || data.upToPage === true;
+  const sort = data.sort === 'wave' ? 'wave' : 'default';
+
+  // If the user paginates beyond the currently cached window and GitHub has more remote pages, fetch on demand.
+  if ((section === 'open' || section === 'closed') && meta) {
+    const effectivePageSize = pageSize || 50;
+    const requestedEnd = cursor && /^o:(\d+)$/.test(cursor)
+      ? (Number.parseInt(cursor.slice(2), 10) + effectivePageSize)
+      : ((page || 1) * effectivePageSize);
+    const loadedCount = section === 'open' ? meta.loadedOpenCount : meta.loadedClosedCount;
+    const isTruncated = section === 'open' ? meta.openTruncated : meta.closedTruncated;
+    if (isTruncated && requestedEnd > loadedCount) {
+      const more = await fetchMoreGitHubIssuesAsync(canonicalRoot, { section });
+      rawIssues = more.issues;
+      meta = more.meta;
+      version = more.version;
+    }
+  }
+
+  let atomicProjects = [];
+  try {
+    const board = getWorkspaceBoardState(canonicalRoot, { hydration: 'background', issuesMode: 'summary' });
+    atomicProjects = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
+  } catch {
+    // Workspace may not be initialized yet
+  }
+
+  const paged = paginateGitHubIssues(rawIssues, {
+    section,
+    ...(page !== undefined ? { page } : {}),
+    ...(openPage !== undefined ? { openPage } : {}),
+    ...(closedPage !== undefined ? { closedPage } : {}),
+    ...(pageSize !== undefined ? { pageSize } : {}),
+    ...(cursor !== undefined ? { cursor } : {}),
+    upToPage,
+    sort,
+    meta,
+    version
+  });
+
+  if (paged.section === 'all') {
+    return {
+      ...paged,
+      open: {
+        ...paged.open,
+        items: enrichIssuesWithSessions(paged.open.items, atomicProjects)
+      },
+      closed: {
+        ...paged.closed,
+        items: enrichIssuesWithSessions(paged.closed.items, atomicProjects)
+      },
+      issues: enrichIssuesWithSessions(paged.issues, atomicProjects)
+    };
+  }
+
+  return {
+    ...paged,
+    items: enrichIssuesWithSessions(paged.items, atomicProjects)
+  };
 }, 'GET');
 
 // R23 (#53) & #128: Worker-card & Issues-tab status transitions — close (Done/Canceled) / reopen GitHub issues.
