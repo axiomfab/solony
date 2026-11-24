@@ -19,6 +19,7 @@
     ? window.SolonyCards.resolveInitialIssuesViewState(storageRef)
     : { viewId: 'all', query: '' };
   let issuesSearchDraft = issuesViewState.query || '';
+  let issuesFiltersExpanded = false;
   let issuesSearchDebounceTimer = null;
   let isSearchingIssues = false;
   let latestIssuesSearchSeq = 0;
@@ -446,6 +447,7 @@
       + '|' + (isSearchingIssues ? '1' : '0')
       + '|' + (issuesViewState.viewId || 'all')
       + '|' + issuesSearchDraft
+      + '|' + (issuesFiltersExpanded ? '1' : '0')
       + '|' + [...pendingIssueNumbers.keys()].join(',')
       + '|' + [...pendingIssueStateNums].sort().join(',')
       + '|' + [...pendingIssueUpdateNums].sort().join(',')
@@ -1048,7 +1050,7 @@
       const issuesList = getEffectiveWorkspaceIssues(ws);
       const issuesPagination = getEffectiveIssuesPagination();
       const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
-      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+      const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
       const reconciled = reconcileIssuesPanel(document, panelHtml);
       if (reconciled) {
         syncWorkspaceTabsNav();
@@ -1082,7 +1084,7 @@
     const isServerApplied = Boolean(issuesTabState.loaded && issuesTabState.appliedQuery === issuesSearchDraft.trim() && (ws.issuesDecoupled === true || issuesTabState.serverAppliedSearch));
 
     const tabsHtml = renderWorkspaceTabs(activeTab, { issuesCount, workersCount, hasActiveWorking });
-    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
+    const panelHtml = renderWorkspaceTabPanel(currentState, { activeTab, scratchExpanded, expandedIssues, pendingIssueNumbers, pendingIssueStateNums, pendingIssueUpdateNums, openIssuePickerKey, isRefreshingIssues: isRefreshingIssuesTab, isLoadingIssuesInitial: issuesTabState.isLoadingInitial, isSearchingIssues, issuesSearchQuery: issuesSearchDraft, activeIssueViewId: issuesViewState.viewId, issuesSearchServerApplied: isServerApplied, issuesFiltersExpanded, issuesList, issuesPagination, openGitDropdownId, openOverflowMenuId, pendingGitIds, pendingGitActions, pendingArchiveIds, gitActionErrors, archiveProgressMap, archiveActionErrors, minimizedCardIds, availableModels: currentState.availableModels || [], sortMode: workersSortMode, issuesSortMode, issuesSections: issuesSectionState });
     main.innerHTML = `${tabsHtml}${panelHtml}`;
     if (typeof syncBlinkPhase === 'function') syncBlinkPhase(main);
     if (activeTab === 'workers') applyMasonryLayout();
@@ -1156,6 +1158,39 @@
         if (secKey) loadMoreIssuesSection(secKey);
       };
     });
+
+    function setIssuesFiltersExpanded(expanded, { focusInput = false } = {}) {
+      issuesFiltersExpanded = Boolean(expanded);
+      render(true);
+      if (issuesFiltersExpanded && focusInput) {
+        const input = document.getElementById('inp-issues-search');
+        if (input && typeof input.focus === 'function') {
+          input.focus();
+          if (input.value && typeof input.setSelectionRange === 'function') {
+            const len = input.value.length;
+            input.setSelectionRange(len, len);
+          }
+        }
+      }
+    }
+
+    const toggleIssuesFiltersBtn = document.getElementById('btn-toggle-issues-filters');
+    if (toggleIssuesFiltersBtn) {
+      toggleIssuesFiltersBtn.onclick = (e) => {
+        e.stopPropagation();
+        const nextExpanded = !issuesFiltersExpanded;
+        setIssuesFiltersExpanded(nextExpanded, { focusInput: nextExpanded });
+      };
+    }
+
+    const clearActiveFilterChipBtn = document.getElementById('btn-clear-active-issue-filter');
+    if (clearActiveFilterChipBtn) {
+      clearActiveFilterChipBtn.onclick = (e) => {
+        e.stopPropagation();
+        issuesSearchDraft = '';
+        commitIssuesSearchAndSync('all', '');
+      };
+    }
 
     function commitIssuesSearchAndSync(nextViewId, nextQuery) {
       if (issuesSearchDebounceTimer) {
@@ -1235,11 +1270,14 @@
             ? resolveActiveIssueViewId(allViews, null, issuesSearchDraft)
             : null;
           commitIssuesSearchAndSync(matchedViewId || 'all', issuesSearchDraft);
-        } else if (e.key === 'Escape' && issuesSearchDraft) {
+        } else if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
-          issuesSearchDraft = '';
-          commitIssuesSearchAndSync('all', '');
+          if (typeof issuesSearchInput.blur === 'function') {
+            issuesSearchInput.blur();
+          }
+          issuesFiltersExpanded = false;
+          render(true);
         }
       };
     }
@@ -2514,9 +2552,41 @@
     }
   });
 
+  function isTypingInEditableTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return Boolean(target.isContentEditable);
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && openIssuePickerKey) {
       openIssuePickerKey = null;
+      render(true);
+      return;
+    }
+    if (activeModalAction || currentState?.mode !== 'WORKSPACE' || activeTab !== 'issues') {
+      return;
+    }
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingInEditableTarget(e.target)) {
+      e.preventDefault();
+      issuesFiltersExpanded = true;
+      render(true);
+      const input = document.getElementById('inp-issues-search');
+      if (input && typeof input.focus === 'function') {
+        input.focus();
+        if (input.value && typeof input.setSelectionRange === 'function') {
+          const len = input.value.length;
+          input.setSelectionRange(len, len);
+        }
+      }
+    } else if (e.key === 'Escape' && issuesFiltersExpanded) {
+      e.preventDefault();
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.id === 'inp-issues-search' && typeof activeEl.blur === 'function') {
+        activeEl.blur();
+      }
+      issuesFiltersExpanded = false;
       render(true);
     }
   });

@@ -946,6 +946,55 @@
     `.trim();
   }
 
+  /**
+   * Renders a compact removable active-filter chip in the Issues header toolbar
+   * when the Saved Views / Search drawer is collapsed and a non-default filter is active (#146).
+   * @param {{
+   *   searchQuery?: string,
+   *   activeView?: { id: string, name: string, query?: string }|null,
+   *   isExpanded?: boolean
+   * }} [opts={}]
+   * @returns {string}
+   */
+  function renderIssuesActiveFilterChip(opts = {}) {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new TypeError('CRITICAL: opts must be a non-null plain object.');
+    }
+    if (opts.searchQuery !== undefined && typeof opts.searchQuery !== 'string') {
+      throw new TypeError('CRITICAL: opts.searchQuery must be a string when provided.');
+    }
+    if (opts.isExpanded !== undefined && typeof opts.isExpanded !== 'boolean') {
+      throw new TypeError('CRITICAL: opts.isExpanded must be a boolean when provided.');
+    }
+    if (opts.activeView !== undefined && opts.activeView !== null && (typeof opts.activeView !== 'object' || Array.isArray(opts.activeView))) {
+      throw new TypeError('CRITICAL: opts.activeView must be null, undefined, or a plain object.');
+    }
+
+    const isExpanded = Boolean(opts.isExpanded);
+    const trimmedQuery = typeof opts.searchQuery === 'string' ? opts.searchQuery.trim() : '';
+    if (isExpanded || !trimmedQuery) {
+      return '';
+    }
+
+    const activeView = opts.activeView && typeof opts.activeView.name === 'string' && opts.activeView.id !== 'all'
+      ? opts.activeView
+      : null;
+    const rawLabel = activeView
+      ? activeView.name.trim()
+      : `search: "${trimmedQuery}"`;
+    const displayLabel = rawLabel.length > 28 ? `${rawLabel.slice(0, 27)}…` : rawLabel;
+    const fullTitle = activeView
+      ? `Active view: ${activeView.name} (${trimmedQuery})`
+      : `Active search: ${trimmedQuery}`;
+
+    return `
+      <span class="issues-active-filter-chip" data-issues-active-filter-chip="true" title="${escapeHtml(fullTitle)}">
+        <span class="issues-active-filter-chip-label">${escapeHtml(displayLabel)}</span>
+        <button type="button" class="issues-active-filter-chip-clear" id="btn-clear-active-issue-filter" aria-label="Clear active issue filter" title="Clear active filter">×</button>
+      </span>
+    `.trim();
+  }
+
   function extractInlineBundleTagUi(rawText) {
     if (typeof rawText !== 'string') {
       throw new TypeError('CRITICAL: rawText must be a string.');
@@ -4606,6 +4655,10 @@
           throw new TypeError('CRITICAL: viewOpts.issuesSections must be a non-null plain object.');
         }
       }
+      if (viewOpts.issuesFiltersExpanded !== undefined && viewOpts.issuesFiltersExpanded !== null && typeof viewOpts.issuesFiltersExpanded !== 'boolean') {
+        throw new TypeError('CRITICAL: viewOpts.issuesFiltersExpanded must be a boolean when provided.');
+      }
+      const issuesFiltersExpanded = Boolean(viewOpts.issuesFiltersExpanded);
       const issuesSections = viewOpts.issuesSections || {};
       const rawSearchQuery = typeof viewOpts.issuesSearchQuery === 'string' ? viewOpts.issuesSearchQuery : '';
       const trimmedSearchQuery = rawSearchQuery.trim();
@@ -4729,6 +4782,15 @@
         isSearching: isSearchingIssues,
         canSaveView
       });
+      const activeViewObj = resolvedActiveViewId
+        ? allIssueViews.find((v) => v.id === resolvedActiveViewId) || null
+        : null;
+      const hasCollapsedActiveFilter = !issuesFiltersExpanded && isSearchActive;
+      const activeFilterChipHtml = renderIssuesActiveFilterChip({
+        searchQuery: effectiveSearchQuery,
+        activeView: activeViewObj,
+        isExpanded: issuesFiltersExpanded
+      });
 
       const openSectionHtml = renderIssuesSection({
         sectionKey: 'open',
@@ -4774,12 +4836,14 @@
                 <h4 class="section-title">${isSearchActive ? `Matching Issues (${headerTotalCount})` : `Issues (${headerTotalCount})`}</h4>
                 ${repoHintHtml}
               </div>
-              <div class="header-actions-row" style="display:flex;align-items:center;gap:8px">
+              <div class="header-actions-row issues-header-actions">
+                ${activeFilterChipHtml}
+                <button type="button" class="btn btn-ghost issues-filter-toggle-btn${issuesFiltersExpanded ? ' is-expanded' : ''}${hasCollapsedActiveFilter ? ' has-active-filter' : ''}" id="btn-toggle-issues-filters" aria-expanded="${issuesFiltersExpanded ? 'true' : 'false'}" aria-label="Toggle search and saved views (/)" title="Search &amp; Saved Views (/)">${SEARCH_SVG}${hasCollapsedActiveFilter ? '<span class="issues-filter-active-dot" aria-hidden="true"></span>' : ''}</button>
                 ${renderIssuesSortSelect(issuesSortMode)}
                 <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh GitHub issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
               </div>
             </div>
-            <div class="issues-toolbar-stack">
+            <div class="issues-toolbar-stack${issuesFiltersExpanded ? '' : ' is-collapsed'}"${issuesFiltersExpanded ? '' : ' hidden aria-hidden="true"'}>
               ${savedViewsHtml}
               ${searchBarHtml}
             </div>
@@ -5427,6 +5491,7 @@
     filterIssuesForUi,
     renderIssueSavedViewsBar,
     renderIssuesSearchBar,
+    renderIssuesActiveFilterChip,
     resolveEffectiveIssueWave,
     resolveEffectiveIssueRecommendedModel,
     resolveEffectiveIssueBundle,

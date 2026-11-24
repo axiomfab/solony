@@ -512,6 +512,38 @@
         existingRefresh.disabled = Boolean(freshRefresh.disabled || (typeof freshRefresh.hasAttribute === 'function' && freshRefresh.hasAttribute('disabled')));
       }
 
+      const existingToggleBtn = existingPanel.querySelector('#btn-toggle-issues-filters');
+      const freshToggleBtn = freshPanel.querySelector('#btn-toggle-issues-filters');
+      if (existingToggleBtn && freshToggleBtn) {
+        syncElementAttributes(existingToggleBtn, freshToggleBtn);
+        if (existingToggleBtn.innerHTML !== freshToggleBtn.innerHTML) {
+          existingToggleBtn.innerHTML = freshToggleBtn.innerHTML;
+        }
+      }
+
+      const existingHeaderActions = existingPanel.querySelector('.issues-header-actions');
+      const freshHeaderActions = freshPanel.querySelector('.issues-header-actions');
+      if (existingHeaderActions && freshHeaderActions) {
+        const existingChip = existingHeaderActions.querySelector('[data-issues-active-filter-chip]');
+        const freshChip = freshHeaderActions.querySelector('[data-issues-active-filter-chip]');
+        if (existingChip && freshChip) {
+          syncElementAttributes(existingChip, freshChip);
+          if (existingChip.innerHTML !== freshChip.innerHTML) {
+            existingChip.innerHTML = freshChip.innerHTML;
+          }
+        } else if (!existingChip && freshChip && existingToggleBtn && typeof existingHeaderActions.insertBefore === 'function') {
+          existingHeaderActions.insertBefore(freshChip, existingToggleBtn);
+        } else if (existingChip && !freshChip && typeof existingHeaderActions.removeChild === 'function') {
+          existingHeaderActions.removeChild(existingChip);
+        }
+      }
+
+      const existingToolbarStack = existingPanel.querySelector('.issues-toolbar-stack');
+      const freshToolbarStack = freshPanel.querySelector('.issues-toolbar-stack');
+      if (existingToolbarStack && freshToolbarStack) {
+        syncElementAttributes(existingToolbarStack, freshToolbarStack);
+      }
+
       const existingViewsBar = existingPanel.querySelector('[data-issues-views-bar]');
       const freshViewsBar = freshPanel.querySelector('[data-issues-views-bar]');
       if (existingViewsBar && freshViewsBar && existingViewsBar.innerHTML !== freshViewsBar.innerHTML) {
