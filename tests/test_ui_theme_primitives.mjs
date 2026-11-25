@@ -439,6 +439,16 @@ test('SolonyTooltip & SolonyToast (#152) - Happy Path & Failure Paths', () => {
   assert.equal(tipEl.classList.contains('hidden'), false);
   docListeners.get('keydown')({ key: 'Escape' });
   assert.equal(tipEl.classList.contains('hidden'), true);
+
+  // #155: Suppresses delegated tooltip when trigger has aria-expanded="true" or is inside .is-open
+  targetBtn.setAttribute('aria-expanded', 'true');
+  docListeners.get('focusin')({ target: targetBtn });
+  assert.equal(tipEl.classList.contains('hidden'), true);
+  targetBtn.setAttribute('aria-expanded', 'false');
+  targetBtn.classList.add('is-open');
+  docListeners.get('focusin')({ target: targetBtn });
+  assert.equal(tipEl.classList.contains('hidden'), true);
+  targetBtn.classList.remove('is-open');
   unmountTips();
 
   // Error toast with Retry & Dismiss

@@ -355,6 +355,14 @@
       if (!startEl || typeof startEl.closest !== 'function') return null;
       const el = startEl.closest('[data-sol-tooltip], [title]');
       if (!el) return null;
+      const isAriaExpanded = typeof el.getAttribute === 'function' && el.getAttribute('aria-expanded') === 'true';
+      const openHost = typeof el.closest === 'function' ? el.closest('.is-open') : null;
+      const isInOpenPopover = Boolean(
+        openHost && openHost.classList && typeof openHost.classList.contains === 'function' && openHost.classList.contains('is-open')
+      );
+      if (isAriaExpanded || isInOpenPopover) {
+        return null;
+      }
       const nativeTitle = typeof el.getAttribute === 'function' ? el.getAttribute('title') : '';
       if (nativeTitle && nativeTitle.trim()) {
         const clean = nativeTitle.trim();

@@ -1735,6 +1735,9 @@
         gitHoverOpenTimer = setTimeout(() => {
           gitHoverOpenTimer = null;
           if (pendingGitIds.has(convId)) return;
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.hideTooltip === 'function') {
+            window.SolonyPrimitives.hideTooltip(document);
+          }
           openOverflowMenuId = null;
           openGitDropdownId = convId;
           maybeRefreshMissingIssues(convId, wrap);

@@ -1917,7 +1917,7 @@
     return `
       <div class="overflow-menu-wrap chat-alert-split-wrap${silenced ? ' is-waiting-silenced' : ' is-waiting-user'}${isMenuOpen ? ' is-open' : ''}" data-overflow-wrap="${escapeHtml(menuId)}">
         <button class="${chatBtnCls}" data-open-chat="${escapeHtml(convId)}" title="${escapeHtml(chatTitle)}">${chatIconHtml}</button>
-        <button type="button" class="icon-btn overflow-btn chat-alert-chevron-btn${silenced ? ' is-waiting-silenced' : ''}${isMenuOpen ? ' active' : ''}" data-overflow-toggle="${escapeHtml(menuId)}" aria-label="Silence waiting alert" title="${silenced ? escapeHtml(statusCaption) : 'Silence alert'}">${CHEVRON_DOWN_SVG}</button>
+        <button type="button" class="icon-btn overflow-btn chat-alert-chevron-btn${silenced ? ' is-waiting-silenced' : ''}${isMenuOpen ? ' active' : ''}" data-overflow-toggle="${escapeHtml(menuId)}" aria-label="Silence waiting alert"${isMenuOpen ? '' : ` title="${silenced ? escapeHtml(statusCaption) : 'Silence alert'}"`}>${CHEVRON_DOWN_SVG}</button>
         <div class="overflow-menu-dropdown silence-menu-dropdown${isMenuOpen ? '' : ' hidden'}" data-overflow-menu="${escapeHtml(menuId)}" role="menu">
           ${headerAndUnsilenceHtml}
           <button type="button" class="overflow-menu-item" role="menuitem" data-silence-session="${escapeHtml(convId)}" data-silence-duration="1d"><span>For 1 day</span></button>
@@ -3140,9 +3140,13 @@
       ? `<div class="git-loading-status${opensDownCls}" role="status" aria-live="polite"><span class="git-loading-status-dot" aria-hidden="true"></span><span>${escapeHtml(loadingAction)}</span></div>`
       : '';
 
+    const chipTitleOrAriaAttr = isLoading
+      ? ` title="${escapeHtml(tooltip)}"`
+      : ` aria-label="${escapeHtml(tooltip)}"`;
+
     return `
       <div class="git-chip-wrap${effectiveOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(convId)}"${wrapTitleAttr}>
-        <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''} title="${escapeHtml(tooltip)}">
+        <button type="button" class="git-status-chip ${chipTone}${hasError ? ' has-error' : ''}${isLoading ? ' is-loading' : ''}${isResolvingConflict ? ' is-resolving-conflict' : ''}" data-git-chip-toggle="${escapeHtml(convId)}" ${isLoading ? 'disabled' : ''}${chipTitleOrAriaAttr}>
           ${pillLabelHtml}
           ${rightIndicatorHtml}
         </button>
@@ -3289,7 +3293,7 @@
           <div class="card-top-actions">
             ${chatControlHtml}
             <div class="overflow-menu-wrap${isOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="sess:${escapeHtml(s.conversationId)}">
-              <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}${isStalled ? ' is-stalled-btn' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions" title="Worker actions">⋯</button>
+              <button type="button" class="icon-btn overflow-btn${isOverflowOpen ? ' active' : ''}${isStalled ? ' is-stalled-btn' : ''}" data-overflow-toggle="sess:${escapeHtml(s.conversationId)}" aria-label="More worker actions"${isOverflowOpen ? '' : ' title="Worker actions"'}>⋯</button>
               <div class="overflow-menu-dropdown${isOverflowOpen ? '' : ' hidden'}" data-overflow-menu="sess:${escapeHtml(s.conversationId)}" role="menu">
                 <button type="button" class="overflow-menu-item" role="menuitem" data-toggle-minimize-card="${escapeHtml(s.conversationId)}">${isMinimized ? MAXIMIZE_SVG : MINIMIZE_SVG}<span>${isMinimized ? 'Maximize card' : 'Minimize card'}</span></button>
                 <button type="button" class="overflow-menu-item" role="menuitem" data-edit-session="${escapeHtml(s.conversationId)}">${EDIT_SVG}<span>Edit worker details</span></button>
@@ -3521,7 +3525,7 @@
 
     return `
       <span class="issue-inline-picker-wrap issue-priority-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="priority:${issueNumber}">
-        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn ${cls}${isPending ? ' is-loading' : ''}" data-issue-priority="${norm}" data-issue-priority-toggle="${issueNumber}" title="${escapeHtml(triggerTitle)}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(ariaLabel)}" ${isPending ? 'disabled' : ''}>${labelText}</button>
+        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn ${cls}${isPending ? ' is-loading' : ''}" data-issue-priority="${norm}" data-issue-priority-toggle="${issueNumber}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(ariaLabel)}" ${isPending ? 'disabled' : ''}>${labelText}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -3693,7 +3697,7 @@
 
     return `
       <span class="issue-inline-picker-wrap issue-model-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="model:${issueNumber}">
-        <button type="button" class="issue-model-picker-btn${isPending ? ' is-loading' : ''}" data-issue-model-toggle="${issueNumber}" title="${escapeHtml(triggerTitle)}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${iconHtml}</button>
+        <button type="button" class="issue-model-picker-btn${isPending ? ' is-loading' : ''}" data-issue-model-toggle="${issueNumber}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${iconHtml}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -4681,7 +4685,7 @@
 
     return `
       <span class="issue-inline-picker-wrap issue-status-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="status:${num}">
-        <button type="button" class="issue-status-btn is-${status}${isPending ? ' is-loading' : ''}" data-issue-status-toggle="${num}" data-issue-visual-status="${status}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" title="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${isPending ? LOADER_HTML : renderIssueStatusIconSvg(status)}</button>
+        <button type="button" class="issue-status-btn is-${status}${isPending ? ' is-loading' : ''}" data-issue-status-toggle="${num}" data-issue-visual-status="${status}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} ${isPending ? 'disabled' : ''}>${isPending ? LOADER_HTML : renderIssueStatusIconSvg(status)}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -5514,7 +5518,7 @@
 
     const wsOverflowHtml = `
       <div class="overflow-menu-wrap${isWsOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="ws:${escapeHtml(wsId)}">
-        <button type="button" class="icon-btn overflow-btn${isWsOverflowOpen ? ' active' : ''}" data-overflow-toggle="ws:${escapeHtml(wsId)}" aria-label="Workspace actions" title="Workspace actions">⋯</button>
+        <button type="button" class="icon-btn overflow-btn${isWsOverflowOpen ? ' active' : ''}" data-overflow-toggle="ws:${escapeHtml(wsId)}" aria-label="Workspace actions"${isWsOverflowOpen ? '' : ' title="Workspace actions"'}>⋯</button>
         <div class="overflow-menu-dropdown${isWsOverflowOpen ? '' : ' hidden'}" data-overflow-menu="ws:${escapeHtml(wsId)}" role="menu">
           <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-program-remove-ws="${escapeHtml(wsId)}"><span>Remove workspace from Program HQ</span></button>
         </div>

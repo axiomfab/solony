@@ -245,10 +245,11 @@ test('renderGitStatusChip - Happy Path: renders consolidated Git status chip and
   assert.match(errorChipHtml, /data-resolve-conflict="sess-r10-ahead"/);
   assert.match(errorChipHtml, /Ask Worker to Resolve &amp; Merge/);
   assert.doesNotMatch(aheadCleanChipHtml, /data-resolve-conflict=/);
-  // Issue #25: Git button turns red with tone-error, error dot, and error tooltip
+  // Issue #25 & #155: Git button turns red with tone-error, error dot, and aria-label (no redundant title on hover-popover chip)
   assert.match(errorChipHtml, /class="git-status-chip tone-error has-error/);
   assert.match(errorChipHtml, /class="git-chip-error-dot"/);
-  assert.match(errorChipHtml, /title="Git error: Merge of feat\/r3 into main failed and was aborted"/);
+  assert.match(errorChipHtml, /aria-label="Git error: Merge of feat\/r3 into main failed and was aborted"/);
+  assert.doesNotMatch(errorChipHtml, /<button[^>]*data-git-chip-toggle[^>]*title=/);
 });
 
 test('renderGitStatusChip - Failure Path 1 & 2: invalid target or options throws TypeError', () => {
@@ -2160,10 +2161,11 @@ test('Completed worker card remains green on git merge conflict and localizes er
   assert.doesNotMatch(cardHtml, /icon-btn[^>]*is-stalled-btn/);
   assert.doesNotMatch(cardHtml, /card-narrative is-stalled/);
 
-  // 3. Git chip button alone turns red with error dot and error tooltip
+  // 3. Git chip button alone turns red with error dot and error aria-label (no redundant title on hover-popover chip)
   assert.match(cardHtml, /class="git-status-chip tone-error has-error/);
   assert.match(cardHtml, /class="git-chip-error-dot"/);
-  assert.match(cardHtml, /title="Git error: Merge conflict in src\/core\/index\.mjs: Automatic merge failed"/);
+  assert.match(cardHtml, /aria-label="Git error: Merge conflict in src\/core\/index\.mjs: Automatic merge failed"/);
+  assert.doesNotMatch(cardHtml, /<button[^>]*data-git-chip-toggle[^>]*title=/);
 });
 
 test('Positive narrative phrases with conflict do not trigger BLOCKED (#25) - Happy Path', () => {
@@ -3747,13 +3749,15 @@ test('R15.2 (#44) renderGitChipIcon & renderGitStatusChip - Happy Path: differen
   assert.match(prunedIcon, /git-icon-repo/);
   assert.match(prunedIcon, /data-git-icon="canonical"/);
 
-  // Preserve status tones & tooltips on renderGitStatusChip and renderSessionCard
+  // Preserve status tones & aria-labels on renderGitStatusChip and renderSessionCard (without redundant title)
   const wtAheadCard = renderSessionCard(worktreeSess, false, {});
-  assert.match(wtAheadCard, /class="git-status-chip tone-ahead"[^>]*title="Isolated Git Worktree: C:\/repo\/\.solony\/worktrees\/r15"/);
+  assert.match(wtAheadCard, /class="git-status-chip tone-ahead"[^>]*aria-label="Isolated Git Worktree: C:\/repo\/\.solony\/worktrees\/r15"/);
+  assert.doesNotMatch(wtAheadCard, /class="git-status-chip tone-ahead"[^>]*title=/);
   assert.match(wtAheadCard, /<span class="git-chip-branch"><svg[^>]*data-git-icon="worktree"[^>]*>.*<\/svg><span>Git<\/span><\/span>/);
 
   const canonicalCleanCard = renderSessionCard(canonicalSess, false, {});
-  assert.match(canonicalCleanCard, /class="git-status-chip tone-clean"[^>]*title="Git branch: main"/);
+  assert.match(canonicalCleanCard, /class="git-status-chip tone-clean"[^>]*aria-label="Git branch: main"/);
+  assert.doesNotMatch(canonicalCleanCard, /class="git-status-chip tone-clean"[^>]*title=/);
   assert.match(canonicalCleanCard, /<span class="git-chip-branch"><svg[^>]*data-git-icon="canonical"[^>]*>.*<\/svg><span>Git<\/span><\/span>/);
 
   const toneVariants = [
@@ -7278,4 +7282,74 @@ test('Bundle layers icon collapse/expand toggle & fanned-to-dense animation (#15
   assert.throws(() => persistCollapsedIssueBundles(null, new Set(), /** @type {any} */ (456)), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderIssueBundleRow(bundleGroup, { collapsedIssueBundles: /** @type {any} */ (['ui-polish']) }), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderWorkspaceTabPanel({ workspace: { name: 'Solony', issues: [] } }, { activeTab: 'issues', scratchExpanded: false, collapsedIssueBundles: /** @type {any} */ ('bad') }), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+test('UI Bug (#155): suppresses redundant native title tooltips on hover-opened and open click-opened popover triggers', () => {
+  const { renderIssueRow } = globalThis.SolonyCards;
+  const sampleIssue = {
+    number: 155,
+    title: 'Suppress redundant native tooltips',
+    state: 'OPEN',
+    labels: ['bug', 'P1', 'model:hydrogen'],
+    priority: 'P1',
+    model: 'hydrogen'
+  };
+  const models = [{ id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }];
+
+  // 1. Click-opened issue pickers: keep title at rest, suppress title while open
+  const statusClosed = renderIssueRow(sampleIssue, { availableModels: models, openIssuePickerKey: null });
+  assert.match(statusClosed, /data-issue-status-toggle="155"[^>]*title="/);
+  assert.match(statusClosed, /data-issue-priority-toggle="155"[^>]*title="/);
+  assert.match(statusClosed, /data-issue-model-toggle="155"[^>]*title="/);
+
+  const statusOpen = renderIssueRow(sampleIssue, { availableModels: models, openIssuePickerKey: 'status:155' });
+  assert.doesNotMatch(statusOpen, /data-issue-status-toggle="155"[^>]*title=/);
+  assert.match(statusOpen, /data-issue-status-toggle="155"[^>]*aria-expanded="true"/);
+
+  const priorityOpen = renderIssueRow(sampleIssue, { availableModels: models, openIssuePickerKey: 'priority:155' });
+  assert.doesNotMatch(priorityOpen, /data-issue-priority-toggle="155"[^>]*title=/);
+  assert.match(priorityOpen, /data-issue-priority-toggle="155"[^>]*aria-expanded="true"/);
+
+  const modelOpen = renderIssueRow(sampleIssue, { availableModels: models, openIssuePickerKey: 'model:155' });
+  assert.doesNotMatch(modelOpen, /data-issue-model-toggle="155"[^>]*title=/);
+  assert.match(modelOpen, /data-issue-model-toggle="155"[^>]*aria-expanded="true"/);
+
+  // 2. Worker card overflow & silence-alert chevron: keep title at rest, suppress while open
+  const waitingSess = {
+    conversationId: 'sess-155',
+    title: 'Worker 155',
+    status: 'WAITING_FOR_USER',
+    isWaitingForUser: true,
+    isLinkedWorktree: true,
+    worktreePath: 'C:/repo/.solony/worktrees/155',
+    git: { branch: 'feat/155', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  const cardClosed = renderSessionCard(waitingSess, false, {});
+  assert.match(cardClosed, /data-overflow-toggle="sess:sess-155"[^>]*title="Worker actions"/);
+  assert.match(cardClosed, /data-overflow-toggle="silence:sess-155"[^>]*title="Silence alert"/);
+  assert.doesNotMatch(cardClosed, /data-git-chip-toggle="sess-155"[^>]*title=/);
+
+  const cardOverflowOpen = renderSessionCard(waitingSess, false, { openOverflowMenuId: 'sess:sess-155' });
+  assert.doesNotMatch(cardOverflowOpen, /data-overflow-toggle="sess:sess-155"[^>]*title=/);
+
+  const cardSilenceOpen = renderSessionCard(waitingSess, false, { openOverflowMenuId: 'silence:sess-155' });
+  assert.doesNotMatch(cardSilenceOpen, /data-overflow-toggle="silence:sess-155"[^>]*title=/);
+
+  // 3. Program workspace header overflow: keep title at rest, suppress while open
+  const portfolioState = {
+    mode: 'PROGRAM',
+    program: { name: 'Program' },
+    workspaces: [{
+      workspaceId: 'ws-155',
+      name: 'Solony',
+      path: 'C:/repo/solony',
+      board: { atomicProjects: [waitingSess], scratchSessions: [], issues: [sampleIssue] }
+    }],
+    availableModels: models
+  };
+  const wsClosedHtml = renderProgramPortfolioPanel(portfolioState, { openOverflowMenuId: null });
+  assert.match(wsClosedHtml, /data-overflow-toggle="ws:ws-155"[^>]*title="Workspace actions"/);
+
+  const wsOpenHtml = renderProgramPortfolioPanel(portfolioState, { openOverflowMenuId: 'ws:ws-155' });
+  assert.doesNotMatch(wsOpenHtml, /data-overflow-toggle="ws:ws-155"[^>]*title=/);
 });
