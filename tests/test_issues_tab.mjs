@@ -1209,7 +1209,7 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
   const blinkKeyframesBlock = css.match(/@keyframes solony-sparkle-opacity-blink\s*\{[\s\S]*?\r?\n\}/);
   assert.ok(blinkKeyframesBlock, 'Expected @keyframes solony-sparkle-opacity-blink');
-  assert.match(blinkKeyframesBlock[0], /opacity:\s*1;[\s\S]*opacity:\s*0\.35;/);
+  assert.match(blinkKeyframesBlock[0], /opacity:\s*1;[\s\S]*opacity:\s*0\.3[58];/);
   assert.doesNotMatch(blinkKeyframesBlock[0], /transform:/, 'Sparkle blink must be stationary (no transform)');
   assert.match(css, /\.roadmap-model-icon\.is-default\s*\{/);
   assert.match(css, /\.roadmap-model-icon\.is-working\s*\{[^}]*animation:\s*solony-sparkle-opacity-blink/s);
@@ -1409,14 +1409,14 @@ test('Completed Issue AI Sparkle & Progress Ring (#125) - Happy Path: dark green
   assert.match(completedRingHtml, /class="issue-progress-ring is-completed"/);
   assert.match(completedRingHtml, /stroke-width="3\.5"/);
 
-  // 4. CSS defines calm dark green colors matching worker card (.tone-completed: #15803d / #166534) without animation (#143)
+  // 4. CSS defines calm muted-green completed state (--sol-status-completed) without animation (#143, #152)
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.active-worker-sparkle\.is-completed\s*\{[^}]*color:\s*#15803d;/s);
+  assert.match(css, /\.active-worker-sparkle\.is-completed\s*\{[^}]*color:\s*var\(--sol-status-completed\);/s);
   assert.doesNotMatch(
     css.match(/\.active-worker-sparkle\.is-completed\s*\{[^}]*\}/s)?.[0] || '',
     /animation:/
   );
-  assert.match(css, /\.issue-progress-ring\.is-completed\s+\.issue-progress-ring-fill\s*\{[^}]*stroke:\s*#166534;/s);
+  assert.match(css, /\.issue-progress-ring\.is-completed\s+\.issue-progress-ring-fill\s*\{[^}]*stroke:\s*var\(--sol-status-completed\);/s);
 });
 
 test('Completed Issue AI Sparkle & Progress Ring (#125) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
@@ -1686,7 +1686,7 @@ test('Inline Picker Popover Overflow & Z-Index Stacking (#130) - Happy Path: .ro
   assert.match(css, /\.roadmap-section:has\(\.has-open-picker\)/);
   assert.match(css, /\.roadmap-list:has\(\.has-open-picker\)/);
   assert.match(css, /\.roadmap-group:has\(\.has-open-picker\)/);
-  assert.match(css, /\.issue-row\.has-open-picker,\s*\.issue-subrow\.has-open-picker\s*\{[^}]*z-index:\s*40\s*;/);
+  assert.match(css, /\.issue-row\.has-open-picker,\s*\.issue-subrow\.has-open-picker\s*\{[^}]*z-index:\s*(?:40|var\(--sol-z-popover\))\s*;/);
 
   // Single-row issues list renders .has-open-picker inside .roadmap-list for both priority and model pickers
   const priorityPanel = renderIssuesSection({
