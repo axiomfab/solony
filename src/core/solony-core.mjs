@@ -279,3 +279,13 @@ export {
   sortBoardCards,
   sortSessionsStably
 } from './card-ordering.mjs';
+
+export {
+  BUILT_IN_AGY_THEMES,
+  ONYX_HOST_TOKENS,
+  parseCssColor,
+  computeRelativeLuminance,
+  normalizeHostFontSize,
+  resolveHostTheme,
+  formatInitialThemeBootScript
+} from './host-theme.mjs';

@@ -59,6 +59,8 @@ import {
   executeAgentApiGetConversationMetadataAsync,
   buildLaunchRequestSignature,
   createPreparedLaunchRegistry,
+  resolveHostTheme,
+  formatInitialThemeBootScript,
   writeJsonAtomic
 } from '../../src/core/solony-core.mjs';
 
@@ -87,6 +89,9 @@ const NO_CACHE_HEADERS = {
 };
 
 app.page('/', () => new Response(readLocal('ui/index.html'), { contentType: 'text/html; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/theme-init.js', () => new Response(formatInitialThemeBootScript(resolveHostTheme()), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/theme-bridge.js', () => new Response(readLocal('ui/theme-bridge.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
+app.page('/ui/primitives.js', () => new Response(readLocal('ui/primitives.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/sortable.min.js', () => new Response(readLocal('ui/sortable.min.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/chip-popovers.js', () => new Response(readLocal('ui/chip-popovers.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.page('/ui/chip-picker.js', () => new Response(readLocal('ui/chip-picker.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
@@ -98,6 +103,7 @@ app.page('/ui/drag-drop.js', () => new Response(readLocal('ui/drag-drop.js'), { 
 app.page('/ui/app.js', () => new Response(readLocal('ui/app.js'), { contentType: 'application/javascript; charset=utf-8', headers: NO_CACHE_HEADERS }));
 app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
 app.api('/ui/tabs.css', () => new Response(readLocal('ui/tabs.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
+app.api('/api/theme', () => resolveHostTheme(), 'GET');
 
 function resolveTargetWorkspace(data) {
   if (data && typeof data.workspacePath === 'string' && data.workspacePath.trim()) {

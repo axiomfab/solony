@@ -174,14 +174,14 @@ test('Program Portfolio Header CSS (R14 / #38) - enforces single-line row, unbox
 
   const countRule = css.match(/\.program-ws-count\s*\{[^}]*\}/);
   assert.ok(countRule, '.program-ws-count rule must exist');
-  assert.match(countRule[0], /color:\s*var\(--text-muted\);/);
+  assert.match(countRule[0], /color:\s*var\(--sol-text-secondary\);/);
   assert.match(countRule[0], /white-space:\s*nowrap;/);
   assert.doesNotMatch(countRule[0], /border\s*:/);
   assert.doesNotMatch(countRule[0], /background\s*:/);
 
   const idleCountRule = css.match(/\.program-ws-count\.is-idle\s*\{[^}]*\}/);
   assert.ok(idleCountRule, '.program-ws-count.is-idle rule must exist');
-  assert.match(idleCountRule[0], /opacity:\s*0\.72;/);
+  assert.match(idleCountRule[0], /opacity:\s*0\.75;/);
 
   const pathRule = css.match(/\.program-ws-path\s*\{[^}]*\}/);
   assert.ok(pathRule, '.program-ws-path rule must exist');

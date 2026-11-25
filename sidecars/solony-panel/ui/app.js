@@ -322,6 +322,11 @@
           isSearchingIssues = false;
         }
         console.error('Failed to load paginated GitHub issues:', err);
+        if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+          window.SolonyPrimitives.showErrorToast(document, {
+            message: `Failed to load GitHub issues: ${err?.message || 'Unknown error'}`
+          });
+        }
       })
       .finally(() => {
         if (issuesTabState.inFlightPromise === reqPromise) {
@@ -401,6 +406,11 @@
       lastStateSignature = computeStateSignature(currentState);
     } catch (err) {
       console.error(`Failed to load more ${apiSection} GitHub issues:`, err);
+      if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+        window.SolonyPrimitives.showErrorToast(document, {
+          message: `Failed to load more ${apiSection} issues: ${err?.message || 'Unknown error'}`
+        });
+      }
     } finally {
       if (isClosed) issuesTabState.loadingMoreClosed = false;
       else issuesTabState.loadingMoreOpen = false;
@@ -716,7 +726,19 @@
           renderStartupLoading();
         }
       } else if (!silent) {
-        main.innerHTML = `<div class="project-card">Error loading Solony state: ${escapeHtml(err.message)}</div>`;
+        main.innerHTML = `
+          <div class="project-card" style="max-width:460px">
+            <h3 style="margin:0;font-size:var(--font-size-normal)">Unable to refresh Solony state</h3>
+            <div class="meta-row">${escapeHtml(err && err.message ? err.message : 'Connection failed')}</div>
+            <div style="display:flex;gap:8px;margin-top:4px">
+              <button type="button" class="btn btn-primary" id="btn-retry-state-refresh">↻ Retry</button>
+            </div>
+          </div>
+        `;
+        const retryStateBtn = document.getElementById('btn-retry-state-refresh');
+        if (retryStateBtn) {
+          retryStateBtn.onclick = () => refresh(false);
+        }
       }
     } finally {
       isRefreshing = false;
@@ -997,8 +1019,8 @@
           <h3 style="margin:0;font-size:var(--font-size-normal)">Uninitialized Repository</h3>
           <div class="meta-row">Root: ${escapeHtml(currentState.canonicalRoot)}</div>
           <div style="display:flex;gap:8px;margin-top:8px">
-            <button class="btn btn-primary" id="btn-init-ws">[ Activate Solony Workspace ]</button>
-            <button class="btn" id="btn-init-prog">[ Initialize as Program HQ ]</button>
+            <button type="button" class="btn btn-primary" id="btn-init-ws">Activate Workspace</button>
+            <button type="button" class="btn" id="btn-init-prog">Initialize Program HQ</button>
           </div>
         </div>
       `;
@@ -1349,6 +1371,11 @@
           }
         } catch (err) {
           console.error('Failed to delete saved issue view:', err);
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+            window.SolonyPrimitives.showErrorToast(document, {
+              message: `Failed to delete saved view: ${err?.message || 'Unknown error'}`
+            });
+          }
         }
       };
     });
@@ -1452,6 +1479,11 @@
           await refresh(false);
         } catch (err) {
           console.error('Failed to refresh GitHub issues:', err);
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+            window.SolonyPrimitives.showErrorToast(document, {
+              message: `Failed to sync GitHub issues: ${err?.message || 'Unknown error'}`
+            });
+          }
         } finally {
           isRefreshingIssuesTab = false;
           render(true);
@@ -2349,7 +2381,10 @@
 
     document.querySelectorAll('[data-expand-issue]').forEach((el) => {
       el.onclick = (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('button:not([data-expand-issue]), a')) return;
+        if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('button:not([data-expand-issue]), a')) return;
+        if (e && typeof e.stopPropagation === 'function') {
+          e.stopPropagation();
+        }
         const rawNum = parseInt(el.getAttribute('data-expand-issue') || '', 10);
         if (!Number.isInteger(rawNum) || rawNum <= 0) return;
         if (expandedIssues.has(rawNum)) expandedIssues.delete(rawNum);
@@ -2499,6 +2534,11 @@
           applyNextState(nextBoardState);
         } catch (err) {
           console.error(`Failed to set #${issueNumber} to ${nextStateVal}:`, err);
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+            window.SolonyPrimitives.showErrorToast(document, {
+              message: `Failed to update status for #${issueNumber}: ${err?.message || 'Unknown error'}`
+            });
+          }
         } finally {
           pendingIssueStateNums.delete(issueNumber);
           render(true);
@@ -2509,6 +2549,12 @@
     function adjustIssuePickerPlacement() {
       const openMenu = document.querySelector('[data-issue-picker-menu]');
       if (!openMenu || typeof openMenu.getBoundingClientRect !== 'function') return;
+      if (window.SolonyPrimitives && typeof window.SolonyPrimitives.clampFloatingElementToViewport === 'function') {
+        const vw = (typeof window !== 'undefined' && window.innerWidth) || 800;
+        const vh = (typeof window !== 'undefined' && window.innerHeight) || 600;
+        window.SolonyPrimitives.clampFloatingElementToViewport(openMenu, { width: vw, height: vh });
+        return;
+      }
       openMenu.classList.remove('opens-up');
       const rect = openMenu.getBoundingClientRect();
       const viewportH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 0;
@@ -2569,6 +2615,11 @@
           applyNextState(nextBoardState);
         } catch (err) {
           console.error(`Failed to update priority for #${issueNumber}:`, err);
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+            window.SolonyPrimitives.showErrorToast(document, {
+              message: `Failed to update priority for #${issueNumber}: ${err?.message || 'Unknown error'}`
+            });
+          }
         } finally {
           pendingIssueUpdateNums.delete(issueNumber);
           render(true);
@@ -2592,6 +2643,11 @@
           applyNextState(nextBoardState);
         } catch (err) {
           console.error(`Failed to update AI model for #${issueNumber}:`, err);
+          if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
+            window.SolonyPrimitives.showErrorToast(document, {
+              message: `Failed to update AI model for #${issueNumber}: ${err?.message || 'Unknown error'}`
+            });
+          }
         } finally {
           pendingIssueUpdateNums.delete(issueNumber);
           render(true);
@@ -2708,10 +2764,32 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && openIssuePickerKey) {
-      openIssuePickerKey = null;
-      render(true);
-      return;
+    if (e.key === 'Escape') {
+      if (openIssuePickerKey) {
+        openIssuePickerKey = null;
+        render(true);
+        return;
+      }
+      if (openGitDropdownId) {
+        openGitDropdownId = null;
+        render(true);
+        return;
+      }
+      if (openOverflowMenuId) {
+        openOverflowMenuId = null;
+        if (typeof dismissOverflowMenus === 'function') {
+          dismissOverflowMenus(document);
+        }
+        render(true);
+        return;
+      }
+    }
+    if (window.SolonyPrimitives && typeof window.SolonyPrimitives.navigateMenuKeydown === 'function') {
+      const openMenuEl = document.querySelector('[data-issue-picker-menu], .overflow-menu-dropdown:not(.hidden)');
+      if (openMenuEl && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+        window.SolonyPrimitives.navigateMenuKeydown(openMenuEl, e);
+        return;
+      }
     }
     if (activeModalAction || currentState?.mode !== 'WORKSPACE' || activeTab !== 'issues') {
       return;
@@ -2747,16 +2825,23 @@
   }
 
   document.getElementById('btn-refresh').onclick = () => refresh(false);
-  document.getElementById('modal-cancel').onclick = () => {
+  const handleModalCancel = () => {
     if (isModalSubmittingLocked()) return;
     activeModalAction = closeModal(document);
   };
+  document.getElementById('modal-cancel').onclick = handleModalCancel;
+  const closeXBtn = document.getElementById('modal-close-x');
+  if (closeXBtn) closeXBtn.onclick = handleModalCancel;
   document.getElementById('modal-confirm').onclick = () => { if (typeof activeModalAction === 'function') activeModalAction(); };
   document.getElementById('modal-overlay').onclick = (e) => {
     if (e.target && e.target.id === 'modal-overlay' && !isModalSubmittingLocked()) {
       activeModalAction = closeModal(document);
     }
   };
+
+  if (window.SolonyPrimitives && typeof window.SolonyPrimitives.mountDelegatedTooltips === 'function') {
+    window.SolonyPrimitives.mountDelegatedTooltips(document, window);
+  }
 
   if (window.sidecar && typeof window.sidecar.onWorkspaceChange === 'function') {
     window.sidecar.onWorkspaceChange(() => refresh(false));

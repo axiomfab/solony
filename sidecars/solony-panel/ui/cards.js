@@ -4597,9 +4597,9 @@
       case 'in_progress':
         return '<svg class="issue-status-svg is-in_progress" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor"/></svg>';
       case 'done':
-        return '<svg class="issue-status-svg is-done" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="#080d11" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        return '<svg class="issue-status-svg is-done" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="var(--sol-status-cutout, var(--sol-bg-canvas))" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       case 'canceled':
-        return '<svg class="issue-status-svg is-canceled" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="#080d11" stroke-width="1.6" stroke-linecap="round"/></svg>';
+        return '<svg class="issue-status-svg is-canceled" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="var(--sol-status-cutout, var(--sol-bg-canvas))" stroke-width="1.6" stroke-linecap="round"/></svg>';
       default:
         return '';
     }
@@ -4753,9 +4753,14 @@
     const isExpanded = opts.isExpanded !== undefined
       ? Boolean(opts.isExpanded)
       : (expandedIssuesSet.has(num) || expandedIssuesSet.has(String(num)));
-    const subSummaryHtml = issue.subIssuesSummary
-      ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
-      : '';
+    const subCountLabel = issue.subIssuesSummary
+      ? `${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}`
+      : (hasSubIssues ? `${issue.subIssues.filter((s) => String(s?.state || '').toUpperCase() === 'CLOSED').length}/${issue.subIssues.length}` : '');
+    const subSummaryHtml = hasSubIssues
+      ? `<button type="button" class="sub-issues-toggle-btn${isExpanded ? ' is-expanded' : ''}" data-expand-issue="${num}" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-label="Toggle sub-issues for #${num}" title="Toggle sub-issues (${subCountLabel} completed)"><svg class="sub-issues-chevron-svg" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${isExpanded ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'}"/></svg><span>${subCountLabel}</span></button>`
+      : (issue.subIssuesSummary
+        ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
+        : '');
 
     const statusPickerHtml = renderIssueStatusPicker(issue, {
       isOpen: isStatusPickerOpen,
@@ -4787,7 +4792,6 @@
       return `
         <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}">
           <div class="roadmap-left">
-            ${hasSubIssues ? `<button type="button" class="icon-btn issue-expand-btn" data-expand-issue="${num}" aria-label="Toggle sub-issues for #${num}"><span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span></button>` : ''}
             ${statusPickerHtml}
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
@@ -4811,7 +4815,6 @@
       <div class="roadmap-group issue-group" data-issue-group="${num}">
         <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
-            ${hasSubIssues ? `<span class="roadmap-chevron">${isExpanded ? '▾' : '▸'}</span>` : ''}
             ${statusPickerHtml}
             ${issueBadgeHtml}
             ${priorityBadgeHtml}
@@ -5638,23 +5641,12 @@
         : (Array.isArray(state.availableModels) ? state.availableModels : [])
     };
     const sectionsHtml = visibleWorkspaces.map((w) => renderProgramWorkspaceSection(w, effectiveSectionOpts)).join('');
-    const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
-    const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
     const emptyHint = hideIdle && workspaces.length > 0
       ? `All ${workspaces.length} workspaces are idle.`
       : 'No workspaces enrolled';
 
     return `
       <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Program HQ Portfolio">
-        <div class="program-portfolio-bar">
-          <div class="program-portfolio-summary">
-            <span id="program-portfolio-title" class="program-portfolio-counter">${workspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}</span>
-          </div>
-          <div class="program-portfolio-controls">
-            <button type="button" class="btn btn-ghost${hideIdle ? ' active' : ''}" id="btn-toggle-hide-idle" data-hide-idle="${hideIdle}" title="Toggle idle workspaces">${hideIdle ? `Show idle (${idleCount})` : 'Hide idle'}</button>
-            <button type="button" class="btn btn-primary" id="btn-enroll-workspace">+ Add Workspace</button>
-          </div>
-        </div>
         <div id="program-workspaces-list" class="program-workspaces-list" data-empty-hint="${escapeHtml(emptyHint)}">${sectionsHtml}</div>
       </div>
     `;
@@ -5902,7 +5894,7 @@
     return `<span class="hydration-pill" id="hydration-status-pill" data-hydrating="true" title="Background hydration in progress — board is interactive with cached state"><span class="hydration-pill-dot" aria-hidden="true"></span><span class="hydration-pill-text">${escapeHtml(summary)}</span></span>`;
   }
 
-  const SOLONY_STARTUP_LOGO_SVG = `<svg class="startup-loading-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="48" height="48"><defs><linearGradient id="solonyLoadBgGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#042423"/><stop offset="100%" stop-color="#0b1924"/></linearGradient><linearGradient id="solonyLoadBorderGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2dd4bf"/><stop offset="100%" stop-color="#fb7185"/></linearGradient><path id="solonyLoadSnGlyph" d="M 11,-12 L -9,-12 Q -12,-12 -12,-9 L -12,-2 Q -12,0 -9,0 L 9,0 Q 12,0 12,2 L 12,9 Q 12,12 9,12 L -11,12" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></defs><rect x="8" y="8" width="112" height="112" rx="28" fill="url(#solonyLoadBgGrad)" stroke="url(#solonyLoadBorderGrad)" stroke-width="3"/><use href="#solonyLoadSnGlyph" transform="translate(42,42)" stroke="#2dd4bf"/><circle cx="53" cy="30" r="3.5" fill="#ccfbf1"/><path d="M 76,30 L 76,52 Q 76,54 78,54 L 98,54" fill="none" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><use href="#solonyLoadSnGlyph" transform="translate(42,86) rotate(90) scale(-1,1)" stroke="#fda4af"/><path d="M 75,74 L 86,87 L 97,74 M 86,87 L 86,98" fill="none" stroke="#fb7185" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="86" cy="98" r="4" fill="#fb7185"/></svg>`;
+  const SOLONY_STARTUP_LOGO_SVG = `<svg class="startup-loading-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="48" height="48"><defs><linearGradient id="solonyLoadBorderGrad" x1="0" y1="0" x2="1" y2="1"><stop class="sol-logo-stop-start" offset="0%" stop-color="#2dd4bf"/><stop class="sol-logo-stop-end" offset="100%" stop-color="#fb7185"/></linearGradient><path id="solonyLoadSnGlyph" d="M 11,-12 L -9,-12 Q -12,-12 -12,-9 L -12,-2 Q -12,0 -9,0 L 9,0 Q 12,0 12,2 L 12,9 Q 12,12 9,12 L -11,12" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></defs><rect class="sol-logo-border-rect" x="8" y="8" width="112" height="112" rx="28" fill="none" stroke="url(#solonyLoadBorderGrad)" stroke-width="4"/><use class="sol-logo-s" href="#solonyLoadSnGlyph" transform="translate(42,42)" stroke="#2dd4bf"/><circle class="sol-logo-dot-top" cx="53" cy="30" r="3.5" fill="#ccfbf1"/><path class="sol-logo-l" d="M 76,30 L 76,52 Q 76,54 78,54 L 98,54" fill="none" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><use class="sol-logo-n" href="#solonyLoadSnGlyph" transform="translate(42,86) rotate(90) scale(-1,1)" stroke="#fda4af"/><path class="sol-logo-y" d="M 75,74 L 86,87 L 97,74 M 86,87 L 86,98" fill="none" stroke="#fb7185" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle class="sol-logo-dot-bot" cx="86" cy="98" r="4" fill="#fb7185"/></svg>`;
 
   /**
    * Renders the box-free, viewport-centered live startup/hydration loading view shown before initial state arrives (#137, #142).

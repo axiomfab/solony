@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+  <rect x="0" y="0" width="920" height="430" rx="12" fill="#0d0d11" stroke="#26262c"/>
+
+  <!-- Left Column: Typography Scale -->
+  <text x="24" y="30" fill="#ffffff" font-size="14" font-weight="700">Typography Scale (Host-Inherited &amp; Fluid via --app-font-scale)</text>
+  <text x="24" y="47" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">Sans: var(--vscode-font-family) • Mono: var(--editor-font-family) • tabular-nums on counts/metrics</text>
+
+  <rect x="24" y="62" width="430" height="56" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="36" y="88" fill="#ffffff" font-size="15" font-weight="600">Dialog Title — Launch Worker Session</text>
+  <text x="36" y="106" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">--sol-text-lg • 15px • 600 • line-height 1.3</text>
+
+  <rect x="24" y="126" width="430" height="54" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="36" y="150" fill="#ffffff" font-size="13.5" font-weight="600">Subheading — Open / In Progress (14)</text>
+  <text x="36" y="168" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">--sol-text-md • 13.5px • 600 • line-height 1.35</text>
+
+  <rect x="24" y="188" width="430" height="54" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="36" y="212" fill="#bcbdc6" font-size="12.5" font-weight="400">Body / Default — Wire host CSS variables and theme-change listener.</text>
+  <text x="36" y="230" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">--sol-text-sm • 12.5px • 400–500 • line-height 1.45</text>
+
+  <rect x="24" y="250" width="430" height="54" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="36" y="272" fill="#87888f" font-size="11" font-weight="700" letter-spacing="0.06em">MICRO / SECTION HEADER • 2M AGO • #152 • 55%</text>
+  <text x="36" y="290" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">--sol-text-xs • 11px • 500–700 • tabular-nums</text>
+
+  <rect x="24" y="312" width="430" height="94" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="36" y="334" fill="#ffffff" font-size="12" font-weight="600">Spacing (4px Grid) &amp; Border Radii</text>
+  
+      <rect x="36" y="346" width="12" height="12" rx="2" fill="#2F71E3"/>
+      <text x="36" y="372" fill="#bcbdc6" font-family="ui-monospace, Consolas, monospace" font-size="10">4px</text>
+    
+      <rect x="112" y="346" width="24" height="12" rx="2" fill="#2F71E3"/>
+      <text x="112" y="372" fill="#bcbdc6" font-family="ui-monospace, Consolas, monospace" font-size="10">8px</text>
+    
+      <rect x="188" y="346" width="36" height="12" rx="2" fill="#2F71E3"/>
+      <text x="188" y="372" fill="#bcbdc6" font-family="ui-monospace, Consolas, monospace" font-size="10">12px</text>
+    
+      <rect x="264" y="346" width="48" height="12" rx="2" fill="#2F71E3"/>
+      <text x="264" y="372" fill="#bcbdc6" font-family="ui-monospace, Consolas, monospace" font-size="10">16px</text>
+    
+      <rect x="340" y="346" width="60" height="12" rx="2" fill="#2F71E3"/>
+      <text x="340" y="372" fill="#bcbdc6" font-family="ui-monospace, Consolas, monospace" font-size="10">20px</text>
+    
+  <text x="36" y="394" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">Radii: sm 4px (badges) · md 6px (inputs) · lg 8px (cards/menus) · xl 10px (modals) · pill 9999px</text>
+
+  <!-- Right Column: 6-Tier Z-Index Stack -->
+  <text x="480" y="30" fill="#ffffff" font-size="14" font-weight="700">Consolidated 6-Tier Elevation &amp; Z-Index Scale</text>
+  <text x="480" y="47" fill="#87888f" font-family="ui-monospace, Consolas, monospace" font-size="10">Replaces 13 scattered z-index values (1..9999 !important)</text>
+  
+      <rect x="480" y="66" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="66" width="5" height="46" rx="2" fill="#de5555"/>
+      <rect x="496" y="77" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="93" fill="#de5555" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:100</text>
+      <text x="548" y="87" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-modal</text>
+      <text x="548" y="103" fill="#87888f" font-size="11">Modal Dialogs (#modal-overlay, SolonyDialog)</text>
+    
+      <rect x="480" y="122" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="122" width="5" height="46" rx="2" fill="#f3c949"/>
+      <rect x="496" y="133" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="149" fill="#f3c949" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:60</text>
+      <text x="548" y="143" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-tooltip</text>
+      <text x="548" y="159" fill="#87888f" font-size="11">Tooltips &amp; Error Toasts (SolonyTooltip, SolonyToast)</text>
+    
+      <rect x="480" y="178" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="178" width="5" height="46" rx="2" fill="#2F71E3"/>
+      <rect x="496" y="189" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="205" fill="#2F71E3" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:40</text>
+      <text x="548" y="199" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-popover</text>
+      <text x="548" y="215" fill="#87888f" font-size="11">Popovers, Overflow Menus, Inline Pickers, Listbox</text>
+    
+      <rect x="480" y="234" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="234" width="5" height="46" rx="2" fill="#6a9fcb"/>
+      <rect x="496" y="245" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="261" fill="#6a9fcb" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:20</text>
+      <text x="548" y="255" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-card-active</text>
+      <text x="548" y="271" fill="#87888f" font-size="11">Card Host with Active Open Popover</text>
+    
+      <rect x="480" y="290" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="290" width="5" height="46" rx="2" fill="#7aae66"/>
+      <rect x="496" y="301" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="317" fill="#7aae66" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:10</text>
+      <text x="548" y="311" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-sticky</text>
+      <text x="548" y="327" fill="#87888f" font-size="11">Sticky Top Bar (.top-bar)</text>
+    
+      <rect x="480" y="346" width="416" height="46" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+      <rect x="480" y="346" width="5" height="46" rx="2" fill="#636470"/>
+      <rect x="496" y="357" width="42" height="24" rx="5" fill="rgba(255,255,255,0.06)"/>
+      <text x="517" y="373" fill="#636470" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">z:1</text>
+      <text x="548" y="367" fill="#ffffff" font-family="ui-monospace, Consolas, monospace" font-size="11" font-weight="600">--sol-z-base</text>
+      <text x="548" y="383" fill="#87888f" font-size="11">Base Document Flow &amp; Masonry Cards</text>
+    
+</svg>

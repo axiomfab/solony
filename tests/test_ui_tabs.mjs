@@ -1261,9 +1261,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
 
   const panelHtml = renderProgramPortfolioPanel(portfolioState);
   assert.match(panelHtml, /id="program-portfolio-panel"/);
-  assert.match(panelHtml, /3 Workspaces • 2 Active Workers/);
-  assert.match(panelHtml, /id="btn-toggle-hide-idle"[^>]*>Hide idle<\/button>/);
-  assert.match(panelHtml, /id="btn-enroll-workspace">\+ Add Workspace<\/button>/);
+  assert.doesNotMatch(panelHtml, /program-portfolio-bar/);
   assert.match(panelHtml, /data-program-ws-section="solony-core"/);
   assert.match(panelHtml, /data-program-ws-drag-handle="solony-core"/);
   assert.match(panelHtml, /data-program-ws-drag-handle="missing-repo"/);
@@ -1288,7 +1286,6 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
 
   // Hide idle workspaces filter active
   const filteredHtml = renderProgramPortfolioPanel(portfolioState, { hideIdleWorkspaces: true });
-  assert.match(filteredHtml, /Show idle \(1\)/);
   assert.doesNotMatch(filteredHtml, /data-program-ws-section="idle-repo"/);
   assert.match(filteredHtml, /data-program-ws-section="solony-core"/);
 
@@ -1669,9 +1666,9 @@ test('Active worker green progress tone & removal of 4-dot header loading spinne
   assert.doesNotMatch(waitingCardHtml, /working-dots/);
 
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(stylesCss, /\.card-inline-progress\.is-active\s+\.card-progress-pct\s*\{\s*color:\s*#4ade80;/s);
-  assert.match(stylesCss, /\.card-inline-progress\.tone-healthy\s+\.card-progress-pct\s*\{\s*color:\s*#22c55e;/s);
-  assert.match(stylesCss, /\.card-inline-progress\.tone-waiting\s+\.card-progress-pct\s*\{\s*color:\s*#fbbf24;/s);
+  assert.match(stylesCss, /\.card-inline-progress\.is-active\s+\.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-success\);/s);
+  assert.match(stylesCss, /\.card-inline-progress\.tone-healthy\s+\.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-success\);/s);
+  assert.match(stylesCss, /\.card-inline-progress\.tone-waiting\s+\.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-warning\);/s);
 });
 
 test('Active worker green progress tone & removal of 4-dot header loading spinner (#22) - Failure Path 1 & 2: invalid inputs to resolveSessionProgressTone throw TypeError', () => {
@@ -2927,13 +2924,13 @@ test('R10.1 (#33) DOM & CSS Popover Layering: elevates open popover hosts, preve
   assert.equal(hostWithGitOpen.classList.contains('has-open-popover'), true);
 
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.git-chip-wrap\.is-open\)\):not\(:has\(\.overflow-menu-wrap\.is-open\)\):not\(:has\(\.card-menu-wrap\.is-open\)\)\s*\{\s*opacity:\s*0\.72;/);
-  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\),\s*\.project-card:has\(\.overflow-menu-wrap\.is-open\),\s*\.project-card:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*70;/s);
+  assert.match(css, /\.project-card\.is-stale:not\(\.is-working\):not\(\.has-open-popover\):not\(:has\(\.git-chip-wrap\.is-open\)\):not\(:has\(\.overflow-menu-wrap\.is-open\)\):not\(:has\(\.card-menu-wrap\.is-open\)\)\s*\{\s*opacity:\s*0\.74;/);
+  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\),\s*\.project-card:has\(\.overflow-menu-wrap\.is-open\),\s*\.project-card:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*opacity:\s*1;[^}]*position:\s*relative;[^}]*z-index:\s*var\(--sol-z-popover\);/s);
   assert.match(css, /\.program-ws-section\.is-idle:not\(\.has-open-popover\):not\(:has\(\.git-chip-wrap\.is-open\)\):not\(:has\(\.overflow-menu-wrap\.is-open\)\):not\(:has\(\.card-menu-wrap\.is-open\)\)\s*\{\s*opacity:\s*0\.78;/);
-  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\),\s*\.program-ws-section:has\(\.overflow-menu-wrap\.is-open\),\s*\.program-ws-section:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*75;/s);
-  assert.match(css, /\.overflow-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*70;/s);
-  assert.match(css, /\.silence-menu-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*72;/s);
-  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*opacity:\s*1;[^}]*z-index:\s*75;/s);
+  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\),\s*\.program-ws-section:has\(\.overflow-menu-wrap\.is-open\),\s*\.program-ws-section:has\(\.card-menu-wrap\.is-open\)\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*var\(--sol-z-popover\);/s);
+  assert.match(css, /\.overflow-menu-dropdown\s*\{[^}]*z-index:\s*var\(--sol-z-popover\);/s);
+  assert.match(css, /\.silence-menu-dropdown\s*\{[^}]*z-index:\s*var\(--sol-z-popover\);/s);
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*z-index:\s*var\(--sol-z-popover\);/s);
 });
 
 test('R10.2 (#34) CSS Quiet Card Footer Controls: transparent resting border/background in .card-footer while preserving reveal on hover/focus/open', () => {
@@ -2946,8 +2943,8 @@ test('R10.2 (#34) CSS Quiet Card Footer Controls: transparent resting border/bac
   // Reveal chrome on hover, focus-visible, and open popover
   assert.match(css, /\.card-footer\s+\.inline-pill:hover,\s*\.card-footer\s+\.inline-pill:focus-visible\s*\{[^}]*border-color:/s);
   assert.match(css, /\.card-footer\s+button\.git-status-chip:hover:not\(:disabled\),\s*\.card-footer\s+button\.git-status-chip:focus-visible:not\(:disabled\),\s*\.card-footer\s+\.git-chip-wrap\.is-open\s+\.git-status-chip\s*\{/s);
-  // Global .inline-pill outside .card-footer still retains its pill border & background (Program HQ / cluster header pills)
-  assert.match(css, /^\.inline-pill\s*\{[^}]*background:\s*rgba\(148,\s*163,\s*184,\s*0\.1\);[^}]*border:\s*1px solid var\(--border-subtle\);/m);
+  // Global .inline-pill outside .card-footer still retains its pill border & background
+  assert.match(css, /^\.inline-pill\s*\{[^}]*background:\s*var\(--sol-bg-muted\);[^}]*border:\s*1px solid var\(--sol-border\);/m);
 });
 
 test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse & Live Reconciler Sync', () => {
@@ -3035,14 +3032,14 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
 
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.doesNotMatch(css, /@keyframes solony-working-border-pulse/);
-  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,/s);
+  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*border-left-color:\s*var\(--sol-status-success\)/s);
   assert.match(css, /@keyframes solony-sparkle-pulse/);
   assert.match(css, /@keyframes solony-progress-shimmer/);
   assert.doesNotMatch(css, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
-  assert.match(css, /\.project-card\[data-status-tone="waiting"\][^}]*border-color:\s*rgba\(251,\s*191,\s*36,/s);
-  assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,/s);
-  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,/s);
-  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,/s);
+  assert.match(css, /\.project-card\[data-status-tone="waiting"\][^}]*border-left-color:\s*var\(--sol-status-warning\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="waiting-silenced"\][^}]*border-left-color:\s*var\(--sol-border-strong\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-left-color:\s*var\(--sol-status-success\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-left-color:\s*var\(--sol-status-completed\)/s);
 
   const indexHtml = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/index.html'), 'utf8');
   assert.match(indexHtml, /styles\.css\?v=0\.2\.2/);
@@ -3799,11 +3796,11 @@ test('R15.3 (#45) Git popover CSS eliminates spurious 8px ::after overflow and s
   assert.match(css, /\.git-chip-wrap\.is-open::after\s*\{[^}]*bottom:\s*100%;[^}]*height:\s*8px;/s);
   assert.match(css, /\.git-chip-wrap\.is-open\.opens-down::after\s*\{[^}]*top:\s*100%;[^}]*height:\s*10px;/s);
 
-  // Dark-theme scrollbar styling for genuine overflow inside .git-chip-dropdown & .git-dirty-files-list
-  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*color-scheme:\s*dark;[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:/s);
-  assert.match(css, /\.git-dirty-files-list\s*\{[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:/s);
+  // Theme-adaptive scrollbar styling for genuine overflow inside .git-chip-dropdown & .git-dirty-files-list
+  assert.match(css, /\.git-chip-dropdown\s*\{[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:\s*var\(--sol-border\)\s+transparent/s);
+  assert.match(css, /\.git-dirty-files-list\s*\{[^}]*scrollbar-width:\s*thin;[^}]*scrollbar-color:\s*var\(--sol-border\)\s+transparent/s);
   assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar/);
-  assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar-thumb[^{]*\{[^}]*background:\s*rgba\(148,\s*163,\s*184,/s);
+  assert.match(css, /\.git-chip-dropdown::-webkit-scrollbar-thumb[^{]*\{[^}]*background:\s*var\(--sol-border\)/s);
 });
 
 test('R16 (#42) Strip Launcher Metadata Brackets from Worker Card Narratives - Happy Path: strips complete and truncated metadata prefixes, mode slash commands, and renders clean initial worker status', () => {
@@ -4237,7 +4234,7 @@ test('R22 (#52) Native Antigravity header and tab bar styling preserves DOM hook
   // Flat inline underline tab styling without heavy boxed container
   assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*border-bottom:\s*1px solid/);
   assert.match(tabsCss, /\.workspace-tabs\s*\{[^}]*background:\s*transparent/);
-  assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--brand-teal,\s*#2dd4bf\)/);
+  assert.match(tabsCss, /\.tab-btn\.active\s*\{[^}]*border-bottom-color:\s*var\(--sol-accent\)/);
   assert.doesNotMatch(tabsCss, /\.tab-btn\s*\{[^}]*flex:\s*1/);
 });
 
@@ -4440,9 +4437,9 @@ test('R27 (#57) Blinking progress-bar dot & 100% label without checkmark - Happy
   assert.equal(activeGrid.children[0], cardNode);
   assert.doesNotMatch(cardNode.innerHTML, /card-progress-sparkle|card-progress-dot/);
 
-  // 5. styles.css tracks height == 6px and uses smooth sparkle + shimmer instead of steps(1, end) dot blink
+  // 5. styles.css tracks height == 5px and uses smooth sparkle + shimmer instead of steps(1, end) dot blink
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
-  assert.match(css, /\.card-progress-track\s*\{[^}]*position:\s*relative;[^}]*height:\s*6px;/s);
+  assert.match(css, /\.card-progress-track\s*\{[^}]*position:\s*relative;[^}]*height:\s*5px;/s);
   assert.match(css, /\.card-progress-sparkle\s*\{[^}]*animation:\s*solony-sparkle-pulse/s);
   assert.doesNotMatch(css, /\.card-progress-dot/);
 });
@@ -4496,24 +4493,24 @@ test('R30 (#64, #65) Independent worker card heights and Program Portfolio secti
 
   const wsSectionDividerRule = css.match(/\.program-ws-section:not\(:last-child\)\s*\{[^}]*\}/);
   assert.ok(wsSectionDividerRule, '.program-ws-section:not(:last-child) divider rule must exist');
-  assert.match(wsSectionDividerRule[0], /border-bottom:\s*1px\s+solid\s+var\(--border-subtle\);/);
+  assert.match(wsSectionDividerRule[0], /border-bottom:\s*1px\s+solid\s+var\(--sol-border-subtle\);/);
   assert.match(wsSectionDividerRule[0], /padding-bottom:\s*14px;/);
 });
 
-test('R32 (#67, #68) Three green shades, 0%-only blinking dot, and synchronized blink phase - Happy Path', () => {
+test('R32 (#67, #68) Semantic green shades, 0%-only blinking dot, and synchronized blink phase - Happy Path', () => {
   const { syncBlinkPhase } = globalThis.SolonyReconciler;
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
 
-  // #67, #143: Distinct semantic green palettes across working, healthy (<100% idle), and completed (100% idle)
-  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*background:\s*#0d1512;[^}]*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.62\)/s);
-  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-color:\s*rgba\(34,\s*197,\s*94,\s*0\.28\)/s);
-  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-color:\s*rgba\(148,\s*163,\s*184,\s*0\.16\)/s);
-  assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-pct\s*\{\s*color:\s*#22c55e;/);
-  assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-fill\s*\{\s*background:\s*#16a34a;/);
-  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-pct\s*\{\s*color:\s*#15803d;/);
-  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-fill\s*\{\s*background:\s*#166534;/);
-  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-pct\s*\{\s*color:\s*#4ade80;/);
-  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{\s*background:\s*#22c55e;/);
+  // #67, #152: Distinct semantic green tokens across working/healthy (--sol-status-success) and completed (--sol-status-completed)
+  assert.match(css, /\.project-card\[data-status-tone="working"\][^}]*border-left-color:\s*var\(--sol-status-success\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="healthy"\][^}]*border-left-color:\s*var\(--sol-status-success\)/s);
+  assert.match(css, /\.project-card\[data-status-tone="completed"\][^}]*border-left-color:\s*var\(--sol-status-completed\)/s);
+  assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-success\);/);
+  assert.match(css, /\.card-inline-progress\.tone-healthy \.card-progress-fill\s*\{\s*background:\s*var\(--sol-status-success\);/);
+  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-completed\);/);
+  assert.match(css, /\.card-inline-progress\.tone-completed \.card-progress-fill\s*\{\s*background:\s*var\(--sol-status-completed\);/);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-pct\s*\{\s*color:\s*var\(--sol-status-success\);/);
+  assert.match(css, /\.card-inline-progress\.is-active \.card-progress-fill\s*\{\s*background:\s*var\(--sol-status-success\);/);
 
   // #67: isWorking takes visual priority over completed when wrapping up at 100%
   const active100 = { conversationId: 'r32-wrapup-100', title: 'Wrap up', isWorking: true, progress: { percent: 100, status: 'COMPLETED' } };
@@ -4575,20 +4572,20 @@ test('R32 (#67, #68) syncBlinkPhase & inactive progress indicators - Failure Pat
 test('R34 (#69) Hover and focus-within popovers elevate z-index and opacity on cards, mini-cards, and workspace sections', () => {
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
 
-  // .project-card elevates z-index: 60 and opacity: 1 for hover, focus-within, and .is-open
-  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.project-card:has\(\.git-chip-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.project-card:has\(\.card-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*60;/s);
+  // .project-card elevates z-index: var(--sol-z-card-active) and opacity: 1 for hover, focus-within
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.project-card:has\(\.overflow-menu-wrap:focus-within\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.project-card:has\(\.card-menu-wrap:hover\)[^}]*opacity:\s*1\s*!important;[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
 
-  // Masonry-positioned cards keep position: absolute while elevating z-index: 60
-  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*60;/s);
+  // Masonry-positioned cards keep position: absolute while elevating z-index: var(--sol-z-card-active)
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*var\(--sol-z-card-active\);/s);
 
   // .program-ws-section also elevates for hovered/focused-within popovers
   assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*opacity:\s*1\s*!important;/s);
-  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
-  assert.match(css, /\.program-ws-section:has\(\.overflow-menu-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
+  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.program-ws-section:has\(\.overflow-menu-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*var\(--sol-z-card-active\);/s);
 });
 
 test('R34 (#70) computeColumnCount & computeGreedyMasonry - Happy Path: packs into shortest column with >=36px anti-jitter hysteresis', () => {
@@ -5063,8 +5060,8 @@ test('R37.1 (#76) Archive wrap-up progress: current step only, animated spinner,
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.match(css, /@keyframes solony-archive-spin/);
   assert.match(css, /\.archive-progress-spinner-svg\s*\{[^}]*animation:\s*solony-archive-spin/);
-  assert.match(css, /\.card-narrative\.is-archiving-progress\[data-progress-tone="completed"\]\s*\{\s*color:\s*#6b9e7e;/s);
-  assert.match(css, /\.card-narrative\.is-archiving-progress\[data-progress-tone="working"\]\s*\{\s*color:\s*#4ade80;/s);
+  assert.match(css, /\.card-narrative\.is-archiving-progress\s*\{\s*color:\s*var\(--sol-accent\);/s);
+  assert.match(css, /\.project-card\.is-archiving:not\(\.is-stalled\)\s+\.card-inline-progress\s+\.card-progress-pct[\s\S]*?color:\s*var\(--sol-accent\);/);
 });
 
 test('R37.2 (#72) Worker Card Minimize / Maximize: overflow toggle, persistence, and CSS collapse rules - Happy Path & Failure Paths', () => {
@@ -5750,7 +5747,7 @@ test('R54 (#96) Animated AI sparkle icon and smooth bar shimmer for active worke
   // Happy Path 2: CSS uses smooth sparkle pulse + track shimmer and removes hard blinking dot/fill
   assert.match(css, /@keyframes solony-sparkle-pulse/);
   assert.match(css, /@keyframes solony-progress-shimmer/);
-  assert.match(css, /\.card-progress-sparkle\s*\{[^}]*color:\s*#4ade80;[^}]*animation:\s*solony-sparkle-pulse\s+1\.8s\s+ease-in-out\s+infinite;/s);
+  assert.match(css, /\.card-progress-sparkle\s*\{[^}]*color:\s*var\(--sol-status-success\);[^}]*animation:\s*solony-sparkle-pulse\s+1\.8s\s+ease-in-out\s+infinite;/s);
   assert.match(css, /\.card-inline-progress\.is-active \.card-progress-track::after\s*\{[^}]*animation:\s*solony-progress-shimmer\s+1\.6s\s+ease-in-out\s+infinite;/s);
   assert.doesNotMatch(css, /@keyframes solony-progress-dot-blink|\.card-progress-dot/);
 
@@ -5930,15 +5927,17 @@ test('R59 (#100, #102) Remove unused Portfolio Priorities and Edit Modal Manual 
 test('R61 (#104) Open popover worker cards and workspace sections stack above hovered/focused adjacent cards without matching .chip-issue-row.is-open', () => {
   const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
 
-  // Open popover cards (standard & masonry) elevate to z-index: 70, strictly above hover/focus-within (z-index: 60)
-  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*z-index:\s*60;/s);
-  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*z-index:\s*70;/s);
-  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*60;/s);
-  assert.match(css, /\.card-grid\.is-masonry > \.project-card\.has-open-popover,\s*\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*absolute;\s*z-index:\s*70;/s);
+  // Open popover cards (standard & masonry) elevate to var(--sol-z-popover) (40), strictly above hover/focus-within var(--sol-z-card-active) (20)
+  assert.match(css, /--sol-z-card-active:\s*20;/);
+  assert.match(css, /--sol-z-popover:\s*40;/);
+  assert.match(css, /\.project-card:has\(\.git-chip-wrap:hover\)[^}]*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.project-card\.has-open-popover,\s*\.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*z-index:\s*var\(--sol-z-popover\);/s);
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap:hover\)[^}]*position:\s*absolute;\s*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.card-grid\.is-masonry > \.project-card\.has-open-popover,\s*\.card-grid\.is-masonry > \.project-card:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*absolute;\s*z-index:\s*var\(--sol-z-popover\);/s);
 
-  // Open popover workspace sections elevate to z-index: 75, strictly above hover/focus-within (z-index: 65)
-  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*65;/s);
-  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*relative;\s*z-index:\s*75;/s);
+  // Open popover workspace sections elevate to var(--sol-z-popover), strictly above hover/focus-within var(--sol-z-card-active)
+  assert.match(css, /\.program-ws-section:has\(\.git-chip-wrap:hover\)[^}]*position:\s*relative;\s*z-index:\s*var\(--sol-z-card-active\);/s);
+  assert.match(css, /\.program-ws-section\.has-open-popover,\s*\.program-ws-section:has\(\.git-chip-wrap\.is-open\)[^}]*position:\s*relative;\s*z-index:\s*var\(--sol-z-popover\);/s);
 
   // Never use broad :has(.is-open) which falsely matches .chip-issue-row.is-open inside closed issue popovers
   assert.doesNotMatch(css, /:has\(\.is-open\)/);
@@ -6315,14 +6314,15 @@ test('renderIssueRow, renderIssueBundleRow & styles.css (#136) - Happy Path & Fa
   assert.doesNotMatch(standaloneHtml, /roadmap-chevron/);
   assert.doesNotMatch(standaloneHtml, /is-spacer/);
 
-  // Standalone issue WITH sub-issues still renders the expand chevron
+  // Standalone issue WITH sub-issues renders the right-side .sub-issues-toggle-btn pill without shifting left icons (#152)
   const parentHtml = globalThis.SolonyCards.renderIssueRow({
     number: 137,
     title: 'Parent issue',
     state: 'OPEN',
     subIssues: [{ number: 138, title: 'Sub issue', state: 'OPEN' }]
   });
-  assert.match(parentHtml, /<span class="roadmap-chevron">/);
+  assert.doesNotMatch(parentHtml, /<span class="roadmap-chevron">/);
+  assert.match(parentHtml, /class="sub-issues-toggle-btn"[^>]*data-expand-issue="137"/);
 
   // Bundle renders .issue-bundle-sublist with .issue-subrow children
   const bundleHtml = globalThis.SolonyCards.renderIssueBundleRow({
@@ -6335,10 +6335,10 @@ test('renderIssueRow, renderIssueBundleRow & styles.css (#136) - Happy Path & Fa
   assert.match(bundleHtml, /class="roadmap-sublist issue-bundle-sublist"/);
   assert.match(bundleHtml, /class="roadmap-subrow issue-subrow/);
 
-  // CSS enforces 1.5px slate hairline and child indent
+  // CSS enforces 1.5px vertical rail and 34px child indent on both sub-issues and bundles
   const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
   const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
-  assert.match(css, /\.issue-bundle-sublist::before\s*\{[\s\S]*?width:\s*1\.5px;[\s\S]*?background:\s*rgba\(148,\s*163,\s*184,\s*0\.20\);/);
+  assert.match(css, /\.roadmap-sublist::before,\s*\.issue-bundle-sublist::before\s*\{[\s\S]*?width:\s*1\.5px;[\s\S]*?background:\s*var\(--sol-border-strong\);/);
   assert.match(css, /\.issue-bundle-sublist\s*>\s*\.issue-subrow\s*\{[\s\S]*?padding-left:\s*34px;/);
 
   // Failure paths
@@ -6429,8 +6429,8 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   const css = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
   assert.match(css, /\.startup-loading-wrap\s*\{[^}]*min-height:\s*calc\(100vh - 56px\)/s);
   assert.match(css, /\.startup-loading-stack\s*\{/);
-  assert.match(css, /\.startup-loading-fill\s*\{[^}]*#14b8a6[^}]*#2dd4bf/s);
-  assert.match(css, /\.startup-loading-bar\.is-error\s+\.startup-loading-fill\s*\{[^}]*#fb7185[^}]*#fda4af/s);
+  assert.match(css, /\.startup-loading-fill\s*\{[^}]*background:\s*var\(--sol-accent\)/s);
+  assert.match(css, /\.startup-loading-bar\.is-error\s+\.startup-loading-fill\s*\{[^}]*background:\s*var\(--sol-status-error\)/s);
   assert.doesNotMatch(css, /\.startup-loading-card\s*\{/);
   assert.match(css, /\.hydration-pill\s*\{/);
 
@@ -6571,18 +6571,18 @@ test('Server-side GitHub Search Bar & Saved Views UI (#140) - Happy Path & Failu
   assert.throws(() => promptSaveIssueView({ doc: { getElementById: () => null }, workspace: null, apiCall: () => {}, onCompleted: () => {} }), { name: 'TypeError', message: /CRITICAL:/ });
 });
 
-test('UI Visual Refresh (#143): Obsidian-Teal theme, flat hairline Issues list, bundle layers icon, monochrome status circles, right-aligned colorless pills, and semantic Worker cards', () => {
+test('UI Visual Refresh & Native Host Theme (#143, #152): --sol-* host tokens, removed top-bar brand-logo, flat hairline Issues list, bundle layers icon, cutout-safe status circles, right-aligned colorless pills, and 3px left-accent Worker cards', () => {
   const { renderIssueRow, renderIssueBundleRow, renderActiveWorkerButton, renderIssueStatusIconSvg } = globalThis.SolonyCards;
   const sidecarDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel');
   const indexHtml = fs.readFileSync(path.join(sidecarDir, 'ui', 'index.html'), 'utf8');
   const stylesCss = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
   const tabsCss = fs.readFileSync(path.join(sidecarDir, 'ui', 'tabs.css'), 'utf8');
 
-  // 1. Canvas & Brand Chrome
-  assert.match(indexHtml, /class="brand-logo"/);
-  assert.match(stylesCss, /--bg-canvas:\s*#080d11;/);
-  assert.match(stylesCss, /--brand-teal:\s*#2dd4bf;/);
-  assert.match(tabsCss, /\.tab-btn\.active\s+\.tab-count\s*\{[^}]*color:\s*var\(--brand-teal,\s*#2dd4bf\);/s);
+  // 1. Canvas & Brand Chrome (top-bar brand-logo removed; native host variables bound)
+  assert.doesNotMatch(indexHtml, /class="brand-logo"/);
+  assert.match(stylesCss, /--sol-bg-canvas:\s*var\(--content,\s*var\(--background,/);
+  assert.match(stylesCss, /--sol-accent:\s*var\(--accent,/);
+  assert.match(tabsCss, /\.tab-btn\.active\s+\.tab-count\s*\{[^}]*color:\s*var\(--sol-accent\);/s);
 
   // 2. Flat box-free Issues sections & hairline rows
   assert.match(stylesCss, /\.roadmap-section-header\s*\{[^}]*background:\s*transparent;/s);
@@ -6612,29 +6612,30 @@ test('UI Visual Refresh (#143): Obsidian-Teal theme, flat hairline Issues list, 
   const rightSection = rowHtml.split('class="roadmap-right"')[1] || '';
   assert.match(rightSection, /class="inline-pill issue-type-pill is-bug"[^>]*>bug<\/span>/);
   assert.ok(rightSection.indexOf('issue-type-pill') < rightSection.indexOf('roadmap-model-icon'));
-  assert.match(stylesCss, /\.issue-type-pill\.is-bug,\s*\.issue-type-pill\.is-feature\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.035\);[^}]*color:\s*#64748b;/s);
+  assert.match(stylesCss, /\.issue-type-pill,[\s\S]*?\.issue-type-pill\.is-feature,[\s\S]*?\{[^}]*background:\s*var\(--sol-bg-muted\);[^}]*color:\s*var\(--sol-text-secondary\);/s);
 
-  // 5. Monochrome status circles (white #e2e8f0 for Todo & In Progress; gray #64748b/#475569 for Backlog, Done, Canceled)
-  assert.match(stylesCss, /\.issue-status-svg\.is-todo\s*\{\s*color:\s*#e2e8f0;\s*\}/);
-  assert.match(stylesCss, /\.issue-status-svg\.is-in_progress\s*\{\s*color:\s*#e2e8f0;\s*\}/);
-  assert.match(stylesCss, /\.issue-status-svg\.is-done\s*\{\s*color:\s*#64748b;\s*\}/);
-  assert.match(stylesCss, /\.issue-status-svg\.is-canceled\s*\{\s*color:\s*#475569;\s*\}/);
-  assert.match(renderIssueStatusIconSvg('done'), /stroke="#080d11"/);
+  // 5. Monochrome status circles adapt cleanly to light/dark canvas & popover cutouts
+  assert.match(stylesCss, /\.issue-status-svg\.is-todo\s*\{\s*color:\s*var\(--sol-text-primary\);\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-in_progress\s*\{\s*color:\s*var\(--sol-text-primary\);\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-done\s*\{\s*color:\s*var\(--sol-text-secondary\);\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-canceled\s*\{\s*color:\s*var\(--sol-text-muted\);\s*\}/);
+  assert.match(renderIssueStatusIconSvg('done'), /stroke="var\(--sol-status-cutout, var\(--sol-bg-canvas\)\)"/);
 
-  // 6. Live worker indicator includes waiting amber-yellow (#fbbf24) state
+  // 6. Live worker indicator includes waiting amber-yellow (--sol-status-warning) state
   const waitingBtnHtml = renderActiveWorkerButton(60, [
     { conversationId: 'w-wait', title: 'Waiting worker', isWorking: false, isWaitingForUser: true, status: 'WAITING_FOR_USER' }
   ]);
   assert.match(waitingBtnHtml, /class="active-worker-btn is-waiting"/);
   assert.match(waitingBtnHtml, /class="active-worker-sparkle is-waiting"/);
   assert.match(waitingBtnHtml, /class="issue-progress-ring is-waiting"/);
-  assert.match(stylesCss, /\.active-worker-sparkle\.is-waiting\s*\{\s*color:\s*#fbbf24;\s*\}/);
-  assert.match(stylesCss, /\.issue-progress-ring\.is-waiting\s+\.issue-progress-ring-fill\s*\{\s*stroke:\s*#fbbf24;\s*\}/);
+  assert.match(stylesCss, /\.active-worker-sparkle\.is-waiting\s*\{\s*color:\s*var\(--sol-status-warning\);\s*\}/);
+  assert.match(stylesCss, /\.issue-progress-ring\.is-waiting\s+\.issue-progress-ring-fill\s*\{\s*stroke:\s*var\(--sol-status-warning\);\s*\}/);
 
-  // 7. Workers tab 4 distinct semantic card surfaces
-  assert.match(stylesCss, /\.project-card\[data-status-tone="working"\][^}]*background:\s*#0d1512;/s);
-  assert.match(stylesCss, /\.project-card\[data-status-tone="waiting"\][^}]*background:\s*#13130d;/s);
-  assert.match(stylesCss, /\.project-card\[data-status-tone="stalled"\][^}]*background:\s*#160d0e;/s);
+  // 7. Workers tab neutral card surface + 3px left status accent bars (#152)
+  assert.match(stylesCss, /\.project-card\s*\{[^}]*border-left:\s*3px solid var\(--sol-border-strong\);[^}]*background:\s*var\(--sol-bg-card\);/s);
+  assert.match(stylesCss, /\.project-card\[data-status-tone="working"\][^}]*border-left-color:\s*var\(--sol-status-success\);/s);
+  assert.match(stylesCss, /\.project-card\[data-status-tone="waiting"\][^}]*border-left-color:\s*var\(--sol-status-warning\);/s);
+  assert.match(stylesCss, /\.project-card\[data-status-tone="stalled"\][^}]*border-left-color:\s*var\(--sol-status-error\);/s);
 
   // 8. Failure paths
   assert.throws(() => renderActiveWorkerButton(Number.NaN, []), { name: 'TypeError', message: /CRITICAL:/ });
@@ -6646,16 +6647,16 @@ test('Typography Standardization (#145) - Happy Path: enforces strictly 2 font-s
   const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
   const tabsCss = fs.readFileSync(path.join(uiDir, 'tabs.css'), 'utf8');
 
-  // 1. :root defines strictly --font-size-normal: 13px and --font-size-small: 11px
-  assert.match(stylesCss, /--font-size-normal:\s*13px;/);
-  assert.match(stylesCss, /--font-size-small:\s*11px;/);
+  // 1. :root defines strictly --font-size-normal and --font-size-small (scaled by --app-font-scale)
+  assert.match(stylesCss, /--font-size-normal:\s*(?:13px|calc\(13px \* var\(--app-font-scale,\s*1\)\));/);
+  assert.match(stylesCss, /--font-size-small:\s*(?:11px|calc\(11px \* var\(--app-font-scale,\s*1\)\));/);
   const rootMatch = stylesCss.match(/:root\s*\{([^}]*)\}/s);
   assert.ok(rootMatch, ':root block must exist in styles.css');
   const customFontVars = [...rootMatch[1].matchAll(/(--font-size-[a-z0-9-]+)\s*:/gi)].map((m) => m[1]);
   assert.deepEqual(customFontVars.sort(), ['--font-size-normal', '--font-size-small']);
 
   // 2. Every font-size declaration in CSS and UI JS files uses only var(--font-size-normal) or var(--font-size-small)
-  const uiFiles = ['styles.css', 'tabs.css', 'app.js', 'modals.js', 'cards.js'];
+  const uiFiles = ['styles.css', 'tabs.css', 'primitives.js', 'app.js', 'modals.js', 'cards.js'];
   const allowedValues = new Set(['var(--font-size-normal)', 'var(--font-size-small)']);
   const violations = [];
 
@@ -6787,11 +6788,13 @@ test('Font-Family Standardization (#147) - Happy Path: enforces single UI font-f
   );
 
   // 3. Audit all font-family declarations across UI CSS and JS files
-  const uiFiles = ['styles.css', 'tabs.css', 'app.js', 'modals.js', 'cards.js'];
+  const uiFiles = ['styles.css', 'tabs.css', 'primitives.js', 'app.js', 'modals.js', 'cards.js'];
   const allowedFontFamilies = new Set([
     'inherit',
     '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+    'var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif)',
+    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    'var(--editor-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)'
   ]);
   const violations = [];
 

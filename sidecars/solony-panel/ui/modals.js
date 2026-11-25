@@ -162,8 +162,21 @@
     setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.remove('hidden');
 
-    if (typeof doc.querySelector === 'function') {
-      const firstInput = doc.querySelector('#modal-body input:not([type="hidden"]), #modal-body select');
+    if (root.SolonyPrimitives && typeof root.SolonyPrimitives.openAccessibleDialog === 'function') {
+      root.SolonyPrimitives.openAccessibleDialog(doc, {
+        isLocked: () => {
+          const confirmBtn = doc.getElementById('modal-confirm');
+          return Boolean(confirmBtn && confirmBtn.disabled);
+        },
+        onEscape: () => {
+          closeModal(doc);
+          if (options && typeof options.onCancel === 'function') {
+            options.onCancel();
+          }
+        }
+      });
+    } else if (typeof doc.querySelector === 'function') {
+      const firstInput = doc.querySelector('#modal-body input:not([type="hidden"]):not([type="checkbox"]), #modal-body select');
       if (firstInput && typeof firstInput.focus === 'function') {
         firstInput.focus();
       }
@@ -180,6 +193,9 @@
     setModalWideMode(doc, false);
     setModalSubmittingState(doc, false, 'Confirm');
     overlayEl.classList.add('hidden');
+    if (root.SolonyPrimitives && typeof root.SolonyPrimitives.closeAccessibleDialog === 'function') {
+      root.SolonyPrimitives.closeAccessibleDialog(doc);
+    }
     return null;
   }
 
