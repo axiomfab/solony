@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import {
   findBaseBranch,
@@ -26,9 +26,11 @@ export {
 
 export const DEFAULT_BASE_BRANCHES = new Set(['main', 'master', 'dev', 'HEAD']);
 const GIT_EXEC_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] };
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
 
 /**
  * Normalizes a filesystem path to forward slashes for cross-platform consistency.
+ * Handles Windows drive-letter paths cleanly even when executed on POSIX platforms.
  * @param {string} targetPath
  * @returns {string}
  */
@@ -36,7 +38,27 @@ export function normalizePath(targetPath) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
   }
-  return resolve(targetPath.trim()).replace(/\\/g, '/');
+  const trimmed = targetPath.trim();
+  const resolved = WINDOWS_DRIVE_PATH_RE.test(trimmed) ? win32.resolve(trimmed) : resolve(trimmed);
+  return resolved.replace(/\\/g, '/');
+}
+
+/**
+ * Resolves an existing path to its canonical real path (expanding Windows 8.3 short names
+ * and POSIX symlinks) with forward slashes and an upper-case Windows drive letter.
+ * @param {string} targetPath
+ * @returns {string}
+ */
+function resolveRealPath(targetPath) {
+  let resolved = targetPath;
+  try {
+    resolved = typeof realpathSync.native === 'function'
+      ? realpathSync.native(targetPath)
+      : realpathSync(targetPath);
+  } catch {
+    resolved = targetPath;
+  }
+  return normalizePath(resolved).replace(/^([a-z]):/, (_m, drive) => `${drive.toUpperCase()}:`);
 }
 
 /**
@@ -53,6 +75,7 @@ export function resolveCanonicalRoot(worktreePath) {
   if (!existsSync(normalizedWorktree)) {
     throw new Error(`CRITICAL: worktreePath does not exist on disk: '${normalizedWorktree}'.`);
   }
+  const realWorktree = resolveRealPath(normalizedWorktree);
 
   try {
     const commonDirRaw = execFileSync(
@@ -66,14 +89,14 @@ export function resolveCanonicalRoot(worktreePath) {
       GIT_EXEC_OPTS
     ).trim();
 
-    const commonDir = normalizePath(commonDirRaw);
-    const topLevel = normalizePath(topLevelRaw);
+    const commonDir = resolveRealPath(commonDirRaw);
+    const topLevel = resolveRealPath(topLevelRaw);
     const canonicalRoot = commonDir.endsWith('/.git') ? dirname(commonDir).replace(/\\/g, '/') : topLevel;
     const isLinkedWorktree = canonicalRoot.toLowerCase() !== topLevel.toLowerCase();
 
     return { canonicalRoot, worktreePath: topLevel, isLinkedWorktree, isGitRepo: true };
   } catch {
-    return { canonicalRoot: normalizedWorktree, worktreePath: normalizedWorktree, isLinkedWorktree: false, isGitRepo: false };
+    return { canonicalRoot: realWorktree, worktreePath: realWorktree, isLinkedWorktree: false, isGitRepo: false };
   }
 }
 
@@ -92,11 +115,13 @@ export function resolveCanonicalRootFast(targetPath) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
   }
-  // Match `git rev-parse` output on Windows (upper-case drive letter) so string comparisons stay stable.
-  const start = normalizePath(targetPath).replace(/^([a-z]):/, (_m, drive) => `${drive.toUpperCase()}:`);
-  if (!existsSync(start)) {
-    throw new Error(`CRITICAL: targetPath does not exist on disk: '${start}'.`);
+  const normalizedTarget = normalizePath(targetPath).replace(/^([a-z]):/, (_m, drive) => `${drive.toUpperCase()}:`);
+  if (!existsSync(normalizedTarget)) {
+    throw new Error(`CRITICAL: targetPath does not exist on disk: '${normalizedTarget}'.`);
   }
+  // Match `git rev-parse` output on Windows (expanded 8.3 short paths & upper-case drive letter)
+  // and POSIX (resolved symlinks) so string comparisons stay stable across callers.
+  const start = resolveRealPath(normalizedTarget);
 
   let dir = start;
   while (true) {
@@ -107,7 +132,8 @@ export function resolveCanonicalRootFast(targetPath) {
       }
       const gitdirMatch = readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+?)\s*$/m);
       if (gitdirMatch) {
-        const gitdir = normalizePath(isAbsolute(gitdirMatch[1]) ? gitdirMatch[1] : join(dir, gitdirMatch[1]));
+        const rawGitdir = normalizePath(isAbsolute(gitdirMatch[1]) ? gitdirMatch[1] : join(dir, gitdirMatch[1]));
+        const gitdir = existsSync(rawGitdir) ? resolveRealPath(rawGitdir) : rawGitdir;
         const wtMatch = gitdir.match(/^(.+)\/\.git\/worktrees\/[^/]+$/);
         if (wtMatch && existsSync(wtMatch[1])) {
           return { canonicalRoot: wtMatch[1], worktreePath: dir, isLinkedWorktree: true, isGitRepo: true };
