@@ -216,6 +216,8 @@ test('prepareWorkerLaunch - Happy Path: prepares configurable launch with modes,
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-repo-test-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Test Repo\n', 'utf8');
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -431,6 +433,8 @@ test('prepareWorkerLaunch (#12) - Happy Path & Failure Path: carries explicit is
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r13-launch-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
     mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
     writeFileSync(
@@ -792,6 +796,8 @@ test('formatWorkerSessionTitle & prepareWorkerLaunch (R13) - Happy Path: formats
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-launch-multi-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Test\n', 'utf8');
     mkdirSync(join(tmpRepo, '.solony'), { recursive: true });
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
