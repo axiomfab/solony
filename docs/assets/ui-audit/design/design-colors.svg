@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 620" width="920" height="620" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <style>
+      .h1 { font-size: 15px; font-weight: 700; }
+      .h2 { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+      .lbl { font-size: 11px; font-weight: 600; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; }
+    </style>
+  </defs>
+
+  <!-- DARK PANEL (Onyx Dark) -->
+  <rect x="0" y="0" width="452" height="430" rx="12" fill="#070708" stroke="#26262c" stroke-width="1"/>
+  <text x="20" y="28" fill="#ffffff" class="h1">Antigravity Dark (Onyx Dark Host)</text>
+  <text x="20" y="45" fill="#87888f" class="mono">data-theme="dark" • --background: #070708 • --primary: #2F71E3</text>
+
+  <text x="20" y="72" fill="#87888f" class="h2">Core Surfaces &amp; Borders</text>
+  
+      <rect x="20" y="84" width="132" height="58" rx="8" fill="#070708" stroke="#27272d" stroke-width="1"/>
+      <text x="30" y="106" fill="#ffffff" class="lbl">--sol-bg-canvas</text>
+      <text x="30" y="121" fill="#bcbdc6" class="mono">--background</text>
+      <text x="30" y="134" fill="#87888f" class="mono">#070708</text>
+    
+      <rect x="162" y="84" width="132" height="58" rx="8" fill="#111114" stroke="#27272d" stroke-width="1"/>
+      <text x="172" y="106" fill="#ffffff" class="lbl">--sol-bg-shell</text>
+      <text x="172" y="121" fill="#bcbdc6" class="mono">--shell</text>
+      <text x="172" y="134" fill="#87888f" class="mono">#111114</text>
+    
+      <rect x="304" y="84" width="132" height="58" rx="8" fill="#131317" stroke="#2c2c34" stroke-width="1"/>
+      <text x="314" y="106" fill="#ffffff" class="lbl">--sol-bg-card</text>
+      <text x="314" y="121" fill="#bcbdc6" class="mono">--card</text>
+      <text x="314" y="134" fill="#87888f" class="mono">#131317</text>
+    
+      <rect x="20" y="152" width="132" height="58" rx="8" fill="#16161b" stroke="#2c2c34" stroke-width="1"/>
+      <text x="30" y="174" fill="#ffffff" class="lbl">--sol-bg-muted</text>
+      <text x="30" y="189" fill="#bcbdc6" class="mono">--muted</text>
+      <text x="30" y="202" fill="#87888f" class="mono">#16161b</text>
+    
+      <rect x="162" y="152" width="132" height="58" rx="8" fill="#1d1d23" stroke="#32323b" stroke-width="1"/>
+      <text x="172" y="174" fill="#ffffff" class="lbl">--sol-bg-secondary</text>
+      <text x="172" y="189" fill="#bcbdc6" class="mono">--secondary</text>
+      <text x="172" y="202" fill="#87888f" class="mono">#1d1d23</text>
+    
+      <rect x="304" y="152" width="132" height="58" rx="8" fill="#2F71E3" stroke="#2F71E3" stroke-width="1"/>
+      <text x="314" y="174" fill="#ffffff" class="lbl">--sol-accent</text>
+      <text x="314" y="189" fill="#bcbdc6" class="mono">--primary</text>
+      <text x="314" y="202" fill="#87888f" class="mono">#2F71E3</text>
+    
+
+  <text x="20" y="242" fill="#87888f" class="h2">Text Hierarchy</text>
+  <rect x="20" y="252" width="412" height="54" rx="8" fill="#131317" stroke="rgba(255,255,255,0.08)"/>
+  <text x="32" y="272" fill="#ffffff" class="lbl">Primary #FFFFFF (19.9:1)</text>
+  <text x="218" y="272" fill="#bcbdc6" class="lbl">Secondary #BCBDC6 (10.6:1)</text>
+  <text x="32" y="294" fill="#87888f" class="lbl">Muted #87888F (5.5:1)</text>
+  <text x="218" y="294" fill="#636470" class="lbl">Placeholder #636470</text>
+
+  <text x="20" y="330" fill="#87888f" class="h2">Restrained Semantic Status (Dark)</text>
+  
+      <rect x="20" y="340" width="96" height="72" rx="8" fill="rgba(122,174,102,0.14)" stroke="rgba(122,174,102,0.38)" stroke-width="1"/>
+      <circle cx="34" cy="358" r="4.5" fill="#7aae66"/>
+      <text x="44" y="362" fill="#7aae66" class="lbl">Success</text>
+      <text x="30" y="382" fill="#bcbdc6" class="mono">#7aae66</text>
+      <text x="30" y="398" fill="#87888f" class="mono">Active / Done</text>
+    
+      <rect x="124" y="340" width="96" height="72" rx="8" fill="rgba(243,201,73,0.14)" stroke="rgba(243,201,73,0.38)" stroke-width="1"/>
+      <circle cx="138" cy="358" r="4.5" fill="#f3c949"/>
+      <text x="148" y="362" fill="#f3c949" class="lbl">Warning</text>
+      <text x="134" y="382" fill="#bcbdc6" class="mono">#f3c949</text>
+      <text x="134" y="398" fill="#87888f" class="mono">Waiting / Dirty</text>
+    
+      <rect x="228" y="340" width="96" height="72" rx="8" fill="rgba(222,85,85,0.14)" stroke="rgba(222,85,85,0.38)" stroke-width="1"/>
+      <circle cx="242" cy="358" r="4.5" fill="#de5555"/>
+      <text x="252" y="362" fill="#de5555" class="lbl">Error</text>
+      <text x="238" y="382" fill="#bcbdc6" class="mono">#de5555</text>
+      <text x="238" y="398" fill="#87888f" class="mono">Blocked / P0</text>
+    
+      <rect x="332" y="340" width="96" height="72" rx="8" fill="rgba(47,113,227,0.16)" stroke="rgba(47,113,227,0.42)" stroke-width="1"/>
+      <circle cx="346" cy="358" r="4.5" fill="#6a9fcb"/>
+      <text x="356" y="362" fill="#6a9fcb" class="lbl">Info</text>
+      <text x="342" y="382" fill="#bcbdc6" class="mono">#6a9fcb</text>
+      <text x="342" y="398" fill="#87888f" class="mono">Ahead / Wave</text>
+    
+
+  <!-- LIGHT PANEL (Onyx Light) -->
+  <rect x="468" y="0" width="452" height="430" rx="12" fill="#FFFFFF" stroke="#e4e4e7" stroke-width="1"/>
+  <text x="488" y="28" fill="#0a0a0c" class="h1">Antigravity Light (Onyx Light Host)</text>
+  <text x="488" y="45" fill="#71717a" class="mono">data-theme="light" • --background: #FFFFFF • --primary: #2F75C3</text>
+
+  <text x="488" y="72" fill="#71717a" class="h2">Core Surfaces &amp; Borders</text>
+  
+      <rect x="488" y="84" width="132" height="58" rx="8" fill="#FFFFFF" stroke="#e4e4e7" stroke-width="1"/>
+      <text x="498" y="106" fill="#0a0a0c" class="lbl">--sol-bg-canvas</text>
+      <text x="498" y="121" fill="#52525b" class="mono">--background</text>
+      <text x="498" y="134" fill="#52525b" class="mono">#FFFFFF</text>
+    
+      <rect x="630" y="84" width="132" height="58" rx="8" fill="#FAFAFA" stroke="#e4e4e7" stroke-width="1"/>
+      <text x="640" y="106" fill="#0a0a0c" class="lbl">--sol-bg-shell</text>
+      <text x="640" y="121" fill="#52525b" class="mono">--shell</text>
+      <text x="640" y="134" fill="#52525b" class="mono">#FAFAFA</text>
+    
+      <rect x="772" y="84" width="132" height="58" rx="8" fill="#FFFFFF" stroke="#d4d4d8" stroke-width="1"/>
+      <text x="782" y="106" fill="#0a0a0c" class="lbl">--sol-bg-card</text>
+      <text x="782" y="121" fill="#52525b" class="mono">--card</text>
+      <text x="782" y="134" fill="#52525b" class="mono">#FFFFFF</text>
+    
+      <rect x="488" y="152" width="132" height="58" rx="8" fill="#F4F4F5" stroke="#e4e4e7" stroke-width="1"/>
+      <text x="498" y="174" fill="#0a0a0c" class="lbl">--sol-bg-muted</text>
+      <text x="498" y="189" fill="#52525b" class="mono">--muted</text>
+      <text x="498" y="202" fill="#52525b" class="mono">#F4F4F5</text>
+    
+      <rect x="630" y="152" width="132" height="58" rx="8" fill="#ECECEF" stroke="#d4d4d8" stroke-width="1"/>
+      <text x="640" y="174" fill="#0a0a0c" class="lbl">--sol-bg-secondary</text>
+      <text x="640" y="189" fill="#52525b" class="mono">--secondary</text>
+      <text x="640" y="202" fill="#52525b" class="mono">#ECECEF</text>
+    
+      <rect x="772" y="152" width="132" height="58" rx="8" fill="#2F75C3" stroke="#2F75C3" stroke-width="1"/>
+      <text x="782" y="174" fill="#ffffff" class="lbl">--sol-accent</text>
+      <text x="782" y="189" fill="#dbeafe" class="mono">--primary</text>
+      <text x="782" y="202" fill="#dbeafe" class="mono">#2F75C3</text>
+    
+
+  <text x="488" y="242" fill="#71717a" class="h2">Text Hierarchy</text>
+  <rect x="488" y="252" width="412" height="54" rx="8" fill="#FAFAFA" stroke="#e4e4e7"/>
+  <text x="500" y="272" fill="#0a0a0c" class="lbl">Primary #0A0A0C (19.8:1)</text>
+  <text x="686" y="272" fill="#3f3f46" class="lbl">Secondary #3F3F46 (10.4:1)</text>
+  <text x="500" y="294" fill="#71717a" class="lbl">Muted #71717A (4.8:1)</text>
+  <text x="686" y="294" fill="#8e8e95" class="lbl">Placeholder #8E8E95</text>
+
+  <text x="488" y="330" fill="#71717a" class="h2">Restrained Semantic Status (Light)</text>
+  
+      <rect x="488" y="340" width="96" height="72" rx="8" fill="rgba(88,152,63,0.12)" stroke="rgba(88,152,63,0.34)" stroke-width="1"/>
+      <circle cx="502" cy="358" r="4.5" fill="#3a7a26"/>
+      <text x="512" y="362" fill="#3a7a26" class="lbl">Success</text>
+      <text x="498" y="382" fill="#3f3f46" class="mono">#3a7a26</text>
+      <text x="498" y="398" fill="#71717a" class="mono">Active / Done</text>
+    
+      <rect x="592" y="340" width="96" height="72" rx="8" fill="rgba(172,131,11,0.12)" stroke="rgba(172,131,11,0.36)" stroke-width="1"/>
+      <circle cx="606" cy="358" r="4.5" fill="#8f6a00"/>
+      <text x="616" y="362" fill="#8f6a00" class="lbl">Warning</text>
+      <text x="602" y="382" fill="#3f3f46" class="mono">#8f6a00</text>
+      <text x="602" y="398" fill="#71717a" class="mono">Waiting / Dirty</text>
+    
+      <rect x="696" y="340" width="96" height="72" rx="8" fill="rgba(240,81,81,0.10)" stroke="rgba(240,81,81,0.34)" stroke-width="1"/>
+      <circle cx="710" cy="358" r="4.5" fill="#c92a2a"/>
+      <text x="720" y="362" fill="#c92a2a" class="lbl">Error</text>
+      <text x="706" y="382" fill="#3f3f46" class="mono">#c92a2a</text>
+      <text x="706" y="398" fill="#71717a" class="mono">Blocked / P0</text>
+    
+      <rect x="800" y="340" width="96" height="72" rx="8" fill="rgba(47,117,195,0.10)" stroke="rgba(47,117,195,0.32)" stroke-width="1"/>
+      <circle cx="814" cy="358" r="4.5" fill="#2F75C3"/>
+      <text x="824" y="362" fill="#2F75C3" class="lbl">Info</text>
+      <text x="810" y="382" fill="#3f3f46" class="mono">#2F75C3</text>
+      <text x="810" y="398" fill="#71717a" class="mono">Ahead / Wave</text>
+    
+
+  <!-- PRESET STRIP (Antigravity Built-in Presets) -->
+  <rect x="0" y="446" width="920" height="174" rx="12" fill="#111114" stroke="#26262c" stroke-width="1"/>
+  <text x="20" y="472" fill="#ffffff" class="h1">Automatic Host Preset Inheritance (antigravity-sidecar-kit presets)</text>
+  <text x="20" y="489" fill="#87888f" class="mono">Because all --sol-* tokens bind to injected host CSS variables, switching presets in agy re-themes Solony automatically:</text>
+  
+      <rect x="20" y="506" width="138" height="96" rx="8" fill="#24273A" stroke="rgba(128,128,128,0.28)"/>
+      <text x="30" y="526" fill="#CAD3F5" class="lbl">Catppuccin Dark</text>
+      <rect x="30" y="538" width="118" height="22" rx="4" fill="#C6A0F6"/>
+      <text x="38" y="553" fill="#0b0b0e" class="mono">+ Launch Worker</text>
+      <text x="30" y="576" fill="#CAD3F5" opacity="0.75" class="mono">bg #24273A</text>
+      <text x="30" y="590" fill="#C6A0F6" class="mono">pri #C6A0F6</text>
+    
+      <rect x="168" y="506" width="138" height="96" rx="8" fill="#282A36" stroke="rgba(128,128,128,0.28)"/>
+      <text x="178" y="526" fill="#F8F8F2" class="lbl">Dracula</text>
+      <rect x="178" y="538" width="118" height="22" rx="4" fill="#BD93F9"/>
+      <text x="186" y="553" fill="#0b0b0e" class="mono">+ Launch Worker</text>
+      <text x="178" y="576" fill="#F8F8F2" opacity="0.75" class="mono">bg #282A36</text>
+      <text x="178" y="590" fill="#BD93F9" class="mono">pri #BD93F9</text>
+    
+      <rect x="316" y="506" width="138" height="96" rx="8" fill="#1A1B26" stroke="rgba(128,128,128,0.28)"/>
+      <text x="326" y="526" fill="#A9B1D6" class="lbl">Tokyo Night</text>
+      <rect x="326" y="538" width="118" height="22" rx="4" fill="#7AA2F7"/>
+      <text x="334" y="553" fill="#0b0b0e" class="mono">+ Launch Worker</text>
+      <text x="326" y="576" fill="#A9B1D6" opacity="0.75" class="mono">bg #1A1B26</text>
+      <text x="326" y="590" fill="#7AA2F7" class="mono">pri #7AA2F7</text>
+    
+      <rect x="464" y="506" width="138" height="96" rx="8" fill="#141617" stroke="rgba(128,128,128,0.28)"/>
+      <text x="474" y="526" fill="#d4be98" class="lbl">Gruvbox Dark</text>
+      <rect x="474" y="538" width="118" height="22" rx="4" fill="#e78a4e"/>
+      <text x="482" y="553" fill="#0b0b0e" class="mono">+ Launch Worker</text>
+      <text x="474" y="576" fill="#d4be98" opacity="0.75" class="mono">bg #141617</text>
+      <text x="474" y="590" fill="#e78a4e" class="mono">pri #e78a4e</text>
+    
+      <rect x="612" y="506" width="138" height="96" rx="8" fill="#FAF4E5" stroke="rgba(128,128,128,0.28)"/>
+      <text x="622" y="526" fill="#435155" class="lbl">Solarized Light</text>
+      <rect x="622" y="538" width="118" height="22" rx="4" fill="#CB4B16"/>
+      <text x="630" y="553" fill="#ffffff" class="mono">+ Launch Worker</text>
+      <text x="622" y="576" fill="#435155" opacity="0.75" class="mono">bg #FAF4E5</text>
+      <text x="622" y="590" fill="#CB4B16" class="mono">pri #CB4B16</text>
+    
+      <rect x="760" y="506" width="138" height="96" rx="8" fill="#EAECF0" stroke="rgba(128,128,128,0.28)"/>
+      <text x="770" y="526" fill="#4C4F69" class="lbl">Catppuccin Light</text>
+      <rect x="770" y="538" width="118" height="22" rx="4" fill="#8839EF"/>
+      <text x="778" y="553" fill="#ffffff" class="mono">+ Launch Worker</text>
+      <text x="770" y="576" fill="#4C4F69" opacity="0.75" class="mono">bg #EAECF0</text>
+      <text x="770" y="590" fill="#8839EF" class="mono">pri #8839EF</text>
+    
+</svg>

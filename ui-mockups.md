@@ -7,9 +7,16 @@
 
 ## Part 1: Two Native-Aligned Design Options
 
-Both options strictly inherit Antigravity host CSS variables (`--background`, `--foreground`, `--shell`, `--card`, `--card-border`, `--border`, `--muted`, `--muted-foreground`, `--primary`, `--primary-foreground`, `--error`, `--warning`, `--success`), support instant light/dark/high-contrast switching via `theme-change`, and use identical shared primitives (`SolonyDialog`, `SolonyPopover`, `SolonyTooltip`, `SolonyToast`). They differ in **spatial density, surface framing, and visual rhythm**.
+> **Interactive Rendered HTML Preview:** Open [`docs/assets/ui-audit/mockups-preview.html`](docs/assets/ui-audit/mockups-preview.html) in a browser to toggle **Option A vs. Option B** and **Onyx Dark vs. Onyx Light** live. Rendered PNG snapshots of all four combinations are embedded below.
 
 ### Option A: Compact Tool Density *(Recommended for Sidecar Pane Ergonomics)*
+
+#### Option A — Antigravity Dark (Onyx Dark)
+![Option A Compact Tool Density — Dark](docs/assets/ui-audit/mockups/option-a-dark.png)
+
+#### Option A — Antigravity Light (Onyx Light)
+![Option A Compact Tool Density — Light](docs/assets/ui-audit/mockups/option-a-light.png)
+
 Designed to match Antigravity's native sidebar/inspector density (similar to VS Code / Linear list views):
 - **Surface Mapping:** Canvas = `--content` (`--background`); Top Bar & Drawers = `--shell`; Cards & Overlays = `--card` with crisp `1px solid var(--card-border)` and minimal/zero drop shadow; Issue rows sit directly on `--content` separated by `1px solid var(--border)` hairlines.
 - **Density Metrics:** Issue row height `30px` (`5px 6px` padding); Worker card padding `10px 12px`, `6px` internal gap, `8px` grid gap; Top bar height `34px`; Modal padding `16px`.
@@ -17,6 +24,13 @@ Designed to match Antigravity's native sidebar/inspector density (similar to VS 
 - **Best For:** Scanning 40–100+ issues and 6–12 concurrent workers inside a narrow (`380px–560px`) sidecar pane without excessive scrolling.
 
 ### Option B: Airy Card Hierarchy
+
+#### Option B — Antigravity Dark (Onyx Dark)
+![Option B Airy Card Hierarchy — Dark](docs/assets/ui-audit/mockups/option-b-dark.png)
+
+#### Option B — Antigravity Light (Onyx Light)
+![Option B Airy Card Hierarchy — Light](docs/assets/ui-audit/mockups/option-b-light.png)
+
 Designed to match Antigravity's Onyx / dashboard card aesthetic:
 - **Surface Mapping:** Canvas = `--shell` (subtle tinted backdrop); Issue sections, Worker grids, and Program HQ workspaces sit inside elevated `--card` containers (`border-radius: 10px`, `1px solid var(--card-border)`); Modals/Popovers use `--onyx-raised` / `--card` with a soft elevation shadow.
 - **Density Metrics:** Issue row height `36px` (`8px 10px` padding); Worker card padding `14px 16px`, `10px` internal gap, `12px` grid gap; Top bar height `40px`; Modal padding `20px`.

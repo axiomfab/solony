@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-density="compact">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Solony UI Mockups — Option A vs Option B (Light &amp; Dark)</title>
+<style>
+  /* Host-inherited theme tokens (Antigravity Onyx Dark default) */
+  :root,
+  :root[data-theme="dark"] {
+    --background: #070708;
+    --foreground: #ffffff;
+    --shell: #111114;
+    --content: #070708;
+    --card: #131317;
+    --card-border: rgb(255 255 255 / 0.08);
+    --border: rgb(255 255 255 / 0.06);
+    --muted: rgb(255 255 255 / 0.045);
+    --muted-foreground: #87888f;
+    --secondary: rgb(255 255 255 / 0.075);
+    --secondary-foreground: #bcbdc6;
+    --primary: #2f71e3;
+    --primary-foreground: #ffffff;
+    --link: #6a9fcb;
+    --success: #7aae66;
+    --warning: #f3c949;
+    --error: #de5555;
+    --scrim: rgb(0 0 0 / 0.64);
+    --shadow-pop: 0 8px 24px rgb(0 0 0 / 0.45);
+    color-scheme: dark;
+  }
+
+  :root[data-theme="light"] {
+    --background: #ffffff;
+    --foreground: #0a0a0c;
+    --shell: #fafafa;
+    --content: #ffffff;
+    --card: #ffffff;
+    --card-border: rgb(10 10 12 / 0.09);
+    --border: rgb(10 10 12 / 0.07);
+    --muted: rgb(10 10 12 / 0.04);
+    --muted-foreground: #71717a;
+    --secondary: rgb(10 10 12 / 0.06);
+    --secondary-foreground: #3f3f46;
+    --primary: #2f75c3;
+    --primary-foreground: #ffffff;
+    --link: #2f75c3;
+    --success: #3a7a26;
+    --warning: #9a6700;
+    --error: #c92a2a;
+    --scrim: rgb(10 10 12 / 0.28);
+    --shadow-pop: 0 6px 18px rgb(10 10 12 / 0.12);
+    color-scheme: light;
+  }
+
+  /* Semantic Solony tokens */
+  :root {
+    --sol-bg-canvas: var(--content, var(--background));
+    --sol-bg-shell: var(--shell, var(--background));
+    --sol-bg-card: var(--card);
+    --sol-bg-card-hover: color-mix(in srgb, var(--foreground) 3.5%, var(--sol-bg-card));
+    --sol-bg-muted: var(--muted);
+    --sol-bg-secondary: var(--secondary);
+    --sol-border-hairline: var(--border);
+    --sol-border-card: var(--card-border);
+    --sol-text-primary: var(--foreground);
+    --sol-text-secondary: var(--secondary-foreground);
+    --sol-text-muted: var(--muted-foreground);
+    --sol-accent: var(--primary);
+    --sol-accent-fg: var(--primary-foreground);
+    --sol-accent-soft: color-mix(in srgb, var(--sol-accent) 13%, transparent);
+    --sol-accent-border: color-mix(in srgb, var(--sol-accent) 34%, transparent);
+    --sol-status-success: var(--success);
+    --sol-status-success-soft: color-mix(in srgb, var(--success) 12%, transparent);
+    --sol-status-success-border: color-mix(in srgb, var(--success) 34%, transparent);
+    --sol-status-warning: var(--warning);
+    --sol-status-warning-soft: color-mix(in srgb, var(--warning) 13%, transparent);
+    --sol-status-warning-border: color-mix(in srgb, var(--warning) 35%, transparent);
+    --sol-status-error: var(--error);
+    --sol-status-error-soft: color-mix(in srgb, var(--error) 12%, transparent);
+    --sol-status-error-border: color-mix(in srgb, var(--error) 35%, transparent);
+    --sol-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --sol-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  /* Option B: Airy Card Hierarchy density overrides */
+  :root[data-density="airy"] {
+    --sol-bg-canvas: var(--shell, var(--background));
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--sol-bg-canvas);
+    color: var(--sol-text-primary);
+    font-family: var(--sol-font-sans);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .preview-controls {
+    position: sticky; top: 0; z-index: 200;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 8px 16px;
+    background: var(--sol-bg-shell);
+    border-bottom: 1px solid var(--sol-border-card);
+  }
+  .seg { display: inline-flex; gap: 4px; background: var(--sol-bg-muted); padding: 3px; border-radius: 6px; border: 1px solid var(--sol-border-hairline); }
+  .seg button {
+    border: none; background: transparent; color: var(--sol-text-muted);
+    font: inherit; font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 4px; cursor: pointer;
+  }
+  .seg button.active { background: var(--sol-bg-card); color: var(--sol-text-primary); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+
+  .canvas-wrap { max-width: 740px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 22px; }
+  .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); margin: 0 0 8px; }
+
+  /* Simulated Sidecar Frame */
+  .sidecar-frame {
+    border: 1px solid var(--sol-border-card);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--sol-bg-canvas);
+  }
+  .top-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 12px; min-height: 34px;
+    background: var(--sol-bg-shell);
+    border-bottom: 1px solid var(--sol-border-hairline);
+  }
+  :root[data-density="airy"] .top-bar { min-height: 40px; padding: 8px 14px; }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--sol-bg-muted); color: var(--sol-text-muted); border: 1px solid var(--sol-border-hairline);
+  }
+  .pill.accent { background: var(--sol-accent-soft); color: var(--sol-accent); border-color: var(--sol-accent-border); }
+  .pill.success { background: var(--sol-status-success-soft); color: var(--sol-status-success); border-color: var(--sol-status-success-border); }
+  .pill.warning { background: var(--sol-status-warning-soft); color: var(--sol-status-warning); border-color: var(--sol-status-warning-border); }
+  .pill.error { background: var(--sol-status-error-soft); color: var(--sol-status-error); border-color: var(--sol-status-error-border); }
+  .pill.round { border-radius: 999px; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 6px; font: inherit; font-size: 11.5px; font-weight: 500;
+    border: 1px solid var(--sol-border-card); background: var(--sol-bg-secondary); color: var(--sol-text-primary); cursor: pointer;
+  }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--sol-text-muted); }
+  .btn.primary { background: var(--sol-accent); border-color: var(--sol-accent); color: var(--sol-accent-fg); font-weight: 600; }
+
+  .tabs { display: flex; gap: 16px; padding: 0 12px; border-bottom: 1px solid var(--sol-border-hairline); }
+  .tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 2px;
+    font-size: 12.5px; font-weight: 500; color: var(--sol-text-muted); border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  .tab.active { color: var(--sol-text-primary); font-weight: 600; border-bottom-color: var(--sol-accent); }
+
+  .pane-body { padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  :root[data-density="airy"] .pane-body { padding: 14px 16px 18px; gap: 14px; }
+
+  .sec-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); }
+  .mono { font-family: var(--sol-font-mono); font-size: 11px; }
+
+  /* Issues List */
+  .issue-list { display: flex; flex-direction: column; border-top: 1px solid var(--sol-border-hairline); }
+  :root[data-density="airy"] .issue-list {
+    background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 10px; overflow: hidden;
+  }
+  .issue-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 6px; min-height: 30px; border-bottom: 1px solid var(--sol-border-hairline);
+  }
+  :root[data-density="airy"] .issue-row { padding: 8px 10px; min-height: 36px; }
+  .issue-row:last-child { border-bottom: none; }
+  .issue-row.sub { padding-left: 28px; }
+  .issue-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+  .issue-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .issue-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .issue-num { color: var(--link); font-family: var(--sol-font-mono); font-size: 11px; font-weight: 600; }
+  .icon-btn {
+    width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 5px; border: 1px solid var(--sol-border-hairline); background: transparent; color: var(--sol-text-muted); font-size: 12px;
+  }
+
+  /* Worker Cards */
+  .card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  :root[data-density="airy"] .card-grid { gap: 12px; }
+  .w-card {
+    background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; position: relative;
+  }
+  :root[data-density="airy"] .w-card { padding: 14px 16px; gap: 10px; border-radius: 10px; }
+  /* Option A: 2px left status stripe on neutral card */
+  :root[data-density="compact"] .w-card.st-working { border-left: 2.5px solid var(--sol-status-success); }
+  :root[data-density="compact"] .w-card.st-waiting { border-left: 2.5px solid var(--sol-status-warning); }
+  :root[data-density="compact"] .w-card.st-error { border-left: 2.5px solid var(--sol-status-error); }
+  /* Option B: subtle 5% surface tint + status border */
+  :root[data-density="airy"] .w-card.st-working { background: color-mix(in srgb, var(--sol-status-success) 5%, var(--sol-bg-card)); border-color: var(--sol-status-success-border); }
+  :root[data-density="airy"] .w-card.st-waiting { background: color-mix(in srgb, var(--sol-status-warning) 6%, var(--sol-bg-card)); border-color: var(--sol-status-warning-border); }
+  :root[data-density="airy"] .w-card.st-error { background: color-mix(in srgb, var(--sol-status-error) 5%, var(--sol-bg-card)); border-color: var(--sol-status-error-border); }
+
+  .w-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .w-head-l { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .w-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prog { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; font-weight: 700; font-size: 11.5px; }
+  .prog-track { width: 46px; height: 5px; border-radius: 999px; background: var(--sol-bg-muted); overflow: hidden; }
+  .prog-fill { height: 100%; border-radius: 999px; }
+  .w-narr { font-size: 12px; color: var(--sol-text-secondary); }
+  .w-narr.err {
+    background: var(--sol-status-error-soft); border: 1px solid var(--sol-status-error-border);
+    color: var(--sol-status-error); padding: 6px 8px; border-radius: 6px; font-size: 11.5px;
+  }
+  .w-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--sol-text-muted); }
+  .chips { display: inline-flex; align-items: center; gap: 5px; }
+
+  /* Popovers, Modals & Overlays Row */
+  .overlay-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .pop-box {
+    background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 8px;
+    padding: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 8px;
+  }
+  .pop-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .pop-row span:first-child { color: var(--sol-text-muted); }
+  .menu-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; border-radius: 5px; font-size: 12px; color: var(--sol-text-secondary); }
+  .menu-item.active { background: var(--sol-accent-soft); color: var(--sol-text-primary); font-weight: 500; }
+  .menu-item.danger { color: var(--sol-status-error); }
+  .divider { height: 1px; background: var(--sol-border-hairline); margin: 2px 0; }
+
+  /* Modal Preview */
+  .modal-card {
+    background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 10px;
+    padding: 16px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-sec {
+    background: var(--sol-bg-shell); border: 1px solid var(--sol-border-hairline); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; font-weight: 600; color: var(--sol-text-muted); }
+  .input {
+    width: 100%; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 12px;
+    background: var(--sol-bg-muted); border: 1px solid var(--sol-border-card); color: var(--sol-text-primary);
+  }
+  .input.preselected { border-color: var(--sol-accent-border); background: var(--sol-accent-soft); }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .two-col > * { min-width: 0; }
+
+  /* Drawer & Toast */
+  .drawer {
+    background: var(--sol-bg-shell); border: 1px solid var(--sol-border-hairline); border-radius: 6px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .toast {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; border-radius: 8px;
+    background: var(--sol-status-error-soft); border: 1px solid var(--sol-status-error-border); color: var(--sol-status-error);
+    font-size: 12px; font-weight: 500;
+  }
+  .tooltip-demo {
+    display: inline-flex; flex-direction: column; gap: 2px; max-width: 240px;
+    padding: 6px 9px; border-radius: 6px; font-size: 11px;
+    background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); box-shadow: var(--shadow-pop);
+  }
+</style>
+</head>
+<body>
+  <div class="preview-controls" id="preview-toolbar">
+    <strong style="font-size:12.5px">Solony Proposed UI Mockups</strong>
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="seg" role="group" aria-label="Design Option">
+        <button id="opt-a" class="active" onclick="setDensity('compact')">Option A: Compact Tool</button>
+        <button id="opt-b" onclick="setDensity('airy')">Option B: Airy Cards</button>
+      </div>
+      <div class="seg" role="group" aria-label="Host Theme">
+        <button id="th-dark" class="active" onclick="setTheme('dark')">Onyx Dark</button>
+        <button id="th-light" onclick="setTheme('light')">Onyx Light</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="canvas-wrap">
+    <!-- SECTION 1: WORKSPACE ISSUES TAB -->
+    <section id="sec-issues">
+      <h4 class="section-label">1. Workspace Mode — Issues Tab, Drawers &amp; Bundles</h4>
+      <div class="sidecar-frame">
+        <div class="top-bar">
+          <div class="brand">
+            <span style="display:inline-block;width:16px;height:16px;border-radius:4px;background:linear-gradient(135deg,#2dd4bf,#fb7185)"></span>
+            <span>Solony</span>
+            <span class="pill">WORKSPACE</span>
+          </div>
+          <div style="display:flex;gap:4px;align-items:center">
+            <span class="pill accent round">● Syncing Issues…</span>
+            <button class="btn ghost">⚙ Settings</button>
+            <button class="btn ghost">↻ Sync</button>
+          </div>
+        </div>
+        <div class="tabs">
+          <div class="tab active">Issues <span class="pill accent round">14</span></div>
+          <div class="tab">Workers <span class="pill round">4</span></div>
+        </div>
+        <div class="pane-body">
+          <div class="sec-hdr">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="sec-title">Issues (14)</span>
+              <span class="mono" style="color:var(--link)">lukas-k/solony</span>
+            </div>
+            <div style="display:flex;gap:4px;align-items:center">
+              <span class="pill accent round">Active: Wave 1 ×</span>
+              <button class="icon-btn">🔍</button>
+              <button class="icon-btn">⇅</button>
+              <button class="btn ghost">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="drawer">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="sec-title" style="min-width:62px">Group By</span>
+              <span class="pill accent">Wave</span>
+              <span class="pill">Priority</span>
+              <span class="pill">Created</span>
+              <span class="pill">None</span>
+              <span style="margin-left:auto;font-size:11px;color:var(--sol-text-muted)">Reset</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="sec-title" style="min-width:62px">Order By</span>
+              <span class="pill">Priority</span>
+              <span class="pill">Newest</span>
+              <span class="pill">Oldest</span>
+              <span class="pill accent">Issue #</span>
+            </div>
+          </div>
+
+          <div class="issue-list">
+            <div class="issue-row">
+              <div class="issue-left">
+                <span style="color:var(--sol-status-warning)">◐</span>
+                <span class="issue-num">#152</span>
+                <span class="pill warning">P1</span>
+                <span class="issue-title">Update UI — holistic agy theme inheritance &amp; shared primitives</span>
+              </div>
+              <div class="issue-right">
+                <span class="pill accent round">W1</span>
+                <span class="pill success round">✦ 55%</span>
+              </div>
+            </div>
+            <div class="issue-row">
+              <div class="issue-left">
+                <span style="color:var(--link)">≡</span>
+                <span class="issue-title">Theme Core</span>
+                <span class="pill">theme-core</span>
+                <span class="issue-num">#155</span>
+                <span class="issue-num">#156</span>
+              </div>
+              <div class="issue-right">
+                <span class="mono" style="color:var(--sol-text-muted)">0/2</span>
+                <span style="color:var(--sol-accent)">✦</span>
+                <button class="icon-btn">+</button>
+              </div>
+            </div>
+            <div class="issue-row sub">
+              <div class="issue-left">
+                <span style="color:var(--sol-text-muted)">○</span>
+                <span class="issue-num">#155</span>
+                <span class="pill error">P0</span>
+                <span class="issue-title">Fix theme-change postMessage listener on light themes</span>
+              </div>
+              <div class="issue-right">
+                <span class="pill error">bug</span>
+              </div>
+            </div>
+            <div class="issue-row">
+              <div class="issue-left">
+                <span style="color:var(--sol-status-success)">●</span>
+                <span class="issue-num">#154</span>
+                <span class="pill">P1</span>
+                <span class="issue-title" style="text-decoration:line-through;opacity:0.6">Fix cross-platform CI test failures on POSIX</span>
+              </div>
+              <div class="issue-right">
+                <button class="icon-btn" disabled style="opacity:0.4">+</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: WORKERS TAB -->
+    <section id="sec-workers">
+      <h4 class="section-label">2. Workspace Mode — Workers Tab (4 Status Tones &amp; Scratch Tray)</h4>
+      <div class="sidecar-frame">
+        <div class="pane-body">
+          <div class="sec-hdr">
+            <span class="sec-title">Active Workers (4)</span>
+            <div style="display:flex;gap:6px;align-items:center">
+              <span class="btn">⇅ Manual / Custom ▾</span>
+              <button class="btn primary">+ Worker</button>
+            </div>
+          </div>
+          <div class="card-grid">
+            <div class="w-card st-working">
+              <div class="w-head">
+                <div class="w-head-l">
+                  <span class="prog" style="color:var(--sol-status-success)">✦ 55% <span class="prog-track"><span class="prog-fill" style="width:55%;background:var(--sol-status-success)"></span></span></span>
+                  <span class="w-title">Update UI</span>
+                </div>
+                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+              </div>
+              <div class="w-narr">Generating DESIGN.md color/icon specimens and rendered HTML mockups.</div>
+              <div class="w-foot">
+                <span class="mono">2m ago • #4b2710b2</span>
+                <div class="chips">
+                  <span class="pill warning">⎇ Git</span>
+                  <span class="pill">📄 3</span>
+                  <span class="pill">⊙ #152</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="w-card st-waiting">
+              <div class="w-head">
+                <div class="w-head-l">
+                  <span class="prog" style="color:var(--sol-status-warning)">70% <span class="prog-track"><span class="prog-fill" style="width:70%;background:var(--sol-status-warning)"></span></span></span>
+                  <span class="w-title">Theme Token Bridge</span>
+                </div>
+                <div class="chips"><span class="pill warning">💬 ▾</span><button class="icon-btn">⋯</button></div>
+              </div>
+              <div class="w-narr">Awaiting review of Option A vs Option B before editing styles.css.</div>
+              <div class="w-foot">
+                <span class="mono">8m ago • #a91c3e20</span>
+                <div class="chips">
+                  <span class="pill error">⎇ Git</span>
+                  <span class="pill">⊙ #155, #156</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="w-card">
+              <div class="w-head">
+                <div class="w-head-l">
+                  <span class="prog" style="color:var(--sol-text-muted)">100% <span class="prog-track"><span class="prog-fill" style="width:100%;background:var(--sol-status-success)"></span></span></span>
+                  <span class="w-title">Fix CI tests</span>
+                </div>
+                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+              </div>
+              <div class="w-narr">All 420 unit tests passing on Windows and Linux.</div>
+              <div class="w-foot">
+                <span class="mono">1h ago • #c33f9012</span>
+                <div class="chips"><span class="pill success">⎇ Git</span><span class="pill">⊙ #154</span></div>
+              </div>
+            </div>
+
+            <div class="w-card st-error">
+              <div class="w-head">
+                <div class="w-head-l">
+                  <span class="prog" style="color:var(--sol-status-error)">90% <span class="prog-track"><span class="prog-fill" style="width:90%;background:var(--sol-status-error)"></span></span></span>
+                  <span class="w-title">Dialog Focus Trap</span>
+                </div>
+                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+              </div>
+              <div class="w-narr err">Wrap-up failed (2/4 — Merging branch): Conflict in ui/modals.js</div>
+              <div style="display:flex;gap:6px">
+                <button class="btn">Retry wrap-up</button>
+                <button class="btn ghost">Dismiss</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: MODALS & SHARED OVERLAYS -->
+    <section id="sec-overlays">
+      <h4 class="section-label">3. Shared Primitives — Dialogs, Popovers, Inline Pickers, Tooltips &amp; Toast</h4>
+      <div class="overlay-grid">
+        <div class="modal-card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="font-size:14px">Launch Worker Session</strong>
+            <span style="color:var(--sol-text-muted)">×</span>
+          </div>
+          <div class="field">
+            <label>Worker Session Title / Focus</label>
+            <input class="input" value="Update UI" readonly />
+          </div>
+          <div class="modal-sec">
+            <div style="font-size:11.5px;font-weight:600">⊙ GitHub Issues</div>
+            <div class="input" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+              <span class="pill accent">⊙ #152 ×</span>
+              <span style="color:var(--sol-text-muted)">Search #issue…</span>
+            </div>
+          </div>
+          <div class="modal-sec">
+            <div class="two-col">
+              <div class="field">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <label>AI Model</label>
+                  <span class="pill accent" style="font-size:10px">⊙ From #152</span>
+                </div>
+                <input class="input preselected" value="Gemini 4 Neon (Med)" readonly />
+              </div>
+              <div class="field">
+                <label>Execution Mode</label>
+                <input class="input" value="Standard Execution" readonly />
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px">
+            <button class="btn ghost">Cancel</button>
+            <button class="btn primary">Launch</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="pop-box">
+            <div class="pop-row"><span>Branch</span><span class="mono">feat/issue-152-update-ui</span></div>
+            <div class="pop-row"><span>Checkout</span><span>Isolated Worktree</span></div>
+            <div class="pop-row"><span>State</span><span>↑1 ahead • ● 3 uncommitted</span></div>
+            <div class="divider"></div>
+            <input class="input" value="docs(ui): add inventory &amp; design spec" readonly />
+            <button class="btn primary" style="justify-content:center">Commit changes (3 files)</button>
+          </div>
+
+          <div class="overlay-grid" style="gap:8px">
+            <div class="pop-box" style="padding:6px;gap:2px">
+              <div class="menu-item active"><span><span class="pill error">P0</span> Urgent</span><span>✓</span></div>
+              <div class="menu-item"><span><span class="pill warning">P1</span> High</span></div>
+              <div class="menu-item"><span><span class="pill">P2</span> Normal</span></div>
+              <div class="divider"></div>
+              <div class="menu-item"><span>Clear priority</span></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <div class="tooltip-demo">
+                <strong>Gemini 4 Neon (Medium)</strong>
+                <span style="color:var(--sol-text-muted)">55% • Generating visual specimens</span>
+              </div>
+              <div class="toast">
+                <span>Failed to update #152 priority</span>
+                <span style="cursor:pointer">Retry ×</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function setDensity(mode) {
+      document.documentElement.dataset.density = mode;
+      document.getElementById('opt-a').classList.toggle('active', mode === 'compact');
+      document.getElementById('opt-b').classList.toggle('active', mode === 'airy');
+    }
+    function setTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      document.getElementById('th-dark').classList.toggle('active', theme === 'dark');
+      document.getElementById('th-light').classList.toggle('active', theme === 'light');
+    }
+  </script>
+</body>
+</html>

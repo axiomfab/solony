@@ -56,6 +56,8 @@ window.addEventListener('message', (event) => {
 
 ## 2. Token Architecture & Host CSS Variable Mapping
 
+![Solony Host Theme Swatches & Semantic Status Palette](docs/assets/ui-audit/design/design-colors.svg)
+
 All 230 hardcoded hex values and 313 hardcoded `rgb()`/`rgba()` values in `styles.css` and `tabs.css` will be replaced by a two-tier token system:
 - **Tier 1 (Host Tokens):** Injected by Antigravity (`--background`, `--foreground`, etc.).
 - **Tier 2 (Solony Semantic Tokens `--sol-*`):** Defined in `:root` in `ui/tokens.css`, bound directly to Tier 1 host tokens with safe fallbacks **only** for variables that may be undefined.
@@ -112,7 +114,11 @@ All semantic colors bind to Antigravity's `--success`, `--warning`, and `--error
 
 ---
 
-## 3. Typography, Spacing, Radius & Layering Scale
+## 3. Typography, Iconography, Spacing, Radius & Layering Scale
+
+![Solony Icon & Status Glyph Gallery](docs/assets/ui-audit/design/design-icons.svg)
+
+![Solony Typography Scale, Spacing, Radii & Z-Index Tiers](docs/assets/ui-audit/design/design-typography.svg)
 
 ### 3.1 Typography (Host-Inherited, 4 Clear Levels)
 - **Sans-serif stack:** `var(--vscode-font-family, var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif))`
