@@ -304,6 +304,8 @@ test('enrichIssuesWithSessions & getWorkspaceBoardState (R66 / #108) - Happy Pat
   const tmp = mkdtempSync(join(tmpdir(), 'solony-r66-board-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmp, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmp, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmp, stdio: 'ignore' });
     writeFileSync(join(tmp, 'README.md'), '# R66 Test\n', 'utf8');
     execFileSync('git', ['add', '.'], { cwd: tmp, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmp, stdio: 'ignore' });
@@ -413,6 +415,8 @@ test('prepareWorkerLaunch, prepareWorkerLaunchAsync & evaluateAutoElevation (R66
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-r66-launch-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -833,6 +837,8 @@ test('prepareWorkerLaunch bundle worktree & prompt context (#114) - Happy Path &
   const tmpRepo = mkdtempSync(join(tmpdir(), 'solony-114-bundle-launch-'));
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpRepo, stdio: 'ignore' });
     writeFileSync(join(tmpRepo, 'README.md'), '# Repo\n', 'utf8');
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
