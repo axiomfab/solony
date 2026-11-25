@@ -67,7 +67,7 @@ Every item from [`ui-inventory.md`](ui-inventory.md) is covered below with its L
 ### 1. Screens & Top-Level Views (`SCR-01` – `SCR-05`, `NAV-01` – `NAV-05`, `CMP-01` – `CMP-05`)
 
 #### `SCR-01` Startup Loading, Retry & Terminal Error View (`STA-01` – `STA-03`)
-- **Preserved Structure & Transparent Mark:** Full-bleed viewport-centered `#startup-loading-view` with **zero outer card/window box**, **zero decorative radial logo glow**, **no `.brand-logo` in `.top-bar`**, and a **transparent `48px` `SLNY` mark** (opaque `#042423` tile removed; strokes step to `#0d9488` / `#e11d48` in Light mode).
+- **Preserved Structure & Unfilled Rounded-Rect Mark:** Full-bleed viewport-centered `#startup-loading-view` with **zero outer card/window box**, **zero decorative radial logo glow**, **no `.brand-logo` in `.top-bar`**, and the **`48px` `SLNY` mark keeping its rounded-rectangle border with a transparent interior (`fill="none"`)** (border + glyph strokes step to `#0d9488` / `#e11d48` in Light mode).
 - **Tokens & States:** `3.5px` progress track in `color-mix(in srgb, var(--sol-text-primary) 14%, transparent)`, fill in `--sol-accent` (`--sol-status-error` on terminal failure), phase label in `--sol-text-primary`, tabular-numeral step/detail/elapsed metadata in `--sol-text-muted`, and focusable `↻ Retry` button on terminal 5/5 connection failure.
 
 ![SCR-01 Startup Loading — Onyx Dark](docs/assets/ui-audit/mockups/scr-01-startup-dark.png)

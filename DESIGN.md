@@ -92,7 +92,7 @@ All 230 hardcoded hex values and 313 hardcoded `rgb()`/`rgba()` values in `style
 | `--sol-link` | `var(--link, var(--sol-accent))` | Issue `#N` links, repository links, inline external links |
 | `--sol-focus-ring` | `0 0 0 2px color-mix(in srgb, var(--sol-accent) 42%, transparent)` | Universal `:focus-visible` ring across all interactive elements |
 
-> **Brand Chrome Rule:** Remove `.brand-logo` from the `.top-bar` completely so the header starts cleanly with the workspace/portfolio title + `#mode-badge` like native Antigravity panels. Keep the `48px` `SLNY` mark only on `#startup-loading-view` (`SCR-01`) with a **100% transparent background** (`<rect>` tile removed) and contrast-adapted mid-tone strokes (`#0d9488` teal / `#e11d48` rose) under `:root[data-theme="light"]`.
+> **Brand Chrome Rule:** Remove `.brand-logo` from `.top-bar` so the header starts cleanly with the workspace/portfolio title + `#mode-badge` like native Antigravity panels. Keep the `48px` `SLNY` mark on `#startup-loading-view` (`SCR-01`) with its **rounded-rectangle border preserved and interior unfilled (`fill="none"`)**, stepping both the border gradient and glyph strokes to contrast-safe mid-tones (`#0d9488` teal / `#e11d48` rose) under `:root[data-theme="light"]`.
 
 ### 2.3 Restrained Semantic Status Palette (Light & Dark Harmonized)
 
