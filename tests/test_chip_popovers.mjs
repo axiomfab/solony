@@ -468,3 +468,16 @@ test('applyFreshIssuesToState (#112) - Happy Path: preserves existing session en
   const iss115 = wsState.workspace.issues.find((i) => i.number === 115);
   assert.equal(iss115.title, 'Brand new issue');
 });
+
+test('renderIssueChip (#155) - suppresses redundant native title tooltip on hover-popover button while preserving aria-label', () => {
+  const { renderIssueChip } = globalThis.SolonyChipPopovers;
+  const closedChip = renderIssueChip('conv-155', ['#53'], { issues: ISSUES, isOpen: false });
+  assert.doesNotMatch(closedChip, /<button[^>]*data-git-chip-toggle="issues:conv-155"[^>]*title=/);
+  assert.match(closedChip, /<button[^>]*data-git-chip-toggle="issues:conv-155"[^>]*aria-label="Issue #53: Consolidated issue chip/);
+
+  const openChip = renderIssueChip('conv-155', ['#53'], { issues: ISSUES, isOpen: true });
+  assert.doesNotMatch(openChip, /<button[^>]*data-git-chip-toggle="issues:conv-155"[^>]*title=/);
+
+  const loadingChip = renderIssueChip('conv-155', ['#53'], { issues: ISSUES, isLoading: true });
+  assert.match(loadingChip, /<button[^>]*data-git-chip-toggle="issues:conv-155"[^>]*disabled[^>]*title="/);
+});

@@ -158,9 +158,13 @@
     const indicatorHtml = isLoading
       ? LOADER_HTML
       : (hasError ? '<span class="git-chip-error-dot" aria-label="Action failed"></span>' : '');
+    const effectiveTooltip = hasError ? `Error: ${errorMessage}` : tooltip;
+    const chipTitleOrAriaAttr = isLoading
+      ? ` title="${escapeHtml(effectiveTooltip)}"`
+      : ` aria-label="${escapeHtml(effectiveTooltip)}"`;
     return `
       <div class="git-chip-wrap chip-popover-wrap chip-kind-${kind}${isOpen ? ' is-open' : ''}${opensDownCls}${isLoading ? ' is-loading' : ''}${hasError ? ' has-error' : ''}" data-git-chip-wrap="${escapeHtml(key)}" data-chip-kind="${kind}">
-        <button type="button" class="git-status-chip chip-kind-${kind}${toneCls}${hasError ? ' tone-error has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''}${buttonAttrs} title="${escapeHtml(hasError ? `Error: ${errorMessage}` : tooltip)}" aria-haspopup="dialog" aria-expanded="${isOpen ? 'true' : 'false'}">
+        <button type="button" class="git-status-chip chip-kind-${kind}${toneCls}${hasError ? ' tone-error has-error' : ''}${isLoading ? ' is-loading' : ''}" data-git-chip-toggle="${escapeHtml(key)}" ${isLoading ? 'disabled' : ''}${buttonAttrs}${chipTitleOrAriaAttr} aria-haspopup="dialog" aria-expanded="${isOpen ? 'true' : 'false'}">
           <span class="git-chip-branch">${labelHtml}</span>
           ${indicatorHtml}
         </button>
