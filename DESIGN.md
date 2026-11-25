@@ -107,10 +107,18 @@ All semantic colors bind to Antigravity's `--success`, `--warning`, and `--error
 | **Neutral / Canceled / Idle** (`neutral`) | `var(--sol-text-muted)` | `var(--sol-bg-muted)` | `var(--sol-border-card)` | Closed/canceled issues, silenced alerts, `P2`/`P3`/`P?` badges, idle workspaces |
 
 **What We Explicitly Eliminate (Anti-Slop):**
-- No hardcoded dark card tints (`#13130d`, `#0d1512`, `#101b17`) that turn into ugly dark blotches in Light mode — card status accents use subtle `color-mix` borders (or a 2px left status edge) + clean surface elevation.
-- No rainbow badge explosion: custom GitHub labels render as neutral muted pills (`--sol-bg-muted` + `--sol-text-secondary`), while only `P0` (error), `P1` (warning), `bug` (subtle error tint), and `wave:*` (subtle accent tint) carry restrained semantic color.
-- No heavy drop shadows (`0 8px 24px rgba(0,0,0,0.45)` on dark-only cards) — shadows scale down in light mode and rely on crisp `1px solid var(--sol-border-card)` framing.
-- No hardcoded SVG cutout strokes (`stroke="#080d11"` in `renderIssueStatusIconSvg` lines 4600 & 4602) — replace with `stroke="var(--sol-bg-canvas)"` so checkmarks and X marks remain sharp on both light and dark themes.
+- No hardcoded dark card tints (`#13130d`, `#0d1512`, `#101b17`) that turn into ugly dark blotches in Light mode — card status accents use crisp `1px solid` `color-mix` semantic borders (plus optional subtle `4.5%` surface tint in Option B).
+- No permanent `1px dashed` border around populated `.card-grid` containers (dashed dropzone borders appear only on `:empty` grids or active drag targets), and no flashing neon `box-shadow` strobe on `.icon-btn.is-waiting-user`.
+- No rainbow badge explosion: custom GitHub labels render as neutral muted pills (`--sol-bg-muted` + `--sol-text-muted`), while only `P0` (error), `P1` (warning), and `wave:*` / active filters (accent) carry restrained semantic color.
+- No heavy drop shadows on inline cards (`0 8px 24px rgba(0,0,0,0.45)`) and no native OS `<select>` arrow boxes (`appearance: none` + custom theme-aware SVG chevron).
+- No hardcoded SVG cutout strokes (`stroke="#080d11"` in `renderIssueStatusIconSvg` lines 4600 & 4602) — bind to `var(--sol-bg-canvas)` / `var(--sol-bg-card)` so checkmarks and X marks remain sharp on both light and dark themes.
+
+**Intentional Solony Structural Patterns to Preserve (Zero Regression):**
+- **Box-free viewport-centered Startup Loading (`#startup-loading-view`):** Never wrap startup loading or terminal startup errors inside a card/window frame, and omit decorative radial logo glows.
+- **Plain inline worker narratives (`.card-narrative`):** Status narratives, archive wrap-up progress (`2/4 — Merging branch…`), and wrap-up errors (`Wrap-up failed…`) render as clean inline text on the card — **never** inside extra nested alert boxes.
+- **Hairline modal sections (`.modal-section`):** Dialog sections separate via a `1px solid var(--sol-border-hairline)` top border — **never** nested bordered boxes inside modals.
+- **Quiet card-footer chips (`.card-footer .inline-pill`):** Footer metadata chips remain borderless/transparent at rest, revealing pill fill/border only on hover or open popover state.
+- **Hierarchical bundle & sub-issue indentation (`.issue-bundle-sublist`, `.roadmap-subrow`):** Bundled child issues keep their `1.5px` vertical rail and `34px`–`38px` left indentation under the bundle header row.
 
 ---
 
