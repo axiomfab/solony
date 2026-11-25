@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Solony UI Mockups — Option A vs Option B (Light &amp; Dark)</title>
 <style>
-  /* Host-inherited theme tokens (Antigravity Onyx Dark default) */
   :root,
   :root[data-theme="dark"] {
     --background: #070708;
@@ -53,7 +52,6 @@
     color-scheme: light;
   }
 
-  /* Semantic Solony tokens */
   :root {
     --sol-bg-canvas: var(--content, var(--background));
     --sol-bg-shell: var(--shell, var(--background));
@@ -83,10 +81,7 @@
     --sol-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
 
-  /* Option B: Airy Card Hierarchy density overrides */
-  :root[data-density="airy"] {
-    --sol-bg-canvas: var(--shell, var(--background));
-  }
+  :root[data-density="airy"] { --sol-bg-canvas: var(--shell, var(--background)); }
 
   * { box-sizing: border-box; }
   body {
@@ -97,6 +92,9 @@
     font-size: 12.5px;
     line-height: 1.45;
   }
+  svg.ico { width: 13px; height: 13px; display: inline-block; flex-shrink: 0; vertical-align: middle; }
+  svg.ico-sm { width: 12px; height: 12px; display: inline-block; flex-shrink: 0; vertical-align: middle; }
+  svg.ico-md { width: 14px; height: 14px; display: inline-block; flex-shrink: 0; vertical-align: middle; }
 
   .preview-controls {
     position: sticky; top: 0; z-index: 200;
@@ -115,7 +113,6 @@
   .canvas-wrap { max-width: 740px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 22px; }
   .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); margin: 0 0 8px; }
 
-  /* Simulated Sidecar Frame */
   .sidecar-frame {
     border: 1px solid var(--sol-border-card);
     border-radius: 10px;
@@ -164,7 +161,6 @@
   .sec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); }
   .mono { font-family: var(--sol-font-mono); font-size: 11px; }
 
-  /* Issues List */
   .issue-list { display: flex; flex-direction: column; border-top: 1px solid var(--sol-border-hairline); }
   :root[data-density="airy"] .issue-list {
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 10px; overflow: hidden;
@@ -184,8 +180,13 @@
     width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
     border-radius: 5px; border: 1px solid var(--sol-border-hairline); background: transparent; color: var(--sol-text-muted); font-size: 12px;
   }
+  .split-btn {
+    display: inline-flex; align-items: center; border-radius: 5px; overflow: hidden;
+    border: 1px solid var(--sol-status-warning-border); background: var(--sol-status-warning-soft); color: var(--sol-status-warning);
+  }
+  .split-btn span { display: inline-flex; align-items: center; justify-content: center; height: 22px; padding: 0 5px; }
+  .split-btn span:last-child { border-left: 1px solid var(--sol-status-warning-border); padding: 0 3px; }
 
-  /* Worker Cards */
   .card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   :root[data-density="airy"] .card-grid { gap: 12px; }
   .w-card {
@@ -193,11 +194,9 @@
     padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; position: relative;
   }
   :root[data-density="airy"] .w-card { padding: 14px 16px; gap: 10px; border-radius: 10px; }
-  /* Option A: 2px left status stripe on neutral card */
   :root[data-density="compact"] .w-card.st-working { border-left: 2.5px solid var(--sol-status-success); }
   :root[data-density="compact"] .w-card.st-waiting { border-left: 2.5px solid var(--sol-status-warning); }
   :root[data-density="compact"] .w-card.st-error { border-left: 2.5px solid var(--sol-status-error); }
-  /* Option B: subtle 5% surface tint + status border */
   :root[data-density="airy"] .w-card.st-working { background: color-mix(in srgb, var(--sol-status-success) 5%, var(--sol-bg-card)); border-color: var(--sol-status-success-border); }
   :root[data-density="airy"] .w-card.st-waiting { background: color-mix(in srgb, var(--sol-status-warning) 6%, var(--sol-bg-card)); border-color: var(--sol-status-warning-border); }
   :root[data-density="airy"] .w-card.st-error { background: color-mix(in srgb, var(--sol-status-error) 5%, var(--sol-bg-card)); border-color: var(--sol-status-error-border); }
@@ -216,7 +215,6 @@
   .w-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--sol-text-muted); }
   .chips { display: inline-flex; align-items: center; gap: 5px; }
 
-  /* Popovers, Modals & Overlays Row */
   .overlay-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
   .pop-box {
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 8px;
@@ -226,10 +224,8 @@
   .pop-row span:first-child { color: var(--sol-text-muted); }
   .menu-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; border-radius: 5px; font-size: 12px; color: var(--sol-text-secondary); }
   .menu-item.active { background: var(--sol-accent-soft); color: var(--sol-text-primary); font-weight: 500; }
-  .menu-item.danger { color: var(--sol-status-error); }
   .divider { height: 1px; background: var(--sol-border-hairline); margin: 2px 0; }
 
-  /* Modal Preview */
   .modal-card {
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 10px;
     padding: 16px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 12px;
@@ -248,7 +244,6 @@
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .two-col > * { min-width: 0; }
 
-  /* Drawer & Toast */
   .drawer {
     background: var(--sol-bg-shell); border: 1px solid var(--sol-border-hairline); border-radius: 6px;
     padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
@@ -267,6 +262,38 @@
 </style>
 </head>
 <body>
+  <!-- Reusable Solony SVG Symbol Definitions (exact paths from cards.js & index.html) -->
+  <svg style="display:none" aria-hidden="true">
+    <symbol id="ico-logo" viewBox="0 0 128 128">
+      <defs>
+        <linearGradient id="slBg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#042423"/><stop offset="100%" stop-color="#0b1924"/></linearGradient>
+        <linearGradient id="slBd" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2dd4bf"/><stop offset="100%" stop-color="#fb7185"/></linearGradient>
+        <path id="slSn" d="M 11,-12 L -9,-12 Q -12,-12 -12,-9 L -12,-2 Q -12,0 -9,0 L 9,0 Q 12,0 12,2 L 12,9 Q 12,12 9,12 L -11,12" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      </defs>
+      <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#slBg)" stroke="url(#slBd)" stroke-width="3"/>
+      <use href="#slSn" transform="translate(42,42)" stroke="#2dd4bf"/>
+      <circle cx="53" cy="30" r="3.5" fill="#ccfbf1"/>
+      <path d="M 76,30 L 76,52 Q 76,54 78,54 L 98,54" fill="none" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <use href="#slSn" transform="translate(42,86) rotate(90) scale(-1,1)" stroke="#fda4af"/>
+      <path d="M 75,74 L 86,87 L 97,74 M 86,87 L 86,98" fill="none" stroke="#fb7185" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="86" cy="98" r="4" fill="#fb7185"/>
+    </symbol>
+    <symbol id="ico-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="20" y1="20" x2="16.2" y2="16.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="ico-sort" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="ico-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><polyline points="14 2 14 8 20 8" fill="none" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="13" x2="8" y2="13" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="17" x2="8" y2="17" stroke="currentColor" stroke-width="1.9"/></symbol>
+    <symbol id="ico-worktree" viewBox="0 0 24 24"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="13" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M18 19c-2.8 0-5-2.2-5-5v8" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="20" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.9"/></symbol>
+    <symbol id="ico-branch" viewBox="0 0 24 24"><line x1="6" y1="3" x2="6" y2="15" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="18" cy="6" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M18 9a9 9 0 0 1-9 9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="ico-bundle" viewBox="0 0 16 16"><path d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M2.25 8 8 11l5.75-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.25 10.75 8 13.75l5.75-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-sparkle" viewBox="0 0 16 16"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-sparkle-fill" viewBox="0 0 16 16"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z" fill="currentColor"/></symbol>
+    <symbol id="ico-st-todo" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="ico-st-inprog" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor"/></symbol>
+    <symbol id="ico-st-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="var(--sol-bg-canvas)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
   <div class="preview-controls" id="preview-toolbar">
     <strong style="font-size:12.5px">Solony Proposed UI Mockups</strong>
     <div style="display:flex;gap:8px;align-items:center">
@@ -288,7 +315,7 @@
       <div class="sidecar-frame">
         <div class="top-bar">
           <div class="brand">
-            <span style="display:inline-block;width:16px;height:16px;border-radius:4px;background:linear-gradient(135deg,#2dd4bf,#fb7185)"></span>
+            <svg width="18" height="18"><use href="#ico-logo"/></svg>
             <span>Solony</span>
             <span class="pill">WORKSPACE</span>
           </div>
@@ -310,8 +337,8 @@
             </div>
             <div style="display:flex;gap:4px;align-items:center">
               <span class="pill accent round">Active: Wave 1 ×</span>
-              <button class="icon-btn">🔍</button>
-              <button class="icon-btn">⇅</button>
+              <button class="icon-btn" aria-label="Search"><svg class="ico"><use href="#ico-search"/></svg></button>
+              <button class="icon-btn" aria-label="Group and order"><svg class="ico"><use href="#ico-sort"/></svg></button>
               <button class="btn ghost">↻ Refresh</button>
             </div>
           </div>
@@ -337,19 +364,19 @@
           <div class="issue-list">
             <div class="issue-row">
               <div class="issue-left">
-                <span style="color:var(--sol-status-warning)">◐</span>
+                <svg class="ico-md" style="color:var(--sol-status-warning)"><use href="#ico-st-inprog"/></svg>
                 <span class="issue-num">#152</span>
                 <span class="pill warning">P1</span>
                 <span class="issue-title">Update UI — holistic agy theme inheritance &amp; shared primitives</span>
               </div>
               <div class="issue-right">
                 <span class="pill accent round">W1</span>
-                <span class="pill success round">✦ 55%</span>
+                <span class="pill success round"><svg class="ico-sm"><use href="#ico-sparkle-fill"/></svg> 55%</span>
               </div>
             </div>
             <div class="issue-row">
               <div class="issue-left">
-                <span style="color:var(--link)">≡</span>
+                <svg class="ico-md" style="color:var(--link)"><use href="#ico-bundle"/></svg>
                 <span class="issue-title">Theme Core</span>
                 <span class="pill">theme-core</span>
                 <span class="issue-num">#155</span>
@@ -357,13 +384,13 @@
               </div>
               <div class="issue-right">
                 <span class="mono" style="color:var(--sol-text-muted)">0/2</span>
-                <span style="color:var(--sol-accent)">✦</span>
-                <button class="icon-btn">+</button>
+                <svg class="ico" style="color:var(--sol-accent)"><use href="#ico-sparkle"/></svg>
+                <button class="icon-btn"><svg class="ico-sm"><use href="#ico-plus"/></svg></button>
               </div>
             </div>
             <div class="issue-row sub">
               <div class="issue-left">
-                <span style="color:var(--sol-text-muted)">○</span>
+                <svg class="ico-md" style="color:var(--sol-text-muted)"><use href="#ico-st-todo"/></svg>
                 <span class="issue-num">#155</span>
                 <span class="pill error">P0</span>
                 <span class="issue-title">Fix theme-change postMessage listener on light themes</span>
@@ -374,13 +401,13 @@
             </div>
             <div class="issue-row">
               <div class="issue-left">
-                <span style="color:var(--sol-status-success)">●</span>
+                <svg class="ico-md" style="color:var(--sol-status-success)"><use href="#ico-st-done"/></svg>
                 <span class="issue-num">#154</span>
                 <span class="pill">P1</span>
                 <span class="issue-title" style="text-decoration:line-through;opacity:0.6">Fix cross-platform CI test failures on POSIX</span>
               </div>
               <div class="issue-right">
-                <button class="icon-btn" disabled style="opacity:0.4">+</button>
+                <button class="icon-btn" disabled style="opacity:0.4"><svg class="ico-sm"><use href="#ico-plus"/></svg></button>
               </div>
             </div>
           </div>
@@ -396,7 +423,7 @@
           <div class="sec-hdr">
             <span class="sec-title">Active Workers (4)</span>
             <div style="display:flex;gap:6px;align-items:center">
-              <span class="btn">⇅ Manual / Custom ▾</span>
+              <span class="btn"><svg class="ico-sm"><use href="#ico-sort"/></svg> Manual / Custom <svg class="ico-sm"><use href="#ico-chev"/></svg></span>
               <button class="btn primary">+ Worker</button>
             </div>
           </div>
@@ -404,17 +431,17 @@
             <div class="w-card st-working">
               <div class="w-head">
                 <div class="w-head-l">
-                  <span class="prog" style="color:var(--sol-status-success)">✦ 55% <span class="prog-track"><span class="prog-fill" style="width:55%;background:var(--sol-status-success)"></span></span></span>
+                  <span class="prog" style="color:var(--sol-status-success)"><svg class="ico-sm"><use href="#ico-sparkle-fill"/></svg> 55% <span class="prog-track"><span class="prog-fill" style="width:55%;background:var(--sol-status-success)"></span></span></span>
                   <span class="w-title">Update UI</span>
                 </div>
-                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+                <div class="chips"><button class="icon-btn"><svg class="ico"><use href="#ico-chat"/></svg></button><button class="icon-btn">⋯</button></div>
               </div>
               <div class="w-narr">Generating DESIGN.md color/icon specimens and rendered HTML mockups.</div>
               <div class="w-foot">
                 <span class="mono">2m ago • #4b2710b2</span>
                 <div class="chips">
-                  <span class="pill warning">⎇ Git</span>
-                  <span class="pill">📄 3</span>
+                  <span class="pill warning"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span>
+                  <span class="pill"><svg class="ico-sm"><use href="#ico-doc"/></svg> 3</span>
                   <span class="pill">⊙ #152</span>
                 </div>
               </div>
@@ -426,13 +453,16 @@
                   <span class="prog" style="color:var(--sol-status-warning)">70% <span class="prog-track"><span class="prog-fill" style="width:70%;background:var(--sol-status-warning)"></span></span></span>
                   <span class="w-title">Theme Token Bridge</span>
                 </div>
-                <div class="chips"><span class="pill warning">💬 ▾</span><button class="icon-btn">⋯</button></div>
+                <div class="chips">
+                  <span class="split-btn"><span><svg class="ico-sm"><use href="#ico-chat"/></svg></span><span><svg class="ico-sm"><use href="#ico-chev"/></svg></span></span>
+                  <button class="icon-btn">⋯</button>
+                </div>
               </div>
               <div class="w-narr">Awaiting review of Option A vs Option B before editing styles.css.</div>
               <div class="w-foot">
                 <span class="mono">8m ago • #a91c3e20</span>
                 <div class="chips">
-                  <span class="pill error">⎇ Git</span>
+                  <span class="pill error"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span>
                   <span class="pill">⊙ #155, #156</span>
                 </div>
               </div>
@@ -444,12 +474,12 @@
                   <span class="prog" style="color:var(--sol-text-muted)">100% <span class="prog-track"><span class="prog-fill" style="width:100%;background:var(--sol-status-success)"></span></span></span>
                   <span class="w-title">Fix CI tests</span>
                 </div>
-                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+                <div class="chips"><button class="icon-btn"><svg class="ico"><use href="#ico-chat"/></svg></button><button class="icon-btn">⋯</button></div>
               </div>
               <div class="w-narr">All 420 unit tests passing on Windows and Linux.</div>
               <div class="w-foot">
                 <span class="mono">1h ago • #c33f9012</span>
-                <div class="chips"><span class="pill success">⎇ Git</span><span class="pill">⊙ #154</span></div>
+                <div class="chips"><span class="pill success"><svg class="ico-sm"><use href="#ico-branch"/></svg> Git</span><span class="pill">⊙ #154</span></div>
               </div>
             </div>
 
@@ -459,7 +489,7 @@
                   <span class="prog" style="color:var(--sol-status-error)">90% <span class="prog-track"><span class="prog-fill" style="width:90%;background:var(--sol-status-error)"></span></span></span>
                   <span class="w-title">Dialog Focus Trap</span>
                 </div>
-                <div class="chips"><button class="icon-btn">💬</button><button class="icon-btn">⋯</button></div>
+                <div class="chips"><button class="icon-btn"><svg class="ico"><use href="#ico-chat"/></svg></button><button class="icon-btn">⋯</button></div>
               </div>
               <div class="w-narr err">Wrap-up failed (2/4 — Merging branch): Conflict in ui/modals.js</div>
               <div style="display:flex;gap:6px">
