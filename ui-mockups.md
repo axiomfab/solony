@@ -59,6 +59,11 @@ Every inventoried component from `ui-inventory.md` is specified below with layou
 
 ### 1. Screens & Top-Level Views (`SCR-01` – `SCR-05`)
 
+#### Rendered Mockups — Startup Loading/Error, Uninitialized Repo, Program HQ & Empty/Error States (Dark & Light)
+![Screens & States — Dark](docs/assets/ui-audit/mockups/mockups-screens-dark.png)
+
+![Screens & States — Light](docs/assets/ui-audit/mockups/mockups-screens-light.png)
+
 #### `SCR-01` Startup Loading, Retry & Terminal Error View
 ```text
 ┌────────────────────────────────────────────────────────┐
@@ -167,6 +172,11 @@ Every inventoried component from `ui-inventory.md` is specified below with layou
 
 ### 2. Modals & Dialogs (`DLG-01` – `DLG-06`)
 
+#### Rendered Mockups — All 6 Modals & Chip Picker Listbox (Dark & Light)
+![All 6 Modals — Dark](docs/assets/ui-audit/mockups/mockups-dialogs-dark.png)
+
+![All 6 Modals — Light](docs/assets/ui-audit/mockups/mockups-dialogs-light.png)
+
 All 6 modals inherit `SolonyDialog`:
 - **Surface:** `--sol-bg-card` on `--sol-bg-scrim` backdrop, `1px solid var(--sol-border-card)`, `--sol-radius-xl`.
 - **Keyboard & Focus:** `role="dialog"`, `aria-modal="true"`, `aria-labelledby="modal-title"`, focus trap, `Escape` closes (unless submitting), focus returns to trigger on close.
@@ -244,6 +254,11 @@ All 6 modals inherit `SolonyDialog`:
 ---
 
 ### 3. Popovers, Menus & Inline Drawers (`POP-01` – `POP-09`, `DRW-01` – `DRW-02`)
+
+#### Rendered Mockups — All Popovers, Menus, Inline Pickers, Tooltips & Toast (Dark & Light)
+![All Popovers, Menus & Pickers — Dark](docs/assets/ui-audit/mockups/mockups-overlays-dark.png)
+
+![All Popovers, Menus & Pickers — Light](docs/assets/ui-audit/mockups/mockups-overlays-light.png)
 
 All popovers and menus inherit `SolonyPopover`: single active overlay at a time, `Escape` + outside-click dismissal, focus restoration to trigger, viewport edge clamping (`opens-down`/`opens-up` + horizontal clamping + `max-height` scroll), and `overflow-wrap: anywhere` for long strings.
 

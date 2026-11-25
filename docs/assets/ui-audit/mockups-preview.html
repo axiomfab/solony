@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Solony UI Mockups — Option A vs Option B (Light &amp; Dark)</title>
+<title>Solony UI Mockups — Complete Coverage (Option A &amp; B · Light &amp; Dark)</title>
 <style>
   :root,
   :root[data-theme="dark"] {
@@ -56,7 +56,6 @@
     --sol-bg-canvas: var(--content, var(--background));
     --sol-bg-shell: var(--shell, var(--background));
     --sol-bg-card: var(--card);
-    --sol-bg-card-hover: color-mix(in srgb, var(--foreground) 3.5%, var(--sol-bg-card));
     --sol-bg-muted: var(--muted);
     --sol-bg-secondary: var(--secondary);
     --sol-border-hairline: var(--border);
@@ -80,7 +79,6 @@
     --sol-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --sol-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
-
   :root[data-density="airy"] { --sol-bg-canvas: var(--shell, var(--background)); }
 
   * { box-sizing: border-box; }
@@ -110,8 +108,10 @@
   }
   .seg button.active { background: var(--sol-bg-card); color: var(--sol-text-primary); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
 
-  .canvas-wrap { max-width: 740px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 22px; }
-  .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); margin: 0 0 8px; }
+  .canvas-wrap { max-width: 780px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 24px; }
+  .sheet { display: flex; flex-direction: column; gap: 14px; padding-bottom: 6px; }
+  .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sol-text-muted); margin: 0; }
+  .sub-label { font-size: 10.5px; font-weight: 600; color: var(--sol-text-muted); margin: 0 0 6px; }
 
   .sidecar-frame {
     border: 1px solid var(--sol-border-card);
@@ -120,7 +120,7 @@
     background: var(--sol-bg-canvas);
   }
   .top-bar {
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 6px 12px; min-height: 34px;
     background: var(--sol-bg-shell);
     border-bottom: 1px solid var(--sol-border-hairline);
@@ -146,6 +146,7 @@
   }
   .btn.ghost { background: transparent; border-color: transparent; color: var(--sol-text-muted); }
   .btn.primary { background: var(--sol-accent); border-color: var(--sol-accent); color: var(--sol-accent-fg); font-weight: 600; }
+  .btn.dashed { width: 100%; justify-content: center; border-style: dashed; background: var(--sol-bg-muted); color: var(--sol-text-muted); }
 
   .tabs { display: flex; gap: 16px; padding: 0 12px; border-bottom: 1px solid var(--sol-border-hairline); }
   .tab {
@@ -212,41 +213,56 @@
     background: var(--sol-status-error-soft); border: 1px solid var(--sol-status-error-border);
     color: var(--sol-status-error); padding: 6px 8px; border-radius: 6px; font-size: 11.5px;
   }
+  .w-narr.warn {
+    background: var(--sol-status-warning-soft); border: 1px solid var(--sol-status-warning-border);
+    color: var(--sol-status-warning); padding: 6px 8px; border-radius: 6px; font-size: 11.5px;
+  }
+  .w-narr.info {
+    background: var(--sol-accent-soft); border: 1px solid var(--sol-accent-border);
+    color: var(--sol-accent); padding: 6px 8px; border-radius: 6px; font-size: 11.5px; display: flex; align-items: center; gap: 6px;
+  }
   .w-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--sol-text-muted); }
   .chips { display: inline-flex; align-items: center; gap: 5px; }
 
-  .overlay-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
   .pop-box {
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 8px;
-    padding: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 8px;
+    padding: 8px 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 6px;
   }
   .pop-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
   .pop-row span:first-child { color: var(--sol-text-muted); }
-  .menu-item { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; border-radius: 5px; font-size: 12px; color: var(--sol-text-secondary); }
+  .menu-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 5px; font-size: 12px; color: var(--sol-text-secondary); }
   .menu-item.active { background: var(--sol-accent-soft); color: var(--sol-text-primary); font-weight: 500; }
+  .menu-item.danger { color: var(--sol-status-error); }
+  .menu-item.disabled { opacity: 0.45; }
   .divider { height: 1px; background: var(--sol-border-hairline); margin: 2px 0; }
 
   .modal-card {
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); border-radius: 10px;
-    padding: 16px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 12px;
+    padding: 14px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 10px;
   }
   .modal-sec {
     background: var(--sol-bg-shell); border: 1px solid var(--sol-border-hairline); border-radius: 8px;
-    padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+    padding: 9px 11px; display: flex; flex-direction: column; gap: 7px;
   }
-  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
   .field label { font-size: 11px; font-weight: 600; color: var(--sol-text-muted); }
   .input {
-    width: 100%; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 12px;
+    width: 100%; padding: 5px 8px; border-radius: 6px; font: inherit; font-size: 12px;
     background: var(--sol-bg-muted); border: 1px solid var(--sol-border-card); color: var(--sol-text-primary);
   }
   .input.preselected { border-color: var(--sol-accent-border); background: var(--sol-accent-soft); }
   .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .two-col > * { min-width: 0; }
-
+  .check-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--sol-text-secondary); }
+  .empty-zone {
+    border: 1px dashed var(--sol-border-card); border-radius: 8px; padding: 14px;
+    text-align: center; font-size: 11.5px; color: var(--sol-text-muted); background: var(--sol-bg-muted);
+  }
   .drawer {
     background: var(--sol-bg-shell); border: 1px solid var(--sol-border-hairline); border-radius: 6px;
-    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 7px;
   }
   .toast {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -259,10 +275,14 @@
     padding: 6px 9px; border-radius: 6px; font-size: 11px;
     background: var(--sol-bg-card); border: 1px solid var(--sol-border-card); box-shadow: var(--shadow-pop);
   }
+  .startup-box {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    padding: 20px 14px; text-align: center;
+  }
 </style>
 </head>
 <body>
-  <!-- Reusable Solony SVG Symbol Definitions (exact paths from cards.js & index.html) -->
+  <!-- Complete Solony SVG Symbol Definitions (exact paths from cards.js & index.html) -->
   <svg style="display:none" aria-hidden="true">
     <symbol id="ico-logo" viewBox="0 0 128 128">
       <defs>
@@ -282,6 +302,10 @@
     <symbol id="ico-sort" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="ico-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="12" x2="19" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="ico-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.73 21a2 2 0 0 1-3.46 0" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="ico-edit" viewBox="0 0 24 24"><path d="M12 20h9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-min" viewBox="0 0 24 24"><polyline points="4 14 10 14 10 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><polyline points="20 10 14 10 14 4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="14" y1="10" x2="21" y2="3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="3" y1="21" x2="10" y2="14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="ico-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
     <symbol id="ico-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="ico-doc" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><polyline points="14 2 14 8 20 8" fill="none" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="13" x2="8" y2="13" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="17" x2="8" y2="17" stroke="currentColor" stroke-width="1.9"/></symbol>
     <symbol id="ico-worktree" viewBox="0 0 24 24"><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="13" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M18 19c-2.8 0-5-2.2-5-5v8" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="20" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.9"/></symbol>
@@ -292,33 +316,24 @@
     <symbol id="ico-st-todo" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
     <symbol id="ico-st-inprog" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.25A3.75 3.75 0 0 1 8 11.75Z" fill="currentColor"/></symbol>
     <symbol id="ico-st-done" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.1 8.15l1.95 1.95 3.85-4.1" fill="none" stroke="var(--sol-bg-canvas)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="ico-st-cancel" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="currentColor"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5" fill="none" stroke="var(--sol-bg-canvas)" stroke-width="1.6" stroke-linecap="round"/></symbol>
   </svg>
 
   <div class="preview-controls" id="preview-toolbar">
-    <strong style="font-size:12.5px">Solony Proposed UI Mockups</strong>
+    <strong style="font-size:12.5px">Solony Complete UI Mockups</strong>
     <div style="display:flex;gap:8px;align-items:center">
-      <div class="seg" role="group" aria-label="Design Option">
-        <button id="opt-a" class="active" onclick="setDensity('compact')">Option A: Compact Tool</button>
-        <button id="opt-b" onclick="setDensity('airy')">Option B: Airy Cards</button>
-      </div>
-      <div class="seg" role="group" aria-label="Host Theme">
-        <button id="th-dark" class="active" onclick="setTheme('dark')">Onyx Dark</button>
-        <button id="th-light" onclick="setTheme('light')">Onyx Light</button>
-      </div>
+      <div class="seg"><button id="opt-a" class="active" onclick="setDensity('compact')">Option A: Compact</button><button id="opt-b" onclick="setDensity('airy')">Option B: Airy</button></div>
+      <div class="seg"><button id="th-dark" class="active" onclick="setTheme('dark')">Onyx Dark</button><button id="th-light" onclick="setTheme('light')">Onyx Light</button></div>
     </div>
   </div>
 
   <div class="canvas-wrap">
-    <!-- SECTION 1: WORKSPACE ISSUES TAB -->
-    <section id="sec-issues">
-      <h4 class="section-label">1. Workspace Mode — Issues Tab, Drawers &amp; Bundles</h4>
+    <!-- SHEET 1: CORE WORKSPACE (ISSUES + WORKERS + BOTH DRAWERS) -->
+    <div class="sheet" id="sheet-workspace">
+      <h4 class="section-label">Sheet 1 — Workspace Mode: Issues Tab (SCR-03, DRW-01, DRW-02, STA-06) &amp; Workers Tab (SCR-04, CMP-01)</h4>
       <div class="sidecar-frame">
         <div class="top-bar">
-          <div class="brand">
-            <svg width="18" height="18"><use href="#ico-logo"/></svg>
-            <span>Solony</span>
-            <span class="pill">WORKSPACE</span>
-          </div>
+          <div class="brand"><svg width="18" height="18"><use href="#ico-logo"/></svg><span>Solony</span><span class="pill">WORKSPACE</span></div>
           <div style="display:flex;gap:4px;align-items:center">
             <span class="pill accent round">● Syncing Issues…</span>
             <button class="btn ghost">⚙ Settings</button>
@@ -331,33 +346,44 @@
         </div>
         <div class="pane-body">
           <div class="sec-hdr">
-            <div style="display:flex;align-items:center;gap:8px">
-              <span class="sec-title">Issues (14)</span>
-              <span class="mono" style="color:var(--link)">lukas-k/solony</span>
-            </div>
+            <div style="display:flex;align-items:center;gap:8px"><span class="sec-title">Issues (14)</span><span class="mono" style="color:var(--link)">lukas-k/solony</span></div>
             <div style="display:flex;gap:4px;align-items:center">
               <span class="pill accent round">Active: Wave 1 ×</span>
-              <button class="icon-btn" aria-label="Search"><svg class="ico"><use href="#ico-search"/></svg></button>
-              <button class="icon-btn" aria-label="Group and order"><svg class="ico"><use href="#ico-sort"/></svg></button>
+              <button class="icon-btn"><svg class="ico"><use href="#ico-search"/></svg></button>
+              <button class="icon-btn"><svg class="ico"><use href="#ico-sort"/></svg></button>
               <button class="btn ghost">↻ Refresh</button>
             </div>
           </div>
 
+          <!-- DRW-01: Search & Saved Views Drawer -->
+          <div class="drawer">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+              <span class="pill accent">All Issues</span>
+              <span class="pill">Active / Waved</span>
+              <span class="pill">High Priority (&lt;=P2)</span>
+              <span class="pill">Assigned to me</span>
+              <span class="pill">UI Audit ×</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <div class="input" style="display:flex;align-items:center;gap:6px;flex:1">
+                <svg class="ico-sm" style="color:var(--sol-text-muted)"><use href="#ico-search"/></svg>
+                <span>is:open wave:1 label:P1</span>
+                <span style="margin-left:auto;color:var(--sol-text-muted)">×</span>
+              </div>
+              <button class="btn">+ Save view</button>
+            </div>
+          </div>
+
+          <!-- DRW-02: Group By / Order By Drawer -->
           <div class="drawer">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <span class="sec-title" style="min-width:62px">Group By</span>
-              <span class="pill accent">Wave</span>
-              <span class="pill">Priority</span>
-              <span class="pill">Created</span>
-              <span class="pill">None</span>
+              <span class="pill accent">Wave</span><span class="pill">Priority</span><span class="pill">Created</span><span class="pill">None</span>
               <span style="margin-left:auto;font-size:11px;color:var(--sol-text-muted)">Reset</span>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <span class="sec-title" style="min-width:62px">Order By</span>
-              <span class="pill">Priority</span>
-              <span class="pill">Newest</span>
-              <span class="pill">Oldest</span>
-              <span class="pill accent">Issue #</span>
+              <span class="pill">Priority</span><span class="pill">Newest</span><span class="pill">Oldest</span><span class="pill accent">Issue #</span>
             </div>
           </div>
 
@@ -365,59 +391,39 @@
             <div class="issue-row">
               <div class="issue-left">
                 <svg class="ico-md" style="color:var(--sol-status-warning)"><use href="#ico-st-inprog"/></svg>
-                <span class="issue-num">#152</span>
-                <span class="pill warning">P1</span>
+                <span class="issue-num">#152</span><span class="pill warning">P1</span>
                 <span class="issue-title">Update UI — holistic agy theme inheritance &amp; shared primitives</span>
               </div>
-              <div class="issue-right">
-                <span class="pill accent round">W1</span>
-                <span class="pill success round"><svg class="ico-sm"><use href="#ico-sparkle-fill"/></svg> 55%</span>
-              </div>
+              <div class="issue-right"><span class="pill accent round">W1</span><span class="pill success round"><svg class="ico-sm"><use href="#ico-sparkle-fill"/></svg> 55%</span></div>
             </div>
             <div class="issue-row">
               <div class="issue-left">
                 <svg class="ico-md" style="color:var(--link)"><use href="#ico-bundle"/></svg>
-                <span class="issue-title">Theme Core</span>
-                <span class="pill">theme-core</span>
-                <span class="issue-num">#155</span>
-                <span class="issue-num">#156</span>
+                <span class="issue-title">Theme Core</span><span class="pill">theme-core</span><span class="issue-num">#155</span><span class="issue-num">#156</span>
               </div>
-              <div class="issue-right">
-                <span class="mono" style="color:var(--sol-text-muted)">0/2</span>
-                <svg class="ico" style="color:var(--sol-accent)"><use href="#ico-sparkle"/></svg>
-                <button class="icon-btn"><svg class="ico-sm"><use href="#ico-plus"/></svg></button>
-              </div>
+              <div class="issue-right"><span class="mono" style="color:var(--sol-text-muted)">0/2</span><svg class="ico" style="color:var(--sol-accent)"><use href="#ico-sparkle"/></svg><button class="icon-btn"><svg class="ico-sm"><use href="#ico-plus"/></svg></button></div>
             </div>
             <div class="issue-row sub">
               <div class="issue-left">
                 <svg class="ico-md" style="color:var(--sol-text-muted)"><use href="#ico-st-todo"/></svg>
-                <span class="issue-num">#155</span>
-                <span class="pill error">P0</span>
+                <span class="issue-num">#155</span><span class="pill error">P0</span>
                 <span class="issue-title">Fix theme-change postMessage listener on light themes</span>
               </div>
-              <div class="issue-right">
-                <span class="pill error">bug</span>
-              </div>
+              <div class="issue-right"><span class="pill error">bug</span></div>
             </div>
             <div class="issue-row">
               <div class="issue-left">
                 <svg class="ico-md" style="color:var(--sol-status-success)"><use href="#ico-st-done"/></svg>
-                <span class="issue-num">#154</span>
-                <span class="pill">P1</span>
+                <span class="issue-num">#154</span><span class="pill">P1</span>
                 <span class="issue-title" style="text-decoration:line-through;opacity:0.6">Fix cross-platform CI test failures on POSIX</span>
               </div>
-              <div class="issue-right">
-                <button class="icon-btn" disabled style="opacity:0.4"><svg class="ico-sm"><use href="#ico-plus"/></svg></button>
-              </div>
+              <div class="issue-right"><button class="icon-btn" disabled style="opacity:0.4"><svg class="ico-sm"><use href="#ico-plus"/></svg></button></div>
             </div>
           </div>
+          <button class="btn dashed">Load more (showing 50 of 84)</button>
         </div>
       </div>
-    </section>
 
-    <!-- SECTION 2: WORKERS TAB -->
-    <section id="sec-workers">
-      <h4 class="section-label">2. Workspace Mode — Workers Tab (4 Status Tones &amp; Scratch Tray)</h4>
       <div class="sidecar-frame">
         <div class="pane-body">
           <div class="sec-hdr">
@@ -439,11 +445,7 @@
               <div class="w-narr">Generating DESIGN.md color/icon specimens and rendered HTML mockups.</div>
               <div class="w-foot">
                 <span class="mono">2m ago • #4b2710b2</span>
-                <div class="chips">
-                  <span class="pill warning"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span>
-                  <span class="pill"><svg class="ico-sm"><use href="#ico-doc"/></svg> 3</span>
-                  <span class="pill">⊙ #152</span>
-                </div>
+                <div class="chips"><span class="pill warning"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span><span class="pill"><svg class="ico-sm"><use href="#ico-doc"/></svg> 3</span><span class="pill">⊙ #152</span></div>
               </div>
             </div>
 
@@ -453,18 +455,12 @@
                   <span class="prog" style="color:var(--sol-status-warning)">70% <span class="prog-track"><span class="prog-fill" style="width:70%;background:var(--sol-status-warning)"></span></span></span>
                   <span class="w-title">Theme Token Bridge</span>
                 </div>
-                <div class="chips">
-                  <span class="split-btn"><span><svg class="ico-sm"><use href="#ico-chat"/></svg></span><span><svg class="ico-sm"><use href="#ico-chev"/></svg></span></span>
-                  <button class="icon-btn">⋯</button>
-                </div>
+                <div class="chips"><span class="split-btn"><span><svg class="ico-sm"><use href="#ico-chat"/></svg></span><span><svg class="ico-sm"><use href="#ico-chev"/></svg></span></span><button class="icon-btn">⋯</button></div>
               </div>
               <div class="w-narr">Awaiting review of Option A vs Option B before editing styles.css.</div>
               <div class="w-foot">
                 <span class="mono">8m ago • #a91c3e20</span>
-                <div class="chips">
-                  <span class="pill error"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span>
-                  <span class="pill">⊙ #155, #156</span>
-                </div>
+                <div class="chips"><span class="pill error"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</span><span class="pill">⊙ #155, #156</span></div>
               </div>
             </div>
 
@@ -492,89 +488,329 @@
                 <div class="chips"><button class="icon-btn"><svg class="ico"><use href="#ico-chat"/></svg></button><button class="icon-btn">⋯</button></div>
               </div>
               <div class="w-narr err">Wrap-up failed (2/4 — Merging branch): Conflict in ui/modals.js</div>
-              <div style="display:flex;gap:6px">
-                <button class="btn">Retry wrap-up</button>
-                <button class="btn ghost">Dismiss</button>
+              <div style="display:flex;gap:6px"><button class="btn">Retry wrap-up</button><button class="btn ghost">Dismiss</button></div>
+            </div>
+          </div>
+          <!-- Minimized Card + Archiving Card -->
+          <div class="card-grid">
+            <div class="w-card" style="padding:7px 12px">
+              <div class="w-head">
+                <div class="w-head-l">
+                  <span class="prog" style="color:var(--sol-text-muted)">100% <span class="prog-track"><span class="prog-fill" style="width:100%;background:var(--sol-status-success)"></span></span></span>
+                  <span class="w-title">Minimized Card Example</span>
+                </div>
+                <div class="chips"><button class="icon-btn"><svg class="ico"><use href="#ico-chat"/></svg></button><button class="icon-btn">⋯</button></div>
               </div>
+            </div>
+            <div class="w-card" style="opacity:0.8;border-color:var(--sol-accent-border)">
+              <div class="w-head">
+                <div class="w-head-l"><span class="prog" style="color:var(--sol-accent)">100%</span><span class="w-title">Archiving Worker (STA-09)</span></div>
+              </div>
+              <div class="w-narr info"><svg class="ico-sm"><use href="#ico-spin"/></svg><span>2/4 — Merging branch into main…</span></div>
             </div>
           </div>
         </div>
       </div>
-    </section>
+    </div>
 
-    <!-- SECTION 3: MODALS & SHARED OVERLAYS -->
-    <section id="sec-overlays">
-      <h4 class="section-label">3. Shared Primitives — Dialogs, Popovers, Inline Pickers, Tooltips &amp; Toast</h4>
-      <div class="overlay-grid">
-        <div class="modal-card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong style="font-size:14px">Launch Worker Session</strong>
-            <span style="color:var(--sol-text-muted)">×</span>
+    <!-- SHEET 2: REMAINING SCREENS & STATES (SCR-01, SCR-02, SCR-05, STA-01..STA-15) -->
+    <div class="sheet" id="sheet-screens">
+      <h4 class="section-label">Sheet 2 — Startup Loading/Error (SCR-01), Uninitialized (SCR-02), Program HQ (SCR-05) &amp; Empty/Error States</h4>
+      <div class="grid-2">
+        <div class="sidecar-frame">
+          <div class="top-bar"><div class="brand"><svg width="16" height="16"><use href="#ico-logo"/></svg><span>Solony</span><span class="pill">LOADING</span></div><button class="btn ghost">↻ Sync</button></div>
+          <div class="startup-box">
+            <svg width="36" height="36"><use href="#ico-logo"/></svg>
+            <span class="prog-track" style="width:180px;height:5px"><span class="prog-fill" style="width:45%;background:var(--sol-accent)"></span></span>
+            <strong style="font-size:12.5px">Scanning active sessions &amp; brain state…</strong>
+            <span class="mono" style="color:var(--sol-text-muted)">Step 2 of 5 · 4 sessions · 1.2s</span>
           </div>
-          <div class="field">
-            <label>Worker Session Title / Focus</label>
-            <input class="input" value="Update UI" readonly />
+        </div>
+        <div class="sidecar-frame">
+          <div class="top-bar"><div class="brand"><svg width="16" height="16"><use href="#ico-logo"/></svg><span>Solony</span><span class="pill error">ERROR</span></div><button class="btn ghost">↻ Sync</button></div>
+          <div class="startup-box">
+            <svg width="36" height="36"><use href="#ico-logo"/></svg>
+            <span class="prog-track" style="width:180px;height:5px"><span class="prog-fill" style="width:100%;background:var(--sol-status-error)"></span></span>
+            <strong style="font-size:12.5px;color:var(--sol-status-error)">Unable to load workspace state</strong>
+            <span class="mono" style="color:var(--sol-text-muted)">Sidecar daemon unavailable (5/5)</span>
+            <button class="btn">↻ Retry</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- SCR-02 Uninitialized -->
+        <div class="sidecar-frame">
+          <div class="top-bar"><div class="brand"><svg width="16" height="16"><use href="#ico-logo"/></svg><span>new-project</span><span class="pill">UNINITIALIZED</span></div></div>
+          <div class="pane-body">
+            <div class="w-card">
+              <strong style="font-size:13.5px">Uninitialized Repository</strong>
+              <span class="mono" style="color:var(--sol-text-muted)">C:/Users/lukas/Desktop/new-project</span>
+              <span style="font-size:12px;color:var(--sol-text-secondary)">Choose how Solony should track this directory:</span>
+              <div style="display:flex;gap:6px;margin-top:2px">
+                <button class="btn primary">Activate Workspace</button>
+                <button class="btn">Initialize Program HQ</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <!-- STA-04 + STA-07/STA-08 Empty & Post-Load Error -->
+        <div class="sidecar-frame">
+          <div class="pane-body">
+            <div class="w-narr err" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span>Error loading Solony state: HTTP 503</span>
+              <button class="btn">↻ Retry</button>
+            </div>
+            <div class="empty-zone">No open issues match this search or view</div>
+            <div class="empty-zone">No active workers · Drag a scratch session here to promote</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SCR-05 Program HQ Portfolio -->
+      <div class="sidecar-frame">
+        <div class="top-bar">
+          <div class="brand"><svg width="18" height="18"><use href="#ico-logo"/></svg><span>Program Portfolio</span><span class="pill">3 Workspaces • 2 Active Workers</span></div>
+          <div style="display:flex;gap:4px;align-items:center">
+            <button class="btn ghost">Hide idle</button>
+            <button class="btn ghost">↻ Sync</button>
+            <button class="btn primary">+ Workspace</button>
+          </div>
+        </div>
+        <div class="pane-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--sol-border-hairline);padding-bottom:6px">
+            <div style="display:flex;align-items:center;gap:7px">
+              <span style="color:var(--sol-text-muted)">⠿ ▾</span>
+              <strong>Solony</strong>
+              <span class="pill accent round">2 workers</span>
+              <span class="mono" style="color:var(--sol-text-muted)">~/Desktop/solony</span>
+            </div>
+            <button class="icon-btn">⋯</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--sol-border-hairline);padding-bottom:6px;opacity:0.75">
+            <div style="display:flex;align-items:center;gap:7px">
+              <span style="color:var(--sol-text-muted)">⠿ ▸</span>
+              <strong>api-service</strong>
+              <span class="pill round">0 workers</span>
+              <span class="mono" style="color:var(--sol-text-muted)">~/Desktop/api-service</span>
+            </div>
+            <button class="icon-btn">⋯</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <div style="display:flex;align-items:center;gap:7px">
+                <span style="color:var(--sol-text-muted)">⠿</span>
+                <strong>legacy-app</strong>
+                <span class="pill warning">⚠ Unreachable</span>
+                <span class="mono" style="color:var(--sol-text-muted)">~/Desktop/missing-legacy-app</span>
+              </div>
+              <button class="icon-btn">⋯</button>
+            </div>
+            <div class="w-narr warn">Workspace directory <code>~/Desktop/missing-legacy-app</code> is unreachable or missing <code>.solony/workspace.json</code>.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SHEET 3: ALL 6 MODALS & DIALOGS (DLG-01..DLG-06 + POP-09) -->
+    <div class="sheet" id="sheet-dialogs">
+      <h4 class="section-label">Sheet 3 — All 6 Modals &amp; Dialogs (DLG-01 through DLG-06 + POP-09 Chip Picker Listbox)</h4>
+      <div class="grid-2">
+        <!-- DLG-01 Launch Worker -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-01 · Launch Worker Session</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="field"><label>Worker Session Title / Focus</label><input class="input" value="Update UI" readonly /></div>
+          <div class="modal-sec">
+            <div style="font-size:11.5px;font-weight:600">⊙ GitHub Issues / Bugs</div>
+            <div class="input" style="display:flex;gap:5px;align-items:center"><span class="pill accent">⊙ #152 ×</span><span style="color:var(--sol-text-muted)">Search #issue…</span></div>
           </div>
           <div class="modal-sec">
-            <div style="font-size:11.5px;font-weight:600">⊙ GitHub Issues</div>
-            <div class="input" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
-              <span class="pill accent">⊙ #152 ×</span>
-              <span style="color:var(--sol-text-muted)">Search #issue…</span>
-            </div>
+            <div style="font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:5px"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git</div>
+            <input class="input" value="Dedicated Worktree (Isolated Branch)" readonly />
           </div>
           <div class="modal-sec">
             <div class="two-col">
               <div class="field">
-                <div style="display:flex;justify-content:space-between;align-items:center">
-                  <label>AI Model</label>
-                  <span class="pill accent" style="font-size:10px">⊙ From #152</span>
-                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center"><label>AI Model</label><span class="pill accent" style="font-size:9.5px">⊙ From #152</span></div>
                 <input class="input preselected" value="Gemini 4 Neon (Med)" readonly />
               </div>
-              <div class="field">
-                <label>Execution Mode</label>
-                <input class="input" value="Standard Execution" readonly />
-              </div>
+              <div class="field"><label>Execution Mode</label><input class="input" value="Standard Execution" readonly /></div>
             </div>
           </div>
-          <div style="display:flex;justify-content:flex-end;gap:6px">
-            <button class="btn ghost">Cancel</button>
-            <button class="btn primary">Launch</button>
-          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Launch</button></div>
         </div>
 
+        <!-- DLG-02 Edit Worker + POP-09 Chip Picker Listbox -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-02 · Edit Worker + POP-09 Picker</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="field"><label>Worker Title</label><input class="input" value="Update UI" readonly /></div>
+          <div class="modal-sec">
+            <div style="font-size:11.5px;font-weight:600">⊙ GitHub Issues</div>
+            <div class="input" style="display:flex;gap:5px;align-items:center"><span class="pill accent">⊙ #152 ×</span><span>theme</span></div>
+            <div class="pop-box" style="padding:4px;gap:2px;box-shadow:none">
+              <div class="menu-item active"><span><span class="issue-num">#155</span> Fix theme-change listener</span><span class="pill error">bug</span></div>
+              <div class="menu-item"><span><span class="issue-num">#156</span> Hydrate host theme from config</span></div>
+              <div class="menu-item"><span><span class="issue-num">#154</span> Fix cross-platform CI tests</span><span class="pill">Closed</span></div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Save</button></div>
+        </div>
+
+        <!-- DLG-03 Archive & Wrap-Up -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-03 · Archive &amp; Wrap-Up Session</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="w-narr warn">⚠ This worker is currently executing turns.</div>
+          <div style="font-size:11.5px;color:var(--sol-text-secondary)">Archive <strong>Update UI</strong> and move it to Antigravity's Archived list.</div>
+          <div class="modal-sec">
+            <div style="font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:5px"><svg class="ico-sm"><use href="#ico-worktree"/></svg> Git Lifecycle</div>
+            <label class="check-row"><input type="checkbox" checked /> Commit uncommitted changes (3 files)</label>
+            <label class="check-row"><input type="checkbox" checked /> Merge <code>feat/issue-152-update-ui</code> into <code>main</code></label>
+            <label class="check-row"><input type="checkbox" checked /> Prune worktree &amp; delete branch</label>
+            <label class="check-row"><input type="checkbox" checked /> Push <code>main</code> to <code>origin</code></label>
+          </div>
+          <div class="modal-sec">
+            <div style="font-size:11.5px;font-weight:600">⊙ GitHub Issues</div>
+            <label class="check-row"><input type="checkbox" checked /> Close linked GitHub Issue <strong>#152</strong></label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Archive</button></div>
+        </div>
+
+        <!-- DLG-04 Workspace Settings -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-04 · Workspace Settings</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="field"><label>Workspace Name</label><input class="input" value="Solony" readonly /></div>
+          <div class="field"><label>Description</label><input class="input" value="Antigravity multi-worker board" readonly /></div>
+          <div class="modal-sec">
+            <div class="sec-hdr"><span style="font-size:11.5px;font-weight:600">Linear Project Binding</span><span class="pill warning">WIP</span></div>
+            <div class="w-narr warn" style="font-size:11px">Work in progress: stores metadata and agent sync hints only.</div>
+            <div class="two-col">
+              <div class="field"><label>Linear Team</label><input class="input" value="ENG" readonly /></div>
+              <div class="field"><label>Linear Project</label><input class="input" value="Solony" readonly /></div>
+            </div>
+            <label class="check-row"><input type="checkbox" checked /> Two-way Linear ↔ GitHub issue sync</label>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Save</button></div>
+        </div>
+
+        <!-- DLG-05 Add Solony Workspace -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-05 · Add Solony Workspace</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="field">
+            <label>Workspace Directory Path</label>
+            <input class="input mono" value="C:/Users/lukas/Desktop/api-service" readonly />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Add Workspace</button></div>
+        </div>
+
+        <!-- DLG-06 Save Issue View -->
+        <div class="modal-card">
+          <div class="sec-hdr"><strong>DLG-06 · Save Issue View</strong><span style="color:var(--sol-text-muted)">×</span></div>
+          <div class="field"><label>View Name</label><input class="input" value="Wave 1 P1 UI" readonly /></div>
+          <div class="field"><label>Search / Filter Query</label><input class="input mono" value="is:open wave:1 priority:<=P1" readonly /></div>
+          <span style="font-size:11px;color:var(--sol-text-muted)">Saved in <code>.solony/workspace.json</code> and executed via GitHub Search.</span>
+          <div style="display:flex;justify-content:flex-end;gap:6px"><button class="btn ghost">Cancel</button><button class="btn primary">Save View</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SHEET 4: ALL POPOVERS, MENUS, TOOLTIPS & TOASTS (POP-01..POP-08, TIP-01, STA-16) -->
+    <div class="sheet" id="sheet-overlays">
+      <h4 class="section-label">Sheet 4 — All Popovers, Menus, Inline Pickers, Tooltips &amp; Error Toast (POP-01..POP-08, TIP-01, STA-16)</h4>
+      <div class="grid-2">
+        <!-- POP-01 Git Popover (Commit + Conflict Recovery) -->
+        <div class="pop-box">
+          <div class="sub-label">POP-01 · Git Popover (Commit &amp; Pre-Flight Conflict Recovery)</div>
+          <div class="pop-row"><span>Branch</span><span class="mono">feat/issue-152-update-ui</span></div>
+          <div class="pop-row"><span>Checkout</span><span>Isolated Worktree</span></div>
+          <div class="pop-row"><span>State</span><span>↑1 ahead • ● 3 uncommitted</span></div>
+          <div class="divider"></div>
+          <input class="input" value="docs(ui): add inventory &amp; design spec" readonly />
+          <button class="btn primary" style="justify-content:center">Commit changes (3 files)</button>
+          <div class="w-narr warn" style="font-size:11px">Pre-flight: 3-way conflict with main in ui/styles.css</div>
+          <button class="btn" style="justify-content:center;color:var(--sol-accent);border-color:var(--sol-accent-border)">Ask Worker to Resolve &amp; Merge</button>
+        </div>
+
+        <!-- POP-02 Linked Issues Popover + POP-05 Workspace Overflow -->
         <div style="display:flex;flex-direction:column;gap:10px">
           <div class="pop-box">
-            <div class="pop-row"><span>Branch</span><span class="mono">feat/issue-152-update-ui</span></div>
-            <div class="pop-row"><span>Checkout</span><span>Isolated Worktree</span></div>
-            <div class="pop-row"><span>State</span><span>↑1 ahead • ● 3 uncommitted</span></div>
-            <div class="divider"></div>
-            <input class="input" value="docs(ui): add inventory &amp; design spec" readonly />
-            <button class="btn primary" style="justify-content:center">Commit changes (3 files)</button>
+            <div class="sub-label">POP-02 · Linked Issues Popover</div>
+            <div class="sec-hdr"><strong style="font-size:11.5px">Linked Issues</strong><span class="pill round">3</span></div>
+            <div class="menu-item"><span><span class="issue-num">#155</span> Fix theme-change listener</span></div>
+            <div class="menu-item"><span><span class="issue-num">#156</span> <em style="color:var(--sol-text-muted)">Loading title…</em></span></div>
+            <div class="menu-item" style="opacity:0.55;text-decoration:line-through"><span><span class="issue-num">#154</span> Fix cross-platform CI tests</span></div>
           </div>
-
-          <div class="overlay-grid" style="gap:8px">
-            <div class="pop-box" style="padding:6px;gap:2px">
-              <div class="menu-item active"><span><span class="pill error">P0</span> Urgent</span><span>✓</span></div>
-              <div class="menu-item"><span><span class="pill warning">P1</span> High</span></div>
-              <div class="menu-item"><span><span class="pill">P2</span> Normal</span></div>
-              <div class="divider"></div>
-              <div class="menu-item"><span>Clear priority</span></div>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:8px">
-              <div class="tooltip-demo">
-                <strong>Gemini 4 Neon (Medium)</strong>
-                <span style="color:var(--sol-text-muted)">55% • Generating visual specimens</span>
-              </div>
-              <div class="toast">
-                <span>Failed to update #152 priority</span>
-                <span style="cursor:pointer">Retry ×</span>
-              </div>
-            </div>
+          <div class="pop-box">
+            <div class="sub-label">POP-05 · Program HQ Workspace Menu</div>
+            <div class="menu-item danger"><span>Remove workspace from Program HQ</span></div>
           </div>
         </div>
       </div>
-    </section>
+
+      <div class="grid-3">
+        <!-- POP-03 Worker Overflow Menu -->
+        <div class="pop-box">
+          <div class="sub-label">POP-03 · Worker Overflow</div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-sm"><use href="#ico-min"/></svg> Minimize card</span></div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-sm"><use href="#ico-edit"/></svg> Edit worker details</span></div>
+          <div class="menu-item disabled"><span>Archive / Close session</span></div>
+          <div class="divider"></div>
+          <div class="menu-item danger"><span>Terminate worker</span></div>
+        </div>
+
+        <!-- POP-04 Silence Menu -->
+        <div class="pop-box">
+          <div class="sub-label">POP-04 · Silence Alert Menu</div>
+          <div style="font-size:10.5px;color:var(--sol-status-warning);padding:2px 6px;font-weight:600">Silenced • 18h left</div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-sm"><use href="#ico-bell"/></svg> Unsilence alert</span></div>
+          <div class="divider"></div>
+          <div class="menu-item"><span>For 1 day</span></div>
+          <div class="menu-item"><span>For 1 week</span></div>
+          <div class="menu-item"><span>Indefinitely</span></div>
+        </div>
+
+        <!-- POP-06 Issue Status Picker -->
+        <div class="pop-box">
+          <div class="sub-label">POP-06 · Issue Status Picker</div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-md" style="color:var(--sol-status-success)"><use href="#ico-st-done"/></svg> Close as Done</span></div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-md" style="color:var(--sol-text-muted)"><use href="#ico-st-cancel"/></svg> Close as Canceled</span></div>
+          <div class="divider"></div>
+          <div class="menu-item"><span style="display:flex;align-items:center;gap:6px"><svg class="ico-md" style="color:var(--sol-text-secondary)"><use href="#ico-st-todo"/></svg> Reopen</span></div>
+        </div>
+
+        <!-- POP-07 Issue Priority Picker -->
+        <div class="pop-box">
+          <div class="sub-label">POP-07 · Priority Picker</div>
+          <div class="menu-item active"><span><span class="pill error">P0</span> Urgent</span><span>✓</span></div>
+          <div class="menu-item"><span><span class="pill warning">P1</span> High</span></div>
+          <div class="menu-item"><span><span class="pill">P2</span> Normal</span></div>
+          <div class="divider"></div>
+          <div class="menu-item"><span>Clear (No priority)</span></div>
+        </div>
+
+        <!-- POP-08 Issue AI Model Picker -->
+        <div class="pop-box">
+          <div class="sub-label">POP-08 · AI Model Picker</div>
+          <div class="menu-item active"><span>Gemini 4 Neon</span><span class="mono" style="color:var(--sol-text-muted)">neon ✓</span></div>
+          <div class="menu-item"><span>Gemini 4 Hydrogen</span><span class="mono" style="color:var(--sol-text-muted)">hydrogen</span></div>
+          <div class="menu-item"><span>Claude Sonnet 5.5</span><span class="mono" style="color:var(--sol-text-muted)">sonnet</span></div>
+          <div class="divider"></div>
+          <div class="menu-item"><span>Default / Clear</span></div>
+        </div>
+
+        <!-- TIP-01 Tooltip & STA-16 Error Toast -->
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="tooltip-demo">
+            <span class="sub-label" style="margin:0">TIP-01 · Shared Tooltip</span>
+            <strong>Gemini 4 Neon (Medium)</strong>
+            <span style="color:var(--sol-text-muted)">55% • Generating visual specimens</span>
+          </div>
+          <div class="toast">
+            <span>Failed to update #152 priority</span>
+            <span>Retry ×</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script>
