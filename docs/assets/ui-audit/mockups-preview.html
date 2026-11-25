@@ -4244,6 +4244,9 @@ button.issue-worker-badge.is-working:hover {
   --sol-status-error: var(--error, #de5555);
   --sol-status-error-soft: color-mix(in srgb, var(--sol-status-error) 12%, transparent);
   --sol-status-error-border: color-mix(in srgb, var(--sol-status-error) 36%, transparent);
+  --sol-prio-p1: color-mix(in srgb, var(--sol-status-error) 52%, var(--sol-status-warning));
+  --sol-prio-p1-soft: color-mix(in srgb, var(--sol-prio-p1) 13%, transparent);
+  --sol-prio-p1-border: color-mix(in srgb, var(--sol-prio-p1) 38%, transparent);
 
   /* Remap legacy Solony vars */
   --bg-canvas: var(--sol-bg-canvas);
@@ -4371,16 +4374,67 @@ html, body {
   scrollbar-color: var(--sol-border-strong) transparent;
 }
 
-/* Issues Tab, Drawers, Bundles & Inline Pickers */
+/* Issues Tab, Drawers, Bundles & Sub-Issues:
+   1. No strikethrough on closed issues/bugs/sub-issues (already separated or marked by status icon).
+   2. Move sub-issue expand zippy into interactive [▾ 1/2] pill on right so status icons stay 100% left-aligned!
+   3. Unify .roadmap-sublist and .issue-bundle-sublist with matching 1.5px vertical hierarchy rail + 34px/38px indent. */
+.roadmap-row.is-shipped .roadmap-title,
+.roadmap-subrow.is-shipped .roadmap-title,
+.chip-issue-row.is-closed .chip-issue-title,
+.chip-picker-option.is-closed .picker-opt-title {
+  text-decoration: none !important;
+  opacity: 0.78 !important;
+  color: var(--sol-text-secondary) !important;
+}
+.issue-row > .roadmap-left > .roadmap-chevron {
+  display: none !important;
+}
+.sub-issues-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--sol-border-card);
+  background: var(--sol-bg-muted);
+  color: var(--sol-text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.sub-issues-toggle-btn:hover,
+.sub-issues-toggle-btn.is-expanded {
+  border-color: var(--sol-accent-border);
+  background: var(--sol-accent-soft);
+  color: var(--sol-accent);
+}
 .roadmap-section-header { color: var(--sol-text-primary) !important; }
 .roadmap-section-header:hover { color: var(--sol-text-primary) !important; }
 .roadmap-list { border-top-color: var(--sol-border-hairline) !important; }
 .roadmap-group, .roadmap-subrow { border-bottom-color: var(--sol-border-hairline) !important; }
-.roadmap-sublist { border-top-color: var(--sol-border-hairline) !important; }
+.roadmap-sublist {
+  position: relative !important;
+  border-top: none !important;
+}
+.roadmap-sublist::before,
+.issue-bundle-sublist::before {
+  content: '';
+  position: absolute;
+  left: 13px;
+  top: 4px;
+  bottom: 4px;
+  width: 1.5px;
+  border-radius: 1px;
+  background: var(--sol-border-strong) !important;
+  pointer-events: none;
+}
 .roadmap-row:hover, .roadmap-subrow:hover, .issue-bundle-row:hover {
   background: color-mix(in srgb, var(--sol-text-primary) 3.5%, transparent) !important;
 }
-.issue-bundle-sublist::before { background: var(--sol-border-strong) !important; }
+.roadmap-sublist > .roadmap-subrow,
 .issue-bundle-sublist > .issue-subrow {
   padding-left: 34px !important;
   border-bottom-color: var(--sol-border-hairline) !important;
@@ -4390,9 +4444,9 @@ html, body {
 :root:not([data-option="airy"]) .roadmap-row { padding: 5px 6px !important; }
 :root:not([data-option="airy"]) .roadmap-subrow { padding-top: 4px !important; padding-bottom: 4px !important; }
 :root:not([data-option="airy"]) .card-grid:not(:empty) { gap: 10px !important; }
-:root:not([data-option="airy"]) .project-card { padding: 10px 12px !important; gap: 7px !important; border-radius: 8px !important; }
+:root:not([data-option="airy"]) .project-card { padding: 10px 12px 10px 13px !important; gap: 7px !important; border-radius: 8px !important; }
 
-/* Option B: Grouped elevated card containers for Issue lists */
+/* Option B: Grouped elevated card containers for Issue lists + roomier cards */
 :root[data-option="airy"] .roadmap-list {
   background: var(--sol-bg-card) !important;
   border: 1px solid var(--sol-border-card) !important;
@@ -4400,7 +4454,9 @@ html, body {
 }
 :root[data-option="airy"] .roadmap-row { padding: 9px 10px !important; }
 :root[data-option="airy"] .roadmap-subrow { padding-top: 7px !important; padding-bottom: 7px !important; padding-right: 10px !important; }
+:root[data-option="airy"] .roadmap-sublist > .roadmap-subrow,
 :root[data-option="airy"] .issue-bundle-sublist > .issue-subrow { padding-left: 38px !important; }
+:root[data-option="airy"] .roadmap-sublist::before,
 :root[data-option="airy"] .issue-bundle-sublist::before { left: 17px !important; }
 :root[data-option="airy"] .card-grid:not(:empty) { gap: 14px !important; }
 
@@ -4431,25 +4487,31 @@ a.inline-pill-link:hover {
   border-color: var(--sol-accent-border) !important;
   color: var(--sol-accent) !important;
 }
+/* Distinct 5-step Priority Ramp: P0 Red, P1 Orange, P2 Amber/Gold, P3 Slate, P? Ghost */
 .issue-priority-badge.is-p0 {
   background: var(--sol-status-error-soft) !important;
   border-color: var(--sol-status-error-border) !important;
   color: var(--sol-status-error) !important;
 }
 .issue-priority-badge.is-p1 {
+  background: var(--sol-prio-p1-soft) !important;
+  border-color: var(--sol-prio-p1-border) !important;
+  color: var(--sol-prio-p1) !important;
+}
+.issue-priority-badge.is-p2 {
   background: var(--sol-status-warning-soft) !important;
   border-color: var(--sol-status-warning-border) !important;
   color: var(--sol-status-warning) !important;
 }
-.issue-priority-badge.is-p2, .issue-priority-badge.is-p3, .issue-priority-badge.is-p4 {
+.issue-priority-badge.is-p3, .issue-priority-badge.is-p4 {
   background: var(--sol-bg-muted) !important;
   border-color: var(--sol-border-card) !important;
-  color: var(--sol-text-secondary) !important;
+  color: var(--sol-text-muted) !important;
 }
 .issue-priority-badge.is-unset {
   background: transparent !important;
-  border-color: var(--sol-border-hairline) !important;
-  color: var(--sol-text-muted) !important;
+  border: 1px dashed var(--sol-border-card) !important;
+  color: var(--sol-text-placeholder) !important;
 }
 .wave-pill, .issues-active-filter-chip, .issue-view-pill.active, .issues-sort-pill.is-active, .lw-model-badge.is-preselected {
   background: var(--sol-accent-soft) !important;
@@ -4490,46 +4552,43 @@ a.inline-pill-link:hover {
   background: var(--sol-bg-muted) !important;
 }
 
+/* Worker Cards: Neutral 1px card border around top/right/bottom + crisp 3px LEFT status bar ONLY! */
 .project-card {
   background: var(--sol-bg-card) !important;
   border: 1px solid var(--sol-border-card) !important;
+  border-left: 3px solid var(--sol-border-strong) !important;
   border-radius: 8px !important;
 }
 .project-card:hover {
   background: var(--sol-bg-card-hover) !important;
-  border-color: var(--sol-border-strong) !important;
+  border-top-color: var(--sol-border-strong) !important;
+  border-right-color: var(--sol-border-strong) !important;
+  border-bottom-color: var(--sol-border-strong) !important;
 }
-/* Option A: Clean neutral --card surface, subtle semantic border only */
-:root:not([data-option="airy"]) .project-card[data-status-tone="working"],
-:root:not([data-option="airy"]) .project-card.is-working:not(.is-stalled) {
-  background: var(--sol-bg-card) !important;
-  border-color: var(--sol-status-success-border) !important;
-}
-:root:not([data-option="airy"]) .project-card[data-status-tone="waiting"] {
-  background: var(--sol-bg-card) !important;
-  border-color: var(--sol-status-warning-border) !important;
-}
-:root:not([data-option="airy"]) .project-card[data-status-tone="stalled"],
-:root:not([data-option="airy"]) .project-card.is-stalled {
-  background: var(--sol-bg-card) !important;
-  border-color: var(--sol-status-error-border) !important;
-}
+:root[data-option="airy"] .project-card { padding: 14px 16px 14px 17px !important; border-radius: 10px !important; }
 
-/* Option B: Soft 4.5% semantic surface tint + slightly roomier cards */
-:root[data-option="airy"] .project-card { padding: 14px 16px !important; border-radius: 10px !important; }
-:root[data-option="airy"] .project-card[data-status-tone="working"],
-:root[data-option="airy"] .project-card.is-working:not(.is-stalled) {
-  background: color-mix(in srgb, var(--sol-status-success) 4.5%, var(--sol-bg-card)) !important;
-  border-color: var(--sol-status-success-border) !important;
+.project-card[data-status-tone="working"]:not(.is-stalled):not(.is-archiving),
+.project-card[data-status-tone="healthy"]:not(.is-stalled):not(.is-archiving),
+.project-card.is-working:not(.is-stalled):not(.is-archiving) {
+  border-left-color: var(--sol-status-success) !important;
 }
-:root[data-option="airy"] .project-card[data-status-tone="waiting"] {
-  background: color-mix(in srgb, var(--sol-status-warning) 5%, var(--sol-bg-card)) !important;
-  border-color: var(--sol-status-warning-border) !important;
+.project-card[data-status-tone="completed"]:not(.is-stalled):not(.is-archiving) {
+  border-left-color: color-mix(in srgb, var(--sol-status-success) 55%, var(--sol-border-card)) !important;
 }
-:root[data-option="airy"] .project-card[data-status-tone="stalled"],
-:root[data-option="airy"] .project-card.is-stalled {
-  background: color-mix(in srgb, var(--sol-status-error) 4.5%, var(--sol-bg-card)) !important;
-  border-color: var(--sol-status-error-border) !important;
+.project-card[data-status-tone="waiting"]:not(.is-stalled):not(.is-archiving) {
+  border-left-color: var(--sol-status-warning) !important;
+}
+.project-card.is-archiving:not(.is-stalled),
+.project-card.is-resolving-conflict:not(.is-stalled) {
+  border-left-color: var(--sol-accent) !important;
+}
+.project-card[data-status-tone="stalled"],
+.project-card.is-stalled {
+  border-left-color: var(--sol-status-error) !important;
+}
+/* Uninitialized single card keeps standard 1px uniform border */
+.project-card:not(.session-card) {
+  border-left: 1px solid var(--sol-border-card) !important;
 }
 
 .card-title-text, .program-ws-name { color: var(--sol-text-primary) !important; }
@@ -4537,6 +4596,12 @@ a.inline-pill-link:hover {
 .card-narrative .narrative-file { color: var(--sol-link) !important; }
 .card-narrative.is-stalled, .card-narrative.is-archive-error { color: var(--sol-status-error) !important; }
 .card-narrative.is-archiving-progress { color: var(--sol-accent) !important; }
+/* Keep filenames inside error/archiving narratives unified with the semantic narrative color (fixes blue modals.js in red error!) */
+.card-narrative.is-stalled .narrative-file,
+.card-narrative.is-archive-error .narrative-file,
+.card-narrative.is-archiving-progress .narrative-file {
+  color: inherit !important;
+}
 .card-progress-track { background: color-mix(in srgb, var(--sol-text-primary) 14%, transparent) !important; }
 .card-inline-progress.tone-working .card-progress-pct,
 .card-inline-progress.is-active .card-progress-pct,
@@ -4551,6 +4616,16 @@ a.inline-pill-link:hover {
 .card-inline-progress.tone-waiting .card-progress-fill { background: var(--sol-status-warning) !important; }
 .card-inline-progress.tone-stalled .card-progress-pct { color: var(--sol-status-error) !important; }
 .card-inline-progress.tone-stalled .card-progress-fill { background: var(--sol-status-error) !important; }
+/* Archiving stage: unify 100% label and progress bar fill in blue (--sol-accent) to match archiving spinner & left bar! */
+.project-card.is-archiving:not(.is-stalled) .card-inline-progress .card-progress-pct,
+.project-card.is-resolving-conflict:not(.is-stalled) .card-inline-progress .card-progress-pct,
+.project-card.is-archiving:not(.is-stalled) .card-progress-sparkle {
+  color: var(--sol-accent) !important;
+}
+.project-card.is-archiving:not(.is-stalled) .card-inline-progress .card-progress-fill,
+.project-card.is-resolving-conflict:not(.is-stalled) .card-inline-progress .card-progress-fill {
+  background: var(--sol-accent) !important;
+}
 
 /* Eliminate harsh neon yellow strobe glow on waiting chat button! */
 .icon-btn.is-waiting-user {
@@ -4936,7 +5011,7 @@ Hydrate Host Config (Gemini 4 Neon (Medium))"><svg class="meta-icon ai-model-ico
           </div>
           <div class="roadmap-right">
             <span class="inline-pill issue-type-pill is-feature" title="Issue type: Feature / Enhancement">feature</span>
-            <span class="roadmap-meta" title="Completed sub-issues">1/2</span>
+            <button type="button" class="sub-issues-toggle-btn is-expanded" data-expand-issue="157" aria-expanded="true" title="Toggle sub-issues (1/2 completed)"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"></path></svg><span>1/2</span></button>
             <button type="button" class="active-worker-btn" data-focus-worker="e55d0011-9988-4433-2211-abcdef012345" aria-label="View active worker in Workers tab (50%)"><span class="active-worker-sparkle" title="Model: Gemini 4 Hydrogen (Medium)
 Session: Dialog Focus Trap" aria-label="Model: Gemini 4 Hydrogen (Medium)
 Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"></path></svg></span><span class="active-worker-ring" title="50%" aria-label="50%"><svg class="issue-progress-ring" viewBox="0 0 24 24" aria-hidden="true">
@@ -4975,12 +5050,12 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
           <div class="roadmap-left">
             
             <span class="issue-inline-picker-wrap issue-status-picker-wrap" data-issue-picker-wrap="status:159">
-        <button type="button" class="issue-status-btn is-todo" data-issue-status-toggle="159" data-issue-visual-status="todo" aria-haspopup="menu" aria-expanded="false" aria-label="Todo (#159) — click to close as Done or Canceled" title="Todo (#159) — click to close as Done or Canceled"><svg class="issue-status-svg is-todo" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.6"></circle></svg></button>
+        <button type="button" class="issue-status-btn is-backlog" data-issue-status-toggle="159" data-issue-visual-status="backlog" aria-haspopup="menu" aria-expanded="false" aria-label="Backlog (#159) — click to close as Done or Canceled" title="Backlog (#159) — click to close as Done or Canceled"><svg class="issue-status-svg is-backlog" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.3 2.1" stroke-linecap="round"></circle></svg></button>
         
       </span>
             <a class="inline-pill inline-pill-link" href="https://github.com/lukas-k/solony/issues/159" target="_blank" rel="noopener noreferrer" title="Open GitHub issue #159: Restore focus to trigger element on close" onclick="event.stopPropagation()">#159</a>
             <span class="issue-inline-picker-wrap issue-priority-picker-wrap" data-issue-picker-wrap="priority:159">
-        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn is-p2" data-issue-priority="P2" data-issue-priority-toggle="159" title="Medium" aria-haspopup="menu" aria-expanded="false" aria-label="Priority P2 (Medium) — click to change">P2</button>
+        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn is-p3" data-issue-priority="P3" data-issue-priority-toggle="159" title="Low" aria-haspopup="menu" aria-expanded="false" aria-label="Priority P3 (Low) — click to change">P3</button>
         
       </span>
             <span class="roadmap-title" title="Restore focus to trigger element on close">Restore focus to trigger element on close</span>
@@ -5004,13 +5079,13 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
       </section>
     
               
-      <section class="roadmap-section issues-section is-collapsed" data-issues-section="completed">
-        <button type="button" class="roadmap-section-header" data-toggle-issues-section="completed" aria-expanded="false" aria-controls="issues-list-completed">
-          <span class="roadmap-section-chevron" aria-hidden="true">▸</span>
+      <section class="roadmap-section issues-section" data-issues-section="completed">
+        <button type="button" class="roadmap-section-header" data-toggle-issues-section="completed" aria-expanded="true" aria-controls="issues-list-completed">
+          <span class="roadmap-section-chevron" aria-hidden="true">▾</span>
           <span class="roadmap-section-title">Completed / Closed</span>
           <span class="roadmap-section-count">(1)</span>
         </button>
-        <div id="issues-list-completed" class="roadmap-list issues-list hidden">
+        <div id="issues-list-completed" class="roadmap-list issues-list">
       <div class="roadmap-group issue-group" data-issue-group="154">
         <div class="roadmap-row issue-row is-shipped" data-issue-row-number="154">
           <div class="roadmap-left">
@@ -5124,12 +5199,12 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
               <button class="btn btn-primary" id="btn-launch-worker">+ Worker</button>
             </div>
           </div>
-          <div id="active-board-grid" class="card-grid is-masonry" data-empty-hint="No active workers" style="height: 377px;">
+          <div id="active-board-grid" class="card-grid is-masonry" data-empty-hint="No active workers" style="height: 396px;">
       <div class="project-card session-card is-working" data-session-id="4b2710b2-92cc-46f9-b63b-626c96b77779" data-tier="ATOMIC" data-status-tone="working" data-minimized="false" style="width: 389px; left: 0px; top: 0px;">
         <div class="card-header">
           <div class="card-header-left">
             
-              <div class="card-inline-progress tone-healthy is-active" data-checkpoint-status="IN_PROGRESS" title="60% complete" style="--solony-blink-delay: -14ms;">
+              <div class="card-inline-progress tone-healthy is-active" data-checkpoint-status="IN_PROGRESS" title="60% complete" style="--solony-blink-delay: -558ms;">
                 <span class="card-progress-sparkle" aria-hidden="true"><svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"></path></svg></span><span class="card-progress-pct">60%</span>
                 <div class="card-progress-track"><div class="card-progress-fill" style="width:60%"></div></div>
               </div>
@@ -5302,7 +5377,7 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
         </div>
       </div>
     
-      <div class="project-card session-card  is-stale" data-session-id="c33f9012-7788-4012-9012-112233445566" data-tier="ATOMIC" data-status-tone="completed" data-minimized="false" style="width: 389px; left: 0px; top: 131px;">
+      <div class="project-card session-card  is-stale" data-session-id="c33f9012-7788-4012-9012-112233445566" data-tier="ATOMIC" data-status-tone="completed" data-minimized="false" style="width: 389px; left: 0px; top: 150px;">
         <div class="card-header">
           <div class="card-header-left">
             
@@ -5440,7 +5515,7 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
         </div>
       </div>
     
-      <div class="project-card session-card  is-archiving" data-session-id="f77b1122-3344-5566-7788-9900aabbccdd" data-tier="ATOMIC" data-status-tone="completed" data-minimized="false" style="width: 389px; left: 0px; top: 261px;">
+      <div class="project-card session-card  is-archiving" data-session-id="f77b1122-3344-5566-7788-9900aabbccdd" data-tier="ATOMIC" data-status-tone="completed" data-minimized="false" style="width: 389px; left: 0px; top: 280px;">
         <div class="card-header">
           <div class="card-header-left">
             

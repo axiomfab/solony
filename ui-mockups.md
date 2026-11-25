@@ -13,9 +13,9 @@
 ### Option A: Compact Native *(Recommended for Sidecar Pane Ergonomics)*
 
 Designed to match Antigravity's native sidebar/inspector density:
-- **Surfaces:** Main canvas binds directly to `var(--content, var(--background))` (`#070708` Onyx Dark / `#FFFFFF` Onyx Light); Top Bar and inline drawers use `var(--shell)`; worker cards, modals, and popovers use `var(--card)` with crisp `1px solid var(--card-border)`.
-- **Issues Tab:** Hairline-divided rows (`5px 6px` padding, `~28–30px` row height) sit directly on the canvas with zero surrounding card chrome. Bundled child issues (`#155`, `#156` under `Theme Core`) preserve their `1.5px` vertical rail and `34px` indentation; sub-issues (`#158`, `#159` under `#157`) indent cleanly underneath their parent.
-- **Workers Tab:** Compact neutral `var(--card)` cards (`10px 12px` padding, `7px` internal gap, `10px` masonry grid gap) use subtle `1px solid` semantic border accents (`--sol-status-success-border`, `--sol-status-warning-border`, `--sol-status-error-border`) with **zero tinted card fills**, keeping Light mode crisp white and Dark mode calm.
+- **Surfaces:** Main canvas binds directly to `var(--content, var(--background))` (`#070708` Onyx Dark / `#FFFFFF` Onyx Light); Top Bar and inline drawers use `var(--shell)`; worker cards, modals, and popovers use `var(--card)` with crisp neutral `1px solid var(--card-border)` around top/right/bottom.
+- **Issues Tab:** Hairline-divided rows (`5px 6px` padding, `~28–30px` row height) sit directly on the canvas with zero surrounding card chrome. Every top-level issue row (`#152`, `Theme Core`, `#157`) keeps its status icon, `#N` pill, and priority badge (`P0` red, `P1` orange, `P2` amber, `P3` slate) **100% flush-aligned** by moving the sub-issue expand zippy into a clickable `[▾ 1/2]` pill on the right. Both bundled children (`#155`, `#156`) and sub-issues (`#158`, `#159`) share a unified `1.5px` vertical rail and `34px` indentation, and closed issues (`#158`, `#154`) remain un-struck for readability.
+- **Workers Tab:** Compact neutral `var(--card)` cards (`10px 12px 10px 13px` padding, `7px` internal gap, `10px` masonry grid gap) display status solely via a **`3px solid` left accent bar** (`--sol-status-success` working, muted green completed, `--sol-status-warning` waiting, `--sol-accent` blue archiving, `--sol-status-error` blocked) — zero 4-sided colored card outlines or tinted fills.
 
 #### Option A — Issues Tab (Onyx Dark & Onyx Light)
 ![Option A Compact Native — Issues Tab (Dark)](docs/assets/ui-audit/mockups/option-a-issues-dark.png)
@@ -32,9 +32,9 @@ Designed to match Antigravity's native sidebar/inspector density:
 ### Option B: Soft Surface Hierarchy
 
 Designed to match Antigravity's layered Onyx card/dashboard hierarchy:
-- **Surfaces:** Canvas uses `var(--shell, var(--background))` (`#111114` Onyx Dark / `#FAFAFA` Onyx Light) so `var(--card)` groups (`#131317` Dark / `#FFFFFF` Light) Visually lift off the backdrop without heavy shadows.
-- **Issues Tab:** Each wave/priority subsection (`Wave 1`, `Wave 2`) sits inside a rounded `var(--card)` container (`border-radius: 8px`, `1px solid var(--card-border)`, `9px 10px` row padding) while preserving the `1.5px` bundle rail (`left: 17px`) and `38px` bundled sub-row indentation.
-- **Workers Tab:** Slightly roomier cards (`14px 16px` padding, `10px` radius, `14px` grid gap) pair semantic borders with a restrained `4.5%–5%` `color-mix(in srgb, <status>, var(--sol-bg-card))` surface tint that adapts cleanly to both dark and light themes.
+- **Surfaces:** Canvas uses `var(--shell, var(--background))` (`#111114` Onyx Dark / `#FAFAFA` Onyx Light) so `var(--card)` groups (`#131317` Dark / `#FFFFFF` Light) lift cleanly off the backdrop without heavy shadows.
+- **Issues Tab:** Each wave/priority subsection (`Wave 1`, `Wave 2`, and `Completed / Closed`) sits inside a rounded `var(--card)` container (`border-radius: 8px`, `1px solid var(--card-border)`, `9px 10px` row padding) while preserving flush left-column alignment, the `[▾ 1/2]` sub-issue toggle pill, the `1.5px` tree rail (`left: 17px`), and `38px` sub-row indentation.
+- **Workers Tab:** Slightly roomier neutral `var(--card)` cards (`14px 16px 14px 17px` padding, `10px` radius, `14px` grid gap) with the same restrained **`3px solid` left status accent bar** and neutral top/right/bottom borders.
 
 #### Option B — Issues Tab (Onyx Dark & Onyx Light)
 ![Option B Soft Surface Hierarchy — Issues Tab (Dark)](docs/assets/ui-audit/mockups/option-b-issues-dark.png)
@@ -54,8 +54,8 @@ Designed to match Antigravity's layered Onyx card/dashboard hierarchy:
 |---|---|---|
 | **Canvas Background** | `var(--content, var(--background))` (`#070708` / `#FFFFFF`) | `var(--shell, var(--background))` (`#111114` / `#FAFAFA`) |
 | **Issue List Container** | Direct hairline rows on canvas | Enclosed inside `8px`-radius `var(--card)` containers per group |
-| **Issue Row Padding** | `5px 6px` (`34px` bundle child indent) | `9px 10px` (`38px` bundle child indent) |
-| **Worker Card Surface** | Neutral `var(--card)` + `1px` semantic border (`10px 12px` pad, `10px` grid gap) | `4.5%–5%` `color-mix` semantic tint on `var(--card)` (`14px 16px` pad, `14px` grid gap) |
+| **Issue Row Padding** | `5px 6px` (`34px` child indent, `13px` rail) | `9px 10px` (`38px` child indent, `17px` rail) |
+| **Worker Card Framing** | Neutral `var(--card)` + `1px` neutral border + `3px` left status bar (`10px 12px` pad, `10px` gap) | Neutral `var(--card)` + `1px` neutral border + `3px` left status bar (`14px 16px` pad, `14px` gap) |
 | **Best Fit** | Narrow sidecar panes (`380px–560px`) scanning 40+ issues & 5–12 workers | Wider panes or multi-workspace portfolio views |
 
 ---
@@ -84,14 +84,16 @@ Every item from [`ui-inventory.md`](ui-inventory.md) is covered below with its L
 #### `SCR-03` Issues Tab & `SCR-04` Workers Tab (`CMP-01` – `CMP-04`, `DRW-02`)
 Shown in Part 1 (`option-{a,b}-issues-{dark,light}.png` and `option-{a,b}-workers-{dark,light}.png`):
 - **Worker Card Fixes (`CMP-01`, `STA-08` – `STA-10`):**
-  - Preserves Solony's **plain inline `.card-narrative`** for normal checkpoints, archive wrap-up progress (`↻ 2/4 — Merging branch into main…` on `Hydrate Host Config`), and wrap-up errors (`⚠️ Wrap-up failed…` + `Retry wrap-up` / `Dismiss` on `Dialog Focus Trap`) — **never** wrapping card messages inside extra nested boxes.
+  - **Left-only `3px` status bar:** Replaces full 4-sided colored card outlines/tints with a calm neutral `1px solid var(--sol-border-card)` around top/right/bottom and a `3px solid` left status accent (`--sol-status-success` working, muted green completed, `--sol-status-warning` waiting, `--sol-accent` archiving, `--sol-status-error` blocked).
+  - **Unified inline narrative & archiving colors:** Preserves Solony's **plain inline `.card-narrative`** (zero nested message boxes); `.narrative-file` (`modals.js`) inherits `color: inherit` inside error/archiving narratives so filenames never turn blue inside red errors; during `is-archiving` (`Hydrate Host Config`), `100%`, `.card-progress-fill`, the `3px` left bar, and `↻ 2/4 — Merging branch into main…` all unify in `--sol-accent` blue.
   - Removes the permanent `1px dashed` border around non-empty `.card-grid` containers (retaining the dashed dropzone only on `:empty` grids such as `SCRATCH TRAY (0)`).
   - Removes the `0.95s` neon yellow outer `box-shadow` strobe on `.icon-btn.is-waiting-user` (`Theme Token Bridge`), replacing it with a calm `--sol-status-warning-soft` fill + `--sol-status-warning-border`.
-  - Preserves borderless-at-rest `.card-footer` chips (`Git`, `Artifacts`, `#N` issues) while harmonizing semantic text tones across Dark and Light themes.
-  - Replaces native OS `<select>` dropdown arrows (`Manual / Custom`) with `appearance: none` + a crisp theme-aware SVG chevron.
-- **Issue Row & Bundle Fixes (`CMP-02` – `CMP-04`):**
-  - Replaces hardcoded `stroke="#080d11"` on Done/Canceled SVG status icons (`#158`) with `var(--sol-bg-canvas)` / `var(--sol-bg-card)` so checkmarks and X cutouts stay razor-sharp in Light mode.
-  - Preserves `.issue-bundle-sublist` vertical guide rail and child row indentation (`#155`, `#156` under `Theme Core`) and expandable sub-issues (`#158`, `#159` under `#157`).
+  - Preserves borderless-at-rest `.card-footer` chips (`Git`, `Artifacts`, `#N` issues) and replaces native OS `<select>` dropdown arrows (`Manual / Custom`) with `appearance: none` + a crisp theme-aware SVG chevron.
+- **Issue Row, Priority & Sub-Issue Alignment Fixes (`CMP-02` – `CMP-04`):**
+  - **Readable closed titles:** Removes `text-decoration: line-through` from closed issues (`#154`), closed sub-issues (`#158`), linked issue popovers, and modal picker options.
+  - **5-step distinct priority ramp:** Differentiates `P0` (Red), `P1` (Orange), `P2` (Amber/Gold), `P3` (Neutral Slate), and `P?` (Dashed Ghost) across both Dark and Light themes.
+  - **Zero left-column shift on expandable issues:** Moves `#157`'s sub-issue expand zippy out of `.roadmap-left` into an interactive right-side `[▾ 1/2]` toggle pill (`sub-issues-toggle-btn`), keeping every row's status icon, `#N` pill, and priority badge vertically aligned, and adds a matching `1.5px` vertical tree rail to `.roadmap-sublist` (`#158`, `#159`) alongside `.issue-bundle-sublist` (`#155`, `#156`).
+  - Replaces hardcoded `stroke="#080d11"` on Done/Canceled SVG status icons (`#158`, `#154`) with `var(--sol-bg-canvas)` / `var(--sol-bg-card)` so checkmarks and X cutouts stay razor-sharp in Light mode.
 
 #### `SCR-05` Program HQ Portfolio View (`NAV-05`, `CMP-05`, `STA-15`)
 - **Fixes Applied:** Removes dead `.program-portfolio-bar` DOM markup (already hidden via `body.is-program-mode`), keeping `Hide idle`, `↻ Sync`, and `+ Workspace` consolidated in `.top-bar`; styles active workspace sections, collapsed `Idle` workspaces (`api-service`), and dashed warning `Unreachable` cards (`legacy-app`) cleanly in both Dark and Light modes.
