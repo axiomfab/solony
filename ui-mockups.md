@@ -67,7 +67,7 @@ Every item from [`ui-inventory.md`](ui-inventory.md) is covered below with its L
 ### 1. Screens & Top-Level Views (`SCR-01` – `SCR-05`, `NAV-01` – `NAV-05`, `CMP-01` – `CMP-05`)
 
 #### `SCR-01` Startup Loading, Retry & Terminal Error View (`STA-01` – `STA-03`)
-- **Preserved Structure:** Full-bleed viewport-centered `#startup-loading-view` with **zero outer card/window box** and **zero decorative radial logo glow**.
+- **Preserved Structure & Transparent Mark:** Full-bleed viewport-centered `#startup-loading-view` with **zero outer card/window box**, **zero decorative radial logo glow**, **no `.brand-logo` in `.top-bar`**, and a **transparent `48px` `SLNY` mark** (opaque `#042423` tile removed; strokes step to `#0d9488` / `#e11d48` in Light mode).
 - **Tokens & States:** `3.5px` progress track in `color-mix(in srgb, var(--sol-text-primary) 14%, transparent)`, fill in `--sol-accent` (`--sol-status-error` on terminal failure), phase label in `--sol-text-primary`, tabular-numeral step/detail/elapsed metadata in `--sol-text-muted`, and focusable `↻ Retry` button on terminal 5/5 connection failure.
 
 ![SCR-01 Startup Loading — Onyx Dark](docs/assets/ui-audit/mockups/scr-01-startup-dark.png)
@@ -83,7 +83,8 @@ Every item from [`ui-inventory.md`](ui-inventory.md) is covered below with its L
 
 #### `SCR-03` Issues Tab & `SCR-04` Workers Tab (`CMP-01` – `CMP-04`, `DRW-02`)
 Shown in Part 1 (`option-{a,b}-issues-{dark,light}.png` and `option-{a,b}-workers-{dark,light}.png`):
-- **Worker Card Fixes (`CMP-01`, `STA-08` – `STA-10`):**
+- **Top Bar & Worker Card Fixes (`NAV-01`, `CMP-01`, `STA-08` – `STA-10`):**
+  - **Clean title-first `.top-bar`:** Removes the small `18px` `.brand-logo` from the top-left header across Workspace, Program HQ, Uninitialized, and Loading modes.
   - **Left-only `3px` status bar:** Replaces full 4-sided colored card outlines/tints with a calm neutral `1px solid var(--sol-border-card)` around top/right/bottom and a `3px solid` left status accent (`--sol-status-success` working, muted green completed, `--sol-status-warning` waiting, `--sol-accent` archiving, `--sol-status-error` blocked).
   - **Unified inline narrative & archiving colors:** Preserves Solony's **plain inline `.card-narrative`** (zero nested message boxes); `.narrative-file` (`modals.js`) inherits `color: inherit` inside error/archiving narratives so filenames never turn blue inside red errors; during `is-archiving` (`Hydrate Host Config`), `100%`, `.card-progress-fill`, the `3px` left bar, and `↻ 2/4 — Merging branch into main…` all unify in `--sol-accent` blue.
   - Removes the permanent `1px dashed` border around non-empty `.card-grid` containers (retaining the dashed dropzone only on `:empty` grids such as `SCRATCH TRAY (0)`).

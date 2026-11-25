@@ -4283,11 +4283,12 @@ body, #solony-app {
   color: var(--sol-text-primary) !important;
 }
 
-/* Top bar & Tabs */
+/* Top bar & Tabs — remove top-left .brand-logo so header starts cleanly with title + badge */
 .top-bar {
   background: color-mix(in srgb, var(--sol-bg-shell) 92%, transparent) !important;
   border-bottom: 1px solid var(--sol-border-hairline) !important;
 }
+.brand-logo { display: none !important; }
 .brand-title { color: var(--sol-text-primary) !important; }
 .top-bar .badge {
   background: var(--sol-bg-muted) !important;
@@ -4728,9 +4729,16 @@ a.inline-pill-link:hover {
 /* Fix Save Issue View .meta-row awkward space-between split */
 #modal-body .meta-row { display: block !important; color: var(--sol-text-muted) !important; }
 
-/* Startup Loading (box-free, zero decorative radial glow, zero scrollbar overflow!) */
+/* Startup Loading (box-free, transparent 48px SLNY mark with contrast-adapted Light strokes, zero scrollbar overflow!) */
 .startup-loading-wrap { min-height: calc(100vh - 42px) !important; padding: 16px !important; }
 .startup-loading-logo-wrap::before { display: none !important; }
+.startup-loading-logo > rect { display: none !important; }
+:root[data-theme="light"] .startup-loading-logo > use:nth-of-type(1) { stroke: #0d9488 !important; }
+:root[data-theme="light"] .startup-loading-logo > circle:nth-of-type(1) { fill: #0f766e !important; }
+:root[data-theme="light"] .startup-loading-logo > path:nth-of-type(1) { stroke: #14b8a6 !important; }
+:root[data-theme="light"] .startup-loading-logo > use:nth-of-type(2) { stroke: #f43f5e !important; }
+:root[data-theme="light"] .startup-loading-logo > path:nth-of-type(2) { stroke: #e11d48 !important; }
+:root[data-theme="light"] .startup-loading-logo > circle:nth-of-type(2) { fill: #e11d48 !important; }
 .startup-loading-bar { background: color-mix(in srgb, var(--sol-text-primary) 14%, transparent) !important; }
 .startup-loading-fill { background: var(--sol-accent) !important; }
 .startup-loading-bar.is-error .startup-loading-fill { background: var(--sol-status-error) !important; }
@@ -5204,7 +5212,7 @@ Session: Dialog Focus Trap"><svg class="meta-icon ai-model-icon" viewBox="0 0 16
         <div class="card-header">
           <div class="card-header-left">
             
-              <div class="card-inline-progress tone-healthy is-active" data-checkpoint-status="IN_PROGRESS" title="60% complete" style="--solony-blink-delay: -558ms;">
+              <div class="card-inline-progress tone-healthy is-active" data-checkpoint-status="IN_PROGRESS" title="60% complete" style="--solony-blink-delay: -798ms;">
                 <span class="card-progress-sparkle" aria-hidden="true"><svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"></path></svg></span><span class="card-progress-pct">60%</span>
                 <div class="card-progress-track"><div class="card-progress-fill" style="width:60%"></div></div>
               </div>

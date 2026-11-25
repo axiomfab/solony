@@ -92,9 +92,7 @@ All 230 hardcoded hex values and 313 hardcoded `rgb()`/`rgba()` values in `style
 | `--sol-link` | `var(--link, var(--sol-accent))` | Issue `#N` links, repository links, inline external links |
 | `--sol-focus-ring` | `0 0 0 2px color-mix(in srgb, var(--sol-accent) 42%, transparent)` | Universal `:focus-visible` ring across all interactive elements |
 
-> **Brand Mark Rule (Transparent & Contrast-Aware):** Eliminate the hardcoded `#042423` dark tile background on the Solony logo (`fill="none"`) so the mark floats natively on any Light, Dark, or custom-preset `agy` surface (`#FFFFFF`, `#FAFAFA`, `#070708`, Catppuccin, Solarized, etc.), stepping teal/coral strokes to higher-contrast mid-tones (`#0d9488` / `#e11d48`) under `:root[data-theme="light"]`. See the 5 small-scale (`18px`) transparent mark candidates below:
-
-![Transparent Solony Logo Exploration — 18px Top-Bar & 44px Hero](docs/assets/ui-audit/design/logo-alternatives.png)
+> **Brand Chrome Rule:** Remove `.brand-logo` from the `.top-bar` completely so the header starts cleanly with the workspace/portfolio title + `#mode-badge` like native Antigravity panels. Keep the `48px` `SLNY` mark only on `#startup-loading-view` (`SCR-01`) with a **100% transparent background** (`<rect>` tile removed) and contrast-adapted mid-tone strokes (`#0d9488` teal / `#e11d48` rose) under `:root[data-theme="light"]`.
 
 ### 2.3 Restrained Semantic Status Palette (Light & Dark Harmonized)
 
