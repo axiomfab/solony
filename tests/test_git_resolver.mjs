@@ -30,8 +30,12 @@ import {
 import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
 
 test('normalizePath - Happy Path: normalizes Windows and POSIX paths', () => {
-  const result = normalizePath('C:\\Users\\lukas\\Desktop\\solony');
-  assert.equal(result, 'C:/Users/lukas/Desktop/solony');
+  assert.equal(normalizePath('C:\\Users\\lukas\\Desktop\\solony'), 'C:/Users/lukas/Desktop/solony');
+  assert.equal(normalizePath('C:\\Users\\lukas\\Desktop\\..\\solony\\'), 'C:/Users/lukas/solony');
+  assert.equal(normalizePath('C:/Users/lukas/Desktop/solony/'), 'C:/Users/lukas/Desktop/solony');
+  if (process.platform !== 'win32') {
+    assert.equal(normalizePath('/home/runner/work/solony/'), '/home/runner/work/solony');
+  }
 });
 
 test('normalizePath - Failure Path 1: empty string throws TypeError', () => {
@@ -50,6 +54,7 @@ test('normalizePath - Failure Path 2: non-string throws TypeError', () => {
 
 test('resolveCanonicalRoot & getGitMetadata - Happy Path: resolves real git repo and metadata', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-git-test-'));
+  const realTmpDir = fs.realpathSync.native(tmpDir);
   try {
     execFileSync('git', ['init', '-b', 'feat/issue-42-test'], { cwd: tmpDir, stdio: 'ignore' });
     fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'hello', 'utf8');
@@ -57,7 +62,7 @@ test('resolveCanonicalRoot & getGitMetadata - Happy Path: resolves real git repo
     const rootInfo = resolveCanonicalRoot(tmpDir);
     assert.equal(rootInfo.isGitRepo, true);
     assert.equal(rootInfo.isLinkedWorktree, false);
-    assert.equal(rootInfo.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
+    assert.equal(rootInfo.canonicalRoot.toLowerCase(), normalizePath(realTmpDir).toLowerCase());
 
     const gitMeta = getGitMetadata(tmpDir);
     assert.equal(gitMeta.branch, 'feat/issue-42-test');
@@ -330,6 +335,7 @@ test('cleanupSessionWorktree - Failure Path 1 & 2: invalid arguments, unmerged b
 
 test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linked worktree without spawning git', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-fast-root-'));
+  const realTmpDir = fs.realpathSync.native(tmpDir);
   const savedPath = process.env.PATH;
   try {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
@@ -339,6 +345,7 @@ test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linke
     execFileSync('git', ['add', 'README.md'], { cwd: tmpDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'Initial commit'], { cwd: tmpDir, stdio: 'ignore' });
     const wt = ensureWorktree(tmpDir, 'issue-81', 'Fast Root');
+    const realWtPath = fs.realpathSync.native(wt.worktreePath);
     fs.mkdirSync(path.join(wt.worktreePath, 'nested', 'dir'), { recursive: true });
 
     // With git unreachable, only the filesystem-based resolution can produce isGitRepo: true.
@@ -346,13 +353,13 @@ test('resolveCanonicalRootFast - Happy Path: resolves regular checkout and linke
     const regular = resolveCanonicalRootFast(tmpDir);
     assert.equal(regular.isGitRepo, true);
     assert.equal(regular.isLinkedWorktree, false);
-    assert.equal(regular.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
+    assert.equal(regular.canonicalRoot.toLowerCase(), normalizePath(realTmpDir).toLowerCase());
 
     const linked = resolveCanonicalRootFast(path.join(wt.worktreePath, 'nested', 'dir'));
     assert.equal(linked.isGitRepo, true);
     assert.equal(linked.isLinkedWorktree, true);
-    assert.equal(linked.canonicalRoot.toLowerCase(), normalizePath(tmpDir).toLowerCase());
-    assert.equal(linked.worktreePath.toLowerCase(), wt.worktreePath.toLowerCase());
+    assert.equal(linked.canonicalRoot.toLowerCase(), normalizePath(realTmpDir).toLowerCase());
+    assert.equal(linked.worktreePath.toLowerCase(), normalizePath(realWtPath).toLowerCase());
 
     if (process.platform === 'win32') {
       const lowerDrive = tmpDir.replace(/^([A-Za-z]):/, (_m, d) => `${d.toLowerCase()}:`);
