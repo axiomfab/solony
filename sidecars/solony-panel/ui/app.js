@@ -1662,6 +1662,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
           currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
@@ -2449,6 +2450,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
           currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
@@ -2676,6 +2678,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
           currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,

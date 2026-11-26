@@ -10,6 +10,9 @@ import {
   readPersistedIssueViews,
   resolveWorkspaceIssueViews,
   normalizeLinearConfig,
+  DEFAULT_BRANCH_STRATEGY,
+  normalizeDefaultBranchStrategy,
+  readPersistedDefaultBranchStrategy,
   initWorkspace,
   getWorkspaceConfig,
   updateWorkspaceConfig,
@@ -253,13 +256,14 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
     message: /CRITICAL: ctx\.workspace/
   });
 
-  // Mock DOM submission saving Linear binding
+  // Mock DOM submission saving Linear binding & defaultBranchStrategy
   const elements = {
     'modal-title': { textContent: '' },
     'modal-body': { innerHTML: '' },
     'modal-overlay': { classList: { add() {}, remove() {} } },
     'inp-ws-name': { value: 'Solony' },
     'inp-ws-desc': { value: 'Updated' },
+    'inp-ws-branch-strategy': { value: 'isolated_worktree' },
     'inp-ws-linear-team': { value: 'ENG' },
     'inp-ws-linear-project': { value: 'Solony' },
     'inp-ws-linear-sync': { checked: true },
@@ -273,7 +277,7 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
     workspace: { name: 'Solony', description: '' },
     apiCall: async (url, method, body) => {
       apiPayload = { url, method, body };
-      return { mode: 'WORKSPACE', workspace: { name: 'Solony', linear: body.linear } };
+      return { mode: 'WORKSPACE', workspace: { name: 'Solony', defaultBranchStrategy: body.defaultBranchStrategy, linear: body.linear } };
     },
     onCompleted: (st) => { completedState = st; }
   });
@@ -284,15 +288,18 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
     body: {
       name: 'Solony',
       description: 'Updated',
+      defaultBranchStrategy: 'isolated_worktree',
       linear: { team: 'ENG', project: 'Solony', githubSync: true }
     }
   });
   assert.ok(completedState);
 
-  // Clearing team & project sends linear: null
+  // Switching defaultBranchStrategy to current_branch & clearing team/project sends linear: null
+  elements['inp-ws-branch-strategy'].value = 'current_branch';
   elements['inp-ws-linear-team'].value = '';
   elements['inp-ws-linear-project'].value = '';
   await confirmFn();
+  assert.equal(apiPayload.body.defaultBranchStrategy, 'current_branch');
   assert.equal(apiPayload.body.linear, null);
 });
 
@@ -380,4 +387,120 @@ test('initWorkspace, getWorkspaceConfig & updateWorkspaceConfig issueViews (#140
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('normalizeDefaultBranchStrategy & readPersistedDefaultBranchStrategy (#165) - Happy Path & Failure Paths', () => {
+  assert.equal(DEFAULT_BRANCH_STRATEGY, 'isolated_worktree');
+  assert.equal(normalizeDefaultBranchStrategy(undefined), 'isolated_worktree');
+  assert.equal(normalizeDefaultBranchStrategy(null), 'isolated_worktree');
+  assert.equal(normalizeDefaultBranchStrategy('isolated_worktree'), 'isolated_worktree');
+  assert.equal(normalizeDefaultBranchStrategy(' current_branch '), 'current_branch');
+
+  // Safe persisted reader falls back to isolated_worktree on malformed values
+  assert.equal(readPersistedDefaultBranchStrategy('current_branch'), 'current_branch');
+  assert.equal(readPersistedDefaultBranchStrategy('custom_branch'), 'isolated_worktree');
+  assert.equal(readPersistedDefaultBranchStrategy(123), 'isolated_worktree');
+
+  // Failure paths
+  assert.throws(() => normalizeDefaultBranchStrategy(/** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: defaultBranchStrategy must be "isolated_worktree" or "current_branch"\./
+  });
+  assert.throws(() => normalizeDefaultBranchStrategy('custom_branch'), {
+    name: 'TypeError',
+    message: /CRITICAL: defaultBranchStrategy must be "isolated_worktree" or "current_branch"\./
+  });
+});
+
+test('initWorkspace, getWorkspaceConfig & updateWorkspaceConfig defaultBranchStrategy (#165) - Happy Path & Failure Paths', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-branch-strat-ws-'));
+  try {
+    const created = initWorkspace(tmpDir, {
+      workspaceId: 'paper-repo',
+      name: 'Paper Repo',
+      description: 'LaTeX manuscript',
+      defaultBranchStrategy: 'current_branch'
+    });
+    assert.equal(created.defaultBranchStrategy, 'current_branch');
+
+    // Re-init without specifying defaultBranchStrategy preserves existing setting
+    const reinit = initWorkspace(tmpDir, {
+      workspaceId: 'paper-repo',
+      name: 'Paper Repo v2',
+      description: 'Updated'
+    });
+    assert.equal(reinit.defaultBranchStrategy, 'current_branch');
+
+    const loaded = getWorkspaceConfig(tmpDir);
+    assert.equal(loaded.workspace.defaultBranchStrategy, 'current_branch');
+
+    // Reset via null -> defaults to isolated_worktree
+    const reset = updateWorkspaceConfig(tmpDir, { defaultBranchStrategy: null });
+    assert.equal(reset.workspace.defaultBranchStrategy, 'isolated_worktree');
+
+    // Update to current_branch
+    const updated = updateWorkspaceConfig(tmpDir, { defaultBranchStrategy: 'current_branch' });
+    assert.equal(updated.workspace.defaultBranchStrategy, 'current_branch');
+
+    // Failure paths
+    assert.throws(() => updateWorkspaceConfig(tmpDir, { defaultBranchStrategy: /** @type {any} */ (42) }), {
+      name: 'TypeError',
+      message: /CRITICAL: defaultBranchStrategy must be "isolated_worktree" or "current_branch"\./
+    });
+    assert.throws(() => updateWorkspaceConfig(tmpDir, { defaultBranchStrategy: 'invalid_mode' }), {
+      name: 'TypeError',
+      message: /CRITICAL: defaultBranchStrategy must be "isolated_worktree" or "current_branch"\./
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildWorkspaceSettingsForm & promptLaunchWorkerSession defaultBranchStrategy (#165) - preselection and validation', () => {
+  const { buildWorkspaceSettingsForm, promptLaunchWorkerSession } = globalThis.SolonyModals;
+
+  const settingsHtmlCurrent = buildWorkspaceSettingsForm({
+    name: 'Paper Repo',
+    description: '',
+    defaultBranchStrategy: 'current_branch'
+  });
+  assert.match(settingsHtmlCurrent, /<option value="current_branch" selected>Current Branch \(In-place\)<\/option>/);
+
+  const settingsHtmlDefault = buildWorkspaceSettingsForm({
+    name: 'App Repo',
+    description: ''
+  });
+  assert.match(settingsHtmlDefault, /<option value="isolated_worktree" selected>Dedicated Worktree \(Isolated Branch\)<\/option>/);
+
+  // promptLaunchWorkerSession preselects current_branch when workspace defaultBranchStrategy is current_branch
+  const modalBody = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const doc = {
+    getElementById: (id) => {
+      if (id === 'modal-title') return { textContent: '' };
+      if (id === 'modal-body') return modalBody;
+      if (id === 'modal-overlay') return { classList: { add() {}, remove() {} } };
+      return null;
+    }
+  };
+  promptLaunchWorkerSession({
+    doc,
+    issues: [],
+    defaultBranchStrategy: 'current_branch',
+    currentBranch: 'main',
+    apiCall: async () => ({}),
+    onCompleted: () => {}
+  });
+  assert.match(modalBody.innerHTML, /<option id="opt-lw-current-branch" value="current_branch" selected>/);
+
+  // Failure path: non-string defaultBranchStrategy throws TypeError
+  assert.throws(() => promptLaunchWorkerSession({
+    doc,
+    issues: [],
+    defaultBranchStrategy: /** @type {any} */ (123),
+    apiCall: async () => ({}),
+    onCompleted: () => {}
+  }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.defaultBranchStrategy must be a string or null when provided\./
+  });
 });

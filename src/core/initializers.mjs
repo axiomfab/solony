@@ -231,6 +231,38 @@ function readPersistedLinearConfig(rawLinear) {
   }
 }
 
+export const DEFAULT_BRANCH_STRATEGY = 'isolated_worktree';
+export const VALID_DEFAULT_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch']);
+
+/**
+ * Validates and normalizes a workspace `defaultBranchStrategy` setting.
+ * Accepts `'isolated_worktree'`, `'current_branch'`, or `null`/`undefined` (defaults to `'isolated_worktree'`).
+ * @param {unknown} strategy
+ * @returns {'isolated_worktree'|'current_branch'}
+ */
+export function normalizeDefaultBranchStrategy(strategy) {
+  if (strategy === undefined || strategy === null) {
+    return DEFAULT_BRANCH_STRATEGY;
+  }
+  if (typeof strategy !== 'string' || !VALID_DEFAULT_BRANCH_STRATEGIES.has(strategy.trim())) {
+    throw new TypeError('CRITICAL: defaultBranchStrategy must be "isolated_worktree" or "current_branch".');
+  }
+  return /** @type {'isolated_worktree'|'current_branch'} */ (strategy.trim());
+}
+
+/**
+ * Safely reads `defaultBranchStrategy` from a persisted workspace object without throwing on legacy/malformed data.
+ * @param {unknown} rawStrategy
+ * @returns {'isolated_worktree'|'current_branch'}
+ */
+export function readPersistedDefaultBranchStrategy(rawStrategy) {
+  try {
+    return normalizeDefaultBranchStrategy(rawStrategy);
+  } catch {
+    return DEFAULT_BRANCH_STRATEGY;
+  }
+}
+
 /**
  * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
@@ -256,6 +288,9 @@ export function initWorkspace(canonicalRoot, options) {
 
   const normalizedLinear = options.linear !== undefined ? normalizeLinearConfig(options.linear) : undefined;
   const normalizedIssueViews = options.issueViews !== undefined ? normalizeIssueViews(options.issueViews) : undefined;
+  const normalizedDefaultBranchStrategy = options.defaultBranchStrategy !== undefined
+    ? normalizeDefaultBranchStrategy(options.defaultBranchStrategy)
+    : undefined;
 
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
@@ -270,11 +305,13 @@ export function initWorkspace(canonicalRoot, options) {
   const workspaceFile = join(solonyDir, 'workspace.json');
   let existingLinear = null;
   let existingIssueViews = [];
+  let existingDefaultBranchStrategy = DEFAULT_BRANCH_STRATEGY;
   if (existsSync(workspaceFile)) {
     const prev = readJsonSafe(workspaceFile, null);
     if (prev && typeof prev === 'object') {
       existingLinear = readPersistedLinearConfig(prev.linear);
       existingIssueViews = readPersistedIssueViews(prev.issueViews);
+      existingDefaultBranchStrategy = readPersistedDefaultBranchStrategy(prev.defaultBranchStrategy);
     }
   }
 
@@ -282,6 +319,9 @@ export function initWorkspace(canonicalRoot, options) {
   const effectiveIssueViews = normalizedIssueViews !== undefined
     ? (normalizedIssueViews || [])
     : existingIssueViews;
+  const effectiveDefaultBranchStrategy = normalizedDefaultBranchStrategy !== undefined
+    ? normalizedDefaultBranchStrategy
+    : existingDefaultBranchStrategy;
 
   const workspaceData = {
     schemaVersion: '0.2.0',
@@ -289,6 +329,7 @@ export function initWorkspace(canonicalRoot, options) {
     name: options.name.trim(),
     enabled: true,
     description: options.description.trim(),
+    defaultBranchStrategy: effectiveDefaultBranchStrategy,
     ...(effectiveLinear ? { linear: effectiveLinear } : {}),
     ...(effectiveIssueViews.length > 0 ? { issueViews: effectiveIssueViews } : {})
   };
@@ -320,8 +361,10 @@ export function getWorkspaceConfig(workspacePath) {
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...rest } = raw;
   const linear = readPersistedLinearConfig(rest.linear);
   const issueViews = readPersistedIssueViews(rest.issueViews);
+  const defaultBranchStrategy = readPersistedDefaultBranchStrategy(rest.defaultBranchStrategy);
   const workspace = {
     ...rest,
+    defaultBranchStrategy,
     linear,
     issueViews
   };
@@ -347,7 +390,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     throw new TypeError('CRITICAL: patch must be a non-null plain object.');
   }
 
-  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear', 'issueViews']);
+  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']);
   const unknownKeys = Object.keys(patch).filter((k) => !allowedKeys.has(k));
   if (unknownKeys.length > 0) {
     throw new TypeError(`CRITICAL: Unsupported workspace config patch field(s): ${unknownKeys.join(', ')}.`);
@@ -355,7 +398,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
 
   const providedKeys = Object.keys(patch).filter((k) => patch[k] !== undefined);
   if (providedKeys.length === 0) {
-    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, linear, or issueViews).');
+    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, linear, issueViews, or defaultBranchStrategy).');
   }
 
   if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim() || /[\r\n]/.test(patch.name))) {
@@ -369,6 +412,9 @@ export function updateWorkspaceConfig(workspacePath, patch) {
   }
   const normalizedLinear = patch.linear !== undefined ? normalizeLinearConfig(patch.linear) : undefined;
   const normalizedIssueViews = patch.issueViews !== undefined ? normalizeIssueViews(patch.issueViews) : undefined;
+  const normalizedDefaultBranchStrategy = patch.defaultBranchStrategy !== undefined
+    ? normalizeDefaultBranchStrategy(patch.defaultBranchStrategy)
+    : undefined;
 
   const { canonicalRoot, workspaceFile, workspace: current } = getWorkspaceConfig(workspacePath);
   const next = { ...current };
@@ -387,6 +433,9 @@ export function updateWorkspaceConfig(workspacePath, patch) {
   }
   if (patch.enabled !== undefined) {
     next.enabled = patch.enabled;
+  }
+  if (normalizedDefaultBranchStrategy !== undefined) {
+    next.defaultBranchStrategy = normalizedDefaultBranchStrategy;
   }
   if (normalizedLinear !== undefined) {
     if (normalizedLinear === null) {
@@ -410,6 +459,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     workspaceFile,
     workspace: {
       ...next,
+      defaultBranchStrategy: readPersistedDefaultBranchStrategy(next.defaultBranchStrategy),
       linear: readPersistedLinearConfig(next.linear),
       issueViews: readPersistedIssueViews(next.issueViews)
     }

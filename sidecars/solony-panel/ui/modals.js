@@ -1091,7 +1091,13 @@
     if (ctx.currentBranch !== undefined && ctx.currentBranch !== null && typeof ctx.currentBranch !== 'string') {
       throw new TypeError('CRITICAL: ctx.currentBranch must be a string or null when provided.');
     }
+    if (ctx.defaultBranchStrategy !== undefined && ctx.defaultBranchStrategy !== null && typeof ctx.defaultBranchStrategy !== 'string') {
+      throw new TypeError('CRITICAL: ctx.defaultBranchStrategy must be a string or null when provided.');
+    }
     const workspaceCurrentBranch = ctx.currentBranch ?? null;
+    const initialBranchStrategy = (typeof ctx.defaultBranchStrategy === 'string' && ctx.defaultBranchStrategy.trim() === 'current_branch')
+      ? 'current_branch'
+      : 'isolated_worktree';
 
     const chipPicker = requireChipPicker();
     const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
@@ -1123,6 +1129,7 @@
       issueCatalog,
       issues: initialIssues,
       bundle: cleanPreselectedBundle,
+      branchStrategy: initialBranchStrategy,
       currentBranch: workspaceCurrentBranch,
       availableModels,
       activeModelId: initialModelId,
@@ -2123,6 +2130,9 @@
     const projectVal = typeof linear?.project === 'string' ? linear.project : '';
     const githubSyncChecked = linear ? linear.githubSync !== false : true;
     const descVal = typeof workspace.description === 'string' ? workspace.description : '';
+    const defaultBranchStrategy = (typeof workspace.defaultBranchStrategy === 'string' && workspace.defaultBranchStrategy.trim() === 'current_branch')
+      ? 'current_branch'
+      : 'isolated_worktree';
 
     return `
       <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
@@ -2133,6 +2143,16 @@
       <div class="form-group">
         <label for="inp-ws-desc">Description</label>
         <input id="inp-ws-desc" value="${escapeAttrHtml(descVal)}" placeholder="Optional workspace description" />
+      </div>
+      <div class="form-group" style="min-width:0">
+        <label for="inp-ws-branch-strategy">Default Branch Strategy</label>
+        <select id="inp-ws-branch-strategy">
+          <option value="isolated_worktree"${defaultBranchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
+          <option value="current_branch"${defaultBranchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
+        </select>
+        <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+          Preselected for new worker launches and one-click issue launches in this workspace.
+        </div>
       </div>
       <div class="modal-section" style="margin-top:12px">
         <div class="modal-section-header">
@@ -2184,6 +2204,7 @@
     return openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace), async () => {
       const nameEl = doc.getElementById('inp-ws-name');
       const descEl = doc.getElementById('inp-ws-desc');
+      const branchStrategyEl = doc.getElementById('inp-ws-branch-strategy');
       const teamEl = doc.getElementById('inp-ws-linear-team');
       const projectEl = doc.getElementById('inp-ws-linear-project');
       const syncEl = doc.getElementById('inp-ws-linear-sync');
@@ -2191,6 +2212,9 @@
 
       const name = nameEl && typeof nameEl.value === 'string' ? nameEl.value.trim() : '';
       const description = descEl && typeof descEl.value === 'string' ? descEl.value.trim() : '';
+      const defaultBranchStrategy = (branchStrategyEl && typeof branchStrategyEl.value === 'string' && branchStrategyEl.value.trim() === 'current_branch')
+        ? 'current_branch'
+        : 'isolated_worktree';
       const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
       const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
       const githubSync = syncEl ? Boolean(syncEl.checked) : true;
@@ -2208,7 +2232,7 @@
         : null;
 
       try {
-        const nextState = await apiCall('/api/workspace-config', 'POST', { name, description, linear });
+        const nextState = await apiCall('/api/workspace-config', 'POST', { name, description, defaultBranchStrategy, linear });
         closeModal(doc);
         onCompleted(nextState);
       } catch (err) {
