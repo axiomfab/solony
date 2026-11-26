@@ -918,11 +918,7 @@
       if (headerTitle) headerTitle.textContent = 'Program Portfolio';
 
       if (topActions) {
-        const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
-          ? renderHydrationStatusBadge(state)
-          : '';
         topActions.innerHTML = `
-          ${hydrationPillHtml}
           <button type="button" class="btn btn-ghost${hideIdleWorkspaces ? ' active' : ''}" id="btn-top-hide-idle" data-hide-idle="${hideIdleWorkspaces}" title="Toggle idle workspaces">${hideIdleWorkspaces ? `Show idle (${idleCount})` : 'Hide idle'}</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
           <button type="button" class="btn btn-primary" id="btn-top-enroll-workspace">+ Workspace</button>
@@ -963,11 +959,7 @@
         const linearPillHtml = linearLabel
           ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:var(--font-size-small);opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
           : '';
-        const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
-          ? renderHydrationStatusBadge(state)
-          : '';
         topActions.innerHTML = `
-          ${hydrationPillHtml}
           ${linearPillHtml}
           <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
@@ -996,12 +988,30 @@
     }
   }
 
+  function syncHydrationStatusBar(state) {
+    const statusBar = document.getElementById('hydration-status-bar');
+    if (!statusBar) return;
+    const html = typeof renderHydrationStatusBadge === 'function'
+      ? renderHydrationStatusBadge(state)
+      : '';
+    if (html) {
+      statusBar.innerHTML = html;
+      statusBar.hidden = false;
+      statusBar.setAttribute('data-hydrating', 'true');
+    } else {
+      statusBar.innerHTML = '';
+      statusBar.hidden = true;
+      statusBar.removeAttribute('data-hydrating');
+    }
+  }
+
   function render(isLiveUpdate) {
     const main = document.getElementById('main-content');
     const headerTitle = document.getElementById('header-title');
 
     if (!currentState) return;
     syncTopBarForMode(currentState);
+    syncHydrationStatusBar(currentState);
 
     if (currentState.mode === 'UNINITIALIZED') {
       headerTitle.textContent = currentState.suggestedName || 'Solony';

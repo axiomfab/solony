@@ -6360,14 +6360,16 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.equal(formatHydrationSummary({ git: true, issues: true }), 'Syncing Git & Issues…');
   assert.equal(formatHydrationSummary({ git: true, issues: true, models: true }), 'Syncing Git, Issues & Models…');
 
-  // Happy path: renderHydrationStatusBadge
+  // Happy path: renderHydrationStatusBadge (#137, moved to bottom status bar in #160)
   assert.equal(renderHydrationStatusBadge({ hydrating: false }), '');
-  const pillHtml = renderHydrationStatusBadge({
+  const statusItemHtml = renderHydrationStatusBadge({
     hydrating: true,
     hydrationDetails: { git: true, issues: true, models: false }
   });
-  assert.match(pillHtml, /id="hydration-status-pill"/);
-  assert.match(pillHtml, /Syncing Git &amp; Issues…/);
+  assert.match(statusItemHtml, /id="hydration-status-item"/);
+  assert.match(statusItemHtml, /class="hydration-status-item"/);
+  assert.doesNotMatch(statusItemHtml, /hydration-pill/);
+  assert.match(statusItemHtml, /Syncing Git &amp; Issues…/);
 
   // Happy path: renderStartupLoadingView (box-free viewport-centered determinate step + elapsed + detail, #142)
   const loadingHtml = renderStartupLoadingView({
@@ -6418,6 +6420,7 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   const indexHtml = fs.readFileSync(path.join(sidecarDir, 'ui', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="startup-loading-view"/);
   assert.match(indexHtml, /class="startup-loading-stack"/);
+  assert.match(indexHtml, /<footer\s+id="hydration-status-bar"\s+class="hydration-status-bar"/);
   assert.doesNotMatch(indexHtml, /startup-loading-card/);
   assert.doesNotMatch(indexHtml, /Loading workspace state\.\.\./);
 
@@ -6429,6 +6432,8 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.match(appJs, /\/api\/loading-status/);
   assert.match(appJs, /renderStartupLoadingView/);
   assert.match(appJs, /renderHydrationStatusBadge/);
+  assert.match(appJs, /function syncHydrationStatusBar\(state\)/);
+  assert.doesNotMatch(appJs, /hydrationPillHtml/);
 
   const css = fs.readFileSync(path.join(sidecarDir, 'ui', 'styles.css'), 'utf8');
   assert.match(css, /\.startup-loading-wrap\s*\{[^}]*min-height:\s*calc\(100vh - 56px\)/s);
@@ -6436,7 +6441,9 @@ test('Live startup loading view & background hydration badge (#137) - Happy Path
   assert.match(css, /\.startup-loading-fill\s*\{[^}]*background:\s*var\(--sol-accent\)/s);
   assert.match(css, /\.startup-loading-bar\.is-error\s+\.startup-loading-fill\s*\{[^}]*background:\s*var\(--sol-status-error\)/s);
   assert.doesNotMatch(css, /\.startup-loading-card\s*\{/);
-  assert.match(css, /\.hydration-pill\s*\{/);
+  assert.match(css, /\.content-area\s*\{[^}]*flex:\s*1 0 auto;/s);
+  assert.match(css, /\.hydration-status-bar\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;/s);
+  assert.doesNotMatch(css, /\.hydration-pill\s*\{/);
 
   // Failure paths
   assert.throws(() => formatHydrationSummary('invalid'), { name: 'TypeError', message: /CRITICAL:/ });
