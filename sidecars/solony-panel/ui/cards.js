@@ -276,6 +276,186 @@
     return minimizedCardIds;
   }
 
+  const ACTIVE_TAB_STORAGE_KEY = 'solony.activeTab';
+  const VALID_ACTIVE_TABS = new Set(['issues', 'workers']);
+  const DEFAULT_ACTIVE_TAB = 'issues';
+
+  /**
+   * Resolves the initial workspace tab ('issues' | 'workers') from storage, defaulting to 'issues'.
+   * Supports per-workspace scoping when workspaceId is provided.
+   * @param {{ getItem: (key: string) => string|null }|null} [storage=null]
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function resolveInitialActiveTab(storage = null, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.getItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with getItem(key).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (!storage) return DEFAULT_ACTIVE_TAB;
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    if (trimmedWsId) {
+      const scopedVal = storage.getItem(`${ACTIVE_TAB_STORAGE_KEY}:${trimmedWsId}`);
+      if (scopedVal && VALID_ACTIVE_TABS.has(scopedVal)) return scopedVal;
+    }
+    const val = storage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (val && VALID_ACTIVE_TABS.has(val)) return val;
+    return DEFAULT_ACTIVE_TAB;
+  }
+
+  /**
+   * Persists the active workspace tab ('issues' | 'workers') into storage and returns the saved tab.
+   * Supports per-workspace scoping when workspaceId is provided.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {string} activeTab
+   * @param {string|null} [workspaceId=null]
+   * @returns {string}
+   */
+  function persistActiveTab(storage, activeTab, workspaceId = null) {
+    if (typeof activeTab !== 'string' || !VALID_ACTIVE_TABS.has(activeTab)) {
+      throw new TypeError(`CRITICAL: activeTab must be one of: ${Array.from(VALID_ACTIVE_TABS).join(', ')}.`);
+    }
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+    if (storage) {
+      const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+      if (trimmedWsId) {
+        storage.setItem(`${ACTIVE_TAB_STORAGE_KEY}:${trimmedWsId}`, activeTab);
+      }
+      storage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    }
+    return activeTab;
+  }
+
+  /**
+   * Hydrates disk-backed backend `uiPrefs` into optional `storage` (for in-session caching)
+   * and returns the resolved effective preferences for `workspaceId`.
+   * @param {{ setItem: (key: string, value: string) => void }|null} storage
+   * @param {object} uiPrefs
+   * @param {string|null} [workspaceId=null]
+   * @returns {object}
+   */
+  function hydrateUiPrefsIntoStorage(storage, uiPrefs, workspaceId = null) {
+    if (storage !== null && storage !== undefined && (typeof storage !== 'object' || typeof storage.setItem !== 'function')) {
+      throw new TypeError('CRITICAL: storage must be null, undefined, or a Storage-like object with setItem(key, value).');
+    }
+    if (!uiPrefs || typeof uiPrefs !== 'object' || Array.isArray(uiPrefs)) {
+      throw new TypeError('CRITICAL: uiPrefs must be a non-null plain object.');
+    }
+    if (workspaceId !== null && workspaceId !== undefined && typeof workspaceId !== 'string') {
+      throw new TypeError('CRITICAL: workspaceId must be null, undefined, or a string.');
+    }
+
+    const g = (uiPrefs.global && typeof uiPrefs.global === 'object' && !Array.isArray(uiPrefs.global))
+      ? uiPrefs.global
+      : {};
+    const workspaces = (uiPrefs.workspaces && typeof uiPrefs.workspaces === 'object' && !Array.isArray(uiPrefs.workspaces))
+      ? uiPrefs.workspaces
+      : {};
+
+    const toIdSet = (arr, lowercase = false) => new Set(
+      (Array.isArray(arr) ? arr : [])
+        .filter((x) => typeof x === 'string' && x.trim().length > 0)
+        .map((x) => (lowercase ? x.trim().toLowerCase() : x.trim()))
+    );
+
+    const scratchExpanded = typeof g.scratchExpanded === 'boolean' ? g.scratchExpanded : false;
+    const hideIdleWorkspaces = typeof g.hideIdleWorkspaces === 'boolean' ? g.hideIdleWorkspaces : false;
+    const collapsedWorkspaceIds = toIdSet(g.collapsedWorkspaceIds);
+    const expandedIdleWorkspaceIds = toIdSet(g.expandedIdleWorkspaceIds);
+    const minimizedCardIds = toIdSet(g.minimizedCardIds);
+
+    const applyScope = (scopeObj, wsId) => {
+      if (!scopeObj || typeof scopeObj !== 'object' || Array.isArray(scopeObj)) return;
+      if (typeof scopeObj.activeTab === 'string' && VALID_ACTIVE_TABS.has(scopeObj.activeTab)) {
+        persistActiveTab(storage, scopeObj.activeTab, wsId);
+      }
+      if (typeof scopeObj.workersSortMode === 'string' && VALID_SORT_MODES.has(scopeObj.workersSortMode)) {
+        persistWorkersSortMode(storage, scopeObj.workersSortMode, wsId);
+      }
+      if (typeof scopeObj.issuesSortMode === 'string' && VALID_ISSUES_SORT_MODES.has(scopeObj.issuesSortMode)) {
+        persistIssuesSortMode(storage, scopeObj.issuesSortMode, wsId);
+      }
+      if (scopeObj.issuesGroupOrder && typeof scopeObj.issuesGroupOrder === 'object' && !Array.isArray(scopeObj.issuesGroupOrder)) {
+        const gb = typeof scopeObj.issuesGroupOrder.groupBy === 'string' && VALID_ISSUES_GROUP_BY.has(scopeObj.issuesGroupOrder.groupBy.trim().toLowerCase())
+          ? scopeObj.issuesGroupOrder.groupBy.trim().toLowerCase()
+          : DEFAULT_ISSUES_GROUP_BY;
+        const ob = typeof scopeObj.issuesGroupOrder.orderBy === 'string' && VALID_ISSUES_ORDER_BY.has(scopeObj.issuesGroupOrder.orderBy.trim().toLowerCase())
+          ? scopeObj.issuesGroupOrder.orderBy.trim().toLowerCase()
+          : DEFAULT_ISSUES_ORDER_BY;
+        persistIssuesGroupOrder(storage, { groupBy: gb, orderBy: ob }, wsId);
+      }
+      if (scopeObj.issuesSectionState && typeof scopeObj.issuesSectionState === 'object' && !Array.isArray(scopeObj.issuesSectionState)) {
+        persistIssuesSectionState(storage, {
+          openExpanded: typeof scopeObj.issuesSectionState.openExpanded === 'boolean' ? scopeObj.issuesSectionState.openExpanded : true,
+          completedExpanded: typeof scopeObj.issuesSectionState.completedExpanded === 'boolean' ? scopeObj.issuesSectionState.completedExpanded : false
+        }, wsId);
+      }
+      if (scopeObj.issuesViewState && typeof scopeObj.issuesViewState === 'object' && !Array.isArray(scopeObj.issuesViewState)) {
+        persistIssuesViewState(storage, {
+          viewId: typeof scopeObj.issuesViewState.viewId === 'string' && scopeObj.issuesViewState.viewId.trim() ? scopeObj.issuesViewState.viewId.trim() : 'all',
+          query: typeof scopeObj.issuesViewState.query === 'string' ? scopeObj.issuesViewState.query : ''
+        }, wsId);
+      }
+      if (Array.isArray(scopeObj.collapsedIssueBundles)) {
+        persistCollapsedIssueBundles(storage, toIdSet(scopeObj.collapsedIssueBundles, true), wsId);
+      }
+    };
+
+    if (storage) {
+      persistScratchExpanded(storage, scratchExpanded);
+      persistHideIdleWorkspaces(storage, hideIdleWorkspaces);
+      persistWorkspaceCollapseState(storage, { collapsedWorkspaceIds, expandedIdleWorkspaceIds });
+      persistMinimizedCardIds(storage, minimizedCardIds);
+      applyScope(g, null);
+      for (const [wsId, wsPrefs] of Object.entries(workspaces)) {
+        if (typeof wsId === 'string' && wsId.trim()) {
+          applyScope(wsPrefs, wsId.trim());
+        }
+      }
+    }
+
+    const trimmedWsId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    const wsOverride = trimmedWsId && workspaces[trimmedWsId] && typeof workspaces[trimmedWsId] === 'object'
+      ? workspaces[trimmedWsId]
+      : {};
+    const pick = (key, fallback) => (wsOverride[key] !== undefined ? wsOverride[key] : (g[key] !== undefined ? g[key] : fallback));
+
+    const effGroup = pick('issuesGroupOrder', { groupBy: DEFAULT_ISSUES_GROUP_BY, orderBy: DEFAULT_ISSUES_ORDER_BY });
+    const effSec = pick('issuesSectionState', { openExpanded: true, completedExpanded: false });
+    const effView = pick('issuesViewState', { viewId: 'all', query: '' });
+
+    return {
+      scratchExpanded,
+      hideIdleWorkspaces,
+      collapsedWorkspaceIds,
+      expandedIdleWorkspaceIds,
+      minimizedCardIds,
+      activeTab: VALID_ACTIVE_TABS.has(pick('activeTab', DEFAULT_ACTIVE_TAB)) ? pick('activeTab', DEFAULT_ACTIVE_TAB) : DEFAULT_ACTIVE_TAB,
+      workersSortMode: VALID_SORT_MODES.has(pick('workersSortMode', DEFAULT_SORT_MODE)) ? pick('workersSortMode', DEFAULT_SORT_MODE) : DEFAULT_SORT_MODE,
+      issuesSortMode: VALID_ISSUES_SORT_MODES.has(pick('issuesSortMode', DEFAULT_ISSUES_SORT_MODE)) ? pick('issuesSortMode', DEFAULT_ISSUES_SORT_MODE) : DEFAULT_ISSUES_SORT_MODE,
+      issuesGroupOrder: {
+        groupBy: VALID_ISSUES_GROUP_BY.has(effGroup?.groupBy) ? effGroup.groupBy : DEFAULT_ISSUES_GROUP_BY,
+        orderBy: VALID_ISSUES_ORDER_BY.has(effGroup?.orderBy) ? effGroup.orderBy : DEFAULT_ISSUES_ORDER_BY
+      },
+      issuesSectionState: {
+        openExpanded: typeof effSec?.openExpanded === 'boolean' ? effSec.openExpanded : true,
+        completedExpanded: typeof effSec?.completedExpanded === 'boolean' ? effSec.completedExpanded : false
+      },
+      issuesViewState: {
+        viewId: typeof effView?.viewId === 'string' && effView.viewId.trim() ? effView.viewId.trim() : 'all',
+        query: typeof effView?.query === 'string' ? effView.query.trim() : ''
+      },
+      collapsedIssueBundles: toIdSet(pick('collapsedIssueBundles', []), true)
+    };
+  }
+
   const WORKERS_SORT_STORAGE_KEY = 'solony.workersSortMode';
   const VALID_SORT_MODES = new Set(['manual', 'recent', 'triage', 'progress-desc', 'progress-asc']);
   const DEFAULT_SORT_MODE = 'manual';
@@ -6148,6 +6328,11 @@
     resolveInitialMinimizedCardIds,
     persistMinimizedCardIds,
     syncMinimizedCardIdsFromState,
+    VALID_ACTIVE_TABS,
+    DEFAULT_ACTIVE_TAB,
+    resolveInitialActiveTab,
+    persistActiveTab,
+    hydrateUiPrefsIntoStorage,
     dismissOverflowMenus,
     adjustGitDropdownPlacement,
     formatCardDisplayTitle,

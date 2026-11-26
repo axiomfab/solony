@@ -302,3 +302,17 @@ export {
   resolveHostTheme,
   formatInitialThemeBootScript
 } from './host-theme.mjs';
+
+export {
+  UI_PREFS_SCHEMA_VERSION,
+  VALID_ACTIVE_TABS,
+  DEFAULT_ACTIVE_TAB,
+  VALID_ISSUES_SORT_MODES,
+  DEFAULT_ISSUES_SORT_MODE,
+  createDefaultUiPrefs,
+  resolveUiPrefsFilePath,
+  normalizeUiPrefsPayload,
+  readUiPrefs,
+  updateUiPrefs,
+  resolveEffectiveUiPrefs
+} from './ui-prefs.mjs';
