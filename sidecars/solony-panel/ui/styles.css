@@ -677,7 +677,11 @@ textarea {
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
-.card-grid:empty {
+.card-grid:empty,
+.card-grid.is-masonry:empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-height: 72px;
   padding: 8px;
   border: 1px dashed var(--sol-border);
@@ -697,10 +701,11 @@ textarea {
 
 .card-grid:empty::after {
   content: attr(data-empty-hint);
+  display: block;
+  width: 100%;
   color: var(--sol-text-secondary);
   font-size: var(--font-size-small);
   padding: 18px 12px;
-  grid-column: 1 / -1;
   text-align: center;
 }
 

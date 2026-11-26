@@ -899,7 +899,6 @@
   }
 
   function syncTopBarForMode(state) {
-    const badge = document.getElementById('mode-badge');
     const headerTitle = document.getElementById('header-title');
     const topActions = typeof document.querySelector === 'function' ? document.querySelector('.top-actions') : null;
     const isProgram = state && state.mode === 'PROGRAM';
@@ -911,19 +910,12 @@
 
     if (isProgram) {
       const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
-      const totalWorkers = workspaces.reduce((sum, w) => {
-        if (!w || !w.reachable || !w.board) return sum;
-        return sum + (Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0);
-      }, 0);
       const idleCount = workspaces.filter((w) => {
         if (!w || !w.reachable || !w.board) return false;
         const c = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
         return c === 0;
       }).length;
-      const wsWord = workspaces.length === 1 ? 'Workspace' : 'Workspaces';
-      const workerWord = totalWorkers === 1 ? 'Active Worker' : 'Active Workers';
       if (headerTitle) headerTitle.textContent = 'Program Portfolio';
-      if (badge) badge.textContent = `${workspaces.length} ${wsWord} • ${totalWorkers} ${workerWord}`;
 
       if (topActions) {
         const hydrationPillHtml = typeof renderHydrationStatusBadge === 'function'
@@ -956,7 +948,6 @@
       return;
     }
 
-    if (badge && state) badge.textContent = state.mode;
     if (topActions) {
       if (state && state.mode === 'WORKSPACE') {
         const linear = state.workspace && state.workspace.linear && typeof state.workspace.linear === 'object'

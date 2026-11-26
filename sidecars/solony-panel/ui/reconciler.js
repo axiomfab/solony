@@ -218,7 +218,7 @@
       : rawScratch;
     const scratchTitleEl = doc.getElementById('scratch-tray-title');
     if (scratchTitleEl) {
-      const nextScratchTitle = `Scratch Tray (${scratchList.length})`;
+      const nextScratchTitle = `Untracked (${scratchList.length})`;
       if (scratchTitleEl.textContent !== nextScratchTitle) {
         scratchTitleEl.textContent = nextScratchTitle;
       }
