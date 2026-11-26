@@ -3268,7 +3268,7 @@ test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/w
     title: 'Worker Title',
     roadmapOptionsHtml: '<option value="R11">R11</option>'
   });
-  assert.match(html, /<option id="opt-lw-isolated-worktree" value="isolated_worktree" selected>Dedicated Worktree · worker-title<\/option>/);
+  assert.match(html, /<option id="opt-lw-isolated-worktree" value="isolated_worktree" selected>Dedicated Worktree \(Isolated Branch\)<\/option>/);
   assert.match(html, /<option id="opt-lw-current-branch" value="current_branch">Current Branch \(In-place\)<\/option>/);
   assert.match(html, /<option id="opt-lw-custom-branch" value="custom_branch">Custom Feature Branch<\/option>/);
   const selectMatch = html.match(/<select id="inp-lw-branch-strategy">[\s\S]*?<\/select>/);

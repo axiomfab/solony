@@ -83,7 +83,7 @@
   const commitMessageDrafts = new Map();
 
   const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, resolveInitialIssuesGroupOrder, persistIssuesGroupOrder, DEFAULT_ISSUES_GROUP_BY, DEFAULT_ISSUES_ORDER_BY, persistIssuesSectionState, resolveInitialCollapsedIssueBundles, persistCollapsedIssueBundles, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
-  const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView } = window.SolonyModals;
+  const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView, resolveWorkspaceLaunchTarget } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
   const { parseFocusIssueNumbers, resolveIssueFocusPlan } = window.SolonyChipPopovers || {};
@@ -856,10 +856,49 @@
     };
     return {
       workspacePath: wsPath,
+      workspace: wsEntry?.board?.workspace || null,
+      currentBranch: wsEntry?.currentBranch || wsEntry?.board?.workspace?.currentBranch || null,
       issues,
       loadIssues: () => fetchFreshIssuesForWorkspace(wsPath),
       scopedApiCall,
       onMutationState
+    };
+  }
+
+  function resolveLaunchWorkspaceOptions(el) {
+    const wsCtx = resolveCardWorkspaceContext(el);
+    const launchTarget = typeof resolveWorkspaceLaunchTarget === 'function'
+      ? resolveWorkspaceLaunchTarget(currentState || {}, wsCtx.workspacePath)
+      : {
+          mode: currentState?.mode || 'WORKSPACE',
+          workspacePath: wsCtx.workspacePath || null,
+          workspace: currentState?.workspace || wsCtx.workspace || null,
+          currentBranch: wsCtx.currentBranch || currentState?.workspace?.currentBranch || null,
+          defaultBranchStrategy: currentState?.workspace?.defaultBranchStrategy || 'isolated_worktree'
+        };
+    const isProgram = currentState?.mode === 'PROGRAM';
+    const targetWs = launchTarget.workspace;
+    const targetPath = launchTarget.workspacePath || wsCtx.workspacePath || null;
+    const issues = isProgram
+      ? (Array.isArray(targetWs?.issues) ? targetWs.issues : wsCtx.issues)
+      : getEffectiveWorkspaceIssues(currentState?.workspace);
+    const loadIssues = () => fetchFreshIssuesForWorkspace(isProgram ? targetPath : null);
+    const scopedApiCall = (isProgram && targetPath)
+      ? async (path, method, body) => {
+          const payload = body && typeof body === 'object' ? { ...body, workspacePath: targetPath } : body;
+          const res = await apiCall(path, method, payload);
+          if (currentState?.mode === 'PROGRAM' && res && res.mode === 'WORKSPACE') {
+            return apiCall('/api/state', 'GET');
+          }
+          return res;
+        }
+      : wsCtx.scopedApiCall;
+    return {
+      issues,
+      defaultBranchStrategy: launchTarget.defaultBranchStrategy || 'isolated_worktree',
+      currentBranch: launchTarget.currentBranch || null,
+      loadIssues,
+      apiCall: scopedApiCall
     };
   }
 
@@ -1659,17 +1698,18 @@
     if (launchWorkerBtn) {
       launchWorkerBtn.onclick = () => {
         let launchedIssueNums = [];
+        const launchOpts = resolveLaunchWorkspaceOptions(launchWorkerBtn);
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: getEffectiveWorkspaceIssues(currentState.workspace),
-          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
-          currentBranch: currentState.workspace?.currentBranch || null,
-          loadIssues: () => fetchFreshIssuesForWorkspace(null),
+          issues: launchOpts.issues,
+          defaultBranchStrategy: launchOpts.defaultBranchStrategy,
+          currentBranch: launchOpts.currentBranch,
+          loadIssues: launchOpts.loadIssues,
           availableModels,
           activeModelId,
           preselectedTitle: '',
           escapeHtml,
-          apiCall,
+          apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
             launchedIssueNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
@@ -2447,19 +2487,20 @@
         if (!bundleSlug || bundleNums.length === 0) return;
         const bundleTitle = btn.getAttribute('data-bundle-title') || `Bundle ${bundleSlug}`;
         let launchedIssueNums = [...bundleNums];
+        const launchOpts = resolveLaunchWorkspaceOptions(btn);
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: getEffectiveWorkspaceIssues(currentState.workspace),
-          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
-          currentBranch: currentState.workspace?.currentBranch || null,
-          loadIssues: () => fetchFreshIssuesForWorkspace(null),
+          issues: launchOpts.issues,
+          defaultBranchStrategy: launchOpts.defaultBranchStrategy,
+          currentBranch: launchOpts.currentBranch,
+          loadIssues: launchOpts.loadIssues,
           availableModels,
           activeModelId,
           preselectedIssues: bundleNums.map((n) => `#${n}`),
           preselectedBundle: bundleSlug,
           preselectedTitle: bundleTitle,
           escapeHtml,
-          apiCall,
+          apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
@@ -2675,18 +2716,19 @@
         if (!Number.isInteger(issueNum) || issueNum <= 0) return;
         const issueTitle = btn.getAttribute('data-issue-title') || `Issue #${issueNum}`;
         let launchedIssueNums = [issueNum];
+        const launchOpts = resolveLaunchWorkspaceOptions(btn);
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
-          issues: getEffectiveWorkspaceIssues(currentState.workspace),
-          defaultBranchStrategy: currentState.workspace?.defaultBranchStrategy || 'isolated_worktree',
-          currentBranch: currentState.workspace?.currentBranch || null,
-          loadIssues: () => fetchFreshIssuesForWorkspace(null),
+          issues: launchOpts.issues,
+          defaultBranchStrategy: launchOpts.defaultBranchStrategy,
+          currentBranch: launchOpts.currentBranch,
+          loadIssues: launchOpts.loadIssues,
           availableModels,
           activeModelId,
           preselectedIssues: [`#${issueNum}`],
           preselectedTitle: issueTitle,
           escapeHtml,
-          apiCall,
+          apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
             const parsedNums = Array.isArray(selectedIssues)
               ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
