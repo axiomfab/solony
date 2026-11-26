@@ -3268,10 +3268,13 @@ test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/w
     title: 'Worker Title',
     roadmapOptionsHtml: '<option value="R11">R11</option>'
   });
-  assert.match(html, /<option value="isolated_worktree" selected>Dedicated Worktree \(Isolated Branch\)<\/option>/);
-  assert.match(html, /<option value="current_branch">Current Branch \(In-place\)<\/option>/);
-  assert.match(html, /<option value="custom_branch">Custom Feature Branch<\/option>/);
-  assert.doesNotMatch(html, /\.solony\/worktrees\//);
+  assert.match(html, /<option id="opt-lw-isolated-worktree" value="isolated_worktree" selected>Dedicated Worktree · worker-title<\/option>/);
+  assert.match(html, /<option id="opt-lw-current-branch" value="current_branch">Current Branch \(In-place\)<\/option>/);
+  assert.match(html, /<option id="opt-lw-custom-branch" value="custom_branch">Custom Feature Branch<\/option>/);
+  const selectMatch = html.match(/<select id="inp-lw-branch-strategy">[\s\S]*?<\/select>/);
+  assert.ok(selectMatch);
+  assert.doesNotMatch(selectMatch[0], /\.solony\/worktrees\//);
+  assert.match(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code>feat\/worker-title<\/code>[\s\S]*?<code>\.solony\/worktrees\/worker-title<\/code>/);
   assert.match(html, /id="launch-worker-error"/);
   assert.match(html, /<option value="gemini-pro-orchestrator-argon">Orchestrator \(Argon\)<\/option>/);
 

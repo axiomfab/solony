@@ -45,6 +45,9 @@ const {
 const { renderSessionCard, GIT_BRANCH_SVG, GIT_WORKTREE_SVG } = globalThis.SolonyCards;
 const {
   buildEditSessionForm,
+  computeIsolatedWorktreeSlug,
+  formatBranchStrategyOptionLabels,
+  buildBranchStrategyPreviewHtml,
   buildLaunchWorkerForm,
   promptEditSession,
   promptLaunchWorkerSession
@@ -127,7 +130,7 @@ function createInteractiveModalHarness() {
     get: () => bodyHtml,
     set: (html) => {
       bodyHtml = String(html || '');
-      const tagRe = /<(input|select|textarea|div|span)\b([^>]*)>/gi;
+      const tagRe = /<(input|select|textarea|div|span|option)\b([^>]*)>/gi;
       let m;
       while ((m = tagRe.exec(bodyHtml)) !== null) {
         const tag = m[1].toLowerCase();
@@ -679,4 +682,163 @@ test('R55 (#88) Launch Worker modal: Execution Mode lives in AI Model & Instruct
   const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
   assert.match(stylesCss, /\.modal-two-col-grid\s*>\s*\*\s*\{[\s\S]*?min-width:\s*0;/);
   assert.match(stylesCss, /\.modal-two-col-grid\s*>\s*\.form-group\s*>\s*select\s*\{[\s\S]*?margin-top:\s*auto;/);
+});
+
+test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: formats active branch, deterministic worktree slug, monospace preview, and updates live', async () => {
+  // 1. Deterministic worktree slug computation
+  assert.equal(
+    computeIsolatedWorktreeSlug({ issues: ['#209'], title: 'Update UI' }),
+    'issue-209-update-ui'
+  );
+  assert.equal(
+    computeIsolatedWorktreeSlug({ bundle: 'ui-polish', issues: ['#209', '#210'], title: 'Polish modals' }),
+    'bundle-ui-polish-polish-modals'
+  );
+  assert.equal(
+    computeIsolatedWorktreeSlug({ issues: [], title: '' }),
+    'worker'
+  );
+
+  // 2. Option label formatting with active branch and detached/missing fallback
+  const withBranch = formatBranchStrategyOptionLabels({
+    currentBranch: 'main',
+    worktreeSlug: 'issue-209-update-ui'
+  });
+  assert.equal(withBranch.isolatedLabel, 'Dedicated Worktree · issue-209-update-ui');
+  assert.equal(withBranch.currentLabel, 'Current Branch · main (In-place)');
+  assert.equal(withBranch.customLabel, 'Custom Feature Branch');
+
+  const detached = formatBranchStrategyOptionLabels({
+    currentBranch: null,
+    worktreeSlug: 'worker'
+  });
+  assert.equal(detached.currentLabel, 'Current Branch (In-place)');
+
+  const headLiteral = formatBranchStrategyOptionLabels({
+    currentBranch: 'HEAD',
+    worktreeSlug: 'worker'
+  });
+  assert.equal(headLiteral.currentLabel, 'Current Branch (In-place)');
+
+  // 3. Monospace preview HTML across strategies
+  const wtPreview = buildBranchStrategyPreviewHtml({
+    branchStrategy: 'isolated_worktree',
+    currentBranch: 'main',
+    worktreeSlug: 'issue-209-update-ui'
+  });
+  assert.match(wtPreview, /<code>feat\/issue-209-update-ui<\/code>/);
+  assert.match(wtPreview, /<code>\.solony\/worktrees\/issue-209-update-ui<\/code>/);
+
+  const curPreview = buildBranchStrategyPreviewHtml({
+    branchStrategy: 'current_branch',
+    currentBranch: 'main'
+  });
+  assert.match(curPreview, /<code>main<\/code>/);
+  assert.match(curPreview, /In-place/);
+
+  const detachedPreview = buildBranchStrategyPreviewHtml({
+    branchStrategy: 'current_branch',
+    currentBranch: null
+  });
+  assert.match(detachedPreview, /Detached HEAD \/ unknown \(In-place\)/);
+
+  const customPreview = buildBranchStrategyPreviewHtml({
+    branchStrategy: 'custom_branch',
+    customBranch: 'feat/My Custom!'
+  });
+  assert.match(customPreview, /<code>feat\/My Custom!<\/code>/);
+  assert.match(customPreview, /<code>\.solony\/worktrees\/feat-my-custom<\/code>/);
+
+  // 4. buildLaunchWorkerForm renders option labels & #lw-branch-preview
+  const formHtml = buildLaunchWorkerForm({
+    title: 'Update UI',
+    issues: ['#209'],
+    currentBranch: 'main',
+    issueCatalog: SAMPLE_ISSUES,
+    availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
+  });
+  assert.match(formHtml, /Dedicated Worktree · issue-209-update-ui/);
+  assert.match(formHtml, /Current Branch · main \(In-place\)/);
+  assert.match(formHtml, /id="lw-branch-preview"/);
+  assert.match(formHtml, /<code>feat\/issue-209-update-ui<\/code>/);
+
+  // 5. promptLaunchWorkerSession updates option & preview live on title/strategy/customBranch edits
+  const doc = createInteractiveModalHarness();
+  promptLaunchWorkerSession({
+    doc,
+    issues: SAMPLE_ISSUES,
+    currentBranch: 'develop',
+    preselectedIssues: ['#75'],
+    preselectedTitle: 'Initial Focus',
+    availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }],
+    apiCall: async () => ({})
+  });
+
+  const optIso = doc.getElementById('opt-lw-isolated-worktree');
+  const previewEl = doc.getElementById('lw-branch-preview');
+  const titleEl = doc.getElementById('inp-lw-title');
+  const stratEl = doc.getElementById('inp-lw-branch-strategy');
+  const customEl = doc.getElementById('inp-lw-custom-branch');
+
+  assert.equal(optIso.textContent, 'Dedicated Worktree · issue-75-initial-focus');
+  assert.match(previewEl.innerHTML, /<code>feat\/issue-75-initial-focus<\/code>/);
+
+  // Simulate title edit
+  titleEl.value = 'Renamed Title';
+  titleEl.oninput();
+  assert.equal(optIso.textContent, 'Dedicated Worktree · issue-75-renamed-title');
+  assert.match(previewEl.innerHTML, /<code>feat\/issue-75-renamed-title<\/code>/);
+
+  // Simulate switching to current_branch
+  stratEl.value = 'current_branch';
+  stratEl.onchange();
+  assert.match(previewEl.innerHTML, /<code>develop<\/code>/);
+
+  // Simulate switching to custom_branch and typing branch name
+  stratEl.value = 'custom_branch';
+  stratEl.onchange();
+  assert.match(previewEl.innerHTML, /Enter custom branch name below/);
+  customEl.value = 'feat/custom-test';
+  customEl.oninput();
+  assert.match(previewEl.innerHTML, /<code>feat\/custom-test<\/code>/);
+
+  // 6. getWorkspaceBoardState exposes workspace.currentBranch
+  const tmpWs = mkdtempSync(join(tmpdir(), 'solony-ws-branch-'));
+  try {
+    initWorkspace(tmpWs, { workspaceId: 'branch-test', name: 'Branch Test', description: '' });
+    mkdirSync(join(tmpWs, '.git'), { recursive: true });
+    writeFileSync(join(tmpWs, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+    const board = getWorkspaceBoardState(tmpWs, { hydration: 'background' });
+    assert.equal(board.workspace.currentBranch, 'main');
+  } finally {
+    try {
+      rmSync(tmpWs, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // Best-effort cleanup on Windows when background hydration holds a transient handle
+    }
+  }
+});
+
+test('Launch Worker branch strategy helpers (#164) - Failure Paths: invalid inputs throw TypeError with CRITICAL prefix', () => {
+  assert.throws(() => computeIsolatedWorktreeSlug(null), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => formatBranchStrategyOptionLabels([]), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => buildBranchStrategyPreviewHtml('bad'), {
+    name: 'TypeError',
+    message: /CRITICAL: params must be a non-null object\./
+  });
+  assert.throws(() => buildLaunchWorkerForm({ title: 'Ok', currentBranch: 123 }), {
+    name: 'TypeError',
+    message: /CRITICAL: params\.currentBranch must be a string or null when provided\./
+  });
+  const doc = createInteractiveModalHarness();
+  assert.throws(() => promptLaunchWorkerSession({ doc, issues: [], currentBranch: 42 }), {
+    name: 'TypeError',
+    message: /CRITICAL: ctx\.currentBranch must be a string or null when provided\./
+  });
 });

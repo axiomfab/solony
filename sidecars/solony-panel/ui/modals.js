@@ -664,6 +664,111 @@
   }
 
   /**
+   * Computes the deterministic isolated worktree/branch slug matching backend
+   * `resolveIsolatedWorktreeKey` + `resolveWorktreeTarget`.
+   *
+   * @param {{ bundle?: string|null, issues?: string[], title?: string }} params
+   * @returns {string}
+   */
+  function computeIsolatedWorktreeSlug(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    const rawBundle = typeof params.bundle === 'string'
+      ? params.bundle.trim().toLowerCase().replace(/^bundle:\s*/i, '').trim()
+      : '';
+    const issues = Array.isArray(params.issues) ? params.issues : [];
+    const firstIssue = issues.length > 0 ? String(issues[0] || '').replace(/^#/, '').trim() : '';
+
+    let cleanKey = 'worker';
+    if (rawBundle) {
+      cleanKey = `bundle-${rawBundle}`;
+    } else if (firstIssue) {
+      cleanKey = `issue-${firstIssue}`;
+    }
+
+    const rawTitle = typeof params.title === 'string' ? params.title : '';
+    const escapedKey = cleanKey.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+    const cleanedTitle = rawTitle
+      .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+/i, '')
+      .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
+      .replace(/^Atomic Project:?\s*/i, '')
+      .replace(/^(?:\s*\[[^\]]+\]\s*)+/, '')
+      .replace(new RegExp(`^${escapedKey}:?\\s*`, 'i'), '')
+      .replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '')
+      .trim();
+
+    return `${cleanKey}-${cleanedTitle}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36)
+      .replace(/-+$/g, '') || cleanKey.toLowerCase();
+  }
+
+  /**
+   * Formats scannable option labels for the Launch Worker Branch & Worktree Strategy dropdown.
+   *
+   * @param {{ currentBranch?: string|null, worktreeSlug?: string|null }} params
+   * @returns {{ isolatedLabel: string, currentLabel: string, customLabel: string }}
+   */
+  function formatBranchStrategyOptionLabels(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    const slug = (typeof params.worktreeSlug === 'string' && params.worktreeSlug.trim())
+      ? params.worktreeSlug.trim()
+      : null;
+    const rawBranch = typeof params.currentBranch === 'string' ? params.currentBranch.trim() : '';
+    const cleanBranch = (rawBranch && rawBranch !== 'HEAD') ? rawBranch : null;
+
+    return {
+      isolatedLabel: slug ? `Dedicated Worktree · ${slug}` : 'Dedicated Worktree (Isolated Branch)',
+      currentLabel: cleanBranch ? `Current Branch · ${cleanBranch} (In-place)` : 'Current Branch (In-place)',
+      customLabel: 'Custom Feature Branch'
+    };
+  }
+
+  /**
+   * Renders the monospace preview line directly beneath the Branch & Worktree Strategy select.
+   *
+   * @param {{ branchStrategy?: string, currentBranch?: string|null, worktreeSlug?: string|null, customBranch?: string, escapeHtml?: Function }} params
+   * @returns {string}
+   */
+  function buildBranchStrategyPreviewHtml(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    const esc = typeof params.escapeHtml === 'function' ? params.escapeHtml : escapeAttrHtml;
+    const strategy = typeof params.branchStrategy === 'string' && params.branchStrategy.trim()
+      ? params.branchStrategy.trim()
+      : 'isolated_worktree';
+    const rawBranch = typeof params.currentBranch === 'string' ? params.currentBranch.trim() : '';
+    const cleanBranch = (rawBranch && rawBranch !== 'HEAD') ? rawBranch : null;
+
+    if (strategy === 'current_branch') {
+      if (cleanBranch) {
+        return `<span class="lw-branch-preview-label">Branch</span><code>${esc(cleanBranch)}</code><span class="lw-branch-preview-sep">·</span><span>In-place</span>`;
+      }
+      return '<span class="lw-branch-preview-label">Branch</span><span class="lw-branch-preview-muted">Detached HEAD / unknown (In-place)</span>';
+    }
+
+    if (strategy === 'custom_branch') {
+      const customBranch = typeof params.customBranch === 'string' ? params.customBranch.trim() : '';
+      if (!customBranch) {
+        return '<span class="lw-branch-preview-label">Branch</span><span class="lw-branch-preview-muted">Enter custom branch name below</span>';
+      }
+      const customSlug = customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
+      return `<span class="lw-branch-preview-label">Branch</span><code>${esc(customBranch)}</code><span class="lw-branch-preview-sep">·</span><code>.solony/worktrees/${esc(customSlug)}</code>`;
+    }
+
+    const slug = (typeof params.worktreeSlug === 'string' && params.worktreeSlug.trim())
+      ? params.worktreeSlug.trim()
+      : 'worker';
+    return `<span class="lw-branch-preview-label">Branch</span><code>feat/${esc(slug)}</code><span class="lw-branch-preview-sep">·</span><code>.solony/worktrees/${esc(slug)}</code>`;
+  }
+
+  /**
    * Builds the Launch Worker Session modal HTML (#75) with matching worker-card
    * icons (`ISSUE_ICON`, `GIT_WORKTREE_SVG` / `GIT_BRANCH_SVG`, `AI_MODEL_SVG`),
    * reusable Issues chip picker, Git section, and AI Model & Instructions section.
@@ -684,6 +789,9 @@
     if (params.errorMessage !== undefined && typeof params.errorMessage !== 'string') {
       throw new TypeError('CRITICAL: params.errorMessage must be a string when provided.');
     }
+    if (params.currentBranch !== undefined && params.currentBranch !== null && typeof params.currentBranch !== 'string') {
+      throw new TypeError('CRITICAL: params.currentBranch must be a string or null when provided.');
+    }
 
     const chipPicker = requireChipPicker();
     const issueIcon = chipPicker.getIssueIcon();
@@ -703,6 +811,21 @@
       ? params.branchStrategy.trim()
       : 'isolated_worktree';
     const gitIconHtml = branchStrategy === 'current_branch' ? gitBranchSvg : gitWorktreeSvg;
+    const currentBranch = params.currentBranch ?? null;
+    const worktreeSlug = typeof params.worktreeSlug === 'string' && params.worktreeSlug.trim()
+      ? params.worktreeSlug.trim()
+      : computeIsolatedWorktreeSlug({
+          bundle: typeof params.bundle === 'string' ? params.bundle : null,
+          issues: selectedIssues,
+          title: params.title
+        });
+    const branchLabels = formatBranchStrategyOptionLabels({ currentBranch, worktreeSlug });
+    const branchPreviewHtml = buildBranchStrategyPreviewHtml({
+      branchStrategy,
+      currentBranch,
+      worktreeSlug,
+      customBranch: typeof params.customBranch === 'string' ? params.customBranch : ''
+    });
 
     const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
       ? params.availableModels
@@ -756,10 +879,11 @@
         <div class="form-group" style="min-width:0;margin-bottom:0">
           <label for="inp-lw-branch-strategy">Branch &amp; Worktree Strategy</label>
           <select id="inp-lw-branch-strategy">
-            <option value="isolated_worktree"${branchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
-            <option value="current_branch"${branchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
-            <option value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>Custom Feature Branch</option>
+            <option id="opt-lw-isolated-worktree" value="isolated_worktree"${branchStrategy === 'isolated_worktree' ? ' selected' : ''}>${escapeAttrHtml(branchLabels.isolatedLabel)}</option>
+            <option id="opt-lw-current-branch" value="current_branch"${branchStrategy === 'current_branch' ? ' selected' : ''}>${escapeAttrHtml(branchLabels.currentLabel)}</option>
+            <option id="opt-lw-custom-branch" value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>${escapeAttrHtml(branchLabels.customLabel)}</option>
           </select>
+          <div class="lw-branch-preview" id="lw-branch-preview">${branchPreviewHtml}</div>
         </div>
         <div class="form-group" id="grp-lw-custom-branch" style="display:${branchStrategy === 'custom_branch' ? 'flex' : 'none'};margin-top:8px;margin-bottom:0">
           <label for="inp-lw-custom-branch">Custom Branch Name</label>
@@ -964,6 +1088,10 @@
     if (ctx.logger !== undefined && ctx.logger !== null && (typeof ctx.logger !== 'object' || typeof ctx.logger.error !== 'function')) {
       throw new TypeError('CRITICAL: ctx.logger must be an object with an error function when provided.');
     }
+    if (ctx.currentBranch !== undefined && ctx.currentBranch !== null && typeof ctx.currentBranch !== 'string') {
+      throw new TypeError('CRITICAL: ctx.currentBranch must be a string or null when provided.');
+    }
+    const workspaceCurrentBranch = ctx.currentBranch ?? null;
 
     const chipPicker = requireChipPicker();
     const escFn = typeof escapeHtml === 'function' ? escapeHtml : escapeAttrHtml;
@@ -994,6 +1122,8 @@
       title: initialTitle,
       issueCatalog,
       issues: initialIssues,
+      bundle: cleanPreselectedBundle,
+      currentBranch: workspaceCurrentBranch,
       availableModels,
       activeModelId: initialModelId,
       executionMode: initialExecMode
@@ -1297,6 +1427,7 @@
             }
           }
         }
+        syncBranchStrategyUi();
       }
     });
 
@@ -1342,6 +1473,42 @@
     const stratSelect = doc.getElementById('inp-lw-branch-strategy');
     const customGroup = doc.getElementById('grp-lw-custom-branch');
     const gitIconWrap = doc.getElementById('lw-git-strategy-icon');
+    const titleInput = doc.getElementById('inp-lw-title');
+    const customBranchInput = doc.getElementById('inp-lw-custom-branch');
+
+    function syncBranchStrategyUi() {
+      const currentTitle = titleInput && typeof titleInput.value === 'string' ? titleInput.value : '';
+      const effectiveBundle = resolveEffectiveBundleForSelection(latestIssueRefs);
+      const worktreeSlug = computeIsolatedWorktreeSlug({
+        bundle: effectiveBundle,
+        issues: latestIssueRefs,
+        title: currentTitle
+      });
+      const labels = formatBranchStrategyOptionLabels({
+        currentBranch: workspaceCurrentBranch,
+        worktreeSlug
+      });
+      const isolatedOpt = doc.getElementById('opt-lw-isolated-worktree')
+        || (stratSelect && stratSelect.options ? stratSelect.options[0] : null);
+      if (isolatedOpt) {
+        isolatedOpt.textContent = labels.isolatedLabel;
+      }
+      const previewEl = doc.getElementById('lw-branch-preview');
+      if (previewEl) {
+        const strategy = stratSelect ? stratSelect.value : 'isolated_worktree';
+        const customBranch = customBranchInput && typeof customBranchInput.value === 'string'
+          ? customBranchInput.value
+          : '';
+        previewEl.innerHTML = buildBranchStrategyPreviewHtml({
+          branchStrategy: strategy,
+          currentBranch: workspaceCurrentBranch,
+          worktreeSlug,
+          customBranch,
+          escapeHtml: escFn
+        });
+      }
+    }
+
     if (stratSelect) {
       stratSelect.onchange = () => {
         if (customGroup && customGroup.style) {
@@ -1352,8 +1519,24 @@
             ? chipPicker.getGitBranchSvg()
             : chipPicker.getGitWorktreeSvg();
         }
+        syncBranchStrategyUi();
       };
     }
+    if (titleInput) {
+      if (typeof titleInput.addEventListener === 'function') {
+        titleInput.addEventListener('input', syncBranchStrategyUi);
+      } else {
+        titleInput.oninput = syncBranchStrategyUi;
+      }
+    }
+    if (customBranchInput) {
+      if (typeof customBranchInput.addEventListener === 'function') {
+        customBranchInput.addEventListener('input', syncBranchStrategyUi);
+      } else {
+        customBranchInput.oninput = syncBranchStrategyUi;
+      }
+    }
+    syncBranchStrategyUi();
 
     confirmAction.pickers = { issues: lwIssuePicker };
     return confirmAction;
@@ -2168,6 +2351,9 @@
     resolveRecommendedExecutionModeForIssues,
     computeModelRecommendationBadgeState,
     buildModelOptionsHtml,
+    computeIsolatedWorktreeSlug,
+    formatBranchStrategyOptionLabels,
+    buildBranchStrategyPreviewHtml,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,
     buildClientArchiveWrapUpPlan,

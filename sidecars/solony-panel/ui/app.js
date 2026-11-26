@@ -1662,6 +1662,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
@@ -2448,6 +2449,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
@@ -2674,6 +2676,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: getEffectiveWorkspaceIssues(currentState.workspace),
+          currentBranch: currentState.workspace?.currentBranch || null,
           loadIssues: () => fetchFreshIssuesForWorkspace(null),
           availableModels,
           activeModelId,
