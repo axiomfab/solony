@@ -21,7 +21,9 @@ const CONV_ID = 'conv-mcp-0001';
  * @returns {{ root: string, annotationsDir: string, sessionFile: string, cleanup: () => void }}
  */
 function makeWorkspace(sessionOverrides = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-mut-')).replace(/\\/g, '/');
+  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-mut-'));
+  const realRoot = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
+  const root = realRoot.replace(/\\/g, '/');
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(path.join(root, '.solony', 'sessions'), { recursive: true });
   const annotationsDir = path.join(root, 'annotations').replace(/\\/g, '/');
