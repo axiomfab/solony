@@ -257,6 +257,7 @@ textarea {
 }
 
 .content-area {
+  flex: 1 0 auto;
   padding: 10px 14px 16px;
   display: flex;
   flex-direction: column;
@@ -3979,27 +3980,56 @@ button.issue-worker-badge.is-working:hover {
   filter: brightness(1.08);
 }
 
-.hydration-pill {
-  display: inline-flex;
+.hydration-status-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--sol-z-sticky);
+  display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: var(--sol-radius-pill);
+  gap: 8px;
+  min-height: 22px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--sol-border-subtle);
+  background: color-mix(in srgb, var(--sol-bg-shell) 94%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--sol-text-muted);
   font-size: var(--font-size-small);
-  font-weight: 500;
-  color: var(--sol-text-secondary);
-  background: var(--sol-accent-soft);
-  border: 1px solid var(--sol-accent-border);
-  white-space: nowrap;
+  line-height: 1.25;
+  flex-shrink: 0;
 }
 
-.hydration-pill-dot {
-  width: 6px;
-  height: 6px;
+.hydration-status-bar[hidden],
+.hydration-status-bar:empty {
+  display: none;
+}
+
+.hydration-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--sol-text-secondary);
+  font-size: var(--font-size-small);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hydration-status-dot {
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--sol-accent);
+  opacity: 0.8;
   animation: solony-hydration-pulse 1.4s ease-in-out infinite;
   flex-shrink: 0;
+}
+
+.hydration-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes solony-hydration-pulse {
@@ -4480,7 +4510,7 @@ button.issue-worker-badge.is-working:hover {
   .roadmap-model-icon.is-working,
   .active-worker-sparkle.is-working,
   .card-inline-progress.is-active .card-progress-track::after,
-  .hydration-pill-dot,
+  .hydration-status-dot,
   .working-dots span,
   .session-card.is-highlighted,
   .issue-row.is-highlighted,

@@ -5884,8 +5884,8 @@
   }
 
   /**
-   * Renders a subtle top-bar pill when cached board state has rendered and background
-   * hydration (Git, GitHub issues, or AI models) is still in flight (#137).
+   * Renders a subtle bottom status-bar item when cached board state has rendered and background
+   * hydration (Git, GitHub issues, or AI models) is still in flight (#137, #160).
    * @param {object|null|undefined} state
    * @returns {string}
    */
@@ -5895,7 +5895,7 @@
     }
     if (!state || state.hydrating !== true) return '';
     const summary = formatHydrationSummary(state.hydrationDetails || null);
-    return `<span class="hydration-pill" id="hydration-status-pill" data-hydrating="true" title="Background hydration in progress — board is interactive with cached state"><span class="hydration-pill-dot" aria-hidden="true"></span><span class="hydration-pill-text">${escapeHtml(summary)}</span></span>`;
+    return `<span class="hydration-status-item" id="hydration-status-item" data-hydrating="true" title="Background hydration in progress — board is interactive with cached state"><span class="hydration-status-dot" aria-hidden="true"></span><span class="hydration-status-text">${escapeHtml(summary)}</span></span>`;
   }
 
   const SOLONY_STARTUP_LOGO_SVG = `<svg class="startup-loading-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="48" height="48"><defs><linearGradient id="solonyLoadBorderGrad" x1="0" y1="0" x2="1" y2="1"><stop class="sol-logo-stop-start" offset="0%" stop-color="#2dd4bf"/><stop class="sol-logo-stop-end" offset="100%" stop-color="#fb7185"/></linearGradient><path id="solonyLoadSnGlyph" d="M 11,-12 L -9,-12 Q -12,-12 -12,-9 L -12,-2 Q -12,0 -9,0 L 9,0 Q 12,0 12,2 L 12,9 Q 12,12 9,12 L -11,12" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></defs><rect class="sol-logo-border-rect" x="8" y="8" width="112" height="112" rx="28" fill="none" stroke="url(#solonyLoadBorderGrad)" stroke-width="4"/><use class="sol-logo-s" href="#solonyLoadSnGlyph" transform="translate(42,42)" stroke="#2dd4bf"/><circle class="sol-logo-dot-top" cx="53" cy="30" r="3.5" fill="#ccfbf1"/><path class="sol-logo-l" d="M 76,30 L 76,52 Q 76,54 78,54 L 98,54" fill="none" stroke="#99f6e4" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><use class="sol-logo-n" href="#solonyLoadSnGlyph" transform="translate(42,86) rotate(90) scale(-1,1)" stroke="#fda4af"/><path class="sol-logo-y" d="M 75,74 L 86,87 L 97,74 M 86,87 L 86,98" fill="none" stroke="#fb7185" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle class="sol-logo-dot-bot" cx="86" cy="98" r="4" fill="#fb7185"/></svg>`;
