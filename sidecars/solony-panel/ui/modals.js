@@ -806,13 +806,15 @@
         return '<span class="lw-branch-preview-label">Branch</span><span class="lw-branch-preview-muted">Enter custom branch name below</span>';
       }
       const customSlug = customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
-      return `<span class="lw-branch-preview-label">Branch</span><code>${esc(customBranch)}</code><span class="lw-branch-preview-sep">·</span><code>.solony/worktrees/${esc(customSlug)}</code>`;
+      const worktreePath = `.solony/worktrees/${customSlug}`;
+      return `<span class="lw-branch-preview-label">Branch</span><code title="${esc(worktreePath)}">${esc(customBranch)}</code>`;
     }
 
     const slug = (typeof params.worktreeSlug === 'string' && params.worktreeSlug.trim())
       ? params.worktreeSlug.trim()
       : 'worker';
-    return `<span class="lw-branch-preview-label">Branch</span><code>feat/${esc(slug)}</code><span class="lw-branch-preview-sep">·</span><code>.solony/worktrees/${esc(slug)}</code>`;
+    const worktreePath = `.solony/worktrees/${slug}`;
+    return `<span class="lw-branch-preview-label">Branch</span><code title="${esc(worktreePath)}">feat/${esc(slug)}</code>`;
   }
 
   /**

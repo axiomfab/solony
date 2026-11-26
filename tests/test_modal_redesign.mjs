@@ -730,8 +730,8 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
     currentBranch: 'main',
     worktreeSlug: 'issue-209-update-ui'
   });
-  assert.match(wtPreview, /<code>feat\/issue-209-update-ui<\/code>/);
-  assert.match(wtPreview, /<code>\.solony\/worktrees\/issue-209-update-ui<\/code>/);
+  assert.match(wtPreview, /<code title="\.solony\/worktrees\/issue-209-update-ui">feat\/issue-209-update-ui<\/code>/);
+  assert.doesNotMatch(wtPreview, /<code>\.solony\/worktrees\/issue-209-update-ui<\/code>/);
 
   const curPreview = buildBranchStrategyPreviewHtml({
     branchStrategy: 'current_branch',
@@ -750,8 +750,8 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
     branchStrategy: 'custom_branch',
     customBranch: 'feat/My Custom!'
   });
-  assert.match(customPreview, /<code>feat\/My Custom!<\/code>/);
-  assert.match(customPreview, /<code>\.solony\/worktrees\/feat-my-custom<\/code>/);
+  assert.match(customPreview, /<code title="\.solony\/worktrees\/feat-my-custom">feat\/My Custom!<\/code>/);
+  assert.doesNotMatch(customPreview, /<code>\.solony\/worktrees\/feat-my-custom<\/code>/);
 
   // 4. buildLaunchWorkerForm renders option labels & #lw-branch-preview
   const formHtml = buildLaunchWorkerForm({
@@ -765,7 +765,7 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
   assert.doesNotMatch(formHtml, /Dedicated Worktree · issue-209-update-ui/);
   assert.match(formHtml, /Current Branch · main \(In-place\)/);
   assert.match(formHtml, /id="lw-branch-preview"/);
-  assert.match(formHtml, /<code>feat\/issue-209-update-ui<\/code>/);
+  assert.match(formHtml, /<code title="\.solony\/worktrees\/issue-209-update-ui">feat\/issue-209-update-ui<\/code>/);
 
   // 5. promptLaunchWorkerSession updates option & preview live on title/strategy/customBranch edits
   const doc = createInteractiveModalHarness();
@@ -786,13 +786,13 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
   const customEl = doc.getElementById('inp-lw-custom-branch');
 
   assert.equal(optIso.textContent, 'Dedicated Worktree (Isolated Branch)');
-  assert.match(previewEl.innerHTML, /<code>feat\/issue-75-initial-focus<\/code>/);
+  assert.match(previewEl.innerHTML, /<code title="\.solony\/worktrees\/issue-75-initial-focus">feat\/issue-75-initial-focus<\/code>/);
 
   // Simulate title edit
   titleEl.value = 'Renamed Title';
   titleEl.oninput();
   assert.equal(optIso.textContent, 'Dedicated Worktree (Isolated Branch)');
-  assert.match(previewEl.innerHTML, /<code>feat\/issue-75-renamed-title<\/code>/);
+  assert.match(previewEl.innerHTML, /<code title="\.solony\/worktrees\/issue-75-renamed-title">feat\/issue-75-renamed-title<\/code>/);
 
   // Simulate switching to current_branch
   stratEl.value = 'current_branch';
@@ -805,7 +805,7 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
   assert.match(previewEl.innerHTML, /Enter custom branch name below/);
   customEl.value = 'feat/custom-test';
   customEl.oninput();
-  assert.match(previewEl.innerHTML, /<code>feat\/custom-test<\/code>/);
+  assert.match(previewEl.innerHTML, /<code title="\.solony\/worktrees\/feat-custom-test">feat\/custom-test<\/code>/);
 
   // 6. getWorkspaceBoardState exposes workspace.currentBranch
   const tmpWs = mkdtempSync(join(tmpdir(), 'solony-ws-branch-'));
