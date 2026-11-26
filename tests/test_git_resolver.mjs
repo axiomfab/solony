@@ -8,6 +8,7 @@ import {
   normalizePath,
   resolveCanonicalRoot,
   resolveCanonicalRootFast,
+  readCurrentBranchFast,
   getGitMetadata,
   resolveSessionGitState,
   ensureGitExclude,
@@ -1101,4 +1102,37 @@ test('cleanupBrokenWorktreeDir & ensureWorktreeAsync (R31 / #63) - Failure Paths
     () => ensureWorktreeAsync(os.tmpdir(), 'issue-63', 'Title', { execFileFn: 'not-a-fn' }),
     { name: 'TypeError', message: /CRITICAL: options\.execFileFn must be a function when provided\./ }
   );
+});
+
+test('readCurrentBranchFast (#164) - Happy Path & Failure Paths: reads checked-out branch from .git/HEAD, returns null for detached/non-git, and validates repoPath', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-branch-fast-'));
+  try {
+    // Non-git directory returns null
+    assert.equal(readCurrentBranchFast(tmpDir), null);
+
+    // Git directory with symbolic HEAD ref returns branch name
+    const gitDir = path.join(tmpDir, '.git');
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+    assert.equal(readCurrentBranchFast(tmpDir), 'main');
+
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/feat/issue-164-ui\n', 'utf8');
+    assert.equal(readCurrentBranchFast(tmpDir), 'feat/issue-164-ui');
+
+    // Detached HEAD returns null
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), '0123456789abcdef0123456789abcdef01234567\n', 'utf8');
+    assert.equal(readCurrentBranchFast(tmpDir), null);
+
+    // Failure paths: invalid repoPath
+    assert.throws(() => readCurrentBranchFast(''), {
+      name: 'TypeError',
+      message: /CRITICAL: repoPath must be a non-empty string\./
+    });
+    assert.throws(() => readCurrentBranchFast(path.join(tmpDir, 'missing-dir')), {
+      name: 'Error',
+      message: /CRITICAL: repoPath does not exist/
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

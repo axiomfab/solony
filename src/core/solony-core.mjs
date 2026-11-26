@@ -8,6 +8,7 @@ export {
   normalizePath,
   resolveCanonicalRoot,
   resolveCanonicalRootFast,
+  readCurrentBranchFast,
   findBaseBranch,
   detectBranchMergeConflict,
   getGitMetadata,

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
+import { normalizePath, readCurrentBranchFast, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
 import { readPersistedIssueViews } from './initializers.mjs';
 import {
@@ -603,6 +603,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     workspace: {
       ...cleanWorkspace,
       ...workspaceIssuesPayload,
+      currentBranch: readCurrentBranchFast(root),
       repoWebUrl: remoteInfo?.webUrl || null
     },
     atomicProjects,

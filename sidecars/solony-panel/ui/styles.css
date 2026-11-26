@@ -2538,6 +2538,46 @@ a.inline-pill-link.is-closed,
   box-shadow: var(--sol-focus-ring);
 }
 
+.lw-branch-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: var(--font-size-small);
+  color: var(--sol-text-secondary);
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.lw-branch-preview code {
+  font-family: var(--editor-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: var(--font-size-small);
+  color: var(--sol-text-primary);
+  background: var(--sol-bg-muted);
+  border: 1px solid var(--sol-border-subtle);
+  border-radius: var(--sol-radius-sm);
+  padding: 1px 5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lw-branch-preview-label {
+  color: var(--sol-text-muted);
+  font-weight: 600;
+}
+
+.lw-branch-preview-sep {
+  color: var(--sol-text-muted);
+}
+
+.lw-branch-preview-muted {
+  color: var(--sol-text-muted);
+  font-style: italic;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;

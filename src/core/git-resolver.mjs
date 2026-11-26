@@ -149,6 +149,52 @@ export function resolveCanonicalRootFast(targetPath) {
 }
 
 /**
+ * Reads the currently checked-out branch name from `.git/HEAD` without spawning a `git` subprocess.
+ * Returns `null` when `HEAD` is detached, missing, or unreadable.
+ * @param {string} repoPath
+ * @returns {string | null}
+ */
+export function readCurrentBranchFast(repoPath) {
+  if (typeof repoPath !== 'string' || !repoPath.trim()) {
+    throw new TypeError('CRITICAL: repoPath must be a non-empty string.');
+  }
+  const root = normalizePath(repoPath);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: repoPath does not exist: '${root}'.`);
+  }
+  const dotGit = join(root, '.git');
+  if (!existsSync(dotGit)) return null;
+
+  let headPath = null;
+  try {
+    if (statSync(dotGit).isDirectory()) {
+      headPath = join(dotGit, 'HEAD');
+    } else {
+      const gitdirMatch = readFileSync(dotGit, 'utf8').match(/^gitdir:\s*(.+?)\s*$/m);
+      if (gitdirMatch) {
+        const rawGitdir = normalizePath(isAbsolute(gitdirMatch[1]) ? gitdirMatch[1] : join(root, gitdirMatch[1]));
+        headPath = join(rawGitdir, 'HEAD');
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (!headPath || !existsSync(headPath)) return null;
+
+  try {
+    const headRaw = readFileSync(headPath, 'utf8').trim();
+    const prefix = 'ref: refs/heads/';
+    if (headRaw.startsWith(prefix)) {
+      const branch = headRaw.slice(prefix.length).trim();
+      return branch || null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Ensures runtime-generated `.solony/` files are listed in `<canonicalRoot>/.git/info/exclude` if `.git` exists.
  * @param {string} canonicalRoot
  * @returns {boolean}
