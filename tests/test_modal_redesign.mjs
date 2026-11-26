@@ -13,8 +13,11 @@ import '../sidecars/solony-panel/ui/modals.js';
 
 import {
   elevateSession,
+  enrollWorkspaceInProgram,
   formatWorkerSessionTitle,
+  getProgramPortfolioState,
   getWorkspaceBoardState,
+  initProgram,
   initWorkspace,
   prepareWorkerLaunch,
   updateSessionInline,
@@ -48,6 +51,7 @@ const {
   computeIsolatedWorktreeSlug,
   formatBranchStrategyOptionLabels,
   buildBranchStrategyPreviewHtml,
+  resolveWorkspaceLaunchTarget,
   buildLaunchWorkerForm,
   promptEditSession,
   promptLaunchWorkerSession
@@ -699,12 +703,12 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
     'worker'
   );
 
-  // 2. Option label formatting with active branch and detached/missing fallback
+  // 2. Option label formatting with active branch and detached/missing fallback (deduplicated isolated label)
   const withBranch = formatBranchStrategyOptionLabels({
     currentBranch: 'main',
     worktreeSlug: 'issue-209-update-ui'
   });
-  assert.equal(withBranch.isolatedLabel, 'Dedicated Worktree · issue-209-update-ui');
+  assert.equal(withBranch.isolatedLabel, 'Dedicated Worktree (Isolated Branch)');
   assert.equal(withBranch.currentLabel, 'Current Branch · main (In-place)');
   assert.equal(withBranch.customLabel, 'Custom Feature Branch');
 
@@ -757,7 +761,8 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
     issueCatalog: SAMPLE_ISSUES,
     availableModels: [{ id: 'gemini-3-flash', label: 'Gemini 3 Flash' }]
   });
-  assert.match(formHtml, /Dedicated Worktree · issue-209-update-ui/);
+  assert.match(formHtml, /Dedicated Worktree \(Isolated Branch\)/);
+  assert.doesNotMatch(formHtml, /Dedicated Worktree · issue-209-update-ui/);
   assert.match(formHtml, /Current Branch · main \(In-place\)/);
   assert.match(formHtml, /id="lw-branch-preview"/);
   assert.match(formHtml, /<code>feat\/issue-209-update-ui<\/code>/);
@@ -780,13 +785,13 @@ test('Launch Worker branch strategy helpers & live UI (#164) - Happy Path: forma
   const stratEl = doc.getElementById('inp-lw-branch-strategy');
   const customEl = doc.getElementById('inp-lw-custom-branch');
 
-  assert.equal(optIso.textContent, 'Dedicated Worktree · issue-75-initial-focus');
+  assert.equal(optIso.textContent, 'Dedicated Worktree (Isolated Branch)');
   assert.match(previewEl.innerHTML, /<code>feat\/issue-75-initial-focus<\/code>/);
 
   // Simulate title edit
   titleEl.value = 'Renamed Title';
   titleEl.oninput();
-  assert.equal(optIso.textContent, 'Dedicated Worktree · issue-75-renamed-title');
+  assert.equal(optIso.textContent, 'Dedicated Worktree (Isolated Branch)');
   assert.match(previewEl.innerHTML, /<code>feat\/issue-75-renamed-title<\/code>/);
 
   // Simulate switching to current_branch
@@ -840,5 +845,69 @@ test('Launch Worker branch strategy helpers (#164) - Failure Paths: invalid inpu
   assert.throws(() => promptLaunchWorkerSession({ doc, issues: [], currentBranch: 42 }), {
     name: 'TypeError',
     message: /CRITICAL: ctx\.currentBranch must be a string or null when provided\./
+  });
+});
+
+test('Portfolio currentBranch rollup & resolveWorkspaceLaunchTarget (#167) - Happy Path & Failure Paths', () => {
+  // 1. Happy Path: getProgramPortfolioState exposes currentBranch on workspace rollups
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'solony-portfolio-branch-'));
+  try {
+    const programDir = join(tmpRoot, 'hq');
+    const wsAlphaDir = join(tmpRoot, 'alpha');
+    const wsMissingDir = join(tmpRoot, 'missing');
+    mkdirSync(programDir, { recursive: true });
+    mkdirSync(wsAlphaDir, { recursive: true });
+    mkdirSync(wsMissingDir, { recursive: true });
+
+    initProgram(programDir, { programId: 'hq', name: 'HQ', objective: 'Test' });
+    initWorkspace(wsAlphaDir, { workspaceId: 'alpha', name: 'Alpha', description: '' });
+    initWorkspace(wsMissingDir, { workspaceId: 'missing', name: 'Missing', description: '' });
+    mkdirSync(join(wsAlphaDir, '.git'), { recursive: true });
+    writeFileSync(join(wsAlphaDir, '.git', 'HEAD'), 'ref: refs/heads/develop\n', 'utf8');
+
+    enrollWorkspaceInProgram(programDir, { workspaceId: 'alpha', name: 'Alpha', path: wsAlphaDir });
+    enrollWorkspaceInProgram(programDir, { workspaceId: 'missing', name: 'Missing', path: wsMissingDir });
+    rmSync(wsMissingDir, { recursive: true, force: true });
+
+    const portfolio = getProgramPortfolioState(programDir, { hydration: 'background' });
+    const alphaRollup = portfolio.workspaces.find((w) => w.workspaceId === 'alpha');
+    const missingRollup = portfolio.workspaces.find((w) => w.workspaceId === 'missing');
+    assert.equal(alphaRollup.currentBranch, 'develop');
+    assert.equal(missingRollup.currentBranch, null);
+
+    // 2. Happy Path: resolveWorkspaceLaunchTarget resolves currentBranch in PROGRAM and WORKSPACE modes
+    const resolvedByPath = resolveWorkspaceLaunchTarget(portfolio, alphaRollup.path);
+    assert.equal(resolvedByPath.mode, 'PROGRAM');
+    assert.equal(resolvedByPath.currentBranch, 'develop');
+    assert.equal(resolvedByPath.workspacePath, alphaRollup.path);
+
+    const resolvedFallback = resolveWorkspaceLaunchTarget(portfolio, null);
+    assert.equal(resolvedFallback.mode, 'PROGRAM');
+    assert.equal(resolvedFallback.currentBranch, 'develop');
+
+    const resolvedWs = resolveWorkspaceLaunchTarget({
+      mode: 'WORKSPACE',
+      canonicalRoot: '/tmp/ws',
+      workspace: { currentBranch: 'main', defaultBranchStrategy: 'current_branch' }
+    });
+    assert.equal(resolvedWs.mode, 'WORKSPACE');
+    assert.equal(resolvedWs.currentBranch, 'main');
+    assert.equal(resolvedWs.defaultBranchStrategy, 'current_branch');
+  } finally {
+    try {
+      rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // Best-effort cleanup on Windows when background hydration holds a transient handle
+    }
+  }
+
+  // 3. Failure Paths: invalid state or workspacePath throws TypeError with CRITICAL prefix
+  assert.throws(() => resolveWorkspaceLaunchTarget(null), {
+    name: 'TypeError',
+    message: /CRITICAL: state must be a non-null object\./
+  });
+  assert.throws(() => resolveWorkspaceLaunchTarget({ mode: 'PROGRAM' }, 123), {
+    name: 'TypeError',
+    message: /CRITICAL: workspacePath must be a string or null when provided\./
   });
 });

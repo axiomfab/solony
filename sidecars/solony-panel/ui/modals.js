@@ -716,16 +716,63 @@
     if (!params || typeof params !== 'object' || Array.isArray(params)) {
       throw new TypeError('CRITICAL: params must be a non-null object.');
     }
-    const slug = (typeof params.worktreeSlug === 'string' && params.worktreeSlug.trim())
-      ? params.worktreeSlug.trim()
-      : null;
     const rawBranch = typeof params.currentBranch === 'string' ? params.currentBranch.trim() : '';
     const cleanBranch = (rawBranch && rawBranch !== 'HEAD') ? rawBranch : null;
 
     return {
-      isolatedLabel: slug ? `Dedicated Worktree · ${slug}` : 'Dedicated Worktree (Isolated Branch)',
+      isolatedLabel: 'Dedicated Worktree (Isolated Branch)',
       currentLabel: cleanBranch ? `Current Branch · ${cleanBranch} (In-place)` : 'Current Branch (In-place)',
       customLabel: 'Custom Feature Branch'
+    };
+  }
+
+  /**
+   * Resolves the target workspace context (including currentBranch and defaultBranchStrategy)
+   * for launching a worker session in either WORKSPACE or PROGRAM (Portfolio) mode.
+   *
+   * @param {object} state
+   * @param {string|null} [workspacePath]
+   * @returns {{ mode: string, workspacePath: string|null, workspace: object|null, currentBranch: string|null, defaultBranchStrategy: string }}
+   */
+  function resolveWorkspaceLaunchTarget(state, workspacePath = null) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) {
+      throw new TypeError('CRITICAL: state must be a non-null object.');
+    }
+    if (workspacePath !== undefined && workspacePath !== null && typeof workspacePath !== 'string') {
+      throw new TypeError('CRITICAL: workspacePath must be a string or null when provided.');
+    }
+    if (state.mode !== 'PROGRAM') {
+      const ws = state.workspace && typeof state.workspace === 'object' ? state.workspace : null;
+      return {
+        mode: state.mode || 'WORKSPACE',
+        workspacePath: typeof state.canonicalRoot === 'string' ? state.canonicalRoot : null,
+        workspace: ws,
+        currentBranch: (ws && typeof ws.currentBranch === 'string' && ws.currentBranch.trim()) ? ws.currentBranch.trim() : null,
+        defaultBranchStrategy: (ws && typeof ws.defaultBranchStrategy === 'string' && ws.defaultBranchStrategy.trim())
+          ? ws.defaultBranchStrategy.trim()
+          : 'isolated_worktree'
+      };
+    }
+
+    const workspaces = Array.isArray(state.workspaces) ? state.workspaces : [];
+    const targetPath = typeof workspacePath === 'string' && workspacePath.trim() ? workspacePath.trim() : null;
+    let entry = targetPath ? workspaces.find((w) => w && w.path === targetPath) : null;
+    if (!entry) {
+      entry = workspaces.find((w) => w && w.reachable) || workspaces[0] || null;
+    }
+    const ws = entry?.board?.workspace && typeof entry.board.workspace === 'object' ? entry.board.workspace : null;
+    const rawBranch = (entry && typeof entry.currentBranch === 'string' && entry.currentBranch.trim())
+      ? entry.currentBranch.trim()
+      : (ws && typeof ws.currentBranch === 'string' && ws.currentBranch.trim() ? ws.currentBranch.trim() : null);
+
+    return {
+      mode: 'PROGRAM',
+      workspacePath: entry && typeof entry.path === 'string' ? entry.path : null,
+      workspace: ws,
+      currentBranch: rawBranch,
+      defaultBranchStrategy: (ws && typeof ws.defaultBranchStrategy === 'string' && ws.defaultBranchStrategy.trim())
+        ? ws.defaultBranchStrategy.trim()
+        : 'isolated_worktree'
     };
   }
 
@@ -2531,6 +2578,7 @@
     computeIsolatedWorktreeSlug,
     formatBranchStrategyOptionLabels,
     buildBranchStrategyPreviewHtml,
+    resolveWorkspaceLaunchTarget,
     buildLaunchWorkerForm,
     resolveArchiveWrapUpDefaults,
     buildClientArchiveWrapUpPlan,
