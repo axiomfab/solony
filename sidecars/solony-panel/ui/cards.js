@@ -3990,6 +3990,13 @@
     Object.freeze({ key: 'month', sectionKey: 'created-month', title: 'This Month' }),
     Object.freeze({ key: 'older', sectionKey: 'created-older', title: 'Older' })
   ]);
+  const ISSUE_CLOSED_RECENCY_GROUP_DEFS = Object.freeze([
+    Object.freeze({ key: 'today', sectionKey: 'closed-today', title: 'Today' }),
+    Object.freeze({ key: 'yesterday', sectionKey: 'closed-yesterday', title: 'Yesterday' }),
+    Object.freeze({ key: 'last7days', sectionKey: 'closed-last-7-days', title: 'Last 7 Days' }),
+    Object.freeze({ key: 'last30days', sectionKey: 'closed-last-30-days', title: 'Last 30 Days' }),
+    Object.freeze({ key: 'older', sectionKey: 'closed-older', title: 'Older' })
+  ]);
   const MS_PER_DAY_UI = 24 * 60 * 60 * 1000;
 
   function resolveEntryPriorityRankUi(entry) {
@@ -4170,6 +4177,117 @@
     }
     const groups = [];
     for (const def of ISSUE_CREATED_GROUP_DEFS) {
+      const items = buckets.get(def.key);
+      if (items.length > 0) {
+        groups.push({ sectionKey: def.sectionKey, title: def.title, items });
+      }
+    }
+    return { hasGroups: groups.length > 0, groups };
+  }
+
+  /**
+   * Parses a closed issue's `closedAt` (or `closed_at`) timestamp into epoch ms, or `null` if absent/invalid (#161).
+   * @param {object} entry
+   * @returns {number|null}
+   */
+  function resolveEntryClosedAtMsUi(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError('CRITICAL: entry must be a non-null plain object.');
+    }
+    const raw = entry.closedAt !== undefined ? entry.closedAt : entry.closed_at;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const ms = Date.parse(raw.trim());
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * Returns a shallow-copied array of closed issues sorted descending by `closedAt` (most recently closed first),
+   * placing issues with a valid `closedAt` before issues without one and tie-breaking by `number` descending (#161).
+   * @param {Array<object>} closedEntries
+   * @returns {Array<object>}
+   */
+  function sortClosedIssuesDesc(closedEntries) {
+    if (!Array.isArray(closedEntries)) {
+      throw new TypeError('CRITICAL: closedEntries must be an Array.');
+    }
+    for (let i = 0; i < closedEntries.length; i += 1) {
+      if (!closedEntries[i] || typeof closedEntries[i] !== 'object' || Array.isArray(closedEntries[i])) {
+        throw new TypeError(`CRITICAL: closedEntries[${i}] must be a non-null plain object.`);
+      }
+    }
+    return [...closedEntries].sort((a, b) => {
+      const tsA = resolveEntryClosedAtMsUi(a);
+      const tsB = resolveEntryClosedAtMsUi(b);
+      if (tsA !== null && tsB !== null && tsA !== tsB) return tsB - tsA;
+      if (tsA !== null && tsB === null) return -1;
+      if (tsA === null && tsB !== null) return 1;
+      return (Number(b.number) || 0) - (Number(a.number) || 0);
+    });
+  }
+
+  /**
+   * Classifies a closed issue into one of 5 fixed, mutually exclusive local-calendar recency buckets (#161):
+   * `'today' | 'yesterday' | 'last7days' | 'last30days' | 'older'`.
+   * @param {object} entry
+   * @param {number} [nowMs=Date.now()]
+   * @returns {'today'|'yesterday'|'last7days'|'last30days'|'older'}
+   */
+  function resolveClosedIssueRecencyBucket(entry, nowMs = Date.now()) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new TypeError('CRITICAL: entry must be a non-null plain object.');
+    }
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+      throw new TypeError('CRITICAL: nowMs must be a finite number.');
+    }
+    const closedMs = resolveEntryClosedAtMsUi(entry);
+    if (closedMs === null) return 'older';
+    const nowDate = new Date(nowMs);
+    const y = nowDate.getFullYear();
+    const m = nowDate.getMonth();
+    const d = nowDate.getDate();
+    const startOfToday = new Date(y, m, d).getTime();
+    if (closedMs >= startOfToday) return 'today';
+    const startOfYesterday = new Date(y, m, d - 1).getTime();
+    if (closedMs >= startOfYesterday) return 'yesterday';
+    const startOf7DaysAgo = new Date(y, m, d - 7).getTime();
+    if (closedMs >= startOf7DaysAgo) return 'last7days';
+    const startOf30DaysAgo = new Date(y, m, d - 30).getTime();
+    if (closedMs >= startOf30DaysAgo) return 'last30days';
+    return 'older';
+  }
+
+  /**
+   * Sorts closed issues descending by `closedAt` and groups them into the 5 fixed recency subsections
+   * (`Today`, `Yesterday`, `Last 7 Days`, `Last 30 Days`, `Older`), omitting empty buckets (#161).
+   * @param {Array<object>} closedEntries
+   * @param {{ nowMs?: number }} [opts={}]
+   * @returns {{ hasGroups: boolean, groups: Array<{ sectionKey: string, title: string, items: Array<object> }> }}
+   */
+  function groupClosedIssuesByRecency(closedEntries, opts = {}) {
+    if (!Array.isArray(closedEntries)) {
+      throw new TypeError('CRITICAL: closedEntries must be an Array.');
+    }
+    if (opts !== undefined && (!opts || typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('CRITICAL: opts must be a plain object when provided.');
+    }
+    const nowMs = opts && opts.nowMs !== undefined ? opts.nowMs : Date.now();
+    if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+      throw new TypeError('CRITICAL: opts.nowMs must be a finite number when provided.');
+    }
+    const sorted = sortClosedIssuesDesc(closedEntries);
+    if (sorted.length === 0) {
+      return { hasGroups: false, groups: [] };
+    }
+    const buckets = new Map();
+    for (const def of ISSUE_CLOSED_RECENCY_GROUP_DEFS) {
+      buckets.set(def.key, []);
+    }
+    for (const entry of sorted) {
+      const key = resolveClosedIssueRecencyBucket(entry, nowMs);
+      buckets.get(key).push(entry);
+    }
+    const groups = [];
+    for (const def of ISSUE_CLOSED_RECENCY_GROUP_DEFS) {
       const items = buckets.get(def.key);
       if (items.length > 0) {
         groups.push({ sectionKey: def.sectionKey, title: def.title, items });
@@ -5323,9 +5441,8 @@
         ? orderedOpenEntries
         : orderedOpenEntries;
       const issueGrouping = groupOpenIssuesByMode(openEntries, issuesGroupBy, { nowMs: issuesNowMs });
-      const orderedClosedIssues = hasExplicitOrderBy
-        ? sortIssueEntriesByOrder(closedIssues, issuesOrderBy)
-        : closedIssues;
+      const orderedClosedIssues = sortClosedIssuesDesc(closedIssues);
+      const closedGrouping = groupClosedIssuesByRecency(orderedClosedIssues, { nowMs: issuesNowMs });
 
       const openEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
         ? (isSearchActive ? 'Searching GitHub issues…' : 'Loading GitHub issues…')
@@ -5380,6 +5497,7 @@
         totalCount: closedTotalCount,
         loadedCount: closedLoadedCount,
         pagination: closedPag ? { ...closedPag, shownCount: orderedClosedIssues.length, totalCount: closedTotalCount } : undefined,
+        subsections: closedGrouping.hasGroups ? closedGrouping.groups : undefined,
         isExpanded: completedExpanded,
         expandedIssues,
         pendingIssueNumbers,
@@ -6055,6 +6173,10 @@
     renderIssuesSortDrawer,
     sortIssueEntriesByOrder,
     groupOpenIssuesByMode,
+    resolveEntryClosedAtMsUi,
+    sortClosedIssuesDesc,
+    resolveClosedIssueRecencyBucket,
+    groupClosedIssuesByRecency,
     resolveInitialIssuesSectionState,
     persistIssuesSectionState,
     resolveInitialCollapsedIssueBundles,

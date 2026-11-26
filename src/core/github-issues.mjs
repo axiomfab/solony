@@ -96,7 +96,7 @@ const inflightSearch = new Map();
 let rateLimitedUntilMs = 0;
 
 function buildIssueListArgs(state, limit) {
-  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url,createdAt,updatedAt', '--limit', String(limit)];
+  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url,createdAt,updatedAt,closedAt', '--limit', String(limit)];
 }
 
 /**
@@ -137,6 +137,7 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        url',
   '        createdAt',
   '        updatedAt',
+  '        closedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -189,6 +190,7 @@ export const GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY = [
   '        url',
   '        createdAt',
   '        updatedAt',
+  '        closedAt',
   '        labels(first: 20) { nodes { name } }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
@@ -306,16 +308,26 @@ function resolveFetchLimits(options = {}) {
 
 function applyGraphqlOrderClause(queryStr, orderBy = null) {
   if (orderBy === 'oldest') {
-    return queryStr.replaceAll(
-      'orderBy: {field: UPDATED_AT, direction: DESC}',
-      'orderBy: {field: CREATED_AT, direction: ASC}'
-    );
+    return queryStr
+      .replace(
+        'openIssues: issues(states: [OPEN], first: $openFirst, orderBy: {field: UPDATED_AT, direction: DESC})',
+        'openIssues: issues(states: [OPEN], first: $openFirst, orderBy: {field: CREATED_AT, direction: ASC})'
+      )
+      .replace(
+        'openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC})',
+        'openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: CREATED_AT, direction: ASC})'
+      );
   }
   if (orderBy === 'newest') {
-    return queryStr.replaceAll(
-      'orderBy: {field: UPDATED_AT, direction: DESC}',
-      'orderBy: {field: CREATED_AT, direction: DESC}'
-    );
+    return queryStr
+      .replace(
+        'openIssues: issues(states: [OPEN], first: $openFirst, orderBy: {field: UPDATED_AT, direction: DESC})',
+        'openIssues: issues(states: [OPEN], first: $openFirst, orderBy: {field: CREATED_AT, direction: DESC})'
+      )
+      .replace(
+        'openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: UPDATED_AT, direction: DESC})',
+        'openIssues: issues(states: [OPEN], first: $first, after: $after, orderBy: {field: CREATED_AT, direction: DESC})'
+      );
   }
   return queryStr;
 }
@@ -453,6 +465,8 @@ function normalizeGraphQlIssueNode(node) {
   const createdAt = typeof createdAtRaw === 'string' && createdAtRaw.trim() ? createdAtRaw.trim() : null;
   const updatedAtRaw = node.updatedAt ?? node.updated_at ?? null;
   const updatedAt = typeof updatedAtRaw === 'string' && updatedAtRaw.trim() ? updatedAtRaw.trim() : null;
+  const closedAtRaw = node.closedAt ?? node.closed_at ?? null;
+  const closedAt = typeof closedAtRaw === 'string' && closedAtRaw.trim() ? closedAtRaw.trim() : null;
 
   return {
     number: node.number,
@@ -462,6 +476,7 @@ function normalizeGraphQlIssueNode(node) {
     url: node.url,
     createdAt,
     updatedAt,
+    closedAt,
     labels,
     parentIssueNumber,
     subIssues: subIssueNodes,
@@ -905,7 +920,9 @@ export function paginateGitHubIssues(issues, options = {}) {
   }
 
   const openList = topLevel.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
-  const closedList = topLevel.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
+  const closedList = topLevel
+    .filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED')
+    .sort(compareClosedIssuesDesc);
 
   const buildSectionSlice = (secName, list, secPage, useCursorOffset) => {
     const loadedCount = list.length;
@@ -1139,6 +1156,9 @@ function collectIssues(root, remoteInfo, livePayload) {
       for (const item of localData) {
         try {
           const cat = categorizeIssue(item);
+          if (cat.state === 'CLOSED' && !cat.closedAt && cat.updatedAt && item && item.closedAt === undefined && item.closed_at === undefined) {
+            cat.closedAt = cat.updatedAt;
+          }
           if (!seen.has(cat.number)) {
             if (!cat.url && remoteInfo) cat.url = `${remoteInfo.webUrl}/issues/${cat.number}`;
             results.push(cat);
@@ -1453,6 +1473,9 @@ function mergeLocalIssuesSnapshot(baseList, root, remoteInfo) {
   for (const item of localData) {
     try {
       const cat = categorizeIssue(item);
+      if (cat.state === 'CLOSED' && !cat.closedAt && cat.updatedAt && item && item.closedAt === undefined && item.closed_at === undefined) {
+        cat.closedAt = cat.updatedAt;
+      }
       const existing = byNumber.get(cat.number);
       if (!cat.url) {
         if (existing && existing.url) cat.url = existing.url;
@@ -2057,6 +2080,8 @@ function categorizeIssueAtDepth(issue, depth) {
   const createdAt = (typeof rawCreatedAt === 'string' && rawCreatedAt.trim()) ? rawCreatedAt.trim() : null;
   const rawUpdatedAt = issue.updatedAt !== undefined ? issue.updatedAt : issue.updated_at;
   const updatedAt = (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) ? rawUpdatedAt.trim() : null;
+  const rawClosedAt = issue.closedAt !== undefined ? issue.closedAt : issue.closed_at;
+  const closedAt = (typeof rawClosedAt === 'string' && rawClosedAt.trim()) ? rawClosedAt.trim() : null;
 
   return {
     number: rawNum,
@@ -2067,6 +2092,7 @@ function categorizeIssueAtDepth(issue, depth) {
     url,
     createdAt,
     updatedAt,
+    closedAt,
     labels: labelNames,
     displayLabels: parsedLabels.displayLabels,
     recommendedModel,
@@ -2184,10 +2210,54 @@ function validateIssueOrderByOption(rawOrderBy, fallback = DEFAULT_ISSUE_ORDER_B
 }
 
 /**
+ * Parses a closed issue's `closedAt` (or `closed_at`) ISO timestamp into epoch milliseconds,
+ * returning `null` when missing or invalid.
+ * @param {object} issue
+ * @returns {number|null}
+ */
+export function parseIssueClosedAtMs(issue) {
+  if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+    throw new TypeError('CRITICAL: issue must be a non-null plain object.');
+  }
+  const raw = issue.closedAt !== undefined ? issue.closedAt : issue.closed_at;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const ms = Date.parse(raw.trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Comparator that orders closed issues descending by `closedAt` (most recently closed first),
+ * placing issues with valid `closedAt` before issues without `closedAt`, and tie-breaking by
+ * issue `number` descending.
+ * @param {object} a
+ * @param {object} b
+ * @returns {number}
+ */
+export function compareClosedIssuesDesc(a, b) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    throw new TypeError('CRITICAL: a must be a non-null plain object.');
+  }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) {
+    throw new TypeError('CRITICAL: b must be a non-null plain object.');
+  }
+  const tsA = parseIssueClosedAtMs(a);
+  const tsB = parseIssueClosedAtMs(b);
+  if (tsA !== null && tsB !== null) {
+    if (tsA !== tsB) return tsB - tsA;
+    const numA = Number(a.number) || 0;
+    const numB = Number(b.number) || 0;
+    return numB - numA;
+  }
+  if (tsA !== null && tsB === null) return -1;
+  if (tsA === null && tsB !== null) return 1;
+  return 0;
+}
+
+/**
  * Returns a new shallow-copied array of GitHub issues sorted first by `groupBy` bucket
  * (for open issues: `'wave' | 'priority' | 'created' | 'none'`) and then by `orderBy`
- * (`'priority' | 'newest' | 'oldest' | 'number'`) within each group and across closed issues.
- * Always places open issues before closed issues.
+ * (`'priority' | 'newest' | 'oldest' | 'number'`) within each open group. Closed issues
+ * are always placed after open issues and sorted descending by `closedAt`.
  *
  * @param {Array<object>} issues
  * @param {{ groupBy?: 'wave'|'priority'|'created'|'none', orderBy?: 'priority'|'newest'|'oldest'|'number', nowMs?: number }} [options={}]
@@ -2244,6 +2314,7 @@ export function sortIssuesByGroupAndOrder(issues, options = {}) {
     const aClosed = String(a.state || 'OPEN').toUpperCase() === 'CLOSED';
     const bClosed = String(b.state || 'OPEN').toUpperCase() === 'CLOSED';
     if (aClosed !== bClosed) return aClosed ? 1 : -1;
+    if (aClosed && bClosed) return compareClosedIssuesDesc(a, b);
 
     if (!aClosed && !bClosed && groupBy !== 'none') {
       if (groupBy === 'wave') {
@@ -2628,11 +2699,13 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
   const fallbackUrl = remoteInfo ? `${remoteInfo.webUrl}/issues/${parsedNum}` : '';
   const resolvedReason = normalizeIssueStateReason(nextStateReason)
     || (nextState === 'CLOSED' ? 'COMPLETED' : 'REOPENED');
+  const nowIso = new Date().toISOString();
+  const nextClosedAt = nextState === 'CLOSED' ? nowIso : null;
 
   const updateIssueTree = (iss) => {
     if (!iss || typeof iss !== 'object') return iss;
     let updated = iss.number === parsedNum
-      ? { ...iss, state: nextState, stateReason: resolvedReason }
+      ? { ...iss, state: nextState, stateReason: resolvedReason, updatedAt: nowIso, closedAt: nextClosedAt }
       : iss;
     if (Array.isArray(updated.subIssues) && updated.subIssues.length > 0) {
       let subChanged = false;
@@ -2669,7 +2742,7 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
       return updateIssueTree(iss);
     });
     if (!found) {
-      nextList.push(categorizeIssue({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, url: fallbackUrl }));
+      nextList.push(categorizeIssue({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, updatedAt: nowIso, closedAt: nextClosedAt, url: fallbackUrl }));
       nextList.sort((a, b) => a.number - b.number);
     }
     cached.value = nextList;
@@ -2703,12 +2776,12 @@ function applyIssueStateCacheUpdate(root, parsedNum, nextState, nextStateReason 
         const num = typeof iss?.number === 'string' ? parseInt(iss.number.replace(/\D/g, ''), 10) : iss?.number;
         if (num === parsedNum) {
           foundLocal = true;
-          return { ...iss, state: nextState, stateReason: resolvedReason };
+          return { ...iss, state: nextState, stateReason: resolvedReason, updatedAt: nowIso, closedAt: nextClosedAt };
         }
         return iss;
       });
       if (!foundLocal) {
-        updatedLocal.push({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, ...(fallbackUrl ? { url: fallbackUrl } : {}) });
+        updatedLocal.push({ number: parsedNum, title: `#${parsedNum}`, state: nextState, stateReason: resolvedReason, updatedAt: nowIso, closedAt: nextClosedAt, ...(fallbackUrl ? { url: fallbackUrl } : {}) });
         updatedLocal.sort((a, b) => {
           const na = typeof a?.number === 'string' ? parseInt(a.number.replace(/\D/g, ''), 10) : Number(a?.number || 0);
           const nb = typeof b?.number === 'string' ? parseInt(b.number.replace(/\D/g, ''), 10) : Number(b?.number || 0);
@@ -3516,6 +3589,9 @@ function overlayKnownHierarchyAndLocalState(items, root, remoteInfo) {
       for (const item of localData) {
         try {
           const cat = categorizeIssue(item);
+          if (cat.state === 'CLOSED' && !cat.closedAt && cat.updatedAt && item && item.closedAt === undefined && item.closed_at === undefined) {
+            cat.closedAt = cat.updatedAt;
+          }
           localByNum.set(cat.number, cat);
         } catch { /* skip malformed */ }
       }
@@ -3534,6 +3610,9 @@ function overlayKnownHierarchyAndLocalState(items, root, remoteInfo) {
     }
     if (!next.updatedAt && cached && typeof cached.updatedAt === 'string' && cached.updatedAt) {
       next.updatedAt = cached.updatedAt;
+    }
+    if (!next.closedAt && cached && typeof cached.closedAt === 'string' && cached.closedAt) {
+      next.closedAt = cached.closedAt;
     }
     if (!next.parentIssueNumber && cached && Number.isInteger(cached.parentIssueNumber)) {
       next.parentIssueNumber = cached.parentIssueNumber;

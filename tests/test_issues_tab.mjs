@@ -62,7 +62,11 @@ const {
   renderIssuesWaveSubsection,
   renderIssuesSection,
   renderWorkspaceTabs,
-  renderWorkspaceTabPanel
+  renderWorkspaceTabPanel,
+  resolveEntryClosedAtMsUi,
+  sortClosedIssuesDesc,
+  resolveClosedIssueRecencyBucket,
+  groupClosedIssuesByRecency
 } = globalThis.SolonyCards;
 const {
   resolveModelIdForTag: uiResolveModelIdForTag,
@@ -664,7 +668,7 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.match(panelHtml, /data-issues-section="wave-1"/);
   assert.match(panelHtml, /data-issues-section="wave-2"/);
   assert.match(panelHtml, /data-toggle-issues-section="completed"[^>]*aria-expanded="false"/);
-  assert.match(panelHtml, /id="issues-list-completed" class="roadmap-list issues-list hidden"/);
+  assert.match(panelHtml, /id="issues-list-completed" class="roadmap-subsections issues-subsections hidden"/);
 
   // Model sparkle tooltips resolved from active worker / GitHub labels (`model:carbon` & `model:hydrogen-high`)
   assert.match(panelHtml, /Model: Gemini 4 Carbon \(Medium\)/);
@@ -1821,4 +1825,89 @@ test('renderIssuesLoadMoreButton & renderWorkspaceTabPanel pagination (#141) - H
     name: 'TypeError',
     message: /CRITICAL: opts\.shownCount must be a non-negative integer\./
   });
+});
+
+test('Closed issues descending closedAt sort & 5-bucket recency grouping (#161) - Happy Path & Failure Paths', () => {
+  // Reference local time: 2026-11-26 14:30:00 local time
+  const nowMs = new Date(2026, 10, 26, 14, 30, 0, 0).getTime();
+  const isoLocal = (y, m, d, hh = 12, mm = 0, ss = 0) => new Date(y, m - 1, d, hh, mm, ss, 0).toISOString();
+
+  const todayLate = { number: 201, title: 'Closed today late', state: 'CLOSED', type: 'bug', closedAt: isoLocal(2026, 11, 26, 13, 0), labels: ['bug'], displayLabels: ['bug'] };
+  const todayMidnight = { number: 202, title: 'Closed today 00:00', state: 'CLOSED', type: 'task', closedAt: isoLocal(2026, 11, 26, 0, 0), labels: [], displayLabels: [] };
+  const yesterdayLate = { number: 203, title: 'Closed yesterday 23:59', state: 'CLOSED', type: 'feature', closedAt: isoLocal(2026, 11, 25, 23, 59, 59), labels: [], displayLabels: [] };
+  const yesterdayMidnight = { number: 204, title: 'Closed yesterday 00:00', state: 'CLOSED', type: 'task', closedAt: isoLocal(2026, 11, 25, 0, 0), labels: [], displayLabels: [] };
+  const last7DaysEdge = { number: 205, title: 'Closed 7 days ago', state: 'CLOSED', type: 'task', closedAt: isoLocal(2026, 11, 19, 0, 0), labels: [], displayLabels: [] };
+  const last30DaysEdge = { number: 206, title: 'Closed 30 days ago', state: 'CLOSED', type: 'task', closedAt: isoLocal(2026, 10, 27, 0, 0), labels: [], displayLabels: [] };
+  const olderDated = { number: 207, title: 'Closed 31 days ago', state: 'CLOSED', type: 'task', closedAt: isoLocal(2026, 10, 26, 23, 59), labels: [], displayLabels: [] };
+  const olderMissing = { number: 208, title: 'Closed missing closedAt', state: 'CLOSED', type: 'bug', closedAt: null, labels: ['bug'], displayLabels: ['bug'] };
+
+  // 1. Exact boundary classification across all 5 buckets
+  assert.equal(resolveClosedIssueRecencyBucket(todayLate, nowMs), 'today');
+  assert.equal(resolveClosedIssueRecencyBucket(todayMidnight, nowMs), 'today');
+  assert.equal(resolveClosedIssueRecencyBucket(yesterdayLate, nowMs), 'yesterday');
+  assert.equal(resolveClosedIssueRecencyBucket(yesterdayMidnight, nowMs), 'yesterday');
+  assert.equal(resolveClosedIssueRecencyBucket(last7DaysEdge, nowMs), 'last7days');
+  assert.equal(resolveClosedIssueRecencyBucket(last30DaysEdge, nowMs), 'last30days');
+  assert.equal(resolveClosedIssueRecencyBucket(olderDated, nowMs), 'older');
+  assert.equal(resolveClosedIssueRecencyBucket(olderMissing, nowMs), 'older');
+
+  // 2. Descending sort places valid closedAt newest-first and missing closedAt last
+  const shuffled = [olderMissing, last30DaysEdge, todayMidnight, olderDated, todayLate, last7DaysEdge, yesterdayMidnight, yesterdayLate];
+  const sorted = sortClosedIssuesDesc(shuffled);
+  assert.deepEqual(sorted.map((i) => i.number), [201, 202, 203, 204, 205, 206, 207, 208]);
+
+  // 3. groupClosedIssuesByRecency groups all 5 buckets in fixed order and omits empty buckets
+  const allGrouped = groupClosedIssuesByRecency(shuffled, { nowMs });
+  assert.equal(allGrouped.hasGroups, true);
+  assert.deepEqual(allGrouped.groups.map((g) => g.title), ['Today', 'Yesterday', 'Last 7 Days', 'Last 30 Days', 'Older']);
+  assert.deepEqual(allGrouped.groups[0].items.map((i) => i.number), [201, 202]);
+  assert.deepEqual(allGrouped.groups[1].items.map((i) => i.number), [203, 204]);
+  assert.deepEqual(allGrouped.groups[2].items.map((i) => i.number), [205]);
+  assert.deepEqual(allGrouped.groups[3].items.map((i) => i.number), [206]);
+  assert.deepEqual(allGrouped.groups[4].items.map((i) => i.number), [207, 208]);
+
+  const partialGrouped = groupClosedIssuesByRecency([olderDated, todayLate], { nowMs });
+  assert.deepEqual(partialGrouped.groups.map((g) => g.title), ['Today', 'Older']);
+
+  // 4. renderWorkspaceTabPanel ignores Open section's orderBy/groupBy for Completed / Closed
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'Solony',
+        repoWebUrl: 'https://github.com/lukasiewycz/solony',
+        issues: [
+          { number: 1, title: 'Open P2', state: 'OPEN', type: 'task', priority: 'P2', labels: ['P2'], displayLabels: [] },
+          olderDated,
+          todayLate,
+          yesterdayLate
+        ]
+      },
+      atomicProjects: [],
+      scratchSessions: []
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesGroupBy: 'priority',
+      issuesOrderBy: 'number',
+      nowMs,
+      issuesSections: { openExpanded: true, completedExpanded: true }
+    }
+  );
+  const completedIdx = panelHtml.indexOf('data-issues-section="completed"');
+  const completedSlice = panelHtml.slice(completedIdx);
+  assert.match(completedSlice, /data-issues-section="closed-today"/);
+  assert.match(completedSlice, /data-issues-section="closed-yesterday"/);
+  assert.match(completedSlice, /data-issues-section="closed-older"/);
+  assert.doesNotMatch(completedSlice, /data-issues-section="closed-last-7-days"/);
+  assert.doesNotMatch(completedSlice, /data-issues-section="closed-last-30-days"/);
+  assert.ok(completedSlice.indexOf('#201') < completedSlice.indexOf('#203'));
+  assert.ok(completedSlice.indexOf('#203') < completedSlice.indexOf('#207'));
+
+  // 5. Failure Paths (strict input validation)
+  assert.throws(() => resolveEntryClosedAtMsUi(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => sortClosedIssuesDesc(/** @type {any} */ ('bad')), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => sortClosedIssuesDesc([/** @type {any} */ (null)]), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => resolveClosedIssueRecencyBucket(todayLate, Number.NaN), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => groupClosedIssuesByRecency([], { nowMs: /** @type {any} */ ('bad') }), { name: 'TypeError', message: /CRITICAL:/ });
 });

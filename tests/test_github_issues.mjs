@@ -15,8 +15,10 @@ import {
   MAX_ISSUES_PAGE_SIZE,
   assembleIssueHierarchy,
   categorizeIssue,
+  compareClosedIssuesDesc,
   getIssuePriorityRank,
   getIssueCreatedBucket,
+  parseIssueClosedAtMs,
   sortIssuesByGroupAndOrder,
   clearGitHubIssuesCache,
   closeGitHubIssue,
@@ -1849,4 +1851,70 @@ test('Server-side sort-before-slice groupBy / orderBy & createdAt extraction (#1
     clearGitHubIssuesCache();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Closed issues closedAt extraction, legacy cache fallback & descending sort (#161) - Happy Path & Failure Paths', async () => {
+  // 1. GraphQL queries include closedAt on closedIssues
+  assert.match(GH_GRAPHQL_ISSUES_QUERY, /closedIssues:[\s\S]*\bclosedAt\b/);
+  assert.match(GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY, /closedIssues:[\s\S]*\bclosedAt\b/);
+
+  // 2. categorizeIssue normalizes closedAt / closed_at and leaves null when absent
+  const catClosed = categorizeIssue({
+    number: 161,
+    title: 'Closed issue',
+    state: 'CLOSED',
+    closedAt: '2026-11-26T08:00:00Z',
+    updatedAt: '2026-11-26T08:00:00Z'
+  });
+  assert.equal(catClosed.closedAt, '2026-11-26T08:00:00Z');
+  const catSnake = categorizeIssue({
+    number: 162,
+    title: 'Closed REST issue',
+    state: 'closed',
+    closed_at: '2026-11-25T10:00:00Z'
+  });
+  assert.equal(catSnake.closedAt, '2026-11-25T10:00:00Z');
+  const catMissing = categorizeIssue({ number: 163, title: 'No closedAt', state: 'CLOSED' });
+  assert.equal(catMissing.closedAt, null);
+
+  // 3. parseIssueClosedAtMs & compareClosedIssuesDesc
+  assert.equal(parseIssueClosedAtMs(catClosed), Date.parse('2026-11-26T08:00:00Z'));
+  assert.equal(parseIssueClosedAtMs(catMissing), null);
+  assert.ok(compareClosedIssuesDesc(catClosed, catSnake) < 0);
+  assert.ok(compareClosedIssuesDesc(catSnake, catMissing) < 0);
+
+  // 4. sortIssuesByGroupAndOrder & paginateGitHubIssues always sort closed issues descending by closedAt
+  const mixed = [
+    categorizeIssue({ number: 10, title: 'Open 10', state: 'OPEN', labels: ['P2'] }),
+    categorizeIssue({ number: 20, title: 'Closed oldest', state: 'CLOSED', closedAt: '2026-11-01T10:00:00Z' }),
+    categorizeIssue({ number: 30, title: 'Closed newest', state: 'CLOSED', closedAt: '2026-11-26T10:00:00Z' }),
+    categorizeIssue({ number: 25, title: 'Closed middle', state: 'CLOSED', closedAt: '2026-11-20T10:00:00Z' }),
+    categorizeIssue({ number: 40, title: 'Closed missing', state: 'CLOSED' })
+  ];
+  const sorted = sortIssuesByGroupAndOrder(mixed, { groupBy: 'priority', orderBy: 'number' });
+  assert.deepEqual(sorted.map((i) => i.number), [10, 30, 25, 20, 40]);
+
+  const pagedClosed = paginateGitHubIssues(mixed, { section: 'closed', page: 1, pageSize: 10 });
+  assert.deepEqual(pagedClosed.items.map((i) => i.number), [30, 25, 20, 40]);
+
+  // 5. Legacy .solony/issues.json fallback to updatedAt when closedAt is absent
+  clearGitHubIssuesCache();
+  const dir = mkdtempSync(join(tmpdir(), 'solony-closed-legacy-161-'));
+  try {
+    mkdirSync(join(dir, '.solony'), { recursive: true });
+    writeFileSync(join(dir, '.solony', 'issues.json'), JSON.stringify([
+      { number: 99, title: 'Legacy closed', state: 'CLOSED', updatedAt: '2026-11-15T12:00:00Z' }
+    ]), 'utf8');
+    const fetched = fetchGitHubIssues(dir, { nonBlocking: true });
+    assert.equal(fetched.length, 1);
+    assert.equal(fetched[0].closedAt, '2026-11-15T12:00:00Z');
+  } finally {
+    clearGitHubIssuesCache();
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* Windows handle release */ }
+  }
+
+  // 6. Failure Paths 1 & 2 (strict input validation)
+  assert.throws(() => parseIssueClosedAtMs(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => compareClosedIssuesDesc(/** @type {any} */ ([]), catClosed), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => compareClosedIssuesDesc(catClosed, /** @type {any} */ ('bad')), { name: 'TypeError', message: /CRITICAL:/ });
 });
