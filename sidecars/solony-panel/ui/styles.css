@@ -2586,6 +2586,126 @@ a.inline-pill-link.is-closed,
   flex-shrink: 0;
 }
 
+.enroll-ws-suggestions-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.enroll-ws-suggestions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--font-size-small);
+  font-weight: 600;
+  color: var(--sol-text-secondary);
+}
+
+.enroll-ws-suggestions-count {
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--sol-radius-pill);
+  background: var(--sol-bg-muted);
+  border: 1px solid var(--sol-border-subtle);
+  color: var(--sol-text-muted);
+  font-size: var(--font-size-small);
+}
+
+.enroll-ws-suggestions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--sol-radius-md, 6px);
+  border: 1px solid var(--sol-border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.enroll-ws-suggestion-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--sol-radius-sm, 4px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.enroll-ws-suggestion-item:hover,
+.enroll-ws-suggestion-item:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: var(--sol-border);
+  outline: none;
+}
+
+.enroll-ws-suggestion-item.is-selected {
+  background: var(--sol-accent-soft);
+  border-color: var(--sol-accent-border);
+}
+
+.enroll-ws-suggestion-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.enroll-ws-suggestion-name {
+  font-size: var(--font-size-normal);
+  font-weight: 600;
+  color: var(--sol-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.enroll-ws-suggestion-path {
+  font-family: var(--editor-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: var(--font-size-small);
+  color: var(--sol-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.enroll-ws-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: var(--sol-radius-pill);
+  font-size: var(--font-size-small);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.enroll-ws-badge.is-solony {
+  background: var(--sol-accent-soft);
+  border: 1px solid var(--sol-accent-border);
+  color: var(--sol-accent);
+}
+
+.enroll-ws-badge.is-uninit {
+  background: var(--sol-bg-muted);
+  border: 1px solid var(--sol-border-subtle);
+  color: var(--sol-text-muted);
+}
+
+.enroll-ws-empty {
+  padding: 12px 10px;
+  text-align: center;
+  font-size: var(--font-size-small);
+  color: var(--sol-text-muted);
+}
+
 .modal-card.is-launching .form-group input,
 .modal-card.is-launching .form-group select,
 .modal-card.is-launching .form-group textarea,

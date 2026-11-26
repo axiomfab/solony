@@ -7,6 +7,7 @@ import {
   createLoadingProgressTracker,
   demoteSessionToScratch,
   detectWorkspaceMode,
+  discoverAntigravityWorkspaces,
   discoverAvailableModels,
   dismissArchiveWrapUpJob,
   dispatchMergeConflictResolutionAsync,
@@ -394,6 +395,12 @@ app.api('/api/init-program', (data) => {
   initProgram(canonicalRoot, { programId, name, objective });
   return getProgramPortfolioState(canonicalRoot);
 }, 'POST');
+
+app.api('/api/discover-workspaces', (data) => {
+  const wsPath = resolveTargetWorkspace(data);
+  const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  return discoverAntigravityWorkspaces(canonicalRoot);
+}, 'GET');
 
 app.api('/api/program-enroll-workspace', (data) => {
   if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.path !== 'string' || !data.path.trim()) {
