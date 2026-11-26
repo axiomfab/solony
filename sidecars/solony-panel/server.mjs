@@ -62,7 +62,9 @@ import {
   createPreparedLaunchRegistry,
   resolveHostTheme,
   formatInitialThemeBootScript,
-  writeJsonAtomic
+  writeJsonAtomic,
+  readUiPrefs,
+  updateUiPrefs
 } from '../../src/core/solony-core.mjs';
 
 export {
@@ -105,6 +107,17 @@ app.page('/ui/app.js', () => new Response(readLocal('ui/app.js'), { contentType:
 app.api('/ui/styles.css', () => new Response(readLocal('ui/styles.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
 app.api('/ui/tabs.css', () => new Response(readLocal('ui/tabs.css'), { contentType: 'text/css; charset=utf-8', headers: NO_CACHE_HEADERS }), 'GET');
 app.api('/api/theme', () => resolveHostTheme(), 'GET');
+app.api('/api/ui-prefs', () => readUiPrefs(), 'GET');
+app.api('/api/ui-prefs', (data) => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new TypeError('CRITICAL: Request body must be a non-null plain object.');
+  }
+  const patch = {};
+  if (data.global !== undefined) patch.global = data.global;
+  if (data.workspaceId !== undefined) patch.workspaceId = data.workspaceId;
+  if (data.workspace !== undefined) patch.workspace = data.workspace;
+  return updateUiPrefs(patch);
+}, 'POST');
 
 function resolveTargetWorkspace(data) {
   if (data && typeof data.workspacePath === 'string' && data.workspacePath.trim()) {
@@ -167,6 +180,7 @@ function buildStateSnapshot(wsPath, options = {}) {
       ...portfolio,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
+      uiPrefs: readUiPrefs(),
       hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
       hydrationDetails
     };
@@ -188,6 +202,7 @@ function buildStateSnapshot(wsPath, options = {}) {
       ...board,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
+      uiPrefs: readUiPrefs(),
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree,
       hydrating: Boolean(board.hydrating || modelCatalog.hydrating),
@@ -273,6 +288,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       ...portfolio,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
+      uiPrefs: readUiPrefs(),
       hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
       hydrationDetails
     };
@@ -327,6 +343,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       ...board,
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
+      uiPrefs: readUiPrefs(),
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree,
       hydrating: Boolean(board.hydrating || modelCatalog.hydrating),

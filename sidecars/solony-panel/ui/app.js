@@ -1,7 +1,10 @@
 (function () {
   const storageRef = typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
   let currentState = null;
-  let activeTab = 'issues';
+  let hasHydratedUiPrefs = false;
+  let activeTab = typeof window.SolonyCards.resolveInitialActiveTab === 'function'
+    ? window.SolonyCards.resolveInitialActiveTab(storageRef)
+    : 'issues';
   let scratchExpanded = window.SolonyCards.resolveInitialScratchExpanded(storageRef);
   let hideIdleWorkspaces = typeof window.SolonyCards.resolveInitialHideIdleWorkspaces === 'function'
     ? window.SolonyCards.resolveInitialHideIdleWorkspaces(storageRef)
@@ -82,7 +85,7 @@
   const archiveActionErrors = new Map();
   const commitMessageDrafts = new Map();
 
-  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, persistWorkersSortMode, persistIssuesSortMode, resolveInitialIssuesGroupOrder, persistIssuesGroupOrder, DEFAULT_ISSUES_GROUP_BY, DEFAULT_ISSUES_ORDER_BY, persistIssuesSectionState, resolveInitialCollapsedIssueBundles, persistCollapsedIssueBundles, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
+  const { escapeHtml, renderWorkspaceTabs, renderWorkspaceTabPanel, renderProgramPortfolioPanel, renderSessionCard, isSessionResolvingMergeConflict, hasActiveArchiveWrapUpInState, persistScratchExpanded, persistHideIdleWorkspaces, persistWorkspaceCollapseState, persistMinimizedCardIds, syncMinimizedCardIdsFromState, resolveInitialActiveTab, persistActiveTab, hydrateUiPrefsIntoStorage, resolveInitialWorkersSortMode, persistWorkersSortMode, resolveInitialIssuesSortMode, persistIssuesSortMode, resolveInitialIssuesGroupOrder, persistIssuesGroupOrder, DEFAULT_ISSUES_GROUP_BY, DEFAULT_ISSUES_ORDER_BY, resolveInitialIssuesSectionState, persistIssuesSectionState, resolveInitialCollapsedIssueBundles, persistCollapsedIssueBundles, persistIssuesViewState, resolveInitialIssuesViewState, resolveWorkspaceIssueViews, resolveActiveIssueViewId, dismissOverflowMenus, adjustGitDropdownPlacement, renderStartupLoadingView, renderHydrationStatusBadge, computeWorkerIssuesOverlaySignature } = window.SolonyCards;
   const { closeModal, promptEditSession, promptLaunchWorkerSession, promptArchiveSession, promptEnrollWorkspace, promptWorkspaceSettings, promptSaveIssueView, resolveWorkspaceLaunchTarget } = window.SolonyModals;
   const { destroySortables, initWorkspaceDragAndDrop, initProgramDragAndDrop } = window.SolonyDragDrop;
   const { reconcileWorkersBoard, reconcileProgramPortfolioBoard, reconcileIssuesPanel, shouldPollNow, syncBlinkPhase } = window.SolonyReconciler || {};
@@ -147,10 +150,49 @@
     issuesTabState.inFlightPromise = null;
   }
 
+  function hydrateFromBackendUiPrefs(uiPrefs, wsId = null) {
+    if (!uiPrefs || typeof uiPrefs !== 'object' || typeof hydrateUiPrefsIntoStorage !== 'function') return;
+    const resolved = hydrateUiPrefsIntoStorage(storageRef, uiPrefs, wsId);
+    scratchExpanded = resolved.scratchExpanded;
+    hideIdleWorkspaces = resolved.hideIdleWorkspaces;
+    collapsedWorkspaceIds.clear();
+    resolved.collapsedWorkspaceIds.forEach((id) => collapsedWorkspaceIds.add(id));
+    expandedIdleWorkspaceIds.clear();
+    resolved.expandedIdleWorkspaceIds.forEach((id) => expandedIdleWorkspaceIds.add(id));
+    minimizedCardIds.clear();
+    resolved.minimizedCardIds.forEach((id) => minimizedCardIds.add(id));
+    activeTab = resolved.activeTab;
+    workersSortMode = resolved.workersSortMode;
+    issuesSortMode = resolved.issuesSortMode;
+    issuesGroupOrder = resolved.issuesGroupOrder;
+    issuesSectionState = resolved.issuesSectionState;
+    issuesViewState = resolved.issuesViewState;
+    issuesSearchDraft = issuesViewState.query || '';
+    collapsedIssueBundles = resolved.collapsedIssueBundles;
+    if (wsId) loadedIssuesViewWorkspaceId = wsId;
+  }
+
+  function syncUiPrefsToBackend(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    apiCall('/api/ui-prefs', 'POST', patch).catch(() => {});
+  }
+
   function syncWorkspaceSavedViewSelection(ws) {
     const wsId = typeof ws?.workspaceId === 'string' ? ws.workspaceId.trim() : '';
     if (wsId && wsId !== loadedIssuesViewWorkspaceId) {
       loadedIssuesViewWorkspaceId = wsId;
+      if (typeof resolveInitialActiveTab === 'function') {
+        activeTab = resolveInitialActiveTab(storageRef, wsId);
+      }
+      if (typeof resolveInitialWorkersSortMode === 'function') {
+        workersSortMode = resolveInitialWorkersSortMode(storageRef, wsId);
+      }
+      if (typeof resolveInitialIssuesSortMode === 'function') {
+        issuesSortMode = resolveInitialIssuesSortMode(storageRef, wsId);
+      }
+      if (typeof resolveInitialIssuesSectionState === 'function') {
+        issuesSectionState = resolveInitialIssuesSectionState(storageRef, wsId);
+      }
       if (typeof resolveInitialIssuesViewState === 'function') {
         issuesViewState = resolveInitialIssuesViewState(storageRef, wsId);
         issuesSearchDraft = issuesViewState.query || '';
@@ -663,6 +705,10 @@
         if (countProjectsForIssue(nextState, issNum) > prevCount) pendingIssueNumbers.delete(issNum);
       }
       currentState = nextState;
+      if (!hasHydratedUiPrefs && nextState && nextState.uiPrefs && typeof nextState.uiPrefs === 'object') {
+        hydrateFromBackendUiPrefs(nextState.uiPrefs, nextState.workspace?.workspaceId || null);
+        hasHydratedUiPrefs = true;
+      }
       if (typeof syncMinimizedCardIdsFromState === 'function') {
         syncMinimizedCardIdsFromState(currentState, minimizedCardIds, pendingMinimizeIds);
       }
@@ -970,6 +1016,7 @@
             hideIdleWorkspaces = typeof persistHideIdleWorkspaces === 'function'
               ? persistHideIdleWorkspaces(storageRef, !hideIdleWorkspaces)
               : !hideIdleWorkspaces;
+            syncUiPrefsToBackend({ global: { hideIdleWorkspaces } });
             render();
           };
         }
@@ -1213,9 +1260,14 @@
         apiCall,
         onManualReorder: () => {
           if (workersSortMode !== 'manual') {
+            const wsId = currentState?.workspace?.workspaceId || null;
             workersSortMode = typeof persistWorkersSortMode === 'function'
-              ? persistWorkersSortMode(storageRef, 'manual', currentState?.workspace?.workspaceId)
+              ? persistWorkersSortMode(storageRef, 'manual', wsId)
               : 'manual';
+            syncUiPrefsToBackend({
+              global: { workersSortMode },
+              ...(wsId ? { workspaceId: wsId, workspace: { workersSortMode } } : {})
+            });
             const sortEl = document.getElementById('select-workers-sort');
             if (sortEl) sortEl.value = 'manual';
           }
@@ -1238,9 +1290,14 @@
     if (sortSelect) {
       sortSelect.onchange = (e) => {
         const nextMode = e.target.value;
+        const wsId = currentState?.workspace?.workspaceId || null;
         workersSortMode = typeof persistWorkersSortMode === 'function'
-          ? persistWorkersSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
+          ? persistWorkersSortMode(storageRef, nextMode, wsId)
           : nextMode;
+        syncUiPrefsToBackend({
+          global: { workersSortMode },
+          ...(wsId ? { workspaceId: wsId, workspace: { workersSortMode } } : {})
+        });
         render();
       };
     }
@@ -1249,9 +1306,14 @@
     if (issuesSortSelect) {
       issuesSortSelect.onchange = (e) => {
         const nextMode = e.target.value;
+        const wsId = currentState?.workspace?.workspaceId || null;
         issuesSortMode = typeof persistIssuesSortMode === 'function'
-          ? persistIssuesSortMode(storageRef, nextMode, currentState?.workspace?.workspaceId)
+          ? persistIssuesSortMode(storageRef, nextMode, wsId)
           : nextMode;
+        syncUiPrefsToBackend({
+          global: { issuesSortMode },
+          ...(wsId ? { workspaceId: wsId, workspace: { issuesSortMode } } : {})
+        });
         if (currentState?.workspace?.issuesDecoupled && issuesTabState.loaded) {
           syncIssuesTabIfNeeded(currentState, { force: true });
         } else {
@@ -1302,6 +1364,10 @@
       issuesGroupOrder = typeof persistIssuesGroupOrder === 'function'
         ? persistIssuesGroupOrder(storageRef, nextState, wsId)
         : nextState;
+      syncUiPrefsToBackend({
+        global: { issuesGroupOrder },
+        ...(wsId ? { workspaceId: wsId, workspace: { issuesGroupOrder } } : {})
+      });
       issuesTabState.openPage = 1;
       issuesTabState.closedPage = 1;
       issuesTabState.openNextCursor = null;
@@ -1376,6 +1442,10 @@
       issuesViewState = typeof persistIssuesViewState === 'function'
         ? persistIssuesViewState(storageRef, { viewId: nextViewId || 'all', query: cleanQ }, wsId)
         : { viewId: nextViewId || 'all', query: cleanQ };
+      syncUiPrefsToBackend({
+        global: { issuesViewState },
+        ...(wsId ? { workspaceId: wsId, workspace: { issuesViewState } } : {})
+      });
       issuesTabState.openPage = 1;
       issuesTabState.closedPage = 1;
       isSearchingIssues = Boolean(cleanQ);
@@ -1535,7 +1605,14 @@
       tabBtn.onclick = () => {
         const targetTab = tabBtn.getAttribute('data-tab');
         if ((targetTab === 'issues' || targetTab === 'workers') && targetTab !== activeTab) {
-          activeTab = targetTab;
+          const wsId = currentState?.workspace?.workspaceId || null;
+          activeTab = typeof persistActiveTab === 'function'
+            ? persistActiveTab(storageRef, targetTab, wsId)
+            : targetTab;
+          syncUiPrefsToBackend({
+            global: { activeTab },
+            ...(wsId ? { workspaceId: wsId, workspace: { activeTab } } : {})
+          });
           openGitDropdownId = null;
           openOverflowMenuId = null;
           if (activeTab === 'issues') {
@@ -1563,6 +1640,7 @@
         hideIdleWorkspaces = typeof persistHideIdleWorkspaces === 'function'
           ? persistHideIdleWorkspaces(storageRef, !hideIdleWorkspaces)
           : !hideIdleWorkspaces;
+        syncUiPrefsToBackend({ global: { hideIdleWorkspaces } });
         render();
       };
     }
@@ -1589,6 +1667,12 @@
             expandedIdleWorkspaceIds
           });
         }
+        syncUiPrefsToBackend({
+          global: {
+            collapsedWorkspaceIds: Array.from(collapsedWorkspaceIds),
+            expandedIdleWorkspaceIds: Array.from(expandedIdleWorkspaceIds)
+          }
+        });
         render();
       };
     });
@@ -1648,6 +1732,7 @@
         if (typeof persistMinimizedCardIds === 'function') {
           persistMinimizedCardIds(storageRef, minimizedCardIds);
         }
+        syncUiPrefsToBackend({ global: { minimizedCardIds: Array.from(minimizedCardIds) } });
         openOverflowMenuId = null;
         if (typeof dismissOverflowMenus === 'function') {
           dismissOverflowMenus(document);
@@ -1761,6 +1846,7 @@
     if (toggleScratch) {
       toggleScratch.onclick = () => {
         scratchExpanded = persistScratchExpanded(storageRef, !scratchExpanded);
+        syncUiPrefsToBackend({ global: { scratchExpanded } });
         render();
       };
     }
@@ -1834,10 +1920,15 @@
       if (typeof resolveIssueFocusPlan === 'function') {
         const plan = resolveIssueFocusPlan(targetNums, issuesList, issuesSectionState);
         if (plan.sectionStateChanged) {
+          const wsId = currentState?.workspace?.workspaceId || null;
           issuesSectionState = { openExpanded: plan.openExpanded, completedExpanded: plan.completedExpanded };
           if (typeof persistIssuesSectionState === 'function') {
-            issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, currentState?.workspace?.workspaceId);
+            issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, wsId);
           }
+          syncUiPrefsToBackend({
+            global: { issuesSectionState },
+            ...(wsId ? { workspaceId: wsId, workspace: { issuesSectionState } } : {})
+          });
         }
         for (const parentNum of plan.parentIssueNumbersToExpand) {
           expandedIssues.add(parentNum);
@@ -2418,9 +2509,14 @@
         } else {
           return;
         }
+        const wsId = currentState?.workspace?.workspaceId || null;
         if (typeof persistIssuesSectionState === 'function') {
-          issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, currentState?.workspace?.workspaceId);
+          issuesSectionState = persistIssuesSectionState(storageRef, issuesSectionState, wsId);
         }
+        syncUiPrefsToBackend({
+          global: { issuesSectionState },
+          ...(wsId ? { workspaceId: wsId, workspace: { issuesSectionState } } : {})
+        });
         render();
       };
     });
@@ -2447,13 +2543,19 @@
         const willCollapse = !collapsedIssueBundles.has(slug);
         if (willCollapse) collapsedIssueBundles.add(slug);
         else collapsedIssueBundles.delete(slug);
+        const wsId = currentState?.workspace?.workspaceId || null;
         if (typeof persistCollapsedIssueBundles === 'function') {
           collapsedIssueBundles = persistCollapsedIssueBundles(
             storageRef,
             collapsedIssueBundles,
-            currentState?.workspace?.workspaceId
+            wsId
           );
         }
+        const bundlesArr = Array.from(collapsedIssueBundles);
+        syncUiPrefsToBackend({
+          global: { collapsedIssueBundles: bundlesArr },
+          ...(wsId ? { workspaceId: wsId, workspace: { collapsedIssueBundles: bundlesArr } } : {})
+        });
         const groupEl = btn.closest('[data-issue-bundle-group]');
         if (groupEl) {
           groupEl.classList.toggle('is-collapsed', willCollapse);
