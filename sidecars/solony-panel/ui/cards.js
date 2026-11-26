@@ -5525,7 +5525,7 @@
           <div>
             <div class="section-header">
               <div>
-                <h4 class="section-title">${isSearchActive ? `Matching Issues (${headerTotalCount})` : `Issues (${headerTotalCount})`}</h4>
+                ${isSearchActive ? `<h4 class="section-title">Matching Issues (${headerTotalCount})</h4>` : ''}
                 ${repoHintHtml}
               </div>
               <div class="header-actions-row issues-header-actions">
