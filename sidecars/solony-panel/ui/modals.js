@@ -2034,8 +2034,63 @@
   }
 
   /**
+   * Builds the filterable HTML list of discovered Antigravity workspace suggestions.
+   * @param {Array<{ path: string, name?: string, hasSolonyConfig?: boolean }>} workspaces
+   * @param {{ filterText?: string, selectedPath?: string, loading?: boolean }} [options={}]
+   * @returns {string}
+   */
+  function buildEnrollWorkspaceSuggestionsHtml(workspaces, options = {}) {
+    if (!Array.isArray(workspaces)) {
+      throw new TypeError('CRITICAL: workspaces must be an array.');
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('CRITICAL: options must be a non-null plain object.');
+    }
+
+    if (options.loading === true) {
+      return '<div class="enroll-ws-empty">Scanning Antigravity workspaces…</div>';
+    }
+    if (workspaces.length === 0) {
+      return '<div class="enroll-ws-empty">No additional Antigravity workspaces found.</div>';
+    }
+
+    const esc = escapeAttrHtml;
+    const filter = typeof options.filterText === 'string' ? options.filterText.trim().toLowerCase() : '';
+    const selectedNorm = typeof options.selectedPath === 'string' ? options.selectedPath.trim().replace(/\\/g, '/').toLowerCase() : '';
+
+    const filtered = filter
+      ? workspaces.filter((ws) => {
+          if (!ws || typeof ws !== 'object') return false;
+          const p = String(ws.path || '').toLowerCase();
+          const n = String(ws.name || '').toLowerCase();
+          return p.includes(filter) || n.includes(filter);
+        })
+      : workspaces.filter((ws) => ws && typeof ws === 'object' && typeof ws.path === 'string' && ws.path.trim());
+
+    if (filtered.length === 0) {
+      return '<div class="enroll-ws-empty">No matching discovered workspaces.</div>';
+    }
+
+    return filtered.map((ws) => {
+      const wsPath = String(ws.path || '').trim();
+      const wsName = typeof ws.name === 'string' && ws.name.trim() ? ws.name.trim() : wsPath;
+      const hasSolony = Boolean(ws.hasSolonyConfig);
+      const isSelected = Boolean(selectedNorm && wsPath.replace(/\\/g, '/').toLowerCase() === selectedNorm);
+      return `
+        <button type="button" class="enroll-ws-suggestion-item${isSelected ? ' is-selected' : ''}" data-ws-path="${esc(wsPath)}" title="${esc(wsPath)}" role="option" aria-selected="${isSelected ? 'true' : 'false'}">
+          <span class="enroll-ws-suggestion-main">
+            <span class="enroll-ws-suggestion-name">${esc(wsName)}</span>
+            <span class="enroll-ws-suggestion-path">${esc(wsPath)}</span>
+          </span>
+          <span class="enroll-ws-badge ${hasSolony ? 'is-solony' : 'is-uninit'}">${hasSolony ? 'Solony' : 'Uninitialized'}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  /**
    * Builds the HTML form for enrolling an existing Solony workspace into Program HQ.
-   * @param {{ defaultPath?: string, defaultPriority?: string, errorMessage?: string }} [params={}]
+   * @param {{ defaultPath?: string, defaultPriority?: string, errorMessage?: string, discoveredWorkspaces?: Array, loading?: boolean, deferDiscovery?: boolean }} [params={}]
    * @returns {string}
    */
   function buildEnrollWorkspaceForm(params = {}) {
@@ -2045,22 +2100,43 @@
     if (params.defaultPath !== undefined && typeof params.defaultPath !== 'string') {
       throw new TypeError('CRITICAL: params.defaultPath must be a string when provided.');
     }
+    if (params.discoveredWorkspaces !== undefined && !Array.isArray(params.discoveredWorkspaces)) {
+      throw new TypeError('CRITICAL: params.discoveredWorkspaces must be an array when provided.');
+    }
 
-    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const esc = escapeAttrHtml;
     const defaultPath = typeof params.defaultPath === 'string' ? params.defaultPath.trim() : '';
     const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim()
       ? params.errorMessage.trim()
       : '';
+    const discovered = Array.isArray(params.discoveredWorkspaces) ? params.discoveredWorkspaces : [];
+    const isLoading = params.loading === true || (!Array.isArray(params.discoveredWorkspaces) && params.deferDiscovery === true);
 
     const errorHtml = errorMessage
       ? `<div class="git-dropdown-error" id="enroll-ws-error" role="alert" style="margin-bottom:10px">${esc(errorMessage)}</div>`
       : `<div class="git-dropdown-error hidden" id="enroll-ws-error" role="alert" style="margin-bottom:10px"></div>`;
 
+    const suggestionsHtml = buildEnrollWorkspaceSuggestionsHtml(discovered, {
+      filterText: defaultPath,
+      selectedPath: defaultPath,
+      loading: isLoading
+    });
+    const countLabel = isLoading ? '…' : String(discovered.length);
+
     return `
       ${errorHtml}
       <div class="form-group">
         <label>Workspace Directory Path</label>
-        <input id="inp-prog-ws-path" value="${esc(defaultPath)}" placeholder="C:/Users/you/projects/my-workspace" />
+        <input id="inp-prog-ws-path" value="${esc(defaultPath)}" placeholder="C:/Users/you/projects/my-workspace" autocomplete="off" />
+      </div>
+      <div class="enroll-ws-suggestions-section" id="enroll-ws-suggestions-section">
+        <div class="enroll-ws-suggestions-header">
+          <span>Discovered Antigravity Workspaces</span>
+          <span class="enroll-ws-suggestions-count" id="enroll-ws-suggestions-count">${countLabel}</span>
+        </div>
+        <div class="enroll-ws-suggestions-list" id="enroll-ws-suggestions" role="listbox" aria-label="Discovered Antigravity Workspaces">
+          ${suggestionsHtml}
+        </div>
       </div>
     `;
   }
@@ -2080,7 +2156,17 @@
       throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
     }
 
-    return openModal(doc, 'Add Solony Workspace', buildEnrollWorkspaceForm(ctx.defaults || {}), async () => {
+    const hasPreset = Array.isArray(ctx.discoveredWorkspaces) || Array.isArray(ctx.defaults?.discoveredWorkspaces);
+    const initialList = Array.isArray(ctx.discoveredWorkspaces)
+      ? ctx.discoveredWorkspaces
+      : (Array.isArray(ctx.defaults?.discoveredWorkspaces) ? ctx.defaults.discoveredWorkspaces : undefined);
+
+    const formParams = {
+      ...(ctx.defaults || {}),
+      ...(initialList ? { discoveredWorkspaces: initialList } : { deferDiscovery: true })
+    };
+
+    const confirmAction = openModal(doc, 'Add Solony Workspace', buildEnrollWorkspaceForm(formParams), async () => {
       const pathEl = doc.getElementById('inp-prog-ws-path');
       const errEl = doc.getElementById('enroll-ws-error');
       const rawPath = pathEl && typeof pathEl.value === 'string' ? pathEl.value.trim() : '';
@@ -2108,6 +2194,73 @@
         }
       }
     });
+
+    const pathEl = doc.getElementById('inp-prog-ws-path');
+    const suggestionsEl = doc.getElementById('enroll-ws-suggestions');
+    const countEl = doc.getElementById('enroll-ws-suggestions-count');
+    let discoveredList = Array.isArray(initialList) ? initialList : [];
+    let isLoading = !hasPreset;
+
+    const renderSuggestions = () => {
+      if (!suggestionsEl) return;
+      const currentVal = pathEl && typeof pathEl.value === 'string' ? pathEl.value : '';
+      suggestionsEl.innerHTML = buildEnrollWorkspaceSuggestionsHtml(discoveredList, {
+        filterText: currentVal,
+        selectedPath: currentVal,
+        loading: isLoading
+      });
+      if (countEl) {
+        countEl.textContent = isLoading ? '…' : String(discoveredList.length);
+      }
+      if (typeof suggestionsEl.querySelectorAll === 'function') {
+        suggestionsEl.querySelectorAll('.enroll-ws-suggestion-item').forEach((btn) => {
+          btn.onclick = () => {
+            const wsPath = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-ws-path') : '';
+            if (!wsPath) return;
+            if (pathEl) {
+              pathEl.value = wsPath;
+              if (typeof pathEl.focus === 'function') pathEl.focus();
+            }
+            const errEl = doc.getElementById('enroll-ws-error');
+            if (errEl && errEl.classList && typeof errEl.classList.add === 'function') {
+              errEl.classList.add('hidden');
+            }
+            renderSuggestions();
+          };
+        });
+      }
+    };
+
+    if (pathEl && typeof pathEl === 'object') {
+      if (typeof pathEl.addEventListener === 'function') {
+        pathEl.addEventListener('input', () => renderSuggestions());
+      } else {
+        pathEl.oninput = () => renderSuggestions();
+      }
+    }
+
+    if (hasPreset) {
+      renderSuggestions();
+    } else if (suggestionsEl) {
+      Promise.resolve()
+        .then(() => apiCall('/api/discover-workspaces', 'GET'))
+        .then((res) => {
+          isLoading = false;
+          discoveredList = (res && Array.isArray(res.workspaces)) ? res.workspaces : [];
+          if (doc.getElementById('enroll-ws-suggestions') === suggestionsEl) {
+            renderSuggestions();
+          }
+        })
+        .catch(() => {
+          isLoading = false;
+          discoveredList = [];
+          if (doc.getElementById('enroll-ws-suggestions') === suggestionsEl) {
+            renderSuggestions();
+          }
+        });
+    }
+
+    return confirmAction;
   }
 
   /**
@@ -2383,6 +2536,7 @@
     buildClientArchiveWrapUpPlan,
     extractArchiveErrorMessage,
     buildArchiveSessionForm,
+    buildEnrollWorkspaceSuggestionsHtml,
     buildEnrollWorkspaceForm,
     buildWorkspaceSettingsForm,
     buildSaveIssueViewForm,

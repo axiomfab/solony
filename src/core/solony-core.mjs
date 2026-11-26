@@ -170,6 +170,14 @@ export {
 } from './portfolio-aggregator.mjs';
 
 export {
+  resolveAntigravityStoragePath,
+  parseWorkspaceUriToPath,
+  extractStorageWorkspaceUris,
+  isExcludedDiscoveryPath,
+  discoverAntigravityWorkspaces
+} from './workspace-discovery.mjs';
+
+export {
   LOADING_PHASES,
   createLoadingProgressTracker,
   scheduleHydrationTask,
