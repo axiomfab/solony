@@ -3274,7 +3274,8 @@ test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/w
   const selectMatch = html.match(/<select id="inp-lw-branch-strategy">[\s\S]*?<\/select>/);
   assert.ok(selectMatch);
   assert.doesNotMatch(selectMatch[0], /\.solony\/worktrees\//);
-  assert.match(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code>feat\/worker-title<\/code>[\s\S]*?<code>\.solony\/worktrees\/worker-title<\/code>/);
+  assert.match(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code title="\.solony\/worktrees\/worker-title">feat\/worker-title<\/code>/);
+  assert.doesNotMatch(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code>\.solony\/worktrees\/worker-title<\/code>/);
   assert.match(html, /id="launch-worker-error"/);
   assert.match(html, /<option value="gemini-pro-orchestrator-argon">Orchestrator \(Argon\)<\/option>/);
 

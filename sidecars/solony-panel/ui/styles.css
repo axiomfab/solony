@@ -2541,13 +2541,14 @@ a.inline-pill-link.is-closed,
 .lw-branch-preview {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 5px;
   margin-top: 5px;
   font-size: var(--font-size-small);
   color: var(--sol-text-secondary);
   line-height: 1.35;
   min-width: 0;
+  white-space: nowrap;
 }
 
 .lw-branch-preview code {
@@ -2558,6 +2559,7 @@ a.inline-pill-link.is-closed,
   border: 1px solid var(--sol-border-subtle);
   border-radius: var(--sol-radius-sm);
   padding: 1px 5px;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
