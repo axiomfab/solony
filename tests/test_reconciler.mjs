@@ -133,7 +133,7 @@ test('reconcileCardGrid - Failure Path 1 & 2: invalid grid element or items thro
 test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids and updates scratch title count when present', () => {
   const activeGrid = createMockElement('div', { id: 'active-board-grid' });
   const scratchGrid = createMockElement('div', { id: 'scratch-tray-grid' });
-  const scratchTitle = { textContent: 'Scratch Tray (3)' };
+  const scratchTitle = { textContent: 'Untracked (3)' };
   const mockDoc = {
     getElementById: (id) => {
       if (id === 'active-board-grid') return activeGrid;
@@ -162,7 +162,7 @@ test('reconcileWorkersBoard - Happy Path: reconciles active and scratch grids an
   assert.equal(activeGrid.children[1].getAttribute('data-session-id'), 'a2');
   assert.equal(scratchGrid.children.length, 1);
   assert.equal(scratchGrid.children[0].getAttribute('data-session-id'), 's1');
-  assert.equal(scratchTitle.textContent, 'Scratch Tray (1)');
+  assert.equal(scratchTitle.textContent, 'Untracked (1)');
 });
 
 test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing renderers throw TypeError', () => {
@@ -183,7 +183,7 @@ test('reconcileWorkersBoard - Failure Path 1 & 2: invalid doc or missing rendere
 test('reconcileWorkersBoard (R6 / #28) - Happy Path: reconciles active and scratch cards according to sortMode', () => {
   const activeGrid = createMockElement('div', { id: 'active-board-grid' });
   const scratchGrid = createMockElement('div', { id: 'scratch-tray-grid' });
-  const scratchTitle = { textContent: 'Scratch Tray (0)' };
+  const scratchTitle = { textContent: 'Untracked (0)' };
   const mockDoc = {
     getElementById: (id) => {
       if (id === 'active-board-grid') return activeGrid;

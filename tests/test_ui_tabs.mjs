@@ -928,7 +928,7 @@ test('Collapse Scratch Tray by default (R14 / #13) - Happy Path: defaults scratc
     activeTab: 'workers',
     scratchExpanded: resolveInitialScratchExpanded(mockStorage)
   });
-  assert.match(collapsedHtml, /<h4 id="scratch-tray-title" class="section-title">Scratch Tray \(2\)<\/h4>/);
+  assert.match(collapsedHtml, /<h4 id="scratch-tray-title" class="section-title">Untracked \(2\)<\/h4>/);
   assert.match(collapsedHtml, /<button class="btn btn-ghost" id="btn-toggle-scratch">Show<\/button>/);
   assert.doesNotMatch(collapsedHtml, /id="scratch-tray-grid"/);
   assert.doesNotMatch(collapsedHtml, /Hidden scratch session/);
@@ -3014,7 +3014,7 @@ test('R10.3 & R10.4 (#35, #36) Status-Matched Card Borders, Green Active Pulse &
   };
   const activeGrid = makeNode('div', { id: 'active-board-grid' });
   const scratchGrid = makeNode('div', { id: 'scratch-tray-grid' });
-  const scratchTitle = { textContent: 'Scratch Tray (0)' };
+  const scratchTitle = { textContent: 'Untracked (0)' };
   const doc = {
     getElementById: (id) => (id === 'active-board-grid' ? activeGrid : (id === 'scratch-tray-grid' ? scratchGrid : (id === 'scratch-tray-title' ? scratchTitle : null)))
   };
@@ -4225,7 +4225,7 @@ test('R22 (#52) Native Antigravity header and tab bar styling preserves DOM hook
 
   // Required DOM hooks preserved
   assert.match(indexHtml, /id="header-title"/);
-  assert.match(indexHtml, /id="mode-badge"/);
+  assert.doesNotMatch(indexHtml, /id="mode-badge"/);
   assert.match(indexHtml, /id="btn-refresh"/);
   // Glowing brand-dot removed
   assert.doesNotMatch(indexHtml, /brand-dot/);
@@ -7352,4 +7352,40 @@ test('UI Bug (#155): suppresses redundant native title tooltips on hover-opened 
 
   const wsOpenHtml = renderProgramPortfolioPanel(portfolioState, { openOverflowMenuId: 'ws:ws-155' });
   assert.doesNotMatch(wsOpenHtml, /data-overflow-toggle="ws:ws-155"[^>]*title=/);
+});
+
+test('Bundle UI Polish (#156, #157, #158, #159) - Happy Path: renames tab title to Solony, removes mode badge, centers empty-state hint, and renames Scratch Tray to Untracked', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const panelDir = path.resolve('sidecars/solony-panel');
+  const uiDir = path.join(panelDir, 'ui');
+
+  // #156: Sidecar tab title & display_name renamed from 'Solony Board' to 'Solony'
+  const sidecarJson = JSON.parse(fs.readFileSync(path.join(panelDir, 'sidecar.json'), 'utf8'));
+  assert.equal(sidecarJson.display_name, 'Solony');
+  assert.equal(sidecarJson.ui_config.display_name, 'Solony');
+  assert.equal(sidecarJson.ui_config.views[0].title, 'Solony');
+  const indexHtml = fs.readFileSync(path.join(uiDir, 'index.html'), 'utf8');
+  assert.match(indexHtml, /<title>Solony<\/title>/);
+  assert.doesNotMatch(indexHtml, /Solony Board/);
+
+  // #157: Unnecessary WORKSPACE and 'N WORKSPACES • M ACTIVE WORKERS' header badges removed
+  assert.doesNotMatch(indexHtml, /id="mode-badge"/);
+  const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+  assert.doesNotMatch(appJs, /getElementById\('mode-badge'\)/);
+  assert.doesNotMatch(appJs, /Active Worker/);
+
+  // #158: Empty-state text centered across full container width
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  assert.match(stylesCss, /\.card-grid:empty,\s*\.card-grid\.is-masonry:empty\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
+  assert.match(stylesCss, /\.card-grid:empty::after\s*\{[^}]*width:\s*100%;[^}]*text-align:\s*center;/);
+
+  // #159: 'Scratch Tray' section label renamed to 'Untracked'
+  const workersHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', roadmap: [] },
+    atomicProjects: [],
+    scratchSessions: [{ conversationId: 'scr-1', summary: 'One untracked' }]
+  }, { activeTab: 'workers', scratchExpanded: false });
+  assert.match(workersHtml, /<h4 id="scratch-tray-title" class="section-title">Untracked \(1\)<\/h4>/);
+  assert.doesNotMatch(workersHtml, /Scratch Tray/);
 });
