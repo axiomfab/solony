@@ -376,7 +376,7 @@ app.api('/api/workspace-config', (data) => {
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
   const patch = {};
-  for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews']) {
+  for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']) {
     if (data[key] !== undefined) patch[key] = data[key];
   }
   updateWorkspaceConfig(canonicalRoot, patch);

@@ -57,6 +57,11 @@ export const TOOLS = Object.freeze([
         name: { type: 'string', description: 'Updated workspace display name.' },
         description: { type: 'string', description: 'Updated workspace description.' },
         enabled: { type: 'boolean', description: 'Whether Solony hooks are enabled for this workspace.' },
+        defaultBranchStrategy: {
+          type: ['string', 'null'],
+          enum: ['isolated_worktree', 'current_branch', null],
+          description: 'Default branch & worktree strategy for new worker launches ("isolated_worktree" or "current_branch", or null to reset to "isolated_worktree").'
+        },
         linear: {
           type: ['object', 'null'],
           description: 'Optional Linear project binding ({ team?, project?, githubSync? }), or null to remove binding.',
