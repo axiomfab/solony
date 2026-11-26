@@ -661,7 +661,7 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   });
 
   assert.match(panelHtml, /id="tab-panel-issues"/);
-  assert.match(panelHtml, /Issues \(3\)/);
+  assert.doesNotMatch(panelHtml, /<h4 class="section-title">/);
   assert.match(panelHtml, /lukasiewycz\/solony/);
   // Open / In Progress is expanded with Wave 1 & Wave 2 subsections; Completed / Closed is collapsed
   assert.match(panelHtml, /data-toggle-issues-section="open"[^>]*aria-expanded="true"/);
@@ -946,7 +946,7 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
     issuesSortMode: 'wave',
     issuesSections: { openExpanded: true, completedExpanded: true }
   });
-  assert.match(bundleHtml, /Issues \(4\)/);
+  assert.doesNotMatch(bundleHtml, /<h4 class="section-title">/);
   assert.match(bundleHtml, /<span class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(3\)<\/span>/);
   assert.match(bundleHtml, /data-issue-bundle-group="when-ui"/);
   assert.match(bundleHtml, /bundle:when-ui/);
@@ -1758,7 +1758,7 @@ test('renderIssuesSection & renderWorkspaceTabPanel (#139) - shows capped (loade
     },
     { activeTab: 'issues', scratchExpanded: false }
   );
-  assert.match(tabHtml, /<h4 class="section-title">Issues \(251\)<\/h4>/);
+  assert.doesNotMatch(tabHtml, /<h4 class="section-title">/);
   assert.match(tabHtml, /Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(1\)<\/span>/);
   assert.match(tabHtml, /Completed \/ Closed<\/span>\s*<span class="roadmap-section-count" title="Showing 1 most recent of 250 total">\(1 of 250\)<\/span>/);
 });
@@ -1812,7 +1812,7 @@ test('renderIssuesLoadMoreButton & renderWorkspaceTabPanel pagination (#141) - H
       issuesSections: { openExpanded: true, completedExpanded: true }
     }
   );
-  assert.match(pagedTabHtml, /<h4 class="section-title">Issues \(532\)<\/h4>/);
+  assert.doesNotMatch(pagedTabHtml, /<h4 class="section-title">/);
   assert.match(pagedTabHtml, /Load more \(showing 1 of 412\)/);
   assert.match(pagedTabHtml, /Load more \(showing 1 of 120\)/);
 

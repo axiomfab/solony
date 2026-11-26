@@ -2658,7 +2658,8 @@ test('Workspace & Workers Board Header Ergonomics & Verbosity Reduction (#27 / R
     { workspace: { name: 'Solony', issues: [] }, clusters: [], atomicProjects: [], scratchSessions: [] },
     { activeTab: 'issues', scratchExpanded: false }
   );
-  assert.match(issuesPanel, /<h4 class="section-title">Issues \(0\)<\/h4>/);
+  assert.doesNotMatch(issuesPanel, /<h4 class="section-title">/);
+  assert.match(issuesPanel, /class="section-hint"/);
   assert.match(issuesPanel, /id="issues-list-open" class="roadmap-empty-text issues-empty-text">No open or in-progress issues<\/div>/);
 });
 
@@ -6530,6 +6531,28 @@ test('Server-side GitHub Search Bar & Saved Views UI (#140) - Happy Path & Failu
   assert.match(panelHtml, /data-issue-row-number="1"/);
   assert.match(panelHtml, /data-issue-row-number="2"/);
   assert.doesNotMatch(panelHtml, /data-issue-row-number="3"/);
+
+  // 3b. Default (unfiltered) Issues tab omits redundant 'Issues (N)' subheader and keeps repoHintHtml (#163)
+  const defaultPanelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        name: 'Solony',
+        repoWebUrl: 'https://github.com/lukasiewycz/solony',
+        issues: uiIssues
+      },
+      atomicProjects: [],
+      scratchSessions: []
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesSearchQuery: '',
+      isSearchingIssues: false
+    }
+  );
+  assert.doesNotMatch(defaultPanelHtml, /<h4 class="section-title">/);
+  assert.doesNotMatch(defaultPanelHtml, /Issues \(\d+\)/);
+  assert.match(defaultPanelHtml, /class="section-hint issue-repo-link"[^>]*>lukasiewycz\/solony<\/a>/);
 
   // 4. Save Issue View modal form & submission
   const saveFormHtml = buildSaveIssueViewForm({ query: 'is:open priority <= P1', name: 'Top Priority' });

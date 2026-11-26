@@ -500,8 +500,28 @@
     if (typeof existingPanel.querySelector === 'function' && typeof freshPanel.querySelector === 'function') {
       const existingTitle = existingPanel.querySelector('.section-title');
       const freshTitle = freshPanel.querySelector('.section-title');
-      if (existingTitle && freshTitle && existingTitle.textContent !== freshTitle.textContent) {
-        existingTitle.textContent = freshTitle.textContent;
+      if (existingTitle && freshTitle) {
+        if (existingTitle.textContent !== freshTitle.textContent) {
+          existingTitle.textContent = freshTitle.textContent;
+        }
+      } else if (existingTitle && !freshTitle) {
+        if (existingTitle.parentNode && typeof existingTitle.parentNode.removeChild === 'function') {
+          existingTitle.parentNode.removeChild(existingTitle);
+        }
+      } else if (!existingTitle && freshTitle) {
+        const existingSectionHeader = existingPanel.querySelector('.section-header');
+        const existingLeft = existingSectionHeader && existingSectionHeader.firstElementChild;
+        if (existingLeft && typeof existingLeft.insertBefore === 'function') {
+          const titleEl = typeof freshTitle.cloneNode === 'function'
+            ? freshTitle.cloneNode(true)
+            : (() => {
+                const h = doc.createElement('h4');
+                h.className = 'section-title';
+                h.textContent = freshTitle.textContent;
+                return h;
+              })();
+          existingLeft.insertBefore(titleEl, existingLeft.firstChild || null);
+        }
       }
       const existingRefresh = existingPanel.querySelector('#btn-refresh-issues');
       const freshRefresh = freshPanel.querySelector('#btn-refresh-issues');
