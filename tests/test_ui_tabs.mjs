@@ -8225,5 +8225,99 @@ test('renderWorkspaceTabPanel (#189) - Linear sub-issues with parentIssueKey do 
   assert.match(html, /class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(2\)<\/span>/);
 });
 
+test('enrichIssueForUiIfNeeded & Issues tab (#191): Linear issue AXI-30 links active worker and renders progress ring instead of +', () => {
+  const linearIssue = {
+    key: 'AXI-30',
+    identifier: 'AXI-30',
+    number: null,
+    provider: 'linear',
+    title: 'Linear task with active worker',
+    state: 'OPEN',
+    url: 'https://linear.app/acme/issue/AXI-30',
+    labels: ['bug']
+  };
+  const githubIssue30 = {
+    number: 30,
+    title: 'GitHub issue 30',
+    state: 'OPEN',
+    labels: []
+  };
+  const linearWorker = {
+    conversationId: 'conv-axi-30',
+    title: '[AXI-30] Linear task with active worker',
+    issues: ['AXI-30'],
+    isWorking: true,
+    progress: { percent: 65, status: 'IN_PROGRESS', source: 'AGENT_MCP' }
+  };
+  const lowerWorker = {
+    conversationId: 'conv-axi-30-lower',
+    title: 'Lowercase ref',
+    issue: 'axi-30',
+    isWorking: false,
+    progress: { percent: 35, status: 'IN_PROGRESS' }
+  };
+
+  // Direct enrichment matches AXI-30 case-insensitively and does not cross-match GitHub #30
+  const enrichedLinear = globalThis.SolonyCards.enrichIssueForUiIfNeeded(linearIssue, [linearWorker, lowerWorker]);
+  assert.equal(enrichedLinear.linkedCount, 2);
+  assert.equal(enrichedLinear.activeAtomicProjects.length, 2);
+  assert.equal(enrichedLinear.effectiveStatus, 'IN_PROGRESS');
+  assert.equal(enrichedLinear.isWorking, true);
+  assert.equal(enrichedLinear.progress.percent, 50);
+
+  const enrichedGh30 = globalThis.SolonyCards.enrichIssueForUiIfNeeded(githubIssue30, [linearWorker]);
+  assert.equal(enrichedGh30.linkedCount, 0);
+  assert.equal(enrichedGh30.activeAtomicProjects.length, 0);
+  assert.equal(enrichedGh30.effectiveStatus, 'OPEN');
+
+  // Issues tab renders active worker progress ring on AXI-30 (not + launch button)
+  const html = renderWorkspaceTabPanel({
+    mode: 'WORKSPACE',
+    workspace: {
+      workspaceId: 'ws-linear-191',
+      name: 'Linear WS',
+      canonicalRoot: '/tmp/ws-linear-191',
+      issueTracker: 'linear',
+      issues: [linearIssue]
+    },
+    atomicProjects: [linearWorker],
+    scratchSessions: [],
+    availableModels: []
+  }, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'none'
+  });
+
+  assert.match(html, /data-issue-row-key="AXI-30"/);
+  assert.match(html, /active-worker-btn/);
+  assert.match(html, /issue-progress-ring/);
+  assert.match(html, /data-focus-worker="conv-axi-30"/);
+  assert.match(html, /title="65%"/);
+  assert.doesNotMatch(html, /data-new-sess-issue="AXI-30"/);
+
+  // preserveIssueEnrichment preserves Linear enrichment across fresh issue reloads
+  const preserved = globalThis.SolonyChipPopovers.applyFreshIssuesToState(
+    {
+      mode: 'WORKSPACE',
+      workspace: {
+        workspaceId: 'ws-linear-191',
+        issues: [enrichedLinear]
+      }
+    },
+    null,
+    [{ ...linearIssue }]
+  );
+  assert.equal(preserved, true);
+
+  // resolveRecommendedExecutionModeForIssues resolves mode for Linear AXI-30
+  const mode = globalThis.SolonyModals.resolveRecommendedExecutionModeForIssues(
+    [{ key: 'AXI-30', number: null, executionMode: 'plan' }],
+    ['AXI-30']
+  );
+  assert.equal(mode, 'plan');
+});
+
+
 
 

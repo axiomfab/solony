@@ -422,12 +422,19 @@
       if (!currentState || currentState.mode !== 'WORKSPACE' || (currentState.canonicalRoot || '').trim() !== wsRoot) return;
       const incoming = Array.isArray(resp?.items) ? resp.items : [];
       const targetList = isClosed ? issuesTabState.closedItems : issuesTabState.openItems;
-      const seenNums = new Set(targetList.map((i) => Number(i?.number)).filter((n) => Number.isInteger(n) && n > 0));
+      const seenIds = new Set(targetList.map((i) => {
+        const idInfo = typeof resolveIssueIdentityUi === 'function' ? resolveIssueIdentityUi(i) : null;
+        if (idInfo && idInfo.key) return idInfo.key;
+        const n = Number(i?.number);
+        return (Number.isInteger(n) && n > 0) ? `#${n}` : null;
+      }).filter(Boolean));
       const merged = [...targetList];
       for (const item of incoming) {
+        const idInfo = typeof resolveIssueIdentityUi === 'function' ? resolveIssueIdentityUi(item) : null;
         const num = Number(item?.number);
-        if (Number.isInteger(num) && num > 0 && seenNums.has(num)) continue;
-        if (Number.isInteger(num) && num > 0) seenNums.add(num);
+        const itemId = (idInfo && idInfo.key) ? idInfo.key : ((Number.isInteger(num) && num > 0) ? `#${num}` : null);
+        if (itemId && seenIds.has(itemId)) continue;
+        if (itemId) seenIds.add(itemId);
         merged.push(item);
       }
       if (isClosed) {
@@ -551,9 +558,17 @@
     if (!state) return 0;
     const parsed = parseIssueAttrId(issueKeyOrNum);
     if (!parsed) return 0;
-    const ref = parsed.key;
+    const ref = parsed.key.toUpperCase();
     const all = state.atomicProjects || [];
-    return all.filter((s) => (Array.isArray(s.issues) && s.issues.includes(ref)) || s.issue === ref).length;
+    return all.filter((s) => {
+      if (!s || typeof s !== 'object') return false;
+      const refs = Array.isArray(s.issues) ? [...s.issues] : [];
+      if (s.issue !== undefined && s.issue !== null) refs.push(s.issue);
+      return refs.some((r) => {
+        const p = parseIssueAttrId(r);
+        return p ? p.key.toUpperCase() === ref : String(r).trim().toUpperCase() === ref;
+      });
+    }).length;
   }
 
   function countOpenWorkspaceIssues(ws) {

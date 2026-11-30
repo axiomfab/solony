@@ -4871,7 +4871,8 @@
     if (atomicProjects !== null && atomicProjects !== undefined && !Array.isArray(atomicProjects)) {
       throw new TypeError('CRITICAL: atomicProjects must be an Array, null, or undefined.');
     }
-    const num = Number(iss.number);
+    const issueIdInfo = resolveIssueIdentityUi(iss);
+    const targetKey = issueIdInfo ? issueIdInfo.key.toUpperCase() : null;
     const hasLiveAtomics = Array.isArray(atomicProjects);
     const hasSubArray = Array.isArray(iss.subIssues) && iss.subIssues.length > 0;
     const enrichedSubs = (depth < 8 && hasSubArray)
@@ -4885,11 +4886,12 @@
     }
 
     const matchesIssue = (proj) => {
-      if (!proj || typeof proj !== 'object' || Array.isArray(proj) || !Number.isInteger(num) || num <= 0) return false;
+      if (!proj || typeof proj !== 'object' || Array.isArray(proj) || !targetKey) return false;
       const refs = resolveSessionIssues(proj);
       return refs.some((r) => {
-        const m = String(r).match(/(?:^|\/issues\/|#|\bGH-|\bissue-)(\d+)\b/i);
-        return m ? parseInt(m[1], 10) === num : false;
+        const parsedRef = parseIssueRefCardsUi(r);
+        if (parsedRef) return parsedRef.key.toUpperCase() === targetKey;
+        return String(r).trim().toUpperCase() === targetKey;
       });
     };
     const linkedAtomics = hasLiveAtomics
