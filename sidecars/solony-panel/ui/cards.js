@@ -5925,11 +5925,18 @@
       const issuesPagination = (viewOpts.issuesPagination && typeof viewOpts.issuesPagination === 'object' && !Array.isArray(viewOpts.issuesPagination))
         ? viewOpts.issuesPagination
         : null;
+      const isLinearTracker = typeof ws.issueTracker === 'string' && ws.issueTracker.trim().toLowerCase() === 'linear';
+      const linearTeam = typeof ws.linear?.team === 'string' ? ws.linear.team.trim() : '';
+      const linearProject = typeof ws.linear?.project === 'string' ? ws.linear.project.trim() : '';
+      const linearTarget = [linearTeam, linearProject].filter(Boolean).join(' / ');
+      const linearHintText = linearTarget ? `Linear · ${linearTarget}` : 'Linear · Unbound';
       const repoWebUrl = typeof ws.repoWebUrl === 'string' && ws.repoWebUrl.trim() ? ws.repoWebUrl.trim().replace(/\/+$/, '') : '';
       const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
-      const repoHintHtml = repoWebUrl
-        ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
-        : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`;
+      const repoHintHtml = isLinearTracker
+        ? `<span class="section-hint issue-linear-label" title="Linear Issue Tracker">${escapeHtml(linearHintText)}</span>`
+        : (repoWebUrl
+            ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
+            : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`);
 
       const rawOpenIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
       const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
@@ -5979,8 +5986,14 @@
       const closedGrouping = groupClosedIssuesByRecency(orderedClosedIssues, { nowMs: issuesNowMs });
 
       const openEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
-        ? (isSearchActive ? 'Searching GitHub issues…' : 'Loading GitHub issues…')
-        : (isSearchActive ? 'No open issues match this search or view' : 'No open or in-progress issues');
+        ? (isSearchActive
+            ? (isLinearTracker ? 'Searching Linear issues…' : 'Searching GitHub issues…')
+            : (isLinearTracker ? 'Loading Linear issues…' : 'Loading GitHub issues…'))
+        : (isSearchActive
+            ? 'No open issues match this search or view'
+            : (isLinearTracker && !linearTarget
+                ? 'Linear tracker is active — bind a Linear Team or Project in Settings → Integrations to load issues.'
+                : 'No open or in-progress issues'));
       const closedEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
         ? (isSearchActive ? 'Searching closed issues…' : 'Loading closed issues…')
         : (isSearchActive ? 'No closed issues match this search or view' : 'No closed issues');

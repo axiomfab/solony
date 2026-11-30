@@ -290,6 +290,7 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
       description: 'Updated',
       defaultBranchStrategy: 'isolated_worktree',
       milestoneSource: 'auto',
+      issueTracker: 'github',
       linear: { team: 'ENG', project: 'Solony', githubSync: true }
     }
   });

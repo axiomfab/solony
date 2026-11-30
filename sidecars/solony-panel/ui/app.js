@@ -1092,6 +1092,7 @@
           if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
             const prevMilestoneSource = currentState.workspace.milestoneSource || 'auto';
             const prevEffectiveMilestoneSource = currentState.workspace.effectiveMilestoneSource || null;
+            const prevIssueTracker = currentState.workspace.issueTracker || 'github';
             const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
             activeModalAction = promptWorkspaceSettings({
               doc: document,
@@ -1104,9 +1105,12 @@
                 onModalStateCompleted(nextState);
                 const nextMilestoneSource = nextState?.workspace?.milestoneSource || 'auto';
                 const nextEffectiveMilestoneSource = nextState?.workspace?.effectiveMilestoneSource || null;
+                const nextIssueTracker = nextState?.workspace?.issueTracker || 'github';
                 if (
                   issuesTabState.loaded &&
-                  (prevMilestoneSource !== nextMilestoneSource || prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource)
+                  (prevMilestoneSource !== nextMilestoneSource ||
+                    prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource ||
+                    prevIssueTracker !== nextIssueTracker)
                 ) {
                   syncIssuesTabIfNeeded(currentState, { force: true });
                 }
