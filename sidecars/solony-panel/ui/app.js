@@ -1050,7 +1050,7 @@
           <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
         `;
-        const openSettings = () => {
+        const openSettings = (targetTab = 'workspace') => {
           if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
             const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
             activeModalAction = promptWorkspaceSettings({
@@ -1058,15 +1058,16 @@
               workspace: currentState.workspace,
               linearCredentials: currentState.linearCredentials || null,
               loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
+              activeTab: targetTab === 'integrations' ? 'integrations' : 'workspace',
               apiCall,
               onCompleted: onModalStateCompleted
             });
           }
         };
         const settingsBtn = document.getElementById('btn-workspace-settings');
-        if (settingsBtn) settingsBtn.onclick = openSettings;
+        if (settingsBtn) settingsBtn.onclick = () => openSettings('workspace');
         const linearBtn = document.getElementById('btn-linear-binding');
-        if (linearBtn) linearBtn.onclick = openSettings;
+        if (linearBtn) linearBtn.onclick = () => openSettings('integrations');
         const syncBtn = document.getElementById('btn-refresh');
         if (syncBtn) syncBtn.onclick = () => refresh(false);
       } else if (document.getElementById('btn-top-enroll-workspace') || document.getElementById('btn-workspace-settings')) {

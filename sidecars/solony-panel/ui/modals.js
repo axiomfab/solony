@@ -2447,9 +2447,9 @@
 
   /**
    * Builds the HTML form for editing workspace metadata, Linear project binding,
-   * and plugin-wide settings across Workspace and Plugin tabs (#171).
+   * and plugin-wide credentials across Workspace and Integrations tabs (#174).
    * @param {object} workspace
-   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'plugin' }} [options={}]
+   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'integrations' }} [options={}]
    * @returns {string}
    */
   function buildWorkspaceSettingsForm(workspace, options = {}) {
@@ -2463,11 +2463,11 @@
       throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
     }
     const activeTab = (options && options.activeTab !== undefined) ? options.activeTab : 'workspace';
-    if (activeTab !== 'workspace' && activeTab !== 'plugin') {
-      throw new TypeError('CRITICAL: options.activeTab must be "workspace" or "plugin".');
+    if (activeTab !== 'workspace' && activeTab !== 'integrations') {
+      throw new TypeError('CRITICAL: options.activeTab must be "workspace" or "integrations".');
     }
     const isWorkspaceTab = activeTab === 'workspace';
-    const isPluginTab = activeTab === 'plugin';
+    const isIntegrationsTab = activeTab === 'integrations';
 
     const linear = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear))
       ? workspace.linear
@@ -2515,7 +2515,7 @@
       <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
       <div class="settings-tabs" role="tablist" aria-label="Settings sections">
         <button type="button" class="tab-btn settings-tab-btn${isWorkspaceTab ? ' active' : ''}" id="tab-settings-workspace" role="tab" aria-selected="${isWorkspaceTab ? 'true' : 'false'}" aria-controls="panel-settings-workspace" data-settings-tab="workspace">Workspace</button>
-        <button type="button" class="tab-btn settings-tab-btn${isPluginTab ? ' active' : ''}" id="tab-settings-plugin" role="tab" aria-selected="${isPluginTab ? 'true' : 'false'}" aria-controls="panel-settings-plugin" data-settings-tab="plugin">Plugin</button>
+        <button type="button" class="tab-btn settings-tab-btn${isIntegrationsTab ? ' active' : ''}" id="tab-settings-integrations" role="tab" aria-selected="${isIntegrationsTab ? 'true' : 'false'}" aria-controls="panel-settings-integrations" data-settings-tab="integrations">Integrations</button>
       </div>
       <div id="panel-settings-workspace" class="settings-tab-panel${isWorkspaceTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-workspace"${isWorkspaceTab ? '' : ' hidden'}>
         <div class="form-group">
@@ -2536,27 +2536,8 @@
             Preselected for new worker launches and one-click issue launches in this workspace.
           </div>
         </div>
-        <div class="modal-section" style="margin-top:12px">
-          <div class="modal-section-header">
-            <span class="modal-section-title">Linear Integration (Optional)</span>
-            <span class="badge badge-wip" title="Work in Progress">WIP</span>
-          </div>
-          <div class="modal-wip-note">
-            Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
-          </div>
-          <div id="ws-linear-binding-fields">
-            ${linearFieldsHtml}
-          </div>
-          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
-            <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
-            <span>Two-way Linear ↔ GitHub issue sync is active</span>
-          </label>
-          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-            Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
-          </div>
-        </div>
       </div>
-      <div id="panel-settings-plugin" class="settings-tab-panel${isPluginTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-plugin"${isPluginTab ? '' : ' hidden'}>
+      <div id="panel-settings-integrations" class="settings-tab-panel${isIntegrationsTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-integrations"${isIntegrationsTab ? '' : ' hidden'}>
         <div class="modal-section">
           <div class="modal-section-header">
             <span class="modal-section-title">Plugin-Wide Credentials</span>
@@ -2573,26 +2554,45 @@
             </div>
           </div>
         </div>
+        <div class="modal-section" style="margin-top:12px">
+          <div class="modal-section-header">
+            <span class="modal-section-title">Workspace Linear Binding (Optional)</span>
+            <span class="badge badge-wip" title="Work in Progress">WIP</span>
+          </div>
+          <div class="modal-wip-note">
+            Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
+          </div>
+          <div id="ws-linear-binding-fields">
+            ${linearFieldsHtml}
+          </div>
+          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
+            <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
+            <span>Two-way Linear ↔ GitHub issue sync is active</span>
+          </label>
+          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+            Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
+          </div>
+        </div>
       </div>
     `;
   }
 
   /**
-   * Switches the active tab inside the Settings modal between 'workspace' and 'plugin'.
+   * Switches the active tab inside the Settings modal between 'workspace' and 'integrations'.
    * @param {Document} doc
-   * @param {'workspace'|'plugin'} tab
+   * @param {'workspace'|'integrations'} tab
    */
   function setWorkspaceSettingsTab(doc, tab) {
     assertDocument(doc);
-    if (tab !== 'workspace' && tab !== 'plugin') {
-      throw new TypeError('CRITICAL: tab must be "workspace" or "plugin".');
+    if (tab !== 'workspace' && tab !== 'integrations') {
+      throw new TypeError('CRITICAL: tab must be "workspace" or "integrations".');
     }
 
     const isWorkspace = tab === 'workspace';
     const wsTabEl = doc.getElementById('tab-settings-workspace');
-    const pluginTabEl = doc.getElementById('tab-settings-plugin');
+    const integrationsTabEl = doc.getElementById('tab-settings-integrations');
     const wsPanelEl = doc.getElementById('panel-settings-workspace');
-    const pluginPanelEl = doc.getElementById('panel-settings-plugin');
+    const integrationsPanelEl = doc.getElementById('panel-settings-integrations');
 
     const syncTabBtn = (el, active) => {
       if (!el) return;
@@ -2629,9 +2629,9 @@
     };
 
     syncTabBtn(wsTabEl, isWorkspace);
-    syncTabBtn(pluginTabEl, !isWorkspace);
+    syncTabBtn(integrationsTabEl, !isWorkspace);
     syncPanel(wsPanelEl, isWorkspace);
-    syncPanel(pluginPanelEl, !isWorkspace);
+    syncPanel(integrationsPanelEl, !isWorkspace);
   }
 
   /**
@@ -2728,9 +2728,9 @@
     if (tabWsEl) {
       tabWsEl.onclick = () => setWorkspaceSettingsTab(doc, 'workspace');
     }
-    const tabPluginEl = doc.getElementById('tab-settings-plugin');
-    if (tabPluginEl) {
-      tabPluginEl.onclick = () => setWorkspaceSettingsTab(doc, 'plugin');
+    const tabIntegrationsEl = doc.getElementById('tab-settings-integrations');
+    if (tabIntegrationsEl) {
+      tabIntegrationsEl.onclick = () => setWorkspaceSettingsTab(doc, 'integrations');
     }
 
     const wireLinearTeamChangeHandler = () => {
