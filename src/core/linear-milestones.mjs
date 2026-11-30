@@ -29,14 +29,6 @@ query SolonyLinearProjects($after: String) {
           name
         }
       }
-      projectMilestones(first: 100) {
-        nodes {
-          id
-          name
-          sortOrder
-          targetDate
-        }
-      }
     }
     pageInfo {
       hasNextPage
@@ -50,6 +42,14 @@ const LINEAR_PROJECT_ISSUES_QUERY = `
 query SolonyLinearProjectIssues($projectId: String!, $after: String) {
   project(id: $projectId) {
     id
+    projectMilestones(first: 100) {
+      nodes {
+        id
+        name
+        sortOrder
+        targetDate
+      }
+    }
     issues(first: 100, after: $after) {
       nodes {
         id
@@ -479,7 +479,29 @@ export async function executeLinearGraphQl(apiKey, query, variables = {}, option
 
     if (!res || !res.ok) {
       const status = res?.status ?? 'unknown';
-      throw new Error(`Linear GraphQL request failed with HTTP ${status}.`);
+      let detail = '';
+      if (res && typeof res.json === 'function') {
+        try {
+          const errPayload = await res.json();
+          if (isPlainObject(errPayload) && Array.isArray(errPayload.errors) && errPayload.errors.length > 0) {
+            const firstErr = errPayload.errors[0];
+            const msg = typeof firstErr?.message === 'string' && firstErr.message.trim()
+              ? firstErr.message.trim()
+              : '';
+            const userMsg = typeof firstErr?.extensions?.userPresentableMessage === 'string' && firstErr.extensions.userPresentableMessage.trim()
+              ? firstErr.extensions.userPresentableMessage.trim()
+              : '';
+            detail = msg && userMsg && userMsg !== msg ? `${msg}: ${userMsg}` : (msg || userMsg);
+          }
+        } catch {
+          // Ignore non-JSON error bodies and fall back to HTTP status.
+        }
+      }
+      throw new Error(
+        detail
+          ? `Linear GraphQL request failed with HTTP ${status}: ${detail}`
+          : `Linear GraphQL request failed with HTTP ${status}.`
+      );
     }
 
     const payload = await res.json();
@@ -578,6 +600,7 @@ export async function fetchLinearProjectMilestonesAsync(apiKey, linearConfig, re
 
   // Step 2: Paginate project issues with milestones & GitHub attachments
   const allIssues = [];
+  let rawMilestones = null;
   let issueCursor = null;
   for (let page = 0; page < maxPages; page += 1) {
     const data = await executeLinearGraphQl(
@@ -586,6 +609,9 @@ export async function fetchLinearProjectMilestonesAsync(apiKey, linearConfig, re
       { projectId: targetProject.id, after: issueCursor },
       options
     );
+    if (rawMilestones === null && Array.isArray(data?.project?.projectMilestones?.nodes)) {
+      rawMilestones = data.project.projectMilestones.nodes;
+    }
     const issueConn = data?.project?.issues;
     const nodes = Array.isArray(issueConn?.nodes) ? issueConn.nodes : [];
     allIssues.push(...nodes);
@@ -594,10 +620,6 @@ export async function fetchLinearProjectMilestonesAsync(apiKey, linearConfig, re
     issueCursor = pageInfo.endCursor;
   }
 
-  const rawMilestones = Array.isArray(targetProject.projectMilestones?.nodes)
-    ? targetProject.projectMilestones.nodes
-    : [];
-
   return buildMilestoneIssueMap(
     {
       project: {
@@ -605,7 +627,7 @@ export async function fetchLinearProjectMilestonesAsync(apiKey, linearConfig, re
         name: targetProject.name || null,
         slugId: targetProject.slugId || null
       },
-      milestones: rawMilestones,
+      milestones: rawMilestones || [],
       issues: allIssues
     },
     repoInfo
