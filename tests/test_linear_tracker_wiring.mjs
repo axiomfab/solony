@@ -1,18 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   DEFAULT_ISSUE_TRACKER,
   VALID_ISSUE_TRACKERS,
   clearLinearIssuesCache,
+  enrichPaginatedLinearIssues,
   getWorkspaceBoardState,
   getWorkspaceConfig,
   initWorkspace,
   normalizeIssueTracker,
+  paginateLinearIssues,
   prepareWorkerLaunch,
   readPersistedIssueTracker,
+  searchLinearIssuesAsync,
   updateWorkspaceConfig,
   writeCachedLinearIssues
 } from '../src/core/solony-core.mjs';
@@ -448,6 +451,85 @@ test('MCP issue tools route through Linear when issueTracker is linear (#182) - 
       { name: 'TypeError', message: /CRITICAL: issueTracker/ }
     );
     assert.ok(fetchCalls.length >= 4);
+  } finally {
+    clearLinearIssuesCache(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('enrichPaginatedLinearIssues & /api/github-issues Linear section=all regression (#186) - Happy Path & Failure Paths', async () => {
+  const dir = makeTempWorkspace({ issueTracker: 'linear', linear: { team: 'AXI', project: 'Solony' } });
+  try {
+    clearLinearIssuesCache(dir);
+    const snap = makeLinearSnapshot();
+    writeCachedLinearIssues(dir, snap);
+
+    const atomicProjects = [
+      {
+        conversationId: 'conv-linear-10',
+        title: '[AXI-10] Linear Issue Ten',
+        issue: 'AXI-10',
+        issues: ['AXI-10'],
+        status: 'IN_PROGRESS',
+        progress: { percent: 45 }
+      }
+    ];
+
+    // 1. Happy Path: paginateLinearIssues(section: 'all') returns items (without .issues); enrichPaginatedLinearIssues must succeed
+    const pagedAll = paginateLinearIssues(snap.issues, { section: 'all', pageSize: 10 });
+    assert.equal(pagedAll.issues, undefined);
+    assert.ok(Array.isArray(pagedAll.items));
+
+    const enrichedPaged = enrichPaginatedLinearIssues(pagedAll, atomicProjects, { viewId: 'active-wave' });
+    assert.equal(enrichedPaged.view, 'active-wave');
+    assert.equal(enrichedPaged.open.items.length, 1);
+    assert.equal(enrichedPaged.closed.items.length, 1);
+    assert.equal(enrichedPaged.items.length, 2);
+    assert.equal(enrichedPaged.issues.length, 2);
+    assert.equal(enrichedPaged.open.items[0].linkedCount, 1);
+    assert.equal(enrichedPaged.open.items[0].progress.percent, 45);
+    assert.equal(enrichedPaged.items[0].linkedCount, 1);
+    assert.equal(enrichedPaged.issues[0].linkedCount, 1);
+
+    // 2. Happy Path: searchLinearIssuesAsync(section: 'all')
+    const searchedAll = await searchLinearIssuesAsync(dir, { query: 'Ten', section: 'all' });
+    assert.equal(searchedAll.issues, undefined);
+    const enrichedSearched = enrichPaginatedLinearIssues(searchedAll, atomicProjects);
+    assert.equal(enrichedSearched.open.items.length, 1);
+    assert.equal(enrichedSearched.items.length, 1);
+    assert.equal(enrichedSearched.issues.length, 1);
+    assert.equal(enrichedSearched.issues[0].key, 'AXI-10');
+    assert.equal(enrichedSearched.issues[0].linkedCount, 1);
+
+    // 3. Happy Path: single section ('open')
+    const pagedOpen = paginateLinearIssues(snap.issues, { section: 'open', pageSize: 10 });
+    const enrichedOpen = enrichPaginatedLinearIssues(pagedOpen, atomicProjects);
+    assert.equal(enrichedOpen.items.length, 1);
+    assert.equal(enrichedOpen.items[0].linkedCount, 1);
+
+    // 4. Server wiring check: server.mjs routes Linear search & pagination through enrichPaginatedLinearIssues
+    const serverSrc = readFileSync(resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+    const linearBranchMatch = serverSrc.match(/if \(issueTracker === 'linear'\) \{([\s\S]*?)\n\s*const useLinearMilestones/);
+    assert.ok(linearBranchMatch, 'Expected issueTracker === linear branch in server.mjs');
+    const linearBranchSrc = linearBranchMatch[1];
+    assert.match(linearBranchSrc, /enrichPaginatedLinearIssues\(searched,\s*atomicProjects/);
+    assert.match(linearBranchSrc, /enrichPaginatedLinearIssues\(paged,\s*atomicProjects/);
+    assert.doesNotMatch(linearBranchSrc, /enrichIssuesWithSessions\(searched\.issues/);
+    assert.doesNotMatch(linearBranchSrc, /enrichIssuesWithSessions\(paged\.issues/);
+
+    // 5. Failure Paths
+    assert.throws(() => enrichPaginatedLinearIssues(/** @type {any} */ (null)), {
+      name: 'TypeError',
+      message: /CRITICAL: paginatedResult must be a non-null plain object\./
+    });
+    assert.throws(() => enrichPaginatedLinearIssues({ section: 'all', items: [] }, /** @type {any} */ ('bad')), {
+      name: 'TypeError',
+      message: /CRITICAL: atomicProjects must be an Array\./
+    });
+    assert.throws(() => enrichPaginatedLinearIssues({ section: 'all' }, []), {
+      name: 'TypeError',
+      message: /CRITICAL: issues must be an Array\./
+    });
   } finally {
     clearLinearIssuesCache(dir);
     rmSync(dir, { recursive: true, force: true });

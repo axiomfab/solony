@@ -11,6 +11,7 @@ import {
   VALID_ISSUE_GROUP_BY,
   VALID_ISSUE_ORDER_BY,
   compareClosedIssuesDesc,
+  enrichIssuesWithSessions,
   normalizeIssueStateReason,
   parseIssueSearchQuery,
   parseIssueWorkerLabels,
@@ -1838,6 +1839,58 @@ export async function searchLinearIssuesAsync(canonicalRoot, options = {}) {
     query: query.trim(),
     parsedQuery: parseLinearSearchQuery(query),
     ...paginated
+  };
+}
+
+/**
+ * Enriches a paginated or searched Linear issues payload with active worker session metadata,
+ * normalizing `section === 'all'` responses so both `items` and `issues` are populated.
+ *
+ * @param {object} paginatedResult
+ * @param {Array<object>} [atomicProjects=[]]
+ * @param {{ viewId?: string|null }} [options={}]
+ * @returns {object}
+ */
+export function enrichPaginatedLinearIssues(paginatedResult, atomicProjects = [], options = {}) {
+  if (!isPlainObject(paginatedResult)) {
+    throw new TypeError('CRITICAL: paginatedResult must be a non-null plain object.');
+  }
+  if (!Array.isArray(atomicProjects)) {
+    throw new TypeError('CRITICAL: atomicProjects must be an Array.');
+  }
+  if (!isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+
+  const viewId = typeof options.viewId === 'string' && options.viewId.trim()
+    ? options.viewId.trim()
+    : null;
+
+  if (paginatedResult.section === 'all') {
+    const rawAll = Array.isArray(paginatedResult.issues)
+      ? paginatedResult.issues
+      : paginatedResult.items;
+    const enrichedAll = enrichIssuesWithSessions(rawAll, atomicProjects);
+    return {
+      ...paginatedResult,
+      ...(viewId ? { view: viewId } : {}),
+      open: {
+        ...paginatedResult.open,
+        items: enrichIssuesWithSessions(paginatedResult.open?.items, atomicProjects)
+      },
+      closed: {
+        ...paginatedResult.closed,
+        items: enrichIssuesWithSessions(paginatedResult.closed?.items, atomicProjects)
+      },
+      items: enrichedAll,
+      issues: enrichedAll
+    };
+  }
+
+  return {
+    ...paginatedResult,
+    ...(viewId ? { view: viewId } : {}),
+    items: enrichIssuesWithSessions(paginatedResult.items, atomicProjects)
   };
 }
 

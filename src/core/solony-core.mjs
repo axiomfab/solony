@@ -390,6 +390,7 @@ export {
   filterLinearIssuesBySearchQuery,
   paginateLinearIssues,
   searchLinearIssuesAsync,
+  enrichPaginatedLinearIssues,
   createLinearIssue,
   updateLinearIssue,
   closeLinearIssue,
