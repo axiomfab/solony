@@ -2619,10 +2619,138 @@
   }
 
   /**
+   * Formats a `/api/linear-verify-key` response into plain inline semantic feedback.
+   * @param {object} result
+   * @returns {{ tone: 'success'|'warning'|'error', text: string }}
+   */
+  function formatLinearVerificationMessage(result) {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      throw new TypeError('CRITICAL: result must be a non-null plain object.');
+    }
+    if (result.valid !== undefined && typeof result.valid !== 'boolean') {
+      throw new TypeError('CRITICAL: result.valid must be a boolean when provided.');
+    }
+    if (!result.valid) {
+      const errMsg = typeof result.error === 'string' && result.error.trim()
+        ? result.error.trim().replace(/^CRITICAL:\s*/i, '')
+        : 'Invalid or revoked Linear API key (HTTP 401)';
+      return { tone: 'error', text: `✕ ${errMsg}` };
+    }
+    const orgLabel = typeof result.organizationName === 'string' && result.organizationName.trim()
+      ? result.organizationName.trim()
+      : 'Linear';
+    const viewerLabel = typeof result.viewerName === 'string' && result.viewerName.trim()
+      ? ` (${result.viewerName.trim()})`
+      : '';
+    if (result.canWrite) {
+      return {
+        tone: 'success',
+        text: `✓ Connected to ${orgLabel}${viewerLabel} — Read & Write access verified`
+      };
+    }
+    return {
+      tone: 'warning',
+      text: `⚠ Read-only key (${orgLabel}) — browsing works; creating/editing issues disabled`
+    };
+  }
+
+  /**
+   * Builds the 2-state Linear API Key credential control HTML per DESIGN.md (#193):
+   * - State 1 (saved): green status dot + monospace masked key + org/viewer metadata + ghost Test & Reset buttons
+   * - State 2 (input): single-row password input + Verify & Save primary button (+ Cancel/Clear when replacing)
+   *
+   * @param {object|null|undefined} creds
+   * @param {{ mode?: 'saved'|'input', feedback?: { tone?: 'success'|'warning'|'error'|'muted', text?: string }|null, busy?: boolean }} [options={}]
+   * @returns {string}
+   */
+  function buildLinearCredentialsSectionHtml(creds, options = {}) {
+    if (creds !== undefined && creds !== null && (typeof creds !== 'object' || Array.isArray(creds))) {
+      throw new TypeError('CRITICAL: creds must be a plain object, null, or undefined.');
+    }
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+      throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+    }
+    const opts = options || {};
+    const hasApiKey = Boolean(creds && creds.hasLinearApiKey);
+    const keySource = creds && (creds.source === 'config' || creds.source === 'env') ? creds.source : null;
+    const maskedKey = creds && typeof creds.maskedKey === 'string' && creds.maskedKey.trim()
+      ? creds.maskedKey.trim()
+      : '••••';
+    const verification = creds && creds.verification && typeof creds.verification === 'object'
+      ? creds.verification
+      : null;
+
+    const mode = opts.mode === 'input' || !hasApiKey ? 'input' : 'saved';
+    const busy = Boolean(opts.busy);
+    const feedback = opts.feedback && typeof opts.feedback === 'object' ? opts.feedback : null;
+    const feedbackText = feedback && typeof feedback.text === 'string' ? feedback.text.trim() : '';
+    const feedbackTone = feedback && (feedback.tone === 'success' || feedback.tone === 'warning' || feedback.tone === 'error' || feedback.tone === 'muted')
+      ? feedback.tone
+      : 'muted';
+    const feedbackHtml = `
+      <div id="ws-linear-key-feedback" class="linear-cred-feedback${feedbackText ? ` is-${feedbackTone}` : ' hidden'}" role="status"${feedbackText ? '' : ' hidden'}>${escapeAttrHtml(feedbackText)}</div>
+    `;
+
+    if (mode === 'saved') {
+      const orgName = verification && typeof verification.organizationName === 'string' && verification.organizationName.trim()
+        ? verification.organizationName.trim()
+        : '';
+      const viewerName = verification && typeof verification.viewerName === 'string' && verification.viewerName.trim()
+        ? verification.viewerName.trim()
+        : '';
+      let metaText = '';
+      if (orgName && viewerName) {
+        metaText = `${orgName} (${viewerName})`;
+      } else if (orgName || viewerName) {
+        metaText = orgName || viewerName;
+      } else if (keySource === 'env') {
+        metaText = 'LINEAR_API_KEY env';
+      }
+      const metaHtml = metaText
+        ? `<span class="linear-cred-meta">· ${escapeAttrHtml(metaText)}</span>`
+        : '';
+      const disabledAttr = busy ? ' disabled' : '';
+
+      return `
+        <div class="linear-cred-row" id="ws-linear-key-saved-row">
+          <div class="linear-cred-info">
+            <span class="linear-cred-dot" aria-hidden="true"></span>
+            <code class="linear-cred-masked">${escapeAttrHtml(maskedKey)}</code>
+            ${metaHtml}
+          </div>
+          <div class="linear-cred-actions">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-ws-linear-key-test"${disabledAttr}>Test</button>
+            <button type="button" class="btn btn-sm btn-ghost linear-cred-reset-btn" id="btn-ws-linear-key-reset"${disabledAttr}>Reset</button>
+          </div>
+        </div>
+        ${feedbackHtml}
+      `;
+    }
+
+    const disabledAttr = busy ? ' disabled' : '';
+    const cancelBtnHtml = hasApiKey
+      ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-ws-linear-key-cancel"${disabledAttr}>Cancel</button>`
+      : '';
+    const clearBtnHtml = hasApiKey && keySource === 'config'
+      ? `<button type="button" class="btn btn-sm btn-ghost linear-cred-reset-btn" id="btn-ws-linear-key-clear"${disabledAttr}>Clear</button>`
+      : '';
+
+    return `
+      <div class="linear-cred-input-row" id="ws-linear-key-input-row">
+        <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="Paste Linear Personal API Key (lin_api_...)"${disabledAttr} />
+        <button type="button" class="btn btn-sm btn-primary" id="btn-ws-linear-key-verify"${disabledAttr}>Verify &amp; Save</button>
+        ${clearBtnHtml}
+        ${cancelBtnHtml}
+      </div>
+      ${feedbackHtml}
+    `;
+  }
+
+  /**
    * Builds the HTML form for editing workspace metadata, Linear project binding,
    * and plugin-wide credentials across Workspace and Integrations tabs (#174).
    * @param {object} workspace
-   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'integrations' }} [options={}]
+   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null, verification?: object }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'integrations' }} [options={}]
    * @returns {string}
    */
   function buildWorkspaceSettingsForm(workspace, options = {}) {
@@ -2667,24 +2795,10 @@
       ? options.linearCredentials
       : ((workspace.linearCredentials && typeof workspace.linearCredentials === 'object') ? workspace.linearCredentials : null);
     const hasApiKey = Boolean(creds && creds.hasLinearApiKey);
-    const keySource = creds && (creds.source === 'config' || creds.source === 'env') ? creds.source : null;
-    const maskedKey = creds && typeof creds.maskedKey === 'string' && creds.maskedKey.trim() ? creds.maskedKey.trim() : null;
-    const keyStatusText = hasApiKey
-      ? (keySource === 'env'
-          ? `Configured via LINEAR_API_KEY env${maskedKey ? ` (${maskedKey})` : ''}`
-          : `Saved locally${maskedKey ? ` (${maskedKey})` : ''}`)
-      : 'Not configured';
-    const keyPlaceholder = hasApiKey
-      ? 'Enter a new Linear API key to replace the current key'
-      : 'Paste Linear Personal API Key (lin_api_...)';
-    const clearKeyRowHtml = keySource === 'config'
-      ? `
-          <label class="checkbox-row" for="chk-ws-linear-api-key-clear">
-            <input type="checkbox" id="chk-ws-linear-api-key-clear" />
-            <span>Clear saved Linear API key</span>
-          </label>
-        `
-      : '';
+    const linearCredentialsHtml = buildLinearCredentialsSectionHtml(creds, {
+      ...(options && options.linearCredentialsMode ? { mode: options.linearCredentialsMode } : {}),
+      ...(options && options.linearCredentialsFeedback ? { feedback: options.linearCredentialsFeedback } : {})
+    });
 
     const linearFieldsHtml = buildWorkspaceSettingsLinearFields({
       team: teamVal,
@@ -2753,18 +2867,13 @@
           ${(!hasApiKey || (!teamVal && !projectVal)) ? `<div id="ws-linear-tracker-hint" class="modal-hint-note" style="margin-top:10px">Linear tracker is active: ${!hasApiKey ? 'configure a Linear API Key below and ' : ''}bind a Linear Team or Project to load issues.</div>` : ''}
           <div class="modal-section" style="margin-top:12px">
             <div class="modal-section-header">
-              <span class="modal-section-title">Plugin-Wide Credentials</span>
+              <span class="modal-section-title">Linear API Key</span>
             </div>
-            <div class="form-group" style="min-width:0;margin-bottom:8px">
-              <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                <span>Linear API Key</span>
-                <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
-              </label>
-              <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
-              ${clearKeyRowHtml}
-              <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-                Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>). Falls back to <code>LINEAR_API_KEY</code> env if unset.
-              </div>
+            <div id="ws-linear-credentials-container">
+              ${linearCredentialsHtml}
+            </div>
+            <div class="meta-row modal-helper-text linear-cred-helper" title="Stored in ~/.gemini/antigravity/plugin_data/solony/credentials.json (never written to .solony/workspace.json). Falls back to LINEAR_API_KEY env if unset.">
+              Plugin-wide credential stored locally outside Git
             </div>
           </div>
           <div class="modal-section" style="margin-top:12px">
@@ -2859,15 +2968,15 @@
       throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
     }
 
-    const creds = (linearCredentials && typeof linearCredentials === 'object')
+    let activeCreds = (linearCredentials && typeof linearCredentials === 'object')
       ? linearCredentials
       : ((workspace.linearCredentials && typeof workspace.linearCredentials === 'object') ? workspace.linearCredentials : null);
-    const hasApiKey = Boolean(creds && creds.hasLinearApiKey);
+    let hasApiKey = Boolean(activeCreds && activeCreds.hasLinearApiKey);
     const shouldFetchCatalog = Boolean(hasApiKey && !linearCatalog && typeof loadLinearCatalog === 'function');
     let activeCatalog = linearCatalog || null;
 
     const action = openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace, {
-      linearCredentials: linearCredentials || null,
+      linearCredentials: activeCreds,
       linearCatalog: activeCatalog,
       linearCatalogLoading: shouldFetchCatalog,
       ...(activeTab !== undefined ? { activeTab } : {})
@@ -2876,7 +2985,6 @@
       const descEl = doc.getElementById('inp-ws-desc');
       const branchStrategyEl = doc.getElementById('inp-ws-branch-strategy');
       const apiKeyEl = doc.getElementById('inp-ws-linear-api-key');
-      const clearApiKeyEl = doc.getElementById('chk-ws-linear-api-key-clear');
       const teamEl = doc.getElementById('inp-ws-linear-team');
       const projectEl = doc.getElementById('inp-ws-linear-project');
       const issueTrackerEl = doc.getElementById('inp-ws-issue-tracker');
@@ -2888,7 +2996,6 @@
         ? 'current_branch'
         : 'isolated_worktree';
       const linearApiKey = apiKeyEl && typeof apiKeyEl.value === 'string' ? apiKeyEl.value.trim() : '';
-      const clearLinearApiKey = Boolean(clearApiKeyEl && clearApiKeyEl.checked);
       const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
       const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
       const rawIssueTracker = issueTrackerEl && typeof issueTrackerEl.value === 'string'
@@ -2915,7 +3022,7 @@
         defaultBranchStrategy,
         issueTracker,
         linear,
-        ...(clearLinearApiKey ? { clearLinearApiKey: true } : (linearApiKey ? { linearApiKey } : {}))
+        ...(linearApiKey ? { linearApiKey } : {})
       };
 
       try {
@@ -2993,24 +3100,33 @@
       };
     };
 
-    wireLinearTeamChangeHandler();
-
-    if (shouldFetchCatalog) {
-      Promise.resolve()
-        .then(() => loadLinearCatalog())
+    const refreshLinearCatalogDropdowns = (catalogOpts = {}) => {
+      if (typeof loadLinearCatalog !== 'function') return Promise.resolve();
+      const container = doc.getElementById('ws-linear-binding-fields');
+      const teamEl = doc.getElementById('inp-ws-linear-team');
+      const projectEl = doc.getElementById('inp-ws-linear-project');
+      const currentTeam = teamEl && typeof teamEl.value === 'string'
+        ? teamEl.value.trim()
+        : (typeof workspace.linear?.team === 'string' ? workspace.linear.team : '');
+      const currentProject = projectEl && typeof projectEl.value === 'string'
+        ? projectEl.value.trim()
+        : (typeof workspace.linear?.project === 'string' ? workspace.linear.project : '');
+      if (container) {
+        container.innerHTML = buildWorkspaceSettingsLinearFields({
+          team: currentTeam,
+          project: currentProject,
+          hasApiKey,
+          linearCatalog: null,
+          linearCatalogLoading: true
+        });
+      }
+      return Promise.resolve()
+        .then(() => loadLinearCatalog(catalogOpts))
         .then((catalog) => {
-          const container = doc.getElementById('ws-linear-binding-fields');
-          if (!container) return;
-          const teamEl = doc.getElementById('inp-ws-linear-team');
-          const projectEl = doc.getElementById('inp-ws-linear-project');
-          const currentTeam = teamEl && typeof teamEl.value === 'string'
-            ? teamEl.value.trim()
-            : (typeof workspace.linear?.team === 'string' ? workspace.linear.team : '');
-          const currentProject = projectEl && typeof projectEl.value === 'string'
-            ? projectEl.value.trim()
-            : (typeof workspace.linear?.project === 'string' ? workspace.linear.project : '');
+          const targetContainer = doc.getElementById('ws-linear-binding-fields');
+          if (!targetContainer) return;
           activeCatalog = catalog && typeof catalog === 'object' ? catalog : null;
-          container.innerHTML = buildWorkspaceSettingsLinearFields({
+          targetContainer.innerHTML = buildWorkspaceSettingsLinearFields({
             team: currentTeam,
             project: currentProject,
             hasApiKey,
@@ -3020,16 +3136,8 @@
           wireLinearTeamChangeHandler();
         })
         .catch((err) => {
-          const container = doc.getElementById('ws-linear-binding-fields');
-          if (!container) return;
-          const teamEl = doc.getElementById('inp-ws-linear-team');
-          const projectEl = doc.getElementById('inp-ws-linear-project');
-          const currentTeam = teamEl && typeof teamEl.value === 'string'
-            ? teamEl.value.trim()
-            : (typeof workspace.linear?.team === 'string' ? workspace.linear.team : '');
-          const currentProject = projectEl && typeof projectEl.value === 'string'
-            ? projectEl.value.trim()
-            : (typeof workspace.linear?.project === 'string' ? workspace.linear.project : '');
+          const targetContainer = doc.getElementById('ws-linear-binding-fields');
+          if (!targetContainer) return;
           const errCatalog = {
             configured: true,
             teams: [],
@@ -3037,7 +3145,7 @@
             error: String(err?.message || 'Failed to load Linear catalog').replace(/^CRITICAL:\s*/i, '')
           };
           activeCatalog = errCatalog;
-          container.innerHTML = buildWorkspaceSettingsLinearFields({
+          targetContainer.innerHTML = buildWorkspaceSettingsLinearFields({
             team: currentTeam,
             project: currentProject,
             hasApiKey,
@@ -3045,6 +3153,181 @@
             linearCatalogLoading: false
           });
         });
+    };
+
+    const renderCredentialsSection = (renderOpts = {}) => {
+      const container = doc.getElementById('ws-linear-credentials-container');
+      if (!container) return;
+      container.innerHTML = buildLinearCredentialsSectionHtml(activeCreds, renderOpts);
+      wireLinearCredentialsHandlers();
+    };
+
+    const wireLinearCredentialsHandlers = () => {
+      const testBtn = doc.getElementById('btn-ws-linear-key-test');
+      if (testBtn) {
+        testBtn.onclick = async () => {
+          renderCredentialsSection({
+            mode: 'saved',
+            busy: true,
+            feedback: { tone: 'muted', text: 'Verifying Linear API key…' }
+          });
+          try {
+            const res = await apiCall('/api/linear-verify-key', 'POST', {});
+            const feedback = formatLinearVerificationMessage(res || {});
+            if (res && res.valid) {
+              activeCreds = res.linearCredentials || {
+                ...(activeCreds || {}),
+                hasLinearApiKey: true,
+                maskedKey: res.maskedKey || activeCreds?.maskedKey || null,
+                verification: {
+                  viewerName: res.viewerName || null,
+                  organizationName: res.organizationName || null,
+                  canRead: Boolean(res.canRead),
+                  canWrite: Boolean(res.canWrite)
+                }
+              };
+              hasApiKey = true;
+              if (typeof ctx.onCredentialsUpdated === 'function') {
+                ctx.onCredentialsUpdated(activeCreds);
+              }
+            }
+            renderCredentialsSection({ mode: 'saved', feedback });
+          } catch (err) {
+            const msg = String(err?.message || 'Failed to verify Linear API key').replace(/^CRITICAL:\s*/i, '');
+            renderCredentialsSection({
+              mode: 'saved',
+              feedback: { tone: 'error', text: `✕ ${msg}` }
+            });
+          }
+        };
+      }
+
+      const resetBtn = doc.getElementById('btn-ws-linear-key-reset');
+      if (resetBtn) {
+        resetBtn.onclick = () => {
+          renderCredentialsSection({ mode: 'input' });
+          const inputEl = doc.getElementById('inp-ws-linear-api-key');
+          if (inputEl && typeof inputEl.focus === 'function') {
+            inputEl.focus();
+          }
+        };
+      }
+
+      const cancelBtn = doc.getElementById('btn-ws-linear-key-cancel');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          renderCredentialsSection({ mode: 'saved' });
+        };
+      }
+
+      const clearBtn = doc.getElementById('btn-ws-linear-key-clear');
+      if (clearBtn) {
+        clearBtn.onclick = async () => {
+          renderCredentialsSection({
+            mode: 'input',
+            busy: true,
+            feedback: { tone: 'muted', text: 'Clearing saved Linear API key…' }
+          });
+          try {
+            const nextState = await apiCall('/api/workspace-config', 'POST', { clearLinearApiKey: true });
+            activeCreds = nextState && nextState.linearCredentials
+              ? nextState.linearCredentials
+              : { hasLinearApiKey: false, source: null, maskedKey: null };
+            hasApiKey = Boolean(activeCreds && activeCreds.hasLinearApiKey);
+            activeCatalog = null;
+            if (typeof ctx.onCredentialsUpdated === 'function') {
+              ctx.onCredentialsUpdated(activeCreds);
+            }
+            renderCredentialsSection({
+              mode: hasApiKey ? 'saved' : 'input',
+              feedback: { tone: 'muted', text: 'Saved Linear API key cleared.' }
+            });
+            const bindingContainer = doc.getElementById('ws-linear-binding-fields');
+            if (bindingContainer) {
+              const teamEl = doc.getElementById('inp-ws-linear-team');
+              const projectEl = doc.getElementById('inp-ws-linear-project');
+              bindingContainer.innerHTML = buildWorkspaceSettingsLinearFields({
+                team: teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '',
+                project: projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '',
+                hasApiKey,
+                linearCatalog: null,
+                linearCatalogLoading: false
+              });
+            }
+          } catch (err) {
+            const msg = String(err?.message || 'Failed to clear Linear API key').replace(/^CRITICAL:\s*/i, '');
+            renderCredentialsSection({
+              mode: 'input',
+              feedback: { tone: 'error', text: `✕ ${msg}` }
+            });
+          }
+        };
+      }
+
+      const verifyBtn = doc.getElementById('btn-ws-linear-key-verify');
+      if (verifyBtn) {
+        verifyBtn.onclick = async () => {
+          const inputEl = doc.getElementById('inp-ws-linear-api-key');
+          const enteredKey = inputEl && typeof inputEl.value === 'string' ? inputEl.value.trim() : '';
+          if (!enteredKey) {
+            renderCredentialsSection({
+              mode: 'input',
+              feedback: { tone: 'error', text: '✕ Paste a Linear Personal API Key first.' }
+            });
+            return;
+          }
+          renderCredentialsSection({
+            mode: 'input',
+            busy: true,
+            feedback: { tone: 'muted', text: 'Verifying Linear API key…' }
+          });
+          try {
+            const res = await apiCall('/api/linear-verify-key', 'POST', { apiKey: enteredKey, save: true });
+            const feedback = formatLinearVerificationMessage(res || {});
+            if (res && res.valid) {
+              activeCreds = res.linearCredentials || {
+                hasLinearApiKey: true,
+                source: 'config',
+                maskedKey: res.maskedKey || null,
+                verification: {
+                  viewerName: res.viewerName || null,
+                  organizationName: res.organizationName || null,
+                  canRead: Boolean(res.canRead),
+                  canWrite: Boolean(res.canWrite)
+                }
+              };
+              hasApiKey = true;
+              if (typeof ctx.onCredentialsUpdated === 'function') {
+                ctx.onCredentialsUpdated(activeCreds);
+              }
+              renderCredentialsSection({ mode: 'saved', feedback });
+              await refreshLinearCatalogDropdowns({ forceRefresh: true });
+            } else {
+              renderCredentialsSection({ mode: 'input', feedback });
+              const nextInput = doc.getElementById('inp-ws-linear-api-key');
+              if (nextInput) {
+                nextInput.value = enteredKey;
+                if (typeof nextInput.focus === 'function') nextInput.focus();
+              }
+            }
+          } catch (err) {
+            const msg = String(err?.message || 'Failed to verify Linear API key').replace(/^CRITICAL:\s*/i, '');
+            renderCredentialsSection({
+              mode: 'input',
+              feedback: { tone: 'error', text: `✕ ${msg}` }
+            });
+            const nextInput = doc.getElementById('inp-ws-linear-api-key');
+            if (nextInput) nextInput.value = enteredKey;
+          }
+        };
+      }
+    };
+
+    wireLinearTeamChangeHandler();
+    wireLinearCredentialsHandlers();
+
+    if (shouldFetchCatalog) {
+      refreshLinearCatalogDropdowns();
     }
 
     return action;
@@ -3192,6 +3475,8 @@
     buildEnrollWorkspaceSuggestionsHtml,
     buildEnrollWorkspaceForm,
     filterLinearProjectsForTeam,
+    formatLinearVerificationMessage,
+    buildLinearCredentialsSectionHtml,
     buildWorkspaceSettingsLinearFields,
     buildWorkspaceSettingsForm,
     setWorkspaceSettingsTab,

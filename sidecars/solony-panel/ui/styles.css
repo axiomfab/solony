@@ -2849,6 +2849,111 @@ a.inline-pill-link.is-closed,
   color: var(--sol-accent);
 }
 
+/* Linear API Key 2-State Credentials UX (#193) */
+.linear-cred-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.linear-cred-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.linear-cred-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sol-status-success);
+  flex-shrink: 0;
+}
+
+.linear-cred-masked {
+  font-size: var(--font-size-small);
+  color: var(--sol-text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.linear-cred-meta {
+  font-size: var(--font-size-small);
+  color: var(--sol-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.linear-cred-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.linear-cred-reset-btn:hover:not(:disabled) {
+  color: var(--sol-status-error);
+  background: color-mix(in srgb, var(--sol-status-error) 12%, transparent);
+}
+
+.linear-cred-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.linear-cred-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.linear-cred-input-row .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.linear-cred-feedback {
+  font-size: var(--font-size-small);
+  line-height: 1.4;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.linear-cred-feedback.is-success {
+  color: var(--sol-status-success);
+}
+
+.linear-cred-feedback.is-warning {
+  color: var(--sol-status-warning);
+}
+
+.linear-cred-feedback.is-error {
+  color: var(--sol-status-error);
+}
+
+.linear-cred-feedback.is-muted {
+  color: var(--sol-text-muted);
+}
+
+.linear-cred-helper {
+  margin-top: 2px;
+  font-size: var(--font-size-small);
+  color: var(--sol-text-muted);
+  opacity: 0.82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ==========================================================================
    Multi-Select Issue Chip Picker (SolonyChipPicker)
    ========================================================================== */

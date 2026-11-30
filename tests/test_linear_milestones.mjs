@@ -13,6 +13,7 @@ import {
   compareLinearMilestones,
   buildMilestoneIssueMap,
   executeLinearGraphQl,
+  verifyLinearApiKeyAsync,
   fetchLinearCatalog,
   fetchLinearProjectMilestonesAsync,
   readCachedLinearMilestones,
@@ -506,6 +507,112 @@ test('fetchLinearCatalog (#172) - Happy Path: queries teams & projects, caches b
   }
 });
 
+test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invalid 401) & Failure Paths', async () => {
+  const sampleKey = 'lin_api_test_secret_nuSj';
+
+  // Happy Path 1: Read + Write access (Entity not found / INPUT_ERROR on nil UUID write probe)
+  let callIndex = 0;
+  const rwResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async (_url, init) => {
+      callIndex += 1;
+      const body = JSON.parse(init.body);
+      if (callIndex === 1) {
+        assert.match(body.query, /viewer/);
+        assert.match(body.query, /organization/);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              viewer: { id: 'usr_1', name: 'Martin Luka', email: 'martin@axiomfab.io', active: true },
+              organization: { id: 'org_1', name: 'Axiomfab', urlKey: 'axiomfab' }
+            }
+          })
+        };
+      }
+      assert.match(body.query, /issueUpdate/);
+      assert.match(body.query, /00000000-0000-0000-0000-000000000000/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          errors: [{ message: 'Entity not found', extensions: { code: 'INPUT_ERROR' } }]
+        })
+      };
+    }
+  });
+  assert.deepEqual(rwResult, {
+    valid: true,
+    canRead: true,
+    canWrite: true,
+    viewerName: 'Martin Luka',
+    viewerEmail: 'martin@axiomfab.io',
+    organizationName: 'Axiomfab',
+    organizationUrlKey: 'axiomfab',
+    maskedKey: 'lin_api_••••nuSj',
+    errorCode: null,
+    error: null
+  });
+  assert.ok(!JSON.stringify(rwResult).includes('test_secret'));
+
+  // Happy Path 2: Read-only key (FORBIDDEN on write probe)
+  let roCall = 0;
+  const roResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async () => {
+      roCall += 1;
+      if (roCall === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              viewer: { id: 'usr_1', name: 'Martin Luka', email: 'martin@axiomfab.io', active: true },
+              organization: { id: 'org_1', name: 'Axiomfab', urlKey: 'axiomfab' }
+            }
+          })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }]
+        })
+      };
+    }
+  });
+  assert.equal(roResult.valid, true);
+  assert.equal(roResult.canRead, true);
+  assert.equal(roResult.canWrite, false);
+  assert.equal(roResult.organizationName, 'Axiomfab');
+
+  // Happy Path 3: Invalid / revoked key (HTTP 401)
+  const invalidResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({
+        errors: [{ message: 'Authentication required', extensions: { code: 'AUTHENTICATION_ERROR' } }]
+      })
+    })
+  });
+  assert.equal(invalidResult.valid, false);
+  assert.equal(invalidResult.canRead, false);
+  assert.equal(invalidResult.canWrite, false);
+  assert.equal(invalidResult.errorCode, 'UNAUTHORIZED');
+  assert.match(invalidResult.error, /Invalid or revoked Linear API key \(HTTP 401\)/);
+
+  // Failure Path 1 & 2: strict input validation
+  await assert.rejects(
+    () => verifyLinearApiKeyAsync(/** @type {any} */ ('   ')),
+    { name: 'TypeError', message: /CRITICAL: apiKey/ }
+  );
+  await assert.rejects(
+    () => verifyLinearApiKeyAsync('lin_api_valid', /** @type {any} */ ('bad-options')),
+    { name: 'TypeError', message: /CRITICAL: options/ }
+  );
+});
+
 test('fetchLinearCatalog (#172) - Failure Paths 1 & 2: invalid options/missing key and GraphQL/HTTP errors', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'solony-linear-catalog-err-'));
   try {
@@ -552,4 +659,110 @@ test('fetchLinearCatalog (#172) - Failure Paths 1 & 2: invalid options/missing k
     clearLinearCatalogCache();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invalid 401) & Failure Paths', async () => {
+  const sampleKey = 'lin_api_test_secret_nuSj';
+
+  // Happy Path 1: Read + Write access (Entity not found / INPUT_ERROR on nil UUID write probe)
+  let callIndex = 0;
+  const rwResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async (_url, init) => {
+      callIndex += 1;
+      const body = JSON.parse(init.body);
+      if (callIndex === 1) {
+        assert.match(body.query, /viewer/);
+        assert.match(body.query, /organization/);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              viewer: { id: 'usr_1', name: 'Martin Luka', email: 'martin@axiomfab.io', active: true },
+              organization: { id: 'org_1', name: 'Axiomfab', urlKey: 'axiomfab' }
+            }
+          })
+        };
+      }
+      assert.match(body.query, /issueUpdate/);
+      assert.match(body.query, /00000000-0000-0000-0000-000000000000/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          errors: [{ message: 'Entity not found', extensions: { code: 'INPUT_ERROR' } }]
+        })
+      };
+    }
+  });
+  assert.deepEqual(rwResult, {
+    valid: true,
+    canRead: true,
+    canWrite: true,
+    viewerName: 'Martin Luka',
+    viewerEmail: 'martin@axiomfab.io',
+    organizationName: 'Axiomfab',
+    organizationUrlKey: 'axiomfab',
+    maskedKey: 'lin_api_••••nuSj',
+    errorCode: null,
+    error: null
+  });
+  assert.ok(!JSON.stringify(rwResult).includes('test_secret'));
+
+  // Happy Path 2: Read-only key (FORBIDDEN on write probe)
+  let roCall = 0;
+  const roResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async () => {
+      roCall += 1;
+      if (roCall === 1) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              viewer: { id: 'usr_1', name: 'Martin Luka', email: 'martin@axiomfab.io', active: true },
+              organization: { id: 'org_1', name: 'Axiomfab', urlKey: 'axiomfab' }
+            }
+          })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          errors: [{ message: 'Forbidden', extensions: { code: 'FORBIDDEN' } }]
+        })
+      };
+    }
+  });
+  assert.equal(roResult.valid, true);
+  assert.equal(roResult.canRead, true);
+  assert.equal(roResult.canWrite, false);
+  assert.equal(roResult.organizationName, 'Axiomfab');
+
+  // Happy Path 3: Invalid / revoked key (HTTP 401)
+  const invalidResult = await verifyLinearApiKeyAsync(sampleKey, {
+    fetchImpl: async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({
+        errors: [{ message: 'Authentication required', extensions: { code: 'AUTHENTICATION_ERROR' } }]
+      })
+    })
+  });
+  assert.equal(invalidResult.valid, false);
+  assert.equal(invalidResult.canRead, false);
+  assert.equal(invalidResult.canWrite, false);
+  assert.equal(invalidResult.errorCode, 'UNAUTHORIZED');
+  assert.match(invalidResult.error, /Invalid or revoked Linear API key \(HTTP 401\)/);
+
+  // Failure Path 1 & 2: strict input validation
+  await assert.rejects(
+    () => verifyLinearApiKeyAsync(/** @type {any} */ ('   ')),
+    { name: 'TypeError', message: /CRITICAL: apiKey/ }
+  );
+  await assert.rejects(
+    () => verifyLinearApiKeyAsync('lin_api_valid', /** @type {any} */ ('bad-options')),
+    { name: 'TypeError', message: /CRITICAL: options/ }
+  );
 });

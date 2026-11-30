@@ -199,11 +199,46 @@ export function getLinearApiKey(options = {}) {
  * @returns {{ hasLinearApiKey: boolean, source: 'config'|'env'|null, maskedKey: string|null }}
  */
 export function getLinearCredentialStatus(options = {}) {
-  const { apiKey, source } = getLinearApiKey(options);
-  return {
+  const opts = options || {};
+  const { apiKey, source } = getLinearApiKey(opts);
+  const status = {
     hasLinearApiKey: Boolean(apiKey),
     source,
     maskedKey: apiKey ? maskApiKey(apiKey) : null
+  };
+  if (apiKey && source === 'config') {
+    const filePath = resolveCredentialsFilePath(opts);
+    const raw = readJsonSafe(filePath, null);
+    const v = isPlainObject(raw) && isPlainObject(raw.linear) && isPlainObject(raw.linear.verification)
+      ? raw.linear.verification
+      : null;
+    if (v) {
+      status.verification = {
+        viewerName: typeof v.viewerName === 'string' && v.viewerName.trim() ? v.viewerName.trim() : null,
+        organizationName: typeof v.organizationName === 'string' && v.organizationName.trim() ? v.organizationName.trim() : null,
+        canRead: Boolean(v.canRead),
+        canWrite: Boolean(v.canWrite),
+        verifiedAt: typeof v.verifiedAt === 'string' && v.verifiedAt.trim() ? v.verifiedAt.trim() : null
+      };
+    }
+  }
+  return status;
+}
+
+function sanitizeVerificationMetadata(verification) {
+  if (!isPlainObject(verification)) return null;
+  return {
+    viewerName: typeof verification.viewerName === 'string' && verification.viewerName.trim()
+      ? verification.viewerName.trim()
+      : null,
+    organizationName: typeof verification.organizationName === 'string' && verification.organizationName.trim()
+      ? verification.organizationName.trim()
+      : null,
+    canRead: Boolean(verification.canRead),
+    canWrite: Boolean(verification.canWrite),
+    verifiedAt: typeof verification.verifiedAt === 'string' && verification.verifiedAt.trim()
+      ? verification.verifiedAt.trim()
+      : new Date().toISOString()
   };
 }
 
@@ -213,8 +248,8 @@ export function getLinearCredentialStatus(options = {}) {
  * Pass `null` to remove the stored key.
  *
  * @param {string|null} apiKey
- * @param {{ filePath?: string, env?: Record<string, string|undefined> }} [options={}]
- * @returns {{ hasLinearApiKey: boolean, source: 'config'|'env'|null, maskedKey: string|null }}
+ * @param {{ filePath?: string, env?: Record<string, string|undefined>, verification?: object|null }} [options={}]
+ * @returns {{ hasLinearApiKey: boolean, source: 'config'|'env'|null, maskedKey: string|null, verification?: object }}
  */
 export function setLinearApiKey(apiKey, options = {}) {
   if (apiKey !== null && (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey))) {
@@ -223,7 +258,8 @@ export function setLinearApiKey(apiKey, options = {}) {
   if (options !== undefined && options !== null && !isPlainObject(options)) {
     throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
   }
-  const filePath = resolveCredentialsFilePath(options);
+  const opts = options || {};
+  const filePath = resolveCredentialsFilePath(opts);
   const existing = readJsonSafe(filePath, null);
   const next = isPlainObject(existing) ? { ...existing } : {};
 
@@ -232,6 +268,7 @@ export function setLinearApiKey(apiKey, options = {}) {
       const nextLinear = { ...next.linear };
       delete nextLinear.apiKey;
       delete nextLinear.updatedAt;
+      delete nextLinear.verification;
       if (Object.keys(nextLinear).length > 0) {
         next.linear = nextLinear;
       } else {
@@ -240,11 +277,16 @@ export function setLinearApiKey(apiKey, options = {}) {
     }
   } else {
     const existingLinear = isPlainObject(next.linear) ? next.linear : {};
+    const verification = sanitizeVerificationMetadata(opts.verification);
     next.linear = {
       ...existingLinear,
       apiKey: apiKey.trim(),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      ...(verification ? { verification } : {})
     };
+    if (!verification) {
+      delete next.linear.verification;
+    }
   }
 
   writeJsonAtomic(filePath, next);
@@ -256,7 +298,7 @@ export function setLinearApiKey(apiKey, options = {}) {
 
   clearLinearCatalogCache();
 
-  return getLinearCredentialStatus(options);
+  return getLinearCredentialStatus(opts);
 }
 
 /**
@@ -480,6 +522,7 @@ export async function executeLinearGraphQl(apiKey, query, variables = {}, option
     if (!res || !res.ok) {
       const status = res?.status ?? 'unknown';
       let detail = '';
+      let graphqlCode = null;
       if (res && typeof res.json === 'function') {
         try {
           const errPayload = await res.json();
@@ -491,17 +534,23 @@ export async function executeLinearGraphQl(apiKey, query, variables = {}, option
             const userMsg = typeof firstErr?.extensions?.userPresentableMessage === 'string' && firstErr.extensions.userPresentableMessage.trim()
               ? firstErr.extensions.userPresentableMessage.trim()
               : '';
+            if (typeof firstErr?.extensions?.code === 'string' && firstErr.extensions.code.trim()) {
+              graphqlCode = firstErr.extensions.code.trim();
+            }
             detail = msg && userMsg && userMsg !== msg ? `${msg}: ${userMsg}` : (msg || userMsg);
           }
         } catch {
           // Ignore non-JSON error bodies and fall back to HTTP status.
         }
       }
-      throw new Error(
+      const err = new Error(
         detail
           ? `Linear GraphQL request failed with HTTP ${status}: ${detail}`
           : `Linear GraphQL request failed with HTTP ${status}.`
       );
+      err.httpStatus = typeof status === 'number' ? status : null;
+      if (graphqlCode) err.graphqlCode = graphqlCode;
+      throw err;
     }
 
     const payload = await res.json();
@@ -509,13 +558,204 @@ export async function executeLinearGraphQl(apiKey, query, variables = {}, option
       throw new Error('Linear GraphQL response was not a JSON object.');
     }
     if (Array.isArray(payload.errors) && payload.errors.length > 0) {
-      const firstMsg = payload.errors[0]?.message || 'Unknown GraphQL error';
-      throw new Error(`Linear GraphQL error: ${firstMsg}`);
+      const firstErr = payload.errors[0];
+      const firstMsg = firstErr?.message || 'Unknown GraphQL error';
+      const err = new Error(`Linear GraphQL error: ${firstMsg}`);
+      err.httpStatus = typeof res?.status === 'number' ? res.status : 200;
+      if (typeof firstErr?.extensions?.code === 'string' && firstErr.extensions.code.trim()) {
+        err.graphqlCode = firstErr.extensions.code.trim();
+      }
+      throw err;
     }
     return isPlainObject(payload.data) ? payload.data : {};
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+export const LINEAR_VERIFY_VIEWER_QUERY = `
+query SolonyVerifyLinearViewer {
+  viewer {
+    id
+    name
+    email
+    active
+  }
+  organization {
+    id
+    name
+    urlKey
+  }
+}
+`;
+
+export const LINEAR_VERIFY_WRITE_PROBE_MUTATION = `
+mutation SolonyVerifyLinearWriteScope {
+  issueUpdate(id: "00000000-0000-0000-0000-000000000000", input: {}) {
+    success
+  }
+}
+`;
+
+function isLinearAuthError(err) {
+  if (!err) return false;
+  if (err.httpStatus === 401) return true;
+  const code = typeof err.graphqlCode === 'string' ? err.graphqlCode.trim().toUpperCase() : '';
+  if (code === 'AUTHENTICATION_ERROR' || code === 'UNAUTHENTICATED') return true;
+  const msg = String(err.message || '');
+  return /\bHTTP\s*401\b/i.test(msg) || /authentication\s*error|invalid\s+authentication|unauthenticated/i.test(msg);
+}
+
+function isLinearForbiddenError(err) {
+  if (!err) return false;
+  if (err.httpStatus === 403) return true;
+  const code = typeof err.graphqlCode === 'string' ? err.graphqlCode.trim().toUpperCase() : '';
+  if (code === 'FORBIDDEN') return true;
+  const msg = String(err.message || '');
+  return /\bFORBIDDEN\b|insufficient\s+scope|missing\s+scope|permission|not\s+authorized|not\s+allowed/i.test(msg);
+}
+
+function isLinearWriteProbeEntityNotFound(err) {
+  if (!err) return false;
+  const code = typeof err.graphqlCode === 'string' ? err.graphqlCode.trim().toUpperCase() : '';
+  if (code === 'INPUT_ERROR' || code === 'NOT_FOUND') return true;
+  const msg = String(err.message || '');
+  return /entity\s+not\s+found|not\s+found|invalid.*uuid/i.test(msg);
+}
+
+/**
+ * Performs a live, non-mutating Read & Write scope verification of a Linear Personal API Key.
+ *
+ * 1. Read + Identity probe: `viewer` + `organization`.
+ * 2. Non-mutating Write scope probe: `issueUpdate` on nil UUID (`00000000-0000-0000-0000-000000000000`),
+ *    where `Entity not found` / `INPUT_ERROR` confirms Write scope without modifying any data,
+ *    and `FORBIDDEN` indicates a Read-only key.
+ *
+ * Never returns or logs the raw `apiKey`.
+ *
+ * @param {string} apiKey
+ * @param {{ fetchImpl?: Function, endpoint?: string, timeoutMs?: number }} [options={}]
+ * @returns {Promise<{
+ *   valid: boolean,
+ *   canRead: boolean,
+ *   canWrite: boolean,
+ *   viewerName: string|null,
+ *   viewerEmail: string|null,
+ *   organizationName: string|null,
+ *   organizationUrlKey: string|null,
+ *   maskedKey: string,
+ *   errorCode: string|null,
+ *   error: string|null
+ * }>}
+ */
+export async function verifyLinearApiKeyAsync(apiKey, options = {}) {
+  if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey)) {
+    throw new TypeError('CRITICAL: apiKey must be a non-empty single-line string.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+
+  const cleanKey = apiKey.trim();
+  const maskedKey = maskApiKey(cleanKey);
+  const opts = options || {};
+
+  let viewerData;
+  try {
+    viewerData = await executeLinearGraphQl(cleanKey, LINEAR_VERIFY_VIEWER_QUERY, {}, opts);
+  } catch (err) {
+    if (isLinearAuthError(err)) {
+      return {
+        valid: false,
+        canRead: false,
+        canWrite: false,
+        viewerName: null,
+        viewerEmail: null,
+        organizationName: null,
+        organizationUrlKey: null,
+        maskedKey,
+        errorCode: 'UNAUTHORIZED',
+        error: 'Invalid or revoked Linear API key (HTTP 401)'
+      };
+    }
+    return {
+      valid: false,
+      canRead: false,
+      canWrite: false,
+      viewerName: null,
+      viewerEmail: null,
+      organizationName: null,
+      organizationUrlKey: null,
+      maskedKey,
+      errorCode: 'NETWORK_ERROR',
+      error: String(err?.message || 'Failed to verify Linear API key').replace(/^CRITICAL:\s*/i, '')
+    };
+  }
+
+  const viewer = isPlainObject(viewerData?.viewer) ? viewerData.viewer : null;
+  const organization = isPlainObject(viewerData?.organization) ? viewerData.organization : null;
+  if (!viewer || viewer.active === false) {
+    return {
+      valid: false,
+      canRead: false,
+      canWrite: false,
+      viewerName: typeof viewer?.name === 'string' && viewer.name.trim() ? viewer.name.trim() : null,
+      viewerEmail: typeof viewer?.email === 'string' && viewer.email.trim() ? viewer.email.trim() : null,
+      organizationName: typeof organization?.name === 'string' && organization.name.trim() ? organization.name.trim() : null,
+      organizationUrlKey: typeof organization?.urlKey === 'string' && organization.urlKey.trim() ? organization.urlKey.trim() : null,
+      maskedKey,
+      errorCode: 'UNAUTHORIZED',
+      error: viewer && viewer.active === false
+        ? 'Linear user account is inactive'
+        : 'Invalid or revoked Linear API key (HTTP 401)'
+    };
+  }
+
+  const viewerName = typeof viewer.name === 'string' && viewer.name.trim() ? viewer.name.trim() : null;
+  const viewerEmail = typeof viewer.email === 'string' && viewer.email.trim() ? viewer.email.trim() : null;
+  const organizationName = typeof organization?.name === 'string' && organization.name.trim() ? organization.name.trim() : null;
+  const organizationUrlKey = typeof organization?.urlKey === 'string' && organization.urlKey.trim() ? organization.urlKey.trim() : null;
+
+  let canWrite = false;
+  try {
+    await executeLinearGraphQl(cleanKey, LINEAR_VERIFY_WRITE_PROBE_MUTATION, {}, opts);
+    canWrite = true;
+  } catch (err) {
+    if (isLinearAuthError(err)) {
+      return {
+        valid: false,
+        canRead: false,
+        canWrite: false,
+        viewerName: null,
+        viewerEmail: null,
+        organizationName: null,
+        organizationUrlKey: null,
+        maskedKey,
+        errorCode: 'UNAUTHORIZED',
+        error: 'Invalid or revoked Linear API key (HTTP 401)'
+      };
+    }
+    if (isLinearForbiddenError(err)) {
+      canWrite = false;
+    } else if (isLinearWriteProbeEntityNotFound(err)) {
+      canWrite = true;
+    } else {
+      canWrite = false;
+    }
+  }
+
+  return {
+    valid: true,
+    canRead: true,
+    canWrite,
+    viewerName,
+    viewerEmail,
+    organizationName,
+    organizationUrlKey,
+    maskedKey,
+    errorCode: null,
+    error: null
+  };
 }
 
 function matchesLinearTeam(projectNode, teamFilter) {
