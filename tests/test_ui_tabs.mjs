@@ -7518,13 +7518,17 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.doesNotMatch(wsPanelSplit[0], /id="inp-ws-linear-project"/);
   assert.doesNotMatch(wsPanelSplit[0], /id="inp-ws-linear-sync"/);
   assert.doesNotMatch(wsPanelSplit[0], /id="inp-ws-linear-api-key"/);
-  assert.match(wsPanelSplit[1], /id="inp-ws-linear-api-key"[^>]*type="password"/);
-  assert.match(wsPanelSplit[1], /Saved locally \(lin_api_••••1234\)/);
-  assert.match(wsPanelSplit[1], /id="chk-ws-linear-api-key-clear"/);
+  assert.doesNotMatch(wsPanelSplit[1], /id="inp-ws-linear-sync"/);
+  // State 1 — Key Already Saved: green status dot + monospace masked key + ghost Test & Reset buttons (no empty password input, no checkbox)
+  assert.doesNotMatch(wsPanelSplit[1], /id="inp-ws-linear-api-key"/);
+  assert.doesNotMatch(wsPanelSplit[1], /id="chk-ws-linear-api-key-clear"/);
+  assert.match(wsPanelSplit[1], /class="linear-cred-dot"/);
+  assert.match(wsPanelSplit[1], /<code class="linear-cred-masked">lin_api_••••1234<\/code>/);
+  assert.match(wsPanelSplit[1], /id="btn-ws-linear-key-test"/);
+  assert.match(wsPanelSplit[1], /id="btn-ws-linear-key-reset"/);
   assert.match(wsPanelSplit[1], /id="inp-ws-linear-team"/);
   assert.match(wsPanelSplit[1], /id="inp-ws-linear-project"/);
-  assert.doesNotMatch(wsPanelSplit[1], /id="inp-ws-linear-sync"/);
-  assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text"[^>]*>[\s\S]*~\/\.gemini\/antigravity\/plugin_data\/solony\/credentials\.json/);
+  assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text linear-cred-helper"[^>]*title="[^"]*credentials\.json[^"]*"[^>]*>[\s\S]*Plugin-wide credential stored locally outside Git/);
   assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text"[^>]*>[\s\S]*\.solony\/workspace\.json/);
 
   const settingsHtmlIntegrationsDefault = buildWorkspaceSettingsForm(
@@ -7535,12 +7539,16 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.match(settingsHtmlIntegrationsDefault, /id="tab-settings-integrations"[^>]*aria-selected="true"/);
   assert.match(settingsHtmlIntegrationsDefault, /id="panel-settings-workspace" class="settings-tab-panel hidden"[^>]*hidden/);
   assert.match(settingsHtmlIntegrationsDefault, /id="panel-settings-integrations" class="settings-tab-panel"/);
+  // State 2 — No Key: single-row password input + Verify & Save primary button
+  assert.match(settingsHtmlIntegrationsDefault, /id="inp-ws-linear-api-key"[^>]*type="password"/);
+  assert.match(settingsHtmlIntegrationsDefault, /id="btn-ws-linear-key-verify"[^>]*>Verify &amp; Save<\/button>/);
+  assert.doesNotMatch(settingsHtmlIntegrationsDefault, /id="btn-ws-linear-key-cancel"/);
 
   const settingsHtmlEnv = buildWorkspaceSettingsForm(
     { name: 'Solony', description: 'Board' },
     { linearCredentials: { hasLinearApiKey: true, source: 'env', maskedKey: 'lin_api_••••9999' } }
   );
-  assert.match(settingsHtmlEnv, /Configured via LINEAR_API_KEY env/);
+  assert.match(settingsHtmlEnv, /LINEAR_API_KEY env/);
   assert.doesNotMatch(settingsHtmlEnv, /id="chk-ws-linear-api-key-clear"/);
 
   const makeMockClassList = (initial = []) => {
@@ -7628,9 +7636,7 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.deepEqual(lastPayload.linear, { team: 'ENG', project: 'Solony' });
 
   elements['inp-ws-linear-api-key'].value = '';
-  elements['chk-ws-linear-api-key-clear'].checked = true;
   await confirmFn();
-  assert.equal(lastPayload.clearLinearApiKey, true);
   assert.equal(lastPayload.linearApiKey, undefined);
 
   // CSS path-wrapping rule (#171)
@@ -8062,8 +8068,9 @@ test('Settings Integrations pure GitHub vs. Linear visibility, WIP/Milestone Sou
   );
   assert.match(linHtml, /id="ws-github-integration-section" class="modal-section hidden" hidden/);
   assert.match(linHtml, /id="ws-linear-integration-section" class=""/);
-  assert.match(linHtml, /id="inp-ws-linear-api-key"/);
-  assert.match(linHtml, /id="chk-ws-linear-api-key-clear"/);
+  assert.match(linHtml, /id="ws-linear-key-saved-row"/);
+  assert.match(linHtml, /id="btn-ws-linear-key-test"/);
+  assert.match(linHtml, /id="btn-ws-linear-key-reset"/);
   assert.match(linHtml, /id="inp-ws-linear-team"/);
   assert.match(linHtml, /id="inp-ws-linear-project"/);
   assert.doesNotMatch(linHtml, /id="inp-ws-milestone-source"/);
@@ -8403,6 +8410,179 @@ test('Progressive issue label chip collapse via CSS container queries (#192) - H
   assert.throws(() => renderIssueTypeAndLabels(null), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderIssueTypeAndLabels({ number: 192 }, 'invalid'), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('Linear API Key 2-State UX (#193) - Happy Path & Failure Paths', async () => {
+  const {
+    formatLinearVerificationMessage,
+    buildLinearCredentialsSectionHtml,
+    promptWorkspaceSettings
+  } = globalThis.SolonyModals;
+
+  // 1. formatLinearVerificationMessage - Happy Path & Failure Paths
+  assert.deepEqual(
+    formatLinearVerificationMessage({ valid: true, canRead: true, canWrite: true, organizationName: 'Axiomfab', viewerName: 'Martin Luka' }),
+    { tone: 'success', text: '✓ Connected to Axiomfab (Martin Luka) — Read & Write access verified' }
+  );
+  assert.deepEqual(
+    formatLinearVerificationMessage({ valid: true, canRead: true, canWrite: false, organizationName: 'Axiomfab' }),
+    { tone: 'warning', text: '⚠ Read-only key (Axiomfab) — browsing works; creating/editing issues disabled' }
+  );
+  assert.deepEqual(
+    formatLinearVerificationMessage({ valid: false, error: 'Invalid or revoked Linear API key (HTTP 401)' }),
+    { tone: 'error', text: '✕ Invalid or revoked Linear API key (HTTP 401)' }
+  );
+  assert.throws(
+    () => formatLinearVerificationMessage(/** @type {any} */ (null)),
+    { name: 'TypeError', message: /CRITICAL: result/ }
+  );
+  assert.throws(
+    () => formatLinearVerificationMessage(/** @type {any} */ ({ valid: 'yes' })),
+    { name: 'TypeError', message: /CRITICAL: result\.valid/ }
+  );
+
+  // 2. buildLinearCredentialsSectionHtml - Happy Path & Failure Paths
+  const state1Html = buildLinearCredentialsSectionHtml({
+    hasLinearApiKey: true,
+    source: 'config',
+    maskedKey: 'lin_api_••••nuSj',
+    verification: { organizationName: 'Axiomfab', viewerName: 'Martin Luka', canRead: true, canWrite: true }
+  });
+  assert.match(state1Html, /class="linear-cred-dot"/);
+  assert.match(state1Html, /<code class="linear-cred-masked">lin_api_••••nuSj<\/code>/);
+  assert.match(state1Html, /Axiomfab \(Martin Luka\)/);
+  assert.match(state1Html, /id="btn-ws-linear-key-test"/);
+  assert.match(state1Html, /id="btn-ws-linear-key-reset"/);
+  assert.doesNotMatch(state1Html, /id="inp-ws-linear-api-key"/);
+  assert.doesNotMatch(state1Html, /type="checkbox"/);
+
+  const state2ReplaceHtml = buildLinearCredentialsSectionHtml(
+    { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••nuSj' },
+    { mode: 'input', feedback: { tone: 'error', text: '✕ Invalid or revoked Linear API key (HTTP 401)' } }
+  );
+  assert.match(state2ReplaceHtml, /id="inp-ws-linear-api-key"[^>]*type="password"/);
+  assert.match(state2ReplaceHtml, /id="btn-ws-linear-key-verify"/);
+  assert.match(state2ReplaceHtml, /id="btn-ws-linear-key-clear"/);
+  assert.match(state2ReplaceHtml, /id="btn-ws-linear-key-cancel"/);
+  assert.match(state2ReplaceHtml, /linear-cred-feedback is-error[^>]*>✕ Invalid or revoked Linear API key \(HTTP 401\)</);
+
+  assert.throws(
+    () => buildLinearCredentialsSectionHtml(/** @type {any} */ ('bad')),
+    { name: 'TypeError', message: /CRITICAL: creds/ }
+  );
+  assert.throws(
+    () => buildLinearCredentialsSectionHtml(null, /** @type {any} */ ('bad')),
+    { name: 'TypeError', message: /CRITICAL: options/ }
+  );
+
+  // 3. Interactive State 1 <-> State 2 transitions in promptWorkspaceSettings
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? (set.delete(c), false) : (set.add(c), true)) : (force ? (set.add(c), true) : (set.delete(c), false))),
+      contains: (c) => set.has(c)
+    };
+  };
+  let credContainerHtml = '';
+  const dynamicEls = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: makeClassList(['hidden']) },
+    'ws-linear-binding-fields': { innerHTML: '' },
+    'ws-linear-credentials-container': {
+      get innerHTML() { return credContainerHtml; },
+      set innerHTML(html) {
+        credContainerHtml = String(html);
+        // Materialize active buttons/inputs from rendered HTML for mock DOM interaction
+        for (const id of [
+          'btn-ws-linear-key-test',
+          'btn-ws-linear-key-reset',
+          'btn-ws-linear-key-cancel',
+          'btn-ws-linear-key-clear',
+          'btn-ws-linear-key-verify',
+          'inp-ws-linear-api-key'
+        ]) {
+          if (credContainerHtml.includes(`id="${id}"`)) {
+            if (!dynamicEls[id]) {
+              dynamicEls[id] = { value: '', onclick: null, focus: () => {} };
+            }
+          } else {
+            delete dynamicEls[id];
+          }
+        }
+      }
+    }
+  };
+  const mockDoc = { getElementById: (id) => dynamicEls[id] || null };
+  dynamicEls['ws-linear-credentials-container'].innerHTML = state1Html;
+
+  const apiCalls = [];
+  let catalogReloaded = false;
+  let updatedCreds = null;
+  promptWorkspaceSettings({
+    doc: mockDoc,
+    workspace: { name: 'Solony', description: 'Board' },
+    linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••nuSj' },
+    loadLinearCatalog: async (opts) => {
+      if (opts && opts.forceRefresh) catalogReloaded = true;
+      return { configured: true, teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }], projects: [] };
+    },
+    onCredentialsUpdated: (c) => { updatedCreds = c; },
+    apiCall: async (url, method, body) => {
+      apiCalls.push({ url, method, body });
+      if (url === '/api/linear-verify-key' && body && body.apiKey === 'lin_api_bad') {
+        return { valid: false, canRead: false, canWrite: false, errorCode: 'UNAUTHORIZED', error: 'Invalid or revoked Linear API key (HTTP 401)' };
+      }
+      if (url === '/api/linear-verify-key') {
+        return {
+          valid: true,
+          canRead: true,
+          canWrite: true,
+          viewerName: 'Martin Luka',
+          organizationName: 'Axiomfab',
+          maskedKey: 'lin_api_••••new1',
+          saved: Boolean(body && body.save),
+          linearCredentials: {
+            hasLinearApiKey: true,
+            source: 'config',
+            maskedKey: 'lin_api_••••new1',
+            verification: { viewerName: 'Martin Luka', organizationName: 'Axiomfab', canRead: true, canWrite: true }
+          }
+        };
+      }
+      return {};
+    },
+    onCompleted: () => {}
+  });
+
+  // Click Test in State 1
+  await dynamicEls['btn-ws-linear-key-test'].onclick();
+  assert.equal(apiCalls[0].url, '/api/linear-verify-key');
+  assert.match(credContainerHtml, /✓ Connected to Axiomfab \(Martin Luka\) — Read &amp; Write access verified/);
+
+  // Click Reset -> transitions to State 2; click Cancel -> returns to State 1
+  dynamicEls['btn-ws-linear-key-reset'].onclick();
+  assert.match(credContainerHtml, /id="inp-ws-linear-api-key"/);
+  dynamicEls['btn-ws-linear-key-cancel'].onclick();
+  assert.match(credContainerHtml, /id="btn-ws-linear-key-test"/);
+
+  // Click Reset -> invalid key keeps State 2 open with inline error
+  dynamicEls['btn-ws-linear-key-reset'].onclick();
+  dynamicEls['inp-ws-linear-api-key'].value = 'lin_api_bad';
+  await dynamicEls['btn-ws-linear-key-verify'].onclick();
+  assert.match(credContainerHtml, /id="inp-ws-linear-api-key"/);
+  assert.match(credContainerHtml, /✕ Invalid or revoked Linear API key \(HTTP 401\)/);
+
+  // Valid key -> verifies, saves, transitions to State 1, and reloads catalog dropdowns
+  dynamicEls['inp-ws-linear-api-key'].value = 'lin_api_valid_new1';
+  await dynamicEls['btn-ws-linear-key-verify'].onclick();
+  assert.match(credContainerHtml, /id="btn-ws-linear-key-test"/);
+  assert.match(credContainerHtml, /lin_api_••••new1/);
+  assert.equal(catalogReloaded, true);
+  assert.equal(updatedCreds.maskedKey, 'lin_api_••••new1');
+});
+
 
 
 

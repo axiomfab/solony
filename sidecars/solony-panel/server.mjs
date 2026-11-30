@@ -72,6 +72,7 @@ import {
   closeLinearIssue,
   enrichPaginatedLinearIssues,
   fetchLinearCatalog,
+  getLinearApiKey,
   getLinearCredentialStatus,
   getWorkspaceLinearIssues,
   paginateLinearIssues,
@@ -79,7 +80,8 @@ import {
   reopenLinearIssue,
   searchLinearIssuesAsync,
   setLinearApiKey,
-  updateLinearIssue
+  updateLinearIssue,
+  verifyLinearApiKeyAsync
 } from '../../src/core/solony-core.mjs';
 
 export {
@@ -447,6 +449,76 @@ app.api('/api/workspace-config', (data) => {
 
   return {
     ...getWorkspaceBoardState(canonicalRoot),
+    linearCredentials: getLinearCredentialStatus()
+  };
+}, 'POST');
+
+app.api('/api/linear-verify-key', async (data) => {
+  if (data !== undefined && data !== null && (typeof data !== 'object' || Array.isArray(data))) {
+    throw new TypeError('CRITICAL: Request body must be a plain object.');
+  }
+  const hasExplicitKey = Boolean(data && typeof data.apiKey === 'string' && data.apiKey.trim());
+  const shouldSave = Boolean(data && data.save === true);
+  let keyToVerify = hasExplicitKey ? data.apiKey.trim() : null;
+  let storedSource = null;
+
+  if (!keyToVerify) {
+    const resolved = getLinearApiKey();
+    keyToVerify = resolved.apiKey;
+    storedSource = resolved.source;
+  }
+
+  if (!keyToVerify) {
+    return {
+      valid: false,
+      canRead: false,
+      canWrite: false,
+      viewerName: null,
+      viewerEmail: null,
+      organizationName: null,
+      organizationUrlKey: null,
+      maskedKey: null,
+      errorCode: 'NOT_CONFIGURED',
+      error: 'No Linear API key is configured.',
+      saved: false,
+      linearCredentials: getLinearCredentialStatus()
+    };
+  }
+
+  const result = await verifyLinearApiKeyAsync(keyToVerify);
+  let saved = false;
+
+  if (result.valid && (shouldSave || (!hasExplicitKey && storedSource === 'config'))) {
+    setLinearApiKey(keyToVerify, {
+      verification: {
+        viewerName: result.viewerName,
+        organizationName: result.organizationName,
+        canRead: result.canRead,
+        canWrite: result.canWrite,
+        verifiedAt: new Date().toISOString()
+      }
+    });
+    if (shouldSave) {
+      saved = true;
+      clearLinearCatalogCache();
+      try {
+        const wsPath = resolveTargetWorkspace(data);
+        const { canonicalRoot } = detectWorkspaceMode(wsPath);
+        clearLinearMilestonesCache(canonicalRoot);
+        clearLinearIssuesCache(canonicalRoot);
+        const updatedCfg = getWorkspaceConfig(canonicalRoot)?.workspace;
+        if (readPersistedIssueTracker(updatedCfg?.issueTracker) === 'linear') {
+          refreshLinearIssuesInBackground(canonicalRoot).catch(() => {});
+        }
+      } catch {
+        // Workspace path may not be initialized yet when configuring plugin-wide credentials.
+      }
+    }
+  }
+
+  return {
+    ...result,
+    saved,
     linearCredentials: getLinearCredentialStatus()
   };
 }, 'POST');

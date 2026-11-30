@@ -1302,12 +1302,19 @@
       const prevIssueTracker = currentState.workspace.issueTracker || 'github';
       const prevLinearTeam = currentState.workspace.linear?.team || '';
       const prevLinearProject = currentState.workspace.linear?.project || '';
-      const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
       activeModalAction = promptWorkspaceSettings({
         doc: document,
         workspace: currentState.workspace,
         linearCredentials: currentState.linearCredentials || null,
-        loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
+        loadLinearCatalog: (catalogOpts) => apiCall(
+          catalogOpts && catalogOpts.forceRefresh ? '/api/linear-catalog?forceRefresh=1' : '/api/linear-catalog',
+          'GET'
+        ),
+        onCredentialsUpdated: (nextCreds) => {
+          if (currentState) {
+            currentState.linearCredentials = nextCreds || null;
+          }
+        },
         activeTab: targetTab === 'integrations' ? 'integrations' : 'workspace',
         apiCall,
         onCompleted: (nextState) => {
