@@ -1704,8 +1704,23 @@ export function paginateLinearIssues(issues, options = {}) {
     ? validateOptionInList(options.orderBy, VALID_ISSUE_ORDER_BY, 'orderBy', DEFAULT_ISSUE_ORDER_BY)
     : null;
 
-  const openAll = issues.filter((i) => i && i.state === 'OPEN');
-  const closedAll = issues.filter((i) => i && i.state === 'CLOSED');
+  const validIssues = issues.filter((i) => i && typeof i === 'object' && !Array.isArray(i));
+  const allKeysSet = new Set();
+  for (const iss of validIssues) {
+    const k = typeof iss.key === 'string' && iss.key.trim()
+      ? iss.key.trim().toUpperCase()
+      : (typeof iss.identifier === 'string' && iss.identifier.trim() ? iss.identifier.trim().toUpperCase() : null);
+    if (k) allKeysSet.add(k);
+  }
+  const topLevel = validIssues.filter((i) => {
+    const parentKey = typeof i.parentIssueKey === 'string' && i.parentIssueKey.trim()
+      ? i.parentIssueKey.trim().toUpperCase()
+      : null;
+    return !(parentKey && allKeysSet.has(parentKey));
+  });
+
+  const openAll = topLevel.filter((i) => i.state === 'OPEN');
+  const closedAll = topLevel.filter((i) => i.state === 'CLOSED');
 
   const orderedOpen = hasExplicitGroupOrOrder
     ? sortIssuesByGroupAndOrder(openAll, { groupBy, orderBy })
