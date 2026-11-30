@@ -264,13 +264,15 @@ test('SolonyModals & SolonyCards render Linear tracker Settings and Issues UI (#
         linear: null,
         issues: []
       },
+      linearCredentials: { hasLinearApiKey: true },
       atomicProjects: [],
       scratchSessions: []
     },
     { activeTab: 'issues', scratchExpanded: false, availableModels: MOCK_MODELS }
   );
   assert.match(unboundHtml, /Linear · Unbound/);
-  assert.match(unboundHtml, /bind a Linear Team or Project in Settings/);
+  assert.match(unboundHtml, /No Linear team or project selected — open /);
+  assert.match(unboundHtml, /data-open-settings="integrations"/);
 
   assert.throws(() => buildWorkspaceSettingsForm(null), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => buildWorkspaceSettingsForm({ name: 'Ok' }, { activeTab: /** @type {any} */ ('bad') }), {

@@ -5742,6 +5742,9 @@
     if (opts.pagination !== undefined && opts.pagination !== null && (typeof opts.pagination !== 'object' || Array.isArray(opts.pagination))) {
       throw new TypeError('CRITICAL: opts.pagination must be a plain object when provided.');
     }
+    if (opts.emptyHintHtml !== undefined && opts.emptyHintHtml !== null && typeof opts.emptyHintHtml !== 'string') {
+      throw new TypeError('CRITICAL: opts.emptyHintHtml must be a string when provided.');
+    }
 
     const rowOpts = {
       expandedIssues: opts.expandedIssues instanceof Set ? opts.expandedIssues : new Set(),
@@ -5776,7 +5779,10 @@
         .join('');
       bodyHtml = `<div id="${listId}" class="roadmap-subsections issues-subsections${listHiddenCls}">${subsectionsHtml}</div>`;
     } else if (items.length === 0) {
-      bodyHtml = `<div id="${listId}" class="roadmap-empty-text issues-empty-text${listHiddenCls}">${escapeHtml(emptyHint || '')}</div>`;
+      const emptyBodyHtml = (typeof opts.emptyHintHtml === 'string' && opts.emptyHintHtml.length > 0)
+        ? opts.emptyHintHtml
+        : escapeHtml(emptyHint || '');
+      bodyHtml = `<div id="${listId}" class="roadmap-empty-text issues-empty-text${listHiddenCls}">${emptyBodyHtml}</div>`;
     } else {
       const rowsHtml = items.map((iss) => renderIssueListEntry(iss, rowOpts)).join('');
       bodyHtml = `<div id="${listId}" class="roadmap-list issues-list${listHiddenCls}">${rowsHtml}</div>`;
@@ -5926,6 +5932,14 @@
         ? viewOpts.issuesPagination
         : null;
       const isLinearTracker = typeof ws.issueTracker === 'string' && ws.issueTracker.trim().toLowerCase() === 'linear';
+      const linearCreds = (viewOpts.linearCredentials && typeof viewOpts.linearCredentials === 'object' && !Array.isArray(viewOpts.linearCredentials))
+        ? viewOpts.linearCredentials
+        : ((state.linearCredentials && typeof state.linearCredentials === 'object' && !Array.isArray(state.linearCredentials))
+            ? state.linearCredentials
+            : ((ws.linearCredentials && typeof ws.linearCredentials === 'object' && !Array.isArray(ws.linearCredentials))
+                ? ws.linearCredentials
+                : null));
+      const hasLinearApiKey = Boolean(linearCreds && linearCreds.hasLinearApiKey);
       const linearTeam = typeof ws.linear?.team === 'string' ? ws.linear.team.trim() : '';
       const linearProject = typeof ws.linear?.project === 'string' ? ws.linear.project.trim() : '';
       const linearTarget = [linearTeam, linearProject].filter(Boolean).join(' / ');
@@ -5985,15 +5999,23 @@
       const orderedClosedIssues = sortClosedIssuesDesc(closedIssues);
       const closedGrouping = groupClosedIssuesByRecency(orderedClosedIssues, { nowMs: issuesNowMs });
 
-      const openEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
-        ? (isSearchActive
-            ? (isLinearTracker ? 'Searching Linear issues…' : 'Searching GitHub issues…')
-            : (isLinearTracker ? 'Loading Linear issues…' : 'Loading GitHub issues…'))
-        : (isSearchActive
-            ? 'No open issues match this search or view'
-            : (isLinearTracker && !linearTarget
-                ? 'Linear tracker is active — bind a Linear Team or Project in Settings → Integrations to load issues.'
-                : 'No open or in-progress issues'));
+      let openEmptyHintHtml;
+      let openEmptyHint;
+      if (isLoadingIssuesInitial || isSearchingIssues) {
+        openEmptyHint = isSearchActive
+          ? (isLinearTracker ? 'Searching Linear issues…' : 'Searching GitHub issues…')
+          : (isLinearTracker ? 'Loading Linear issues…' : 'Loading GitHub issues…');
+      } else if (isSearchActive) {
+        openEmptyHint = 'No open issues match this search or view';
+      } else if (isLinearTracker && !hasLinearApiKey) {
+        openEmptyHint = 'Linear API key not configured — open Settings → Integrations to add your key.';
+        openEmptyHintHtml = 'Linear API key not configured — open <button type="button" class="issues-empty-action-link" data-open-settings="integrations">Settings → Integrations</button> to add your key.';
+      } else if (isLinearTracker && !linearTarget) {
+        openEmptyHint = 'No Linear team or project selected — open Settings → Integrations.';
+        openEmptyHintHtml = 'No Linear team or project selected — open <button type="button" class="issues-empty-action-link" data-open-settings="integrations">Settings → Integrations</button>.';
+      } else {
+        openEmptyHint = 'No open or in-progress issues';
+      }
       const closedEmptyHint = (isLoadingIssuesInitial || isSearchingIssues)
         ? (isSearchActive ? 'Searching closed issues…' : 'Loading closed issues…')
         : (isSearchActive ? 'No closed issues match this search or view' : 'No closed issues');
@@ -6035,7 +6057,8 @@
         openIssuePickerKey,
         availableModels,
         repoWebUrl,
-        emptyHint: openEmptyHint
+        emptyHint: openEmptyHint,
+        emptyHintHtml: openEmptyHintHtml
       });
       const completedSectionHtml = renderIssuesSection({
         sectionKey: 'completed',

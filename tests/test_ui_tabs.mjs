@@ -7966,4 +7966,59 @@ test('Closed issue-number pill strikethrough & semantic done checkmark tint (#18
   assert.throws(() => renderIssueStatusIconSvg('invalid'), { name: 'TypeError', message: /CRITICAL:/ });
 });
 
+test('Bundle Linear UI Polish (#187, #188): Linear setup hint in Issues tab and non-wrapping issue key pills', () => {
+  // 1. #187 Happy Path: missing Linear API key shows inline hint + Settings -> Integrations button
+  const noKeyHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issueTracker: 'linear', issues: [] },
+    linearCredentials: { hasLinearApiKey: false },
+    atomicProjects: [],
+    scratchSessions: []
+  }, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(noKeyHtml, /Linear API key not configured — open /);
+  assert.match(noKeyHtml, /<button type="button" class="issues-empty-action-link" data-open-settings="integrations">Settings → Integrations<\/button>/);
+
+  // 2. #187 Happy Path: API key configured, but no team/project bound
+  const noBindingHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issueTracker: 'linear', linear: {}, issues: [] },
+    linearCredentials: { hasLinearApiKey: true },
+    atomicProjects: [],
+    scratchSessions: []
+  }, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(noBindingHtml, /No Linear team or project selected — open /);
+  assert.match(noBindingHtml, /data-open-settings="integrations"/);
+
+  // 3. #187 Happy Path: API key + team bound, 0 open issues -> standard empty hint
+  const configuredEmptyHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issueTracker: 'linear', linear: { team: 'ENG' }, issues: [] },
+    linearCredentials: { hasLinearApiKey: true },
+    atomicProjects: [],
+    scratchSessions: []
+  }, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(configuredEmptyHtml, /No open or in-progress issues/);
+  assert.doesNotMatch(configuredEmptyHtml, /data-open-settings="integrations"/);
+
+  // 4. #187 Failure Paths: invalid emptyHintHtml throws CRITICAL TypeError
+  const { renderIssuesSection } = globalThis.SolonyCards;
+  assert.throws(
+    () => renderIssuesSection({ sectionKey: 'open', title: 'Open', items: [], isExpanded: true, emptyHintHtml: /** @type {any} */ (123) }),
+    { name: 'TypeError', message: /CRITICAL:/ }
+  );
+  assert.throws(
+    () => renderIssuesSection({ sectionKey: 'open', title: 'Open', items: [], isExpanded: true, emptyHintHtml: /** @type {any} */ ({}) }),
+    { name: 'TypeError', message: /CRITICAL:/ }
+  );
+
+  // 5. #187 app.js wiring check: data-open-settings opens Settings modal on Integrations tab
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appJs, /querySelectorAll\('\[data-open-settings\]'\)/);
+  assert.match(appJs, /openWorkspaceSettingsModal\(targetTab === 'integrations' \? 'integrations' : 'workspace'\)/);
+
+  // 6. #188 CSS regression check: .inline-pill, a.inline-pill-link, and .issue-pill prevent wrapping
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /^\.inline-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
+  assert.match(stylesCss, /^a\.inline-pill-link\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
+  assert.match(stylesCss, /^\.issue-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
+});
+
+
 
