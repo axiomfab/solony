@@ -2100,7 +2100,7 @@
       return '<div class="enroll-ws-empty">Scanning Antigravity workspaces…</div>';
     }
     if (workspaces.length === 0) {
-      return '<div class="enroll-ws-empty">No additional Antigravity workspaces found.</div>';
+      return '<div class="enroll-ws-empty">No un-enrolled Solony workspaces found.</div>';
     }
 
     const esc = escapeAttrHtml;

@@ -174,6 +174,7 @@ export {
   parseWorkspaceUriToPath,
   extractStorageWorkspaceUris,
   isExcludedDiscoveryPath,
+  isLinkedGitWorktree,
   discoverAntigravityWorkspaces
 } from './workspace-discovery.mjs';
 

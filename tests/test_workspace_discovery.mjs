@@ -9,6 +9,7 @@ import {
   parseWorkspaceUriToPath,
   extractStorageWorkspaceUris,
   isExcludedDiscoveryPath,
+  isLinkedGitWorktree,
   discoverAntigravityWorkspaces,
   initProgram,
   initWorkspace,
@@ -109,6 +110,7 @@ test('extractStorageWorkspaceUris & isExcludedDiscoveryPath - Happy Path & Failu
   });
   assert.equal(uris.length, 9);
   assert.equal(isExcludedDiscoveryPath('C:/repo/.solony/worktrees/issue-123'), true);
+  assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/.gemini/antigravity/worktrees/wt-1'), true);
   assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/.gemini/antigravity/playground/nomad-newton'), true);
   assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/Projects/ai_radio'), false);
 
@@ -122,15 +124,69 @@ test('extractStorageWorkspaceUris & isExcludedDiscoveryPath - Happy Path & Failu
   });
 });
 
-test('discoverAntigravityWorkspaces - Happy Path: discovers, enriches, sorts, and filters missing/worktree/playground/enrolled paths', () => {
+test('isLinkedGitWorktree - Happy Path & Failure Paths: detects .git worktree files and handles edge cases', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-linked-wt-'));
+  try {
+    const bareWt = path.join(tmpDir, 'bare-wt');
+    const stdWt = path.join(tmpDir, 'std-wt');
+    const normalRepo = path.join(tmpDir, 'normal-repo');
+    const submoduleDir = path.join(tmpDir, 'submodule');
+    const malformedGit = path.join(tmpDir, 'malformed-git');
+    const nonGit = path.join(tmpDir, 'non-git');
+
+    fs.mkdirSync(bareWt, { recursive: true });
+    fs.mkdirSync(stdWt, { recursive: true });
+    fs.mkdirSync(path.join(normalRepo, '.git'), { recursive: true });
+    fs.mkdirSync(submoduleDir, { recursive: true });
+    fs.mkdirSync(malformedGit, { recursive: true });
+    fs.mkdirSync(nonGit, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(bareWt, '.git'),
+      'gitdir: C:/Users/lukas/Projects/thetunemachine_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(stdWt, '.git'),
+      'gitdir: C:\\Users\\lukas\\Projects\\repo\\.git\\worktrees\\feat-1\r\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(submoduleDir, '.git'), 'gitdir: ../../.git/modules/sub\n', 'utf8');
+    fs.writeFileSync(path.join(malformedGit, '.git'), 'corrupt-or-empty-content\x00', 'utf8');
+
+    assert.equal(isLinkedGitWorktree(bareWt), true);
+    assert.equal(isLinkedGitWorktree(stdWt), true);
+    assert.equal(isLinkedGitWorktree(normalRepo), false);
+    assert.equal(isLinkedGitWorktree(submoduleDir), false);
+    assert.equal(isLinkedGitWorktree(malformedGit), false);
+    assert.equal(isLinkedGitWorktree(nonGit), false);
+
+    assert.throws(() => isLinkedGitWorktree(''), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+    assert.throws(() => isLinkedGitWorktree(null), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverAntigravityWorkspaces - Happy Path: discovers only initialized non-worktree Solony workspaces', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-discover-'));
   try {
     const programRoot = path.join(tmpDir, 'program-hq');
     const enrolledWs = path.join(tmpDir, 'already-enrolled');
     const solonyWs = path.join(tmpDir, 'alpha-solony');
+    const solonyCodeWsDir = path.join(tmpDir, 'gamma-codews');
+    const solonyMalformedGitWs = path.join(tmpDir, 'delta-malformed-git');
     const plainWs = path.join(tmpDir, 'beta-plain');
-    const codeWsDir = path.join(tmpDir, 'gamma-codews');
+    const bareLinkedWt = path.join(tmpDir, 'thetunemachine_pipeline', 'issue-43-publish-pipeline');
+    const stdLinkedWt = path.join(tmpDir, 'other-repo-wt');
     const worktreeWs = path.join(tmpDir, 'some-repo', '.solony', 'worktrees', 'issue-99');
+    const agyWorktreeWs = path.join(tmpDir, '.gemini', 'antigravity', 'worktrees', 'agy-wt');
     const playgroundWs = path.join(tmpDir, '.gemini', 'antigravity', 'playground', 'nomad-newton');
     const missingWs = path.join(tmpDir, 'does-not-exist');
     const regularFile = path.join(tmpDir, 'not-a-dir.txt');
@@ -138,10 +194,14 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers, enriches, sorts, an
 
     fs.mkdirSync(programRoot, { recursive: true });
     fs.mkdirSync(enrolledWs, { recursive: true });
-    fs.mkdirSync(solonyWs, { recursive: true });
+    fs.mkdirSync(path.join(solonyWs, '.git'), { recursive: true });
+    fs.mkdirSync(solonyCodeWsDir, { recursive: true });
+    fs.mkdirSync(solonyMalformedGitWs, { recursive: true });
     fs.mkdirSync(plainWs, { recursive: true });
-    fs.mkdirSync(codeWsDir, { recursive: true });
+    fs.mkdirSync(bareLinkedWt, { recursive: true });
+    fs.mkdirSync(stdLinkedWt, { recursive: true });
     fs.mkdirSync(worktreeWs, { recursive: true });
+    fs.mkdirSync(agyWorktreeWs, { recursive: true });
     fs.mkdirSync(playgroundWs, { recursive: true });
     fs.writeFileSync(regularFile, 'hello', 'utf8');
 
@@ -149,6 +209,23 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers, enriches, sorts, an
     initWorkspace(enrolledWs, { workspaceId: 'enrolled', name: 'Enrolled WS', description: '' });
     enrollWorkspaceInProgram(programRoot, { path: enrolledWs });
     initWorkspace(solonyWs, { workspaceId: 'alpha', name: 'Alpha Configured Name', description: '' });
+    initWorkspace(solonyCodeWsDir, { workspaceId: 'gamma', name: 'Gamma CodeWS', description: '' });
+    initWorkspace(solonyMalformedGitWs, { workspaceId: 'delta', name: 'Delta Malformed Git', description: '' });
+    // Even if a linked worktree has .solony/workspace.json, it must still be excluded
+    initWorkspace(bareLinkedWt, { workspaceId: 'bare-wt', name: 'Bare WT', description: '' });
+    initWorkspace(stdLinkedWt, { workspaceId: 'std-wt', name: 'Std WT', description: '' });
+
+    fs.writeFileSync(
+      path.join(bareLinkedWt, '.git'),
+      'gitdir: C:/Users/lukas/Projects/thetunemachine_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(stdLinkedWt, '.git'),
+      'gitdir: C:/Users/lukas/Projects/other/.git/worktrees/feat-x\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(solonyMalformedGitWs, '.git'), 'not-a-valid-gitdir', 'utf8');
 
     const storageData = {
       profileAssociations: {
@@ -156,9 +233,13 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers, enriches, sorts, an
           [pathToFileURL(programRoot).href]: '__default__profile__',
           [pathToFileURL(enrolledWs).href]: '__default__profile__',
           [pathToFileURL(solonyWs).href]: '__default__profile__',
+          [pathToFileURL(path.join(solonyCodeWsDir, 'gamma.code-workspace')).href]: '__default__profile__',
+          [pathToFileURL(solonyMalformedGitWs).href]: '__default__profile__',
           [pathToFileURL(plainWs).href]: '__default__profile__',
-          [pathToFileURL(path.join(codeWsDir, 'gamma.code-workspace')).href]: '__default__profile__',
+          [pathToFileURL(bareLinkedWt).href]: '__default__profile__',
+          [pathToFileURL(stdLinkedWt).href]: '__default__profile__',
           [pathToFileURL(worktreeWs).href]: '__default__profile__',
+          [pathToFileURL(agyWorktreeWs).href]: '__default__profile__',
           [pathToFileURL(playgroundWs).href]: '__default__profile__',
           [pathToFileURL(missingWs).href]: '__default__profile__',
           [pathToFileURL(regularFile).href]: '__default__profile__',
@@ -172,10 +253,10 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers, enriches, sorts, an
     assert.equal(result.workspaces.length, 3);
     assert.equal(result.workspaces[0].name, 'Alpha Configured Name');
     assert.equal(result.workspaces[0].hasSolonyConfig, true);
-    assert.equal(result.workspaces[1].name, 'beta-plain');
-    assert.equal(result.workspaces[1].hasSolonyConfig, false);
-    assert.equal(result.workspaces[2].name, 'gamma-codews');
-    assert.equal(result.workspaces[2].hasSolonyConfig, false);
+    assert.equal(result.workspaces[1].name, 'Delta Malformed Git');
+    assert.equal(result.workspaces[1].hasSolonyConfig, true);
+    assert.equal(result.workspaces[2].name, 'Gamma CodeWS');
+    assert.equal(result.workspaces[2].hasSolonyConfig, true);
 
     // Missing or corrupt storage.json returns empty list gracefully
     assert.deepEqual(discoverAntigravityWorkspaces(programRoot, { storagePath: path.join(tmpDir, 'missing.json') }), { workspaces: [] });
@@ -205,7 +286,7 @@ test('Modal UI buildEnrollWorkspaceSuggestionsHtml & promptEnrollWorkspace - Hap
   assert.equal(loadingHtml.includes('Scanning Antigravity workspaces'), true);
 
   const emptyHtml = buildEnrollWorkspaceSuggestionsHtml([]);
-  assert.equal(emptyHtml.includes('No additional Antigravity workspaces found'), true);
+  assert.equal(emptyHtml.includes('No un-enrolled Solony workspaces found'), true);
 
   const filteredHtml = buildEnrollWorkspaceSuggestionsHtml(sample, { filterText: 'alp', selectedPath: 'C:/projects/alpha' });
   assert.equal(filteredHtml.includes('Alpha'), true);

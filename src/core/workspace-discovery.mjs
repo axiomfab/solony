@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,9 @@ import { readJsonSafe } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
 
 const WORKTREE_PATH_RE = /(?:^|\/)\.solony\/worktrees(?:\/|$)/i;
+const ANTIGRAVITY_WORKTREE_PATH_RE = /(?:^|\/)\.gemini\/antigravity\/worktrees(?:\/|$)/i;
 const PLAYGROUND_PATH_RE = /(?:^|\/)\.gemini\/antigravity\/playground(?:\/|$)/i;
+const LINKED_WORKTREE_GITDIR_RE = /^gitdir:\s*.*[\\/]+worktrees[\\/]/im;
 const POSIX_WINDOWS_DRIVE_RE = /^\/([A-Za-z]:[/\\].*)$/;
 const WINDOWS_DRIVE_PREFIX_RE = /^[A-Za-z]:\//;
 
@@ -173,7 +175,7 @@ export function extractStorageWorkspaceUris(storageData) {
 }
 
 /**
- * Returns true if a normalized path is an internal Solony worktree or Antigravity playground directory.
+ * Returns true if a normalized path is an internal Solony/Antigravity worktree or Antigravity playground directory.
  * @param {string} normalizedPath
  * @returns {boolean}
  */
@@ -181,12 +183,38 @@ export function isExcludedDiscoveryPath(normalizedPath) {
   if (typeof normalizedPath !== 'string' || !normalizedPath.trim()) {
     throw new TypeError('CRITICAL: normalizedPath must be a non-empty string.');
   }
-  return WORKTREE_PATH_RE.test(normalizedPath) || PLAYGROUND_PATH_RE.test(normalizedPath);
+  return (
+    WORKTREE_PATH_RE.test(normalizedPath) ||
+    ANTIGRAVITY_WORKTREE_PATH_RE.test(normalizedPath) ||
+    PLAYGROUND_PATH_RE.test(normalizedPath)
+  );
 }
 
 /**
- * Discovers Antigravity workspaces from local `storage.json`, filtering out missing directories,
- * internal worktree/playground paths, and workspaces already enrolled in the Solony program.
+ * Returns true when `candidatePath/.git` is a regular file pointing to a linked Git worktree
+ * (e.g. `.git/worktrees/...` or `.bare/worktrees/...`). Unreadable or malformed `.git` files return false.
+ * @param {string} candidatePath
+ * @returns {boolean}
+ */
+export function isLinkedGitWorktree(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) {
+    throw new TypeError('CRITICAL: candidatePath must be a non-empty string.');
+  }
+  const dotGitPath = join(candidatePath, '.git');
+  try {
+    const st = statSync(dotGitPath);
+    if (!st.isFile()) return false;
+    const content = readFileSync(dotGitPath, 'utf8');
+    return LINKED_WORKTREE_GITDIR_RE.test(content);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Discovers initialized Solony workspaces from local `storage.json`, filtering out missing directories,
+ * internal/linked Git worktree and playground paths, uninitialized directories, and workspaces already enrolled
+ * in the Solony program.
  * @param {string} programRoot
  * @param {{ storagePath?: string|null, platform?: string, appData?: string, homeDir?: string, xdgConfigHome?: string }} [options={}]
  * @returns {{ workspaces: Array<{ path: string, name: string, hasSolonyConfig: boolean }> }}
@@ -243,10 +271,13 @@ export function discoverAntigravityWorkspaces(programRoot, options = {}) {
       isDir = false;
     }
     if (!isDir) continue;
+    if (isLinkedGitWorktree(localPath)) continue;
 
     const wsConfigFile = join(localPath, '.solony', 'workspace.json');
     const hasSolonyConfig = existsSync(wsConfigFile);
-    const wsConfig = hasSolonyConfig ? readJsonSafe(wsConfigFile, null) : null;
+    if (!hasSolonyConfig) continue;
+
+    const wsConfig = readJsonSafe(wsConfigFile, null);
     const name = (wsConfig && typeof wsConfig.name === 'string' && wsConfig.name.trim())
       ? wsConfig.name.trim()
       : (basename(localPath) || localPath);
