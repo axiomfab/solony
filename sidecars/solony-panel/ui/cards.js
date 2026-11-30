@@ -784,7 +784,7 @@
     return `
       <div class="sort-control-group">
         ${SORT_SVG}
-        <select id="select-issues-sort" class="sort-select" aria-label="Sort GitHub issues">
+        <select id="select-issues-sort" class="sort-select" aria-label="Sort issues">
           ${opt('default', 'Default Order')}
           ${opt('wave', 'Execution Wave')}
         </select>
@@ -892,7 +892,7 @@
       ? opts.orderBy.trim().toLowerCase()
       : DEFAULT_ISSUES_ORDER_BY;
     const hasActiveCustom = !isExpanded && isNonDefaultIssuesGroupOrder(groupBy, orderBy);
-    return `<button type="button" class="btn btn-ghost issues-filter-toggle-btn issues-sort-toggle-btn${isExpanded ? ' is-expanded' : ''}${hasActiveCustom ? ' has-active-filter' : ''}" id="btn-toggle-issues-sort" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="issues-sort-drawer" aria-label="Group and order GitHub issues" title="Group &amp; Order issues">${SORT_SVG}${hasActiveCustom ? '<span class="issues-filter-active-dot issues-sort-active-dot" aria-hidden="true"></span>' : ''}</button>`;
+    return `<button type="button" class="btn btn-ghost issues-filter-toggle-btn issues-sort-toggle-btn${isExpanded ? ' is-expanded' : ''}${hasActiveCustom ? ' has-active-filter' : ''}" id="btn-toggle-issues-sort" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="issues-sort-drawer" aria-label="Group and order issues" title="Group &amp; Order issues">${SORT_SVG}${hasActiveCustom ? '<span class="issues-filter-active-dot issues-sort-active-dot" aria-hidden="true"></span>' : ''}</button>`;
   }
 
   const ISSUE_GROUP_BY_OPTIONS = Object.freeze([
@@ -1386,7 +1386,7 @@
             class="issues-search-input"
             value="${escapeHtml(searchQuery)}"
             placeholder="Search #number, keywords, priority &lt;= P2, wave:1, label:bug, assignee:@me…"
-            aria-label="Search and filter GitHub issues"
+            aria-label="Search and filter issues"
             autocomplete="off"
             spellcheck="false"
           />
@@ -6087,8 +6087,10 @@
         return Array.isArray(iss.subIssues) && iss.subIssues.some(issueHasMilestone);
       };
       const hasMilestoneContext = Boolean(
-        (ws.linear && (ws.linear.project || ws.linear.team)) ||
-        (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0) ||
+        (isLinearTracker && (
+          (ws.linear && (ws.linear.project || ws.linear.team)) ||
+          (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0)
+        )) ||
         issuesGroupBy === 'milestone' ||
         rawIssues.some(issueHasMilestone)
       );
@@ -6116,7 +6118,7 @@
                 ${activeFilterChipHtml}
                 <button type="button" class="btn btn-ghost issues-filter-toggle-btn${issuesFiltersExpanded ? ' is-expanded' : ''}${hasCollapsedActiveFilter ? ' has-active-filter' : ''}" id="btn-toggle-issues-filters" aria-expanded="${issuesFiltersExpanded ? 'true' : 'false'}" aria-label="Toggle search and saved views (/)" title="Search &amp; Saved Views (/)">${SEARCH_SVG}${hasCollapsedActiveFilter ? '<span class="issues-filter-active-dot" aria-hidden="true"></span>' : ''}</button>
                 ${sortToggleBtnHtml}
-                <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh GitHub issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
+                <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="${isLinearTracker ? 'Refresh Linear issues and labels' : 'Refresh GitHub issues and labels'}">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
               </div>
             </div>
             <div class="issues-toolbar-stack${issuesFiltersExpanded ? '' : ' is-collapsed'}"${issuesFiltersExpanded ? '' : ' hidden aria-hidden="true"'}>

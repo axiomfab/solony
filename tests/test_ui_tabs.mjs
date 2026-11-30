@@ -7523,7 +7523,7 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.match(wsPanelSplit[1], /id="chk-ws-linear-api-key-clear"/);
   assert.match(wsPanelSplit[1], /id="inp-ws-linear-team"/);
   assert.match(wsPanelSplit[1], /id="inp-ws-linear-project"/);
-  assert.match(wsPanelSplit[1], /id="inp-ws-linear-sync"/);
+  assert.doesNotMatch(wsPanelSplit[1], /id="inp-ws-linear-sync"/);
   assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text"[^>]*>[\s\S]*~\/\.gemini\/antigravity\/plugin_data\/solony\/credentials\.json/);
   assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text"[^>]*>[\s\S]*\.solony\/workspace\.json/);
 
@@ -7625,7 +7625,7 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   await confirmFn();
   assert.equal(lastPayload.linearApiKey, 'lin_api_new_secret_5678');
   assert.equal(lastPayload.clearLinearApiKey, undefined);
-  assert.deepEqual(lastPayload.linear, { team: 'ENG', project: 'Solony', githubSync: true });
+  assert.deepEqual(lastPayload.linear, { team: 'ENG', project: 'Solony' });
 
   elements['inp-ws-linear-api-key'].value = '';
   elements['chk-ws-linear-api-key-clear'].checked = true;
@@ -8018,6 +8018,143 @@ test('Bundle Linear UI Polish (#187, #188): Linear setup hint in Issues tab and 
   assert.match(stylesCss, /^\.inline-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
   assert.match(stylesCss, /^a\.inline-pill-link\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
   assert.match(stylesCss, /^\.issue-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/ms);
+});
+
+test('Settings Integrations pure GitHub vs. Linear visibility, WIP/Milestone Source removal & tracker-aware copy (#190)', () => {
+  const { buildWorkspaceSettingsForm, promptWorkspaceSettings, buildLaunchWorkerForm, buildSaveIssueViewForm } = globalThis.SolonyModals;
+  const { renderWorkspaceTabPanel } = globalThis.SolonyCards;
+
+  // 1. GitHub mode: GitHub status visible, all Linear sections hidden, zero WIP / Milestone Source / Two-way sync
+  const ghHtml = buildWorkspaceSettingsForm(
+    {
+      name: 'Solony',
+      issueTracker: 'github',
+      repoWebUrl: 'https://github.com/acme/solony',
+      linear: { team: 'ENG', project: 'Solony' }
+    },
+    {
+      activeTab: 'integrations',
+      linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' }
+    }
+  );
+  assert.match(ghHtml, /id="ws-github-integration-section" class="modal-section"/);
+  assert.match(ghHtml, /Connected to <code>acme\/solony<\/code>/);
+  assert.match(ghHtml, /id="ws-linear-integration-section" class="hidden" hidden/);
+  assert.doesNotMatch(ghHtml, /id="inp-ws-milestone-source"/);
+  assert.doesNotMatch(ghHtml, /id="ws-milestone-source-section"/);
+  assert.doesNotMatch(ghHtml, /id="inp-ws-linear-sync"/);
+  assert.doesNotMatch(ghHtml, /badge-wip/);
+  assert.doesNotMatch(ghHtml, /modal-wip-note/);
+  assert.doesNotMatch(ghHtml, /Two-way Linear/);
+
+  // 2. Linear mode: GitHub status hidden, Linear API Key + Team + Project visible, zero WIP / Milestone Source / Two-way sync
+  const linHtml = buildWorkspaceSettingsForm(
+    {
+      name: 'Solony',
+      issueTracker: 'linear',
+      repoWebUrl: 'https://github.com/acme/solony',
+      linear: { team: 'ENG', project: 'Solony' }
+    },
+    {
+      activeTab: 'integrations',
+      linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' }
+    }
+  );
+  assert.match(linHtml, /id="ws-github-integration-section" class="modal-section hidden" hidden/);
+  assert.match(linHtml, /id="ws-linear-integration-section" class=""/);
+  assert.match(linHtml, /id="inp-ws-linear-api-key"/);
+  assert.match(linHtml, /id="chk-ws-linear-api-key-clear"/);
+  assert.match(linHtml, /id="inp-ws-linear-team"/);
+  assert.match(linHtml, /id="inp-ws-linear-project"/);
+  assert.doesNotMatch(linHtml, /id="inp-ws-milestone-source"/);
+  assert.doesNotMatch(linHtml, /id="inp-ws-linear-sync"/);
+  assert.doesNotMatch(linHtml, /badge-wip/);
+  assert.doesNotMatch(linHtml, /modal-wip-note/);
+
+  // 3. Toggling Active Issue Tracker dropdown immediately toggles GitHub vs. Linear visibility in-place
+  const makeClassList = (init = []) => {
+    const s = new Set(init);
+    return {
+      add: (c) => s.add(c),
+      remove: (c) => s.delete(c),
+      toggle: (c, force) => (force === undefined ? (s.has(c) ? (s.delete(c), false) : (s.add(c), true)) : (force ? (s.add(c), true) : (s.delete(c), false))),
+      contains: (c) => s.has(c)
+    };
+  };
+  const makeToggleEl = (initClasses = []) => ({
+    classList: makeClassList(initClasses),
+    hidden: initClasses.includes('hidden'),
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; }
+  });
+  const toggleElements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: makeClassList(['hidden']) },
+    'inp-ws-issue-tracker': { value: 'github', onchange: null },
+    'ws-github-integration-section': makeToggleEl(['modal-section']),
+    'ws-linear-integration-section': makeToggleEl(['hidden'])
+  };
+  promptWorkspaceSettings({
+    doc: { getElementById: (id) => toggleElements[id] || null },
+    workspace: { name: 'Solony', issueTracker: 'github' },
+    apiCall: async () => ({ mode: 'WORKSPACE', workspace: { name: 'Solony' } }),
+    onCompleted: () => {}
+  });
+  assert.equal(typeof toggleElements['inp-ws-issue-tracker'].onchange, 'function');
+  toggleElements['inp-ws-issue-tracker'].value = 'linear';
+  toggleElements['inp-ws-issue-tracker'].onchange();
+  assert.equal(toggleElements['ws-github-integration-section'].classList.contains('hidden'), true);
+  assert.equal(toggleElements['ws-github-integration-section'].hidden, true);
+  assert.equal(toggleElements['ws-linear-integration-section'].classList.contains('hidden'), false);
+  assert.equal(toggleElements['ws-linear-integration-section'].hidden, false);
+
+  toggleElements['inp-ws-issue-tracker'].value = 'github';
+  toggleElements['inp-ws-issue-tracker'].onchange();
+  assert.equal(toggleElements['ws-github-integration-section'].classList.contains('hidden'), false);
+  assert.equal(toggleElements['ws-github-integration-section'].hidden, false);
+  assert.equal(toggleElements['ws-linear-integration-section'].classList.contains('hidden'), true);
+  assert.equal(toggleElements['ws-linear-integration-section'].hidden, true);
+
+  // 4. Tracker-aware copy in Launch Worker, Save Issue View, and Issues Tab
+  const lwLinearHtml = buildLaunchWorkerForm({ title: 'Fix bug', issueTracker: 'linear', availableModels: [{ id: 'm1', label: 'M1' }] });
+  assert.match(lwLinearHtml, /<span>Linear Issues<\/span>/);
+  assert.doesNotMatch(lwLinearHtml, /GitHub Issues \/ Bugs/);
+  const lwGitHubHtml = buildLaunchWorkerForm({ title: 'Fix bug', issueTracker: 'github', availableModels: [{ id: 'm1', label: 'M1' }] });
+  assert.match(lwGitHubHtml, /<span>GitHub Issues \/ Bugs<\/span>/);
+
+  const saveViewLinHtml = buildSaveIssueViewForm({ query: 'is:open', issueTracker: 'linear' });
+  assert.match(saveViewLinHtml, /via Linear Search/);
+  const saveViewGhHtml = buildSaveIssueViewForm({ query: 'is:open', issueTracker: 'github' });
+  assert.match(saveViewGhHtml, /via GitHub Search/);
+
+  const linearTabHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issueTracker: 'linear', linear: { team: 'ENG' }, issues: [] },
+    linearCredentials: { hasLinearApiKey: true },
+    atomicProjects: [],
+    scratchSessions: []
+  }, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(linearTabHtml, /title="Refresh Linear issues and labels"/);
+  assert.doesNotMatch(linearTabHtml, /Refresh GitHub issues and labels/);
+
+  // 5. GitHub mode with stale linear binding does NOT leak Linear milestone option or top-bar Linear pill
+  const ghStaleLinearTabHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issueTracker: 'github', linear: { team: 'ENG', project: 'Solony' }, issues: [] },
+    atomicProjects: [],
+    scratchSessions: []
+  }, { activeTab: 'issues', scratchExpanded: false });
+  assert.match(ghStaleLinearTabHtml, /title="Refresh GitHub issues and labels"/);
+  assert.doesNotMatch(ghStaleLinearTabHtml, /data-group-by="milestone"/);
+
+  // 6. CSS checkbox-row alignment fix & app.js top-bar Linear pill / toast gating
+  const stylesCss = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+  assert.match(stylesCss, /\.form-group label\.checkbox-row\s*\{[^}]*display:\s*inline-flex;[^}]*text-transform:\s*none;/ms);
+  assert.match(stylesCss, /\.form-group input\[type="checkbox"\]\s*\{[^}]*width:\s*auto;/ms);
+  const appJs = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  assert.match(appJs, /const linearPillHtml = \(isLinearTracker && linearLabel\)/);
+  assert.match(appJs, /Failed to load \$\{trackerLabel\} issues:/);
+  assert.match(appJs, /Failed to sync \$\{trackerLabel\} issues:/);
 });
 
 

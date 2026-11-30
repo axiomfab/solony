@@ -7,8 +7,7 @@ import {
   readPersistedDefaultBranchStrategy,
   readPersistedIssueTracker,
   readPersistedIssueViews,
-  readPersistedMilestoneSource,
-  resolveEffectiveMilestoneSource
+  readPersistedMilestoneSource
 } from './initializers.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
@@ -32,10 +31,6 @@ import {
   hasCachedGitHubIssues,
   parseIssueKey
 } from './github-issues.mjs';
-import {
-  enrichIssuesWithMilestones,
-  getWorkspaceLinearMilestones
-} from './linear-milestones.mjs';
 import { getWorkspaceLinearIssues } from './linear-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
@@ -653,32 +648,9 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     issuesMeta = getGitHubIssuesMeta(root);
     issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
 
-    effectiveMilestoneSource = resolveEffectiveMilestoneSource(
-      cleanWorkspace.milestoneSource,
-      cleanWorkspace.linear || null
-    );
-    let linearSnapshot = null;
-    if (effectiveMilestoneSource === 'linear') {
-      try {
-        linearSnapshot = getWorkspaceLinearMilestones(root, {
-          linear: cleanWorkspace.linear || null,
-          remoteInfo,
-          nonBlocking: hydration === 'background'
-        });
-      } catch {
-        // Graceful degradation when Linear milestones are unavailable
-      }
-    }
-    milestoneEnrichedIssues = effectiveMilestoneSource === 'linear'
-      ? enrichIssuesWithMilestones(rawIssues, linearSnapshot, { stripGitHubMilestones: true })
-      : rawIssues;
-    linearMilestonesMeta = (effectiveMilestoneSource === 'linear' && linearSnapshot)
-      ? {
-          project: linearSnapshot.project || null,
-          milestones: Array.isArray(linearSnapshot.milestones) ? linearSnapshot.milestones : [],
-          fetchedAt: linearSnapshot.fetchedAt || null
-        }
-      : null;
+    effectiveMilestoneSource = 'github';
+    milestoneEnrichedIssues = rawIssues;
+    linearMilestonesMeta = null;
   }
 
   let workspaceIssuesPayload;

@@ -236,17 +236,7 @@ textarea {
   border-color: var(--sol-status-success-border);
 }
 
-.badge-wip {
-  background: var(--sol-status-warning-soft);
-  color: var(--sol-status-warning);
-  border-color: var(--sol-status-warning-border);
-  font-size: var(--font-size-small);
-  padding: 1px 5px;
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-}
-
-.modal-wip-note {
+.modal-hint-note {
   font-size: var(--font-size-small);
   line-height: 1.35;
   color: var(--sol-status-warning);
@@ -2485,6 +2475,19 @@ a.inline-pill-link.is-closed,
   color: var(--sol-text-secondary);
 }
 
+.form-group label.checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--font-size-small);
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--sol-text-primary);
+  cursor: pointer;
+}
+
 .form-group input,
 .form-group select,
 .form-group textarea {
@@ -2498,6 +2501,14 @@ a.inline-pill-link.is-closed,
   font-size: var(--font-size-normal);
   font-family: inherit;
   outline: none;
+}
+
+.form-group input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  cursor: pointer;
 }
 
 .form-group input::placeholder,

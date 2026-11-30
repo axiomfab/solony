@@ -363,10 +363,13 @@
           issuesTabState.isLoadingInitial = false;
           isSearchingIssues = false;
         }
-        console.error('Failed to load paginated GitHub issues:', err);
+        const isLinear = typeof currentState?.workspace?.issueTracker === 'string' &&
+          currentState.workspace.issueTracker.trim().toLowerCase() === 'linear';
+        const trackerLabel = isLinear ? 'Linear' : 'GitHub';
+        console.error(`Failed to load paginated ${trackerLabel} issues:`, err);
         if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
           window.SolonyPrimitives.showErrorToast(document, {
-            message: `Failed to load GitHub issues: ${err?.message || 'Unknown error'}`
+            message: `Failed to load ${trackerLabel} issues: ${err?.message || 'Unknown error'}`
           });
         }
       })
@@ -977,8 +980,12 @@
           return res;
         }
       : wsCtx.scopedApiCall;
+    const issueTracker = (typeof targetWs?.issueTracker === 'string' && targetWs.issueTracker.trim().toLowerCase() === 'linear')
+      ? 'linear'
+      : 'github';
     return {
       issues,
+      issueTracker,
       defaultBranchStrategy: launchTarget.defaultBranchStrategy || 'isolated_worktree',
       currentBranch: launchTarget.currentBranch || null,
       loadIssues,
@@ -1070,22 +1077,23 @@
 
     if (topActions) {
       if (state && state.mode === 'WORKSPACE') {
-        const linear = state.workspace && state.workspace.linear && typeof state.workspace.linear === 'object'
+        const isLinearTracker = typeof state.workspace?.issueTracker === 'string' &&
+          state.workspace.issueTracker.trim().toLowerCase() === 'linear';
+        const linear = isLinearTracker && state.workspace && state.workspace.linear && typeof state.workspace.linear === 'object'
           ? state.workspace.linear
           : null;
         const linearLabel = linear && (linear.team || linear.project)
           ? [linear.team, linear.project].filter(Boolean).join(' / ')
           : '';
-        const linearSyncText = linear ? (linear.githubSync !== false ? 'GitHub sync ON' : 'GitHub sync OFF') : '';
         const linearBtnTitle = linearLabel
-          ? `Workspace Settings • Linear: ${linearLabel} (${linearSyncText})`
-          : 'Workspace Settings (Linear binding & metadata)';
-        const linearPillHtml = linearLabel
+          ? `Workspace Settings • Linear: ${linearLabel}`
+          : 'Workspace Settings';
+        const linearPillHtml = (isLinearTracker && linearLabel)
           ? `<button type="button" class="btn btn-ghost" id="btn-linear-binding" title="${escapeHtml(linearBtnTitle)}" style="font-size:var(--font-size-small);opacity:0.9">Linear: ${escapeHtml(linearLabel)}</button>`
           : '';
         topActions.innerHTML = `
           ${linearPillHtml}
-          <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
+          <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(isLinearTracker ? linearBtnTitle : 'Workspace Settings')}">⚙ Settings</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
         `;
         const openSettings = (targetTab = 'workspace') => openWorkspaceSettingsModal(targetTab);
@@ -1256,9 +1264,9 @@
 
   function openWorkspaceSettingsModal(targetTab = 'workspace') {
     if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
-      const prevMilestoneSource = currentState.workspace.milestoneSource || 'auto';
-      const prevEffectiveMilestoneSource = currentState.workspace.effectiveMilestoneSource || null;
       const prevIssueTracker = currentState.workspace.issueTracker || 'github';
+      const prevLinearTeam = currentState.workspace.linear?.team || '';
+      const prevLinearProject = currentState.workspace.linear?.project || '';
       const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
       activeModalAction = promptWorkspaceSettings({
         doc: document,
@@ -1269,14 +1277,13 @@
         apiCall,
         onCompleted: (nextState) => {
           onModalStateCompleted(nextState);
-          const nextMilestoneSource = nextState?.workspace?.milestoneSource || 'auto';
-          const nextEffectiveMilestoneSource = nextState?.workspace?.effectiveMilestoneSource || null;
           const nextIssueTracker = nextState?.workspace?.issueTracker || 'github';
+          const nextLinearTeam = nextState?.workspace?.linear?.team || '';
+          const nextLinearProject = nextState?.workspace?.linear?.project || '';
           if (
             issuesTabState.loaded &&
-            (prevMilestoneSource !== nextMilestoneSource ||
-              prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource ||
-              prevIssueTracker !== nextIssueTracker)
+            (prevIssueTracker !== nextIssueTracker ||
+              (nextIssueTracker === 'linear' && (prevLinearTeam !== nextLinearTeam || prevLinearProject !== nextLinearProject)))
           ) {
             syncIssuesTabIfNeeded(currentState, { force: true });
           }
@@ -1656,10 +1663,13 @@
           }
           await refresh(false);
         } catch (err) {
-          console.error('Failed to refresh GitHub issues:', err);
+          const isLinear = typeof currentState?.workspace?.issueTracker === 'string' &&
+            currentState.workspace.issueTracker.trim().toLowerCase() === 'linear';
+          const trackerLabel = isLinear ? 'Linear' : 'GitHub';
+          console.error(`Failed to refresh ${trackerLabel} issues:`, err);
           if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
             window.SolonyPrimitives.showErrorToast(document, {
-              message: `Failed to sync GitHub issues: ${err?.message || 'Unknown error'}`
+              message: `Failed to sync ${trackerLabel} issues: ${err?.message || 'Unknown error'}`
             });
           }
         } finally {
@@ -1855,6 +1865,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,
+          issueTracker: launchOpts.issueTracker,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,
@@ -2659,6 +2670,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,
+          issueTracker: launchOpts.issueTracker,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,
@@ -2888,6 +2900,7 @@
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,
+          issueTracker: launchOpts.issueTracker,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,

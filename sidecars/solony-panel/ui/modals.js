@@ -936,6 +936,12 @@
       ? `<div class="git-dropdown-error" id="launch-worker-error" role="alert" style="margin-bottom:10px">${escapeAttrHtml(errMsg)}</div>`
       : `<div class="git-dropdown-error hidden" id="launch-worker-error" role="alert" style="margin-bottom:10px"></div>`;
 
+    const isLinearTracker = typeof params.issueTracker === 'string' && params.issueTracker.trim().toLowerCase() === 'linear';
+    const issuesSectionLabel = isLinearTracker ? 'Linear Issues' : 'GitHub Issues / Bugs';
+    const issuePickerPlaceholder = isLinearTracker
+      ? 'Search AXI-12, title, or type key…'
+      : 'Search #issue, title, or type #123…';
+
     const issuePickerHtml = chipPicker.renderChipPickerHtml({
       kind: 'issues',
       pickerId: 'lw-issue',
@@ -943,7 +949,7 @@
       searchInputId: 'inp-lw-issue-search',
       selectedValues: selectedIssues,
       catalog: issueCatalog,
-      placeholder: 'Search #issue, title, or type #123…'
+      placeholder: issuePickerPlaceholder
     });
 
     return `
@@ -955,7 +961,7 @@
       <div class="modal-section section-issues">
         <div class="modal-section-header tone-issues">
           <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
-          <span>GitHub Issues / Bugs</span>
+          <span>${issuesSectionLabel}</span>
         </div>
         ${issuePickerHtml}
       </div>
@@ -1216,6 +1222,7 @@
       title: initialTitle,
       issueCatalog,
       issues: initialIssues,
+      issueTracker: ctx.issueTracker,
       bundle: cleanPreselectedBundle,
       branchStrategy: initialBranchStrategy,
       currentBranch: workspaceCurrentBranch,
@@ -2513,22 +2520,21 @@
       : null;
     const teamVal = typeof linear?.team === 'string' ? linear.team : '';
     const projectVal = typeof linear?.project === 'string' ? linear.project : '';
-    const githubSyncChecked = linear ? linear.githubSync !== false : true;
     const descVal = typeof workspace.description === 'string' ? workspace.description : '';
     const defaultBranchStrategy = (typeof workspace.defaultBranchStrategy === 'string' && workspace.defaultBranchStrategy.trim() === 'current_branch')
       ? 'current_branch'
       : 'isolated_worktree';
-    const rawMilestoneSource = typeof workspace.milestoneSource === 'string'
-      ? workspace.milestoneSource.trim().toLowerCase()
-      : 'auto';
-    const milestoneSource = (rawMilestoneSource === 'linear' || rawMilestoneSource === 'github')
-      ? rawMilestoneSource
-      : 'auto';
     const rawIssueTracker = typeof workspace.issueTracker === 'string'
       ? workspace.issueTracker.trim().toLowerCase()
       : 'github';
     const issueTracker = rawIssueTracker === 'linear' ? 'linear' : 'github';
     const isLinearTracker = issueTracker === 'linear';
+
+    const repoWebUrl = typeof workspace.repoWebUrl === 'string' && workspace.repoWebUrl.trim()
+      ? workspace.repoWebUrl.trim().replace(/\/+$/, '')
+      : '';
+    const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
+    const githubRepoLabel = repoSlugMatch ? repoSlugMatch[1] : repoWebUrl;
 
     const creds = (options && options.linearCredentials && typeof options.linearCredentials === 'object')
       ? options.linearCredentials
@@ -2546,7 +2552,7 @@
       : 'Paste Linear Personal API Key (lin_api_...)';
     const clearKeyRowHtml = keySource === 'config'
       ? `
-          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-small);cursor:pointer">
+          <label class="checkbox-row" for="chk-ws-linear-api-key-clear">
             <input type="checkbox" id="chk-ws-linear-api-key-clear" />
             <span>Clear saved Linear API key</span>
           </label>
@@ -2599,61 +2605,50 @@
               <option value="linear"${issueTracker === 'linear' ? ' selected' : ''}>Linear</option>
             </select>
             <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-              Selects whether the Issues tab, worker launch, and MCP issue tools use GitHub Issues or Linear.
-            </div>
-            ${isLinearTracker && (!hasApiKey || (!teamVal && !projectVal)) ? `<div id="ws-linear-tracker-hint" class="modal-wip-note" style="margin-top:6px">Linear tracker is active: ${!hasApiKey ? 'configure a Linear API Key below and ' : ''}bind a Linear Team or Project to load issues.</div>` : ''}
-          </div>
-        </div>
-        <div class="modal-section" style="margin-top:12px">
-          <div class="modal-section-header">
-            <span class="modal-section-title">Plugin-Wide Credentials</span>
-          </div>
-          <div class="form-group" style="min-width:0;margin-bottom:8px">
-            <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <span>Linear API Key</span>
-              <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
-            </label>
-            <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
-            ${clearKeyRowHtml}
-            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-              Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>). Falls back to <code>LINEAR_API_KEY</code> env if unset.
+              Selects whether the Issues tab, milestones, worker launch, and MCP issue tools use GitHub Issues or Linear.
             </div>
           </div>
         </div>
-        <div class="modal-section" style="margin-top:12px">
+        <div id="ws-github-integration-section" class="modal-section${isLinearTracker ? ' hidden' : ''}"${isLinearTracker ? ' hidden' : ''} style="margin-top:12px">
           <div class="modal-section-header">
-            <span class="modal-section-title" id="ws-linear-binding-title">${isLinearTracker ? 'Linear Workspace Binding' : 'Workspace Linear Binding (Optional)'}</span>
-            ${isLinearTracker ? '' : '<span class="badge badge-wip" title="Work in Progress">WIP</span>'}
+            <span class="modal-section-title">GitHub Repository</span>
           </div>
-          ${isLinearTracker ? '' : `<div class="modal-wip-note" id="ws-linear-hybrid-wip-note">
-            Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
-          </div>`}
-          <div id="ws-linear-binding-fields">
-            ${linearFieldsHtml}
+          <div class="meta-row modal-helper-text" id="ws-github-repo-status" style="font-size:var(--font-size-normal)">
+            ${githubRepoLabel
+              ? `Connected to <code>${escapeAttrHtml(githubRepoLabel)}</code>`
+              : 'No GitHub remote detected — using local <code>.solony/issues.json</code> snapshot.'}
           </div>
-          <div id="ws-linear-hybrid-sync-group" class="${isLinearTracker ? 'hidden' : ''}">
-            <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
-              <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
-              <span>Two-way Linear ↔ GitHub issue sync is active</span>
-            </label>
-            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-              Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
-            </div>
+          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+            Uses native GitHub Issues &amp; Milestones via the authenticated <code>gh</code> CLI.
           </div>
         </div>
-        <div id="ws-milestone-source-section" class="modal-section${isLinearTracker ? ' hidden' : ''}" style="margin-top:12px">
-          <div class="modal-section-header">
-            <span class="modal-section-title">Issues Milestone Source</span>
+        <div id="ws-linear-integration-section" class="${isLinearTracker ? '' : 'hidden'}"${isLinearTracker ? '' : ' hidden'}>
+          ${(!hasApiKey || (!teamVal && !projectVal)) ? `<div id="ws-linear-tracker-hint" class="modal-hint-note" style="margin-top:10px">Linear tracker is active: ${!hasApiKey ? 'configure a Linear API Key below and ' : ''}bind a Linear Team or Project to load issues.</div>` : ''}
+          <div class="modal-section" style="margin-top:12px">
+            <div class="modal-section-header">
+              <span class="modal-section-title">Plugin-Wide Credentials</span>
+            </div>
+            <div class="form-group" style="min-width:0;margin-bottom:8px">
+              <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <span>Linear API Key</span>
+                <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
+              </label>
+              <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
+              ${clearKeyRowHtml}
+              <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+                Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>). Falls back to <code>LINEAR_API_KEY</code> env if unset.
+              </div>
+            </div>
           </div>
-          <div class="form-group" style="min-width:0;margin-bottom:4px">
-            <label for="inp-ws-milestone-source">Milestone Source</label>
-            <select id="inp-ws-milestone-source">
-              <option value="auto"${milestoneSource === 'auto' ? ' selected' : ''}>Auto (Linear if bound, else GitHub)</option>
-              <option value="linear"${milestoneSource === 'linear' ? ' selected' : ''}>Linear</option>
-              <option value="github"${milestoneSource === 'github' ? ' selected' : ''}>GitHub</option>
-            </select>
+          <div class="modal-section" style="margin-top:12px">
+            <div class="modal-section-header">
+              <span class="modal-section-title" id="ws-linear-binding-title">Linear Workspace Binding</span>
+            </div>
+            <div id="ws-linear-binding-fields">
+              ${linearFieldsHtml}
+            </div>
             <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-              Controls whether <strong>Group by: Milestone</strong> uses Linear Project Milestones or native GitHub Milestones for this workspace.
+              Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to clear the Linear binding.
             </div>
           </div>
         </div>
@@ -2757,8 +2752,6 @@
       const clearApiKeyEl = doc.getElementById('chk-ws-linear-api-key-clear');
       const teamEl = doc.getElementById('inp-ws-linear-team');
       const projectEl = doc.getElementById('inp-ws-linear-project');
-      const syncEl = doc.getElementById('inp-ws-linear-sync');
-      const milestoneSourceEl = doc.getElementById('inp-ws-milestone-source');
       const issueTrackerEl = doc.getElementById('inp-ws-issue-tracker');
       const errEl = doc.getElementById('ws-settings-error');
 
@@ -2771,11 +2764,6 @@
       const clearLinearApiKey = Boolean(clearApiKeyEl && clearApiKeyEl.checked);
       const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
       const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
-      const githubSync = syncEl ? Boolean(syncEl.checked) : true;
-      const rawMsSource = milestoneSourceEl && typeof milestoneSourceEl.value === 'string'
-        ? milestoneSourceEl.value.trim().toLowerCase()
-        : 'auto';
-      const milestoneSource = (rawMsSource === 'linear' || rawMsSource === 'github') ? rawMsSource : 'auto';
       const rawIssueTracker = issueTrackerEl && typeof issueTrackerEl.value === 'string'
         ? issueTrackerEl.value.trim().toLowerCase()
         : 'github';
@@ -2791,14 +2779,13 @@
       }
 
       const linear = (team || project)
-        ? { team: team || null, project: project || null, githubSync }
+        ? { team: team || null, project: project || null }
         : null;
 
       const payload = {
         name,
         description,
         defaultBranchStrategy,
-        milestoneSource,
         issueTracker,
         linear,
         ...(clearLinearApiKey ? { clearLinearApiKey: true } : (linearApiKey ? { linearApiKey } : {}))
@@ -2834,17 +2821,21 @@
         const isLin = typeof issueTrackerEl.value === 'string' && issueTrackerEl.value.trim().toLowerCase() === 'linear';
         const toggleHidden = (id, hide) => {
           const el = doc.getElementById(id);
-          if (el && el.classList && typeof el.classList.toggle === 'function') {
+          if (!el) return;
+          if (el.classList && typeof el.classList.toggle === 'function') {
             el.classList.toggle('hidden', hide);
+          } else if (el.classList) {
+            if (hide && typeof el.classList.add === 'function') el.classList.add('hidden');
+            else if (!hide && typeof el.classList.remove === 'function') el.classList.remove('hidden');
+          }
+          el.hidden = hide;
+          if (typeof el.setAttribute === 'function' && typeof el.removeAttribute === 'function') {
+            if (hide) el.setAttribute('hidden', '');
+            else el.removeAttribute('hidden');
           }
         };
-        toggleHidden('ws-linear-hybrid-sync-group', isLin);
-        toggleHidden('ws-milestone-source-section', isLin);
-        toggleHidden('ws-linear-hybrid-wip-note', isLin);
-        const bindingTitleEl = doc.getElementById('ws-linear-binding-title');
-        if (bindingTitleEl) {
-          bindingTitleEl.textContent = isLin ? 'Linear Workspace Binding' : 'Workspace Linear Binding (Optional)';
-        }
+        toggleHidden('ws-github-integration-section', isLin);
+        toggleHidden('ws-linear-integration-section', !isLin);
       };
     }
 
@@ -2949,6 +2940,8 @@
     }
     const queryVal = typeof defaults.query === 'string' ? defaults.query.trim() : '';
     const nameVal = typeof defaults.name === 'string' ? defaults.name.trim() : '';
+    const isLinearTracker = typeof defaults.issueTracker === 'string' && defaults.issueTracker.trim().toLowerCase() === 'linear';
+    const searchProviderLabel = isLinearTracker ? 'Linear Search' : 'GitHub Search';
 
     return `
       <div class="git-dropdown-error hidden" id="save-issue-view-error" role="alert" style="margin-bottom:10px"></div>
@@ -2961,7 +2954,7 @@
         <input id="inp-issue-view-query" value="${escapeAttrHtml(queryVal)}" maxlength="500" placeholder="e.g. is:open priority <= P1 label:bug" />
       </div>
       <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.8">
-        Saved in <code>.solony/workspace.json</code> and executed server-side via GitHub Search.
+        Saved in <code>.solony/workspace.json</code> and executed server-side via ${searchProviderLabel}.
       </div>
     `;
   }
@@ -2989,7 +2982,8 @@
       'Save Issue View',
       buildSaveIssueViewForm({
         query: typeof initialQuery === 'string' ? initialQuery : '',
-        name: typeof initialName === 'string' ? initialName : ''
+        name: typeof initialName === 'string' ? initialName : '',
+        issueTracker: workspace.issueTracker
       }),
       async () => {
         const nameEl = doc.getElementById('inp-issue-view-name');
