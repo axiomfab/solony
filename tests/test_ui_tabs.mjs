@@ -6655,7 +6655,7 @@ test('UI Visual Refresh & Native Host Theme (#143, #152): --sol-* host tokens, r
   // 5. Monochrome status circles adapt cleanly to light/dark canvas & popover cutouts
   assert.match(stylesCss, /\.issue-status-svg\.is-todo\s*\{\s*color:\s*var\(--sol-text-primary\);\s*\}/);
   assert.match(stylesCss, /\.issue-status-svg\.is-in_progress\s*\{\s*color:\s*var\(--sol-text-primary\);\s*\}/);
-  assert.match(stylesCss, /\.issue-status-svg\.is-done\s*\{\s*color:\s*var\(--sol-text-secondary\);\s*\}/);
+  assert.match(stylesCss, /\.issue-status-svg\.is-done\s*\{\s*color:\s*var\(--sol-status-success\);\s*\}/);
   assert.match(stylesCss, /\.issue-status-svg\.is-canceled\s*\{\s*color:\s*var\(--sol-text-muted\);\s*\}/);
   assert.match(renderIssueStatusIconSvg('done'), /stroke="var\(--sol-status-cutout, var\(--sol-bg-canvas\)\)"/);
 
@@ -7913,4 +7913,57 @@ test('Group by Wave promotes waved and bundled Epic sub-issues (#183) - Happy Pa
   assert.match(unwavedWaveHtml, /data-expand-issue="200"/);
   assert.ok(!unwavedWaveHtml.includes('data-issue-parent-ref="#200"'));
 });
+
+test('Closed issue-number pill strikethrough & semantic done checkmark tint (#185) - Happy Path & Failure Paths', () => {
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+  const { renderIssueRow, renderSessionIssueLink, renderIssueStatusIconSvg } = globalThis.SolonyCards;
+
+  // 1. Closed issue-number pills (GitHub #N and Linear AXI-12) receive is-closed class and line-through CSS
+  assert.match(
+    stylesCss,
+    /a\.inline-pill-link\.is-closed,\s*\.inline-pill\.is-closed:not\(\.issue-bundle-pill\)\s*\{[^}]*text-decoration:\s*line-through;/s
+  );
+  assert.match(stylesCss, /\.issue-pill\.is-closed\s*\{[^}]*text-decoration:\s*line-through;/s);
+  assert.match(
+    stylesCss,
+    /\.card-footer \.git-status-chip\.chip-kind-issues\.is-closed \.chip-label\s*\{[^}]*text-decoration:\s*line-through;/s
+  );
+  assert.match(stylesCss, /\.chip-issue-row\.is-closed \.chip-issue-link\s*\{[^}]*text-decoration:\s*line-through;/s);
+
+  // 2. Issue titles and bundle pills remain un-struck
+  assert.match(stylesCss, /\.roadmap-row\.is-shipped \.roadmap-title,[\s\S]*?text-decoration:\s*none;/s);
+  assert.match(stylesCss, /\.chip-issue-row\.is-closed \.chip-issue-title\s*\{[^}]*text-decoration:\s*none;/s);
+  assert.match(stylesCss, /\.issue-bundle-pill\.is-closed\s*\{[^}]*text-decoration:\s*none;/s);
+
+  // 3. Completed checkmark icon is tinted with --sol-status-success, while canceled remains muted
+  assert.match(stylesCss, /\.issue-status-btn\.is-done,\s*\.issue-status-svg\.is-done\s*\{\s*color:\s*var\(--sol-status-success\);\s*\}/s);
+  assert.match(stylesCss, /\.issue-status-btn\.is-canceled,\s*\.issue-status-svg\.is-canceled\s*\{\s*color:\s*var\(--sol-text-muted\);\s*\}/s);
+
+  // 4. Rendered closed sub-issue row inside an open Epic marks only the issue-number pill as is-closed and renders done icon
+  const epicHtml = renderIssueRow({
+    number: 178,
+    title: 'Epic',
+    state: 'OPEN',
+    subIssues: [
+      { number: 179, title: 'Completed sub-issue', state: 'CLOSED', stateReason: 'COMPLETED', url: 'https://github.com/org/repo/issues/179' },
+      { number: 180, title: 'Canceled sub-issue', state: 'CLOSED', stateReason: 'NOT_PLANNED', url: 'https://github.com/org/repo/issues/180' },
+      { number: 181, title: 'Open sub-issue', state: 'OPEN', labels: ['P2'], url: 'https://github.com/org/repo/issues/181' }
+    ]
+  }, { isExpanded: true });
+
+  assert.match(epicHtml, /data-issue-row-number="179"[\s\S]*?issue-status-svg is-done[\s\S]*?class="inline-pill inline-pill-link is-closed"[^>]*>#179<\/a>/);
+  assert.match(epicHtml, /data-issue-row-number="180"[\s\S]*?issue-status-svg is-canceled[\s\S]*?class="inline-pill inline-pill-link is-closed"[^>]*>#180<\/a>/);
+  assert.match(epicHtml, /data-issue-row-number="181"[\s\S]*?issue-status-svg is-todo[\s\S]*?class="inline-pill inline-pill-link"[^>]*>#181<\/a>/);
+
+  const closedLinearPill = renderSessionIssueLink('AXI-12', {
+    issues: [{ key: 'AXI-12', number: 12, provider: 'linear', title: 'Linear task', state: 'CLOSED' }]
+  });
+  assert.match(closedLinearPill, /class="inline-pill is-closed"[^>]*>AXI-12<\/span>/);
+
+  // 5. Failure paths: invalid inputs still throw CRITICAL TypeError
+  assert.throws(() => renderSessionIssueLink('', {}), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueStatusIconSvg('invalid'), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
 
