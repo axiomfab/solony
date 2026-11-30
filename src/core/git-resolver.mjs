@@ -46,17 +46,22 @@ export function normalizePath(targetPath) {
 /**
  * Resolves an existing path to its canonical real path (expanding Windows 8.3 short names
  * and POSIX symlinks) with forward slashes and an upper-case Windows drive letter.
+ * Falls back to `normalizePath(targetPath)` when the path does not exist on disk.
  * @param {string} targetPath
  * @returns {string}
  */
-function resolveRealPath(targetPath) {
-  let resolved = targetPath;
+export function resolveRealPath(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    throw new TypeError('CRITICAL: targetPath must be a non-empty string.');
+  }
+  const normalized = normalizePath(targetPath);
+  let resolved = normalized;
   try {
     resolved = typeof realpathSync.native === 'function'
-      ? realpathSync.native(targetPath)
-      : realpathSync(targetPath);
+      ? realpathSync.native(normalized)
+      : realpathSync(normalized);
   } catch {
-    resolved = targetPath;
+    resolved = normalized;
   }
   return normalizePath(resolved).replace(/^([a-z]):/, (_m, drive) => `${drive.toUpperCase()}:`);
 }

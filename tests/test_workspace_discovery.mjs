@@ -11,6 +11,7 @@ import {
   isExcludedDiscoveryPath,
   isLinkedGitWorktree,
   discoverAntigravityWorkspaces,
+  resolveRealPath,
   initProgram,
   initWorkspace,
   enrollWorkspaceInProgram
@@ -175,7 +176,7 @@ test('isLinkedGitWorktree - Happy Path & Failure Paths: detects .git worktree fi
 });
 
 test('discoverAntigravityWorkspaces - Happy Path: discovers only initialized non-worktree Solony workspaces', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-discover-'));
+  const tmpDir = resolveRealPath(fs.mkdtempSync(path.join(os.tmpdir(), 'solony-discover-')));
   try {
     const programRoot = path.join(tmpDir, 'program-hq');
     const enrolledWs = path.join(tmpDir, 'already-enrolled');
@@ -274,6 +275,77 @@ test('discoverAntigravityWorkspaces - Failure Path 1 & 2: invalid programRoot or
     name: 'TypeError',
     message: /CRITICAL:/
   });
+});
+
+test('resolveRealPath - Happy Path & Failure Paths: canonicalizes existing paths and validates input', () => {
+  const rawTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-realpath-'));
+  try {
+    const targetDir = path.join(rawTmpDir, 'target-dir');
+    const aliasDir = path.join(rawTmpDir, 'alias-dir');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.symlinkSync(targetDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const canonicalTarget = resolveRealPath(targetDir);
+    const canonicalAlias = resolveRealPath(aliasDir);
+    assert.equal(canonicalAlias, canonicalTarget);
+
+    const missingPath = path.join(rawTmpDir, 'does-not-exist');
+    assert.equal(resolveRealPath(missingPath).endsWith('/does-not-exist'), true);
+
+    assert.throws(() => resolveRealPath(''), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+    assert.throws(() => resolveRealPath(null), {
+      name: 'TypeError',
+      message: /CRITICAL:/
+    });
+  } finally {
+    fs.rmSync(rawTmpDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverAntigravityWorkspaces - Happy Path: deduplicates and filters enrolled alias/symlink paths', () => {
+  const rawTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-discover-alias-'));
+  try {
+    const tmpDir = resolveRealPath(rawTmpDir);
+    const programRoot = path.join(tmpDir, 'program-hq');
+    const enrolledWs = path.join(tmpDir, 'enrolled-ws');
+    const enrolledAlias = path.join(tmpDir, 'enrolled-alias');
+    const solonyWs = path.join(tmpDir, 'alpha-ws');
+    const solonyAlias = path.join(tmpDir, 'alpha-alias');
+    const storagePath = path.join(tmpDir, 'storage.json');
+
+    fs.mkdirSync(programRoot, { recursive: true });
+    fs.mkdirSync(enrolledWs, { recursive: true });
+    fs.mkdirSync(solonyWs, { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(enrolledWs, enrolledAlias, linkType);
+    fs.symlinkSync(solonyWs, solonyAlias, linkType);
+
+    initProgram(programRoot, { programId: 'hq', name: 'Test HQ', objective: '' });
+    initWorkspace(enrolledWs, { workspaceId: 'enrolled', name: 'Enrolled WS', description: '' });
+    enrollWorkspaceInProgram(programRoot, { path: enrolledWs });
+    initWorkspace(solonyWs, { workspaceId: 'alpha', name: 'Alpha WS', description: '' });
+
+    const storageData = {
+      profileAssociations: {
+        workspaces: {
+          [pathToFileURL(enrolledAlias).href]: '__default__profile__',
+          [pathToFileURL(solonyAlias).href]: '__default__profile__',
+          [pathToFileURL(solonyWs).href]: '__default__profile__'
+        }
+      }
+    };
+    fs.writeFileSync(storagePath, JSON.stringify(storageData), 'utf8');
+
+    const result = discoverAntigravityWorkspaces(programRoot, { storagePath });
+    assert.equal(result.workspaces.length, 1);
+    assert.equal(result.workspaces[0].name, 'Alpha WS');
+    assert.equal(result.workspaces[0].path, resolveRealPath(solonyWs));
+  } finally {
+    fs.rmSync(rawTmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Modal UI buildEnrollWorkspaceSuggestionsHtml & promptEnrollWorkspace - Happy Path & Failure Paths', async () => {
