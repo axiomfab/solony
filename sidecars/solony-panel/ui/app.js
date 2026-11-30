@@ -1088,36 +1088,7 @@
           <button type="button" class="btn btn-ghost" id="btn-workspace-settings" title="${escapeHtml(linearBtnTitle)}">⚙ Settings</button>
           <button type="button" class="btn btn-ghost" id="btn-refresh" title="Refresh State">↻ Sync</button>
         `;
-        const openSettings = (targetTab = 'workspace') => {
-          if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
-            const prevMilestoneSource = currentState.workspace.milestoneSource || 'auto';
-            const prevEffectiveMilestoneSource = currentState.workspace.effectiveMilestoneSource || null;
-            const prevIssueTracker = currentState.workspace.issueTracker || 'github';
-            const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
-            activeModalAction = promptWorkspaceSettings({
-              doc: document,
-              workspace: currentState.workspace,
-              linearCredentials: currentState.linearCredentials || null,
-              loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
-              activeTab: targetTab === 'integrations' ? 'integrations' : 'workspace',
-              apiCall,
-              onCompleted: (nextState) => {
-                onModalStateCompleted(nextState);
-                const nextMilestoneSource = nextState?.workspace?.milestoneSource || 'auto';
-                const nextEffectiveMilestoneSource = nextState?.workspace?.effectiveMilestoneSource || null;
-                const nextIssueTracker = nextState?.workspace?.issueTracker || 'github';
-                if (
-                  issuesTabState.loaded &&
-                  (prevMilestoneSource !== nextMilestoneSource ||
-                    prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource ||
-                    prevIssueTracker !== nextIssueTracker)
-                ) {
-                  syncIssuesTabIfNeeded(currentState, { force: true });
-                }
-              }
-            });
-          }
-        };
+        const openSettings = (targetTab = 'workspace') => openWorkspaceSettingsModal(targetTab);
         const settingsBtn = document.getElementById('btn-workspace-settings');
         if (settingsBtn) settingsBtn.onclick = () => openSettings('workspace');
         const linearBtn = document.getElementById('btn-linear-binding');
@@ -1283,6 +1254,37 @@
     renderWorkspaceView(main, headerTitle);
   }
 
+  function openWorkspaceSettingsModal(targetTab = 'workspace') {
+    if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
+      const prevMilestoneSource = currentState.workspace.milestoneSource || 'auto';
+      const prevEffectiveMilestoneSource = currentState.workspace.effectiveMilestoneSource || null;
+      const prevIssueTracker = currentState.workspace.issueTracker || 'github';
+      const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
+      activeModalAction = promptWorkspaceSettings({
+        doc: document,
+        workspace: currentState.workspace,
+        linearCredentials: currentState.linearCredentials || null,
+        loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
+        activeTab: targetTab === 'integrations' ? 'integrations' : 'workspace',
+        apiCall,
+        onCompleted: (nextState) => {
+          onModalStateCompleted(nextState);
+          const nextMilestoneSource = nextState?.workspace?.milestoneSource || 'auto';
+          const nextEffectiveMilestoneSource = nextState?.workspace?.effectiveMilestoneSource || null;
+          const nextIssueTracker = nextState?.workspace?.issueTracker || 'github';
+          if (
+            issuesTabState.loaded &&
+            (prevMilestoneSource !== nextMilestoneSource ||
+              prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource ||
+              prevIssueTracker !== nextIssueTracker)
+          ) {
+            syncIssuesTabIfNeeded(currentState, { force: true });
+          }
+        }
+      });
+    }
+  }
+
   function renderWorkspaceView(main, headerTitle) {
     const ws = currentState.workspace;
     syncWorkspaceSavedViewSelection(ws);
@@ -1379,6 +1381,14 @@
         }
       };
     }
+
+    document.querySelectorAll('[data-open-settings]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const targetTab = (btn.getAttribute('data-open-settings') || 'workspace').trim();
+        openWorkspaceSettingsModal(targetTab === 'integrations' ? 'integrations' : 'workspace');
+      };
+    });
 
     document.querySelectorAll('[data-load-more-issues]').forEach((btn) => {
       btn.onclick = () => {

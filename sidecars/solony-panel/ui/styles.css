@@ -434,6 +434,23 @@ textarea {
   padding: 6px 4px;
 }
 
+.issues-empty-action-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--sol-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.issues-empty-action-link:hover,
+.issues-empty-action-link:focus-visible {
+  color: var(--sol-text-primary);
+}
+
 .roadmap-group {
   border-bottom: 1px solid var(--sol-border-subtle);
 }
@@ -1688,6 +1705,8 @@ textarea {
   padding: 2px 7px;
   font-size: var(--font-size-small);
   color: var(--sol-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .inline-pill.pill-idle {
@@ -1808,6 +1827,8 @@ button.git-status-chip.tone-error:hover:not(:disabled) .git-chip-branch,
 a.inline-pill-link {
   text-decoration: none;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
@@ -3110,6 +3131,8 @@ a.inline-pill-link.is-closed,
   border-radius: var(--sol-radius-xl);
   text-decoration: none;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: opacity 0.15s, transform 0.15s;
 }
 
