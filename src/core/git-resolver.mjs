@@ -287,7 +287,7 @@ function resolveWorktreeTarget(canonicalRoot, worktreeKey, title) {
   const cleanedTitle = title
     .replace(/^(?:\s*\[[^\]]+\]\s*)+/, '')
     .replace(new RegExp(`^${escapedKey}:?\\s*`, 'i'), '')
-    .replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '')
+    .replace(/(?:\s*\[(?:(?:#|GH-|issue-)?\d+|[A-Z][A-Z0-9]+-[1-9]\d*)\])+\s*$/i, '')
     .trim();
   const rawSlug = `${cleanKey}-${cleanedTitle}`
     .toLowerCase()

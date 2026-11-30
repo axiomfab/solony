@@ -2728,9 +2728,73 @@
     return escaped.replace(/\b([A-Za-z0-9_.-]+\.(?:md|json|mjs|js|ts|py))\b/g, '<span class="narrative-file">$1</span>');
   }
 
+  const CARDS_GITHUB_ALIAS_PREFIXES = new Set(['GH', 'ISSUE']);
+
+  function parseIssueRefCardsUi(raw) {
+    if (typeof raw === 'number') {
+      if (!Number.isInteger(raw) || raw <= 0) return null;
+      return { provider: 'github', key: `#${raw}`, attrId: String(raw), number: raw, prefix: null, isUrl: false };
+    }
+    if (typeof raw !== 'string') return null;
+    const clean = raw.trim().replace(/^\[+|\]+$/g, '').trim();
+    if (!clean) return null;
+    const ghUrlMatch = clean.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\b/i);
+    const ghNumMatch = ghUrlMatch ? [ghUrlMatch[0], ghUrlMatch[3]] : clean.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+    if (ghNumMatch) {
+      const number = parseInt(ghNumMatch[1], 10);
+      if (Number.isInteger(number) && number > 0) {
+        return { provider: 'github', key: `#${number}`, attrId: String(number), number, prefix: null, isUrl: Boolean(ghUrlMatch) };
+      }
+    }
+    const linUrlMatch = clean.match(/^https?:\/\/linear\.app\/[^/]+\/issue\/([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)\b/i);
+    const linKeyMatch = linUrlMatch || clean.match(/^([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)$/);
+    if (linKeyMatch) {
+      const prefix = linKeyMatch[1].toUpperCase();
+      const number = parseInt(linKeyMatch[2], 10);
+      if (!CARDS_GITHUB_ALIAS_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        const key = `${prefix}-${number}`;
+        return { provider: 'linear', key, attrId: key, number, prefix, isUrl: Boolean(linUrlMatch) };
+      }
+    }
+    return null;
+  }
+
+  function resolveIssueIdentityUi(issue) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
+    if (typeof issue.key === 'string' && issue.key.trim()) {
+      const p = parseIssueRefCardsUi(issue.key);
+      if (p) return p;
+    }
+    if (typeof issue.identifier === 'string' && issue.identifier.trim()) {
+      const p = parseIssueRefCardsUi(issue.identifier);
+      if (p) return p;
+    }
+    if (issue.number !== undefined && issue.number !== null) {
+      const p = parseIssueRefCardsUi(typeof issue.number === 'number' ? issue.number : String(issue.number));
+      if (p) return p;
+    }
+    return null;
+  }
+
+  function resolvePickerIssueTargetUi(issueIdOrNum) {
+    if (typeof issueIdOrNum === 'number') {
+      if (!Number.isInteger(issueIdOrNum) || issueIdOrNum <= 0) {
+        throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
+      }
+      return { key: `#${issueIdOrNum}`, attrId: String(issueIdOrNum) };
+    }
+    if (typeof issueIdOrNum === 'string') {
+      const parsed = parseIssueRefCardsUi(issueIdOrNum);
+      if (parsed) return { key: parsed.key, attrId: parsed.attrId };
+    }
+    throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
+  }
+
   function renderIssuePills(issues) {
     if (!Array.isArray(issues) || issues.length === 0) return '';
     return issues.map((iss) => {
+      const idInfo = resolveIssueIdentityUi(iss);
+      const displayKey = idInfo ? idInfo.key : `#${iss.number}`;
       const isBug = iss.type === 'bug';
       const isFeat = iss.type === 'feature';
       const isClosed = iss.state === 'CLOSED';
@@ -2738,16 +2802,16 @@
       const closedClass = isClosed ? ' is-closed' : '';
       const icon = isBug ? '🐞' : (isFeat ? '✨' : '📌');
       const stateLabel = isClosed ? ' [CLOSED]' : '';
-      const rawTitle = (iss.title && iss.title !== `#${iss.number}`) ? `: ${escapeHtml(iss.title)}` : '';
-      const tooltip = `${icon} #${iss.number}${stateLabel}${rawTitle}`;
+      const rawTitle = (iss.title && iss.title !== displayKey) ? `: ${escapeHtml(iss.title)}` : '';
+      const tooltip = `${icon} ${escapeHtml(displayKey)}${stateLabel}${rawTitle}`;
       const url = /^https?:\/\//i.test(iss.url || '') ? iss.url : `https://github.com/issues/${encodeURIComponent(iss.number)}`;
-      return `<a class="issue-pill ${typeClass}${closedClass}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${tooltip}" onclick="event.stopPropagation()"><span class="issue-icon">${icon}</span>#${escapeHtml(iss.number)}</a>`;
+      return `<a class="issue-pill ${typeClass}${closedClass}" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${tooltip}" onclick="event.stopPropagation()"><span class="issue-icon">${icon}</span>${escapeHtml(displayKey)}</a>`;
     }).join('');
   }
 
   /**
-   * Renders a worker session's issue tag as a clickable GitHub issue link when an issue number
-   * or URL can be resolved, falling back to a plain pill if non-linkable.
+   * Renders a worker session's issue tag as a clickable issue link (GitHub `#N` or Linear `AXI-12`)
+   * when an issue key or URL can be resolved, falling back to a plain pill if non-linkable.
    * @param {string|number} issueValue
    * @param {{ repoWebUrl?: string|null, issues?: Array<object> }} [options={}]
    * @returns {string}
@@ -2764,14 +2828,12 @@
       throw new TypeError('CRITICAL: issueValue must be a non-empty string or positive number.');
     }
 
-    const urlMatch = rawStr.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)\b/i);
-    const numMatch = urlMatch ? [urlMatch[0], urlMatch[3]] : rawStr.match(/(?:^|#|\bGH-|\bissue-)(\d+)\b/i);
-    const issueNum = numMatch ? parseInt(numMatch[1], 10) : NaN;
-    const displayLabel = Number.isInteger(issueNum) && issueNum > 0
-      ? ((urlMatch || /^\d+$/.test(rawStr)) ? `#${issueNum}` : rawStr)
+    const parsed = parseIssueRefCardsUi(rawStr);
+    const displayLabel = parsed
+      ? ((parsed.isUrl || /^\d+$/.test(rawStr) || parsed.provider === 'linear') ? parsed.key : rawStr)
       : rawStr;
 
-    if (!Number.isInteger(issueNum) || issueNum <= 0) {
+    if (!parsed) {
       if (/^https?:\/\//i.test(rawStr)) {
         return `<a class="inline-pill inline-pill-link" href="${escapeHtml(rawStr)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(rawStr)}" onclick="event.stopPropagation()">${escapeHtml(displayLabel)}</a>`;
       }
@@ -2779,37 +2841,47 @@
     }
 
     const knownIssues = Array.isArray(options.issues) ? options.issues : [];
-    const matchedIssue = knownIssues.find((i) => i && Number(i.number) === issueNum);
+    const matchedIssue = knownIssues.find((i) => {
+      const id = resolveIssueIdentityUi(i);
+      return id && id.key === parsed.key;
+    });
     const repoWebUrl = typeof options.repoWebUrl === 'string' && options.repoWebUrl.trim()
       ? options.repoWebUrl.trim().replace(/\/+$/, '')
       : '';
 
     let href = '';
-    if (urlMatch) {
+    if (parsed.isUrl) {
       href = rawStr;
     } else if (matchedIssue && typeof matchedIssue.url === 'string' && /^https?:\/\//i.test(matchedIssue.url)) {
       href = matchedIssue.url;
-    } else if (repoWebUrl && /^https?:\/\//i.test(repoWebUrl)) {
-      href = `${repoWebUrl}/issues/${issueNum}`;
-    } else {
-      href = `https://github.com/issues/${issueNum}`;
+    } else if (parsed.provider === 'github' && repoWebUrl && /^https?:\/\//i.test(repoWebUrl)) {
+      href = `${repoWebUrl}/issues/${parsed.number}`;
+    } else if (parsed.provider === 'github') {
+      href = `https://github.com/issues/${parsed.number}`;
     }
 
-    const titleSuffix = matchedIssue && matchedIssue.title && matchedIssue.title !== `#${issueNum}`
+    const titleSuffix = matchedIssue && matchedIssue.title && matchedIssue.title !== parsed.key
       ? `: ${matchedIssue.title}`
       : '';
     const isClosed = Boolean(matchedIssue && matchedIssue.state === 'CLOSED');
     const closedCls = isClosed ? ' is-closed' : '';
+    const providerLabel = parsed.provider === 'linear' ? 'Linear issue' : 'GitHub issue';
     const tooltip = isClosed
-      ? `Open GitHub issue #${issueNum} [CLOSED]${titleSuffix}`
-      : `Open GitHub issue #${issueNum}${titleSuffix}`;
+      ? `Open ${providerLabel} ${parsed.key} [CLOSED]${titleSuffix}`
+      : `Open ${providerLabel} ${parsed.key}${titleSuffix}`;
 
+    if (!href) {
+      if (!matchedIssue) {
+        return `<span class="inline-pill">${escapeHtml(displayLabel)}</span>`;
+      }
+      return `<span class="inline-pill${closedCls}" title="${escapeHtml(tooltip)}">${escapeHtml(displayLabel)}</span>`;
+    }
     return `<a class="inline-pill inline-pill-link${closedCls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" onclick="event.stopPropagation()">${escapeHtml(displayLabel)}</a>`;
   }
 
   /**
-   * Collects and deduplicates all GitHub issue identifiers/URLs attached to a session,
-   * sorting numeric issues ascending while preserving URLs or opaque labels.
+   * Collects and deduplicates all GitHub/Linear issue identifiers/URLs attached to a session,
+   * sorting GitHub issues ascending, then Linear keys naturally, while preserving URLs or opaque labels.
    *
    * @param {object} sess - Session payload containing `issues` and/or `issue`.
    * @returns {string[]} Normalized issue identifiers.
@@ -2823,6 +2895,7 @@
     }
 
     const numericMap = new Map();
+    const linearMap = new Map();
     const opaqueList = [];
     const seenOpaque = new Set();
 
@@ -2842,13 +2915,17 @@
       for (const part of parts) {
         const token = part.replace(/^\[+|\]+$/g, '').trim();
         if (!token) continue;
-        const urlMatch = token.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/([1-9]\d*)\b/i);
-        const refMatch = urlMatch ? [urlMatch[0], urlMatch[3]] : token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
-        if (refMatch) {
-          const num = parseInt(refMatch[1], 10);
-          if (Number.isInteger(num) && num > 0) {
-            if (!numericMap.has(num) || urlMatch) {
-              numericMap.set(num, urlMatch ? token : `#${num}`);
+        const parsed = parseIssueRefCardsUi(token);
+        if (parsed) {
+          if (parsed.provider === 'github') {
+            if (!numericMap.has(parsed.number) || parsed.isUrl) {
+              numericMap.set(parsed.number, parsed.isUrl ? token : `#${parsed.number}`);
+            }
+            continue;
+          }
+          if (parsed.provider === 'linear') {
+            if (!linearMap.has(parsed.key) || parsed.isUrl) {
+              linearMap.set(parsed.key, { parsed, display: parsed.isUrl ? token : parsed.key });
             }
             continue;
           }
@@ -2871,7 +2948,12 @@
     const sortedNumeric = Array.from(numericMap.entries())
       .sort((a, b) => a[0] - b[0])
       .map((pair) => pair[1]);
-    return [...sortedNumeric, ...opaqueList];
+    const sortedLinear = Array.from(linearMap.values())
+      .sort((a, b) => (a.parsed.prefix !== b.parsed.prefix
+        ? (a.parsed.prefix < b.parsed.prefix ? -1 : 1)
+        : a.parsed.number - b.parsed.number))
+      .map((entry) => entry.display);
+    return [...sortedNumeric, ...sortedLinear, ...opaqueList];
   }
 
   /**
@@ -3675,9 +3757,9 @@
    * @returns {string}
    */
   function renderIssuePriorityPicker(issueNumber, priority, opts = {}) {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-      throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
-    }
+    const target = resolvePickerIssueTargetUi(issueNumber);
+    const attrId = target.attrId;
+    const issueKey = target.key;
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       throw new TypeError('CRITICAL: opts must be a non-null plain object.');
     }
@@ -3698,7 +3780,7 @@
     const cls = norm ? `is-${norm.toLowerCase()}` : 'is-unset';
     const labelText = norm || 'P?';
     const tooltip = norm ? (ISSUE_PRIORITY_TITLES[norm] || norm) : ISSUE_PRIORITY_UNSET_TITLE;
-    const triggerTitle = isPending ? `Updating priority for #${issueNumber}…` : tooltip;
+    const triggerTitle = isPending ? `Updating priority for ${issueKey}…` : tooltip;
     const ariaLabel = norm
       ? `Priority ${norm} (${tooltip}) — click to change`
       : ISSUE_PRIORITY_UNSET_TITLE;
@@ -3708,7 +3790,7 @@
       const optionRows = ISSUE_PRIORITY_PICKER_OPTIONS.map((opt) => {
         const isSelected = norm === opt.value;
         return `
-          <button type="button" class="issue-inline-picker-option${isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isSelected ? 'true' : 'false'}" data-issue-priority-set="${issueNumber}" data-priority-value="${opt.value}">
+          <button type="button" class="issue-inline-picker-option${isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isSelected ? 'true' : 'false'}" data-issue-priority-set="${escapeHtml(attrId)}" data-priority-value="${opt.value}">
             <span class="inline-pill issue-priority-badge ${opt.cls}">${opt.label}</span>
             <span class="issue-picker-option-label">${escapeHtml(opt.description)}</span>
             <span class="issue-picker-check" aria-hidden="true">${isSelected ? '✓' : ''}</span>
@@ -3717,10 +3799,10 @@
       }).join('');
       const isClearSelected = !norm;
       menuHtml = `
-        <div class="issue-inline-picker-menu issue-priority-menu" data-issue-picker-menu="priority:${issueNumber}" role="menu" aria-label="Set priority for #${issueNumber}">
+        <div class="issue-inline-picker-menu issue-priority-menu" data-issue-picker-menu="priority:${escapeHtml(attrId)}" role="menu" aria-label="Set priority for ${escapeHtml(issueKey)}">
           ${optionRows}
           <div class="issue-inline-picker-divider" role="separator"></div>
-          <button type="button" class="issue-inline-picker-option is-clear${isClearSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isClearSelected ? 'true' : 'false'}" data-issue-priority-set="${issueNumber}" data-priority-value="">
+          <button type="button" class="issue-inline-picker-option is-clear${isClearSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isClearSelected ? 'true' : 'false'}" data-issue-priority-set="${escapeHtml(attrId)}" data-priority-value="">
             <span class="inline-pill issue-priority-badge is-unset">P?</span>
             <span class="issue-picker-option-label">Clear (No priority)</span>
             <span class="issue-picker-check" aria-hidden="true">${isClearSelected ? '✓' : ''}</span>
@@ -3730,8 +3812,8 @@
     }
 
     return `
-      <span class="issue-inline-picker-wrap issue-priority-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="priority:${issueNumber}">
-        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn ${cls}${isPending ? ' is-loading' : ''}" data-issue-priority="${norm}" data-issue-priority-toggle="${issueNumber}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(ariaLabel)}" ${isPending ? 'disabled' : ''}>${labelText}</button>
+      <span class="issue-inline-picker-wrap issue-priority-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="priority:${escapeHtml(attrId)}">
+        <button type="button" class="inline-pill issue-priority-badge issue-priority-btn ${cls}${isPending ? ' is-loading' : ''}" data-issue-priority="${norm}" data-issue-priority-toggle="${escapeHtml(attrId)}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(ariaLabel)}" ${isPending ? 'disabled' : ''}>${labelText}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -3854,9 +3936,9 @@
    * @returns {string}
    */
   function renderIssueModelPicker(issueNumber, recommendedModel, availableModels = [], opts = {}) {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-      throw new TypeError('CRITICAL: issueNumber must be a positive integer.');
-    }
+    const target = resolvePickerIssueTargetUi(issueNumber);
+    const attrId = target.attrId;
+    const issueKey = target.key;
     if (!Array.isArray(availableModels)) {
       throw new TypeError('CRITICAL: availableModels must be an Array when provided.');
     }
@@ -3871,7 +3953,7 @@
       : '';
     const baseTooltip = resolveRecommendedModelTooltip(recommendedModel, availableModels) || 'Default model';
     const triggerTitle = isPending
-      ? `Updating AI model for #${issueNumber}…`
+      ? `Updating AI model for ${issueKey}…`
       : `${baseTooltip} — click to change`;
     const iconHtml = renderRecommendedModelIcon(recommendedModel, availableModels, {
       showDefault: true,
@@ -3882,7 +3964,7 @@
     if (isOpen) {
       const modelOptions = buildIssueModelPickerOptions(availableModels, cleanCurrent || null);
       const optionRows = modelOptions.map((opt) => `
-        <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${issueNumber}" data-model-tag="${escapeHtml(opt.tag)}">
+        <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}">
           <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
           <span class="issue-picker-option-tag">${escapeHtml(opt.tag)}</span>
           <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
@@ -3890,10 +3972,10 @@
       `).join('');
       const isDefaultSelected = !cleanCurrent;
       menuHtml = `
-        <div class="issue-inline-picker-menu issue-model-menu" data-issue-picker-menu="model:${issueNumber}" role="menu" aria-label="Set AI model for #${issueNumber}">
+        <div class="issue-inline-picker-menu issue-model-menu" data-issue-picker-menu="model:${escapeHtml(attrId)}" role="menu" aria-label="Set AI model for ${escapeHtml(issueKey)}">
           ${optionRows}
           <div class="issue-inline-picker-divider" role="separator"></div>
-          <button type="button" class="issue-inline-picker-option is-clear${isDefaultSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isDefaultSelected ? 'true' : 'false'}" data-issue-model-set="${issueNumber}" data-model-tag="">
+          <button type="button" class="issue-inline-picker-option is-clear${isDefaultSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isDefaultSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="">
             <span class="issue-picker-option-label">Default / Clear</span>
             <span class="issue-picker-check" aria-hidden="true">${isDefaultSelected ? '✓' : ''}</span>
           </button>
@@ -3902,8 +3984,8 @@
     }
 
     return `
-      <span class="issue-inline-picker-wrap issue-model-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="model:${issueNumber}">
-        <button type="button" class="issue-model-picker-btn${isPending ? ' is-loading' : ''}" data-issue-model-toggle="${issueNumber}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${iconHtml}</button>
+      <span class="issue-inline-picker-wrap issue-model-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="model:${escapeHtml(attrId)}">
+        <button type="button" class="issue-model-picker-btn${isPending ? ' is-loading' : ''}" data-issue-model-toggle="${escapeHtml(attrId)}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}" ${isPending ? 'disabled' : ''}>${iconHtml}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -5019,10 +5101,12 @@
     if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
       throw new TypeError('CRITICAL: issue must be a non-null plain object.');
     }
-    const num = Number(issue.number);
-    if (!Number.isInteger(num) || num <= 0) {
+    const idInfo = resolveIssueIdentityUi(issue);
+    if (!idInfo) {
       throw new TypeError('CRITICAL: issue.number must be a positive integer.');
     }
+    const attrId = idInfo.attrId;
+    const issueKey = idInfo.key;
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       throw new TypeError('CRITICAL: opts must be a non-null plain object.');
     }
@@ -5034,21 +5118,21 @@
     const isOpen = Boolean(opts.isOpen) && !isPending;
 
     const triggerTitle = isPending
-      ? `Updating status for #${num}…`
+      ? `Updating status for ${issueKey}…`
       : (isClosed
-        ? `${statusLabel} (#${num}) — click to reopen or change status`
-        : `${statusLabel} (#${num}) — click to close as Done or Canceled`);
+        ? `${statusLabel} (${issueKey}) — click to reopen or change status`
+        : `${statusLabel} (${issueKey}) — click to close as Done or Canceled`);
 
     let menuHtml = '';
     if (isOpen) {
       if (!isClosed) {
         menuHtml = `
-          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${num}" role="menu" aria-label="Change status for #${num}">
-            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
+          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${escapeHtml(attrId)}" role="menu" aria-label="Change status for ${escapeHtml(issueKey)}">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${escapeHtml(attrId)}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
               ${renderIssueStatusIconSvg('done')}
               <span class="issue-picker-option-label">Close as Done</span>
             </button>
-            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${escapeHtml(attrId)}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
               ${renderIssueStatusIconSvg('canceled')}
               <span class="issue-picker-option-label">Close as Canceled</span>
             </button>
@@ -5058,21 +5142,21 @@
         const altAction = status === 'done'
           ? `
             <div class="issue-inline-picker-divider" role="separator"></div>
-            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${escapeHtml(attrId)}" data-issue-next-state="CLOSED" data-issue-state-reason="NOT_PLANNED">
               ${renderIssueStatusIconSvg('canceled')}
               <span class="issue-picker-option-label">Mark as Canceled</span>
             </button>
           `
           : `
             <div class="issue-inline-picker-divider" role="separator"></div>
-            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${escapeHtml(attrId)}" data-issue-next-state="CLOSED" data-issue-state-reason="COMPLETED">
               ${renderIssueStatusIconSvg('done')}
               <span class="issue-picker-option-label">Mark as Done</span>
             </button>
           `;
         menuHtml = `
-          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${num}" role="menu" aria-label="Change status for #${num}">
-            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${num}" data-issue-next-state="OPEN" data-issue-state-reason="REOPENED">
+          <div class="issue-inline-picker-menu issue-status-menu" data-issue-picker-menu="status:${escapeHtml(attrId)}" role="menu" aria-label="Change status for ${escapeHtml(issueKey)}">
+            <button type="button" class="issue-inline-picker-option" role="menuitem" data-issue-status-set="${escapeHtml(attrId)}" data-issue-next-state="OPEN" data-issue-state-reason="REOPENED">
               ${renderIssueStatusIconSvg('todo')}
               <span class="issue-picker-option-label">Reopen</span>
             </button>
@@ -5083,8 +5167,8 @@
     }
 
     return `
-      <span class="issue-inline-picker-wrap issue-status-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="status:${num}">
-        <button type="button" class="issue-status-btn is-${status}${isPending ? ' is-loading' : ''}" data-issue-status-toggle="${num}" data-issue-visual-status="${status}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} ${isPending ? 'disabled' : ''}>${isPending ? LOADER_HTML : renderIssueStatusIconSvg(status)}</button>
+      <span class="issue-inline-picker-wrap issue-status-picker-wrap${isOpen ? ' is-open' : ''}${isPending ? ' is-loading' : ''}" data-issue-picker-wrap="status:${escapeHtml(attrId)}">
+        <button type="button" class="issue-status-btn is-${status}${isPending ? ' is-loading' : ''}" data-issue-status-toggle="${escapeHtml(attrId)}" data-issue-visual-status="${status}" aria-haspopup="menu" aria-expanded="${isOpen ? 'true' : 'false'}" aria-label="${escapeHtml(triggerTitle)}"${isOpen ? '' : ` title="${escapeHtml(triggerTitle)}"`} ${isPending ? 'disabled' : ''}>${isPending ? LOADER_HTML : renderIssueStatusIconSvg(status)}</button>
         ${menuHtml}
       </span>
     `.trim();
@@ -5094,10 +5178,13 @@
     if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
       throw new TypeError('CRITICAL: issue must be a non-null plain object.');
     }
-    const num = Number(issue.number);
-    if (!Number.isInteger(num) || num <= 0) {
+    const idInfo = resolveIssueIdentityUi(issue);
+    if (!idInfo) {
       throw new TypeError('CRITICAL: issue.number must be a positive integer.');
     }
+    const num = idInfo.number;
+    const attrId = idInfo.attrId;
+    const issueKey = idInfo.key;
     if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
       throw new TypeError('CRITICAL: opts must be a non-null plain object.');
     }
@@ -5121,32 +5208,32 @@
     const pct = isClosed ? 100 : Math.max(0, Math.min(100, Number(issue.progress?.percent) || 0));
     const visualStatus = resolveIssueVisualStatus(issue);
     const isCanceled = visualStatus === 'canceled';
-    const isTogglingState = pendingStateSet.has(num);
-    const isUpdatingIssue = pendingUpdateSet.has(num);
+    const isTogglingState = pendingStateSet.has(attrId) || pendingStateSet.has(issueKey) || (idInfo.provider === 'github' && pendingStateSet.has(num));
+    const isUpdatingIssue = pendingUpdateSet.has(attrId) || pendingUpdateSet.has(issueKey) || (idInfo.provider === 'github' && pendingUpdateSet.has(num));
 
-    const rawTitle = typeof issue.title === 'string' && issue.title.trim() ? issue.title.trim() : `Issue #${num}`;
+    const rawTitle = typeof issue.title === 'string' && issue.title.trim() ? issue.title.trim() : `Issue ${issueKey}`;
     const displayTitle = extractInlineBundleTagUi(rawTitle).cleanText || rawTitle;
     const recommendedModel = resolveEffectiveIssueRecommendedModel(issue);
     const modelIconHtml = renderRecommendedModelIcon(recommendedModel, availableModels, {
       showDefault: true,
       isWorking: isAnyWorking
     });
-    const isStatusPickerOpen = openIssuePickerKey === `status:${num}`;
-    const isPriorityPickerOpen = openIssuePickerKey === `priority:${num}`;
-    const isModelPickerOpen = !hasActiveWorker && openIssuePickerKey === `model:${num}`;
+    const isStatusPickerOpen = openIssuePickerKey === `status:${attrId}`;
+    const isPriorityPickerOpen = openIssuePickerKey === `priority:${attrId}`;
+    const isModelPickerOpen = !hasActiveWorker && openIssuePickerKey === `model:${attrId}`;
     const hasOpenPicker = isStatusPickerOpen || isPriorityPickerOpen || isModelPickerOpen;
-    const modelPickerHtml = renderIssueModelPicker(num, recommendedModel, availableModels, {
+    const modelPickerHtml = renderIssueModelPicker(idInfo.provider === 'github' ? num : issueKey, recommendedModel, availableModels, {
       isOpen: isModelPickerOpen,
       isPending: isUpdatingIssue
     });
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
-      && (pendingLaunchSet.has(num) || pendingLaunchSet.has(`#${num}`));
+      && (pendingLaunchSet.has(attrId) || pendingLaunchSet.has(issueKey) || (idInfo.provider === 'github' && pendingLaunchSet.has(num)));
 
-    const issueBadgeHtml = renderSessionIssueLink(`#${num}`, {
+    const issueBadgeHtml = renderSessionIssueLink(issueKey, {
       repoWebUrl: opts.repoWebUrl || null,
       issues: [issue]
     });
-    const priorityBadgeHtml = renderIssuePriorityPicker(num, resolveEffectiveIssuePriority(issue), {
+    const priorityBadgeHtml = renderIssuePriorityPicker(idInfo.provider === 'github' ? num : issueKey, resolveEffectiveIssuePriority(issue), {
       isOpen: isPriorityPickerOpen,
       isPending: isUpdatingIssue
     });
@@ -5155,12 +5242,12 @@
     const hasSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0;
     const isExpanded = opts.isExpanded !== undefined
       ? Boolean(opts.isExpanded)
-      : (expandedIssuesSet.has(num) || expandedIssuesSet.has(String(num)));
+      : (expandedIssuesSet.has(attrId) || expandedIssuesSet.has(issueKey) || (idInfo.provider === 'github' && expandedIssuesSet.has(num)));
     const subCountLabel = issue.subIssuesSummary
       ? `${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}`
       : (hasSubIssues ? `${issue.subIssues.filter((s) => String(s?.state || '').toUpperCase() === 'CLOSED').length}/${issue.subIssues.length}` : '');
     const subSummaryHtml = hasSubIssues
-      ? `<button type="button" class="sub-issues-toggle-btn${isExpanded ? ' is-expanded' : ''}" data-expand-issue="${num}" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-label="Toggle sub-issues for #${num}" title="Toggle sub-issues (${subCountLabel} completed)"><svg class="sub-issues-chevron-svg" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${isExpanded ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'}"/></svg><span>${subCountLabel}</span></button>`
+      ? `<button type="button" class="sub-issues-toggle-btn${isExpanded ? ' is-expanded' : ''}" data-expand-issue="${escapeHtml(attrId)}" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-label="Toggle sub-issues for ${escapeHtml(issueKey)}" title="Toggle sub-issues (${subCountLabel} completed)"><svg class="sub-issues-chevron-svg" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${isExpanded ? 'M4 6l4 4 4-4' : 'M6 4l4 4-4 4'}"/></svg><span>${subCountLabel}</span></button>`
       : (issue.subIssuesSummary
         ? `<span class="roadmap-meta" title="Completed sub-issues">${issue.subIssuesSummary.completed}/${issue.subIssuesSummary.total}</span>`
         : '');
@@ -5174,7 +5261,7 @@
     if (opts.insideBundle) {
       rightActionHtml = `${hasActiveWorker ? modelIconHtml : modelPickerHtml}<span class="icon-btn-spacer" aria-hidden="true"></span>`;
     } else if (isLaunchPending) {
-      rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for #${num}...">${LOADER_HTML}</button>`;
+      rightActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for ${escapeHtml(issueKey)}...">${LOADER_HTML}</button>`;
     } else if (hasActiveWorker) {
       rightActionHtml = renderActiveWorkerButton(pct, linkedAtomics, {
         conversationId: linkedAtomics[0]?.conversationId || '',
@@ -5185,7 +5272,7 @@
     } else if (isClosed) {
       rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn is-disabled-closed" disabled aria-disabled="true" title="Closed issue — reopen to launch a worker" aria-label="Closed issue — reopen to launch a worker">${PLUS_SVG}</button>`;
     } else {
-      rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn" data-new-sess-issue="${num}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for #${num}">${PLUS_SVG}</button>`;
+      rightActionHtml = `${modelPickerHtml}<button type="button" class="icon-btn" data-new-sess-issue="${escapeHtml(attrId)}" data-issue-key="${escapeHtml(issueKey)}" data-issue-title="${escapeHtml(displayTitle)}" title="Start new worker session for ${escapeHtml(issueKey)}">${PLUS_SVG}</button>`;
     }
 
     if (isSubIssue) {
@@ -5193,7 +5280,7 @@
         ? `<div class="roadmap-sublist">${issue.subIssues.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true })).join('')}</div>`
         : '';
       return `
-        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}">
+        <div class="roadmap-subrow issue-subrow ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${escapeHtml(attrId)}" data-issue-row-key="${escapeHtml(issueKey)}">
           <div class="roadmap-left">
             ${statusPickerHtml}
             ${issueBadgeHtml}
@@ -5215,8 +5302,8 @@
       : '';
 
     return `
-      <div class="roadmap-group issue-group" data-issue-group="${num}">
-        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${num}" ${hasSubIssues ? `data-expand-issue="${num}" style="cursor:pointer"` : ''}>
+      <div class="roadmap-group issue-group" data-issue-group="${escapeHtml(attrId)}">
+        <div class="roadmap-row issue-row ${isClosed ? 'is-shipped' : ''}${isCanceled ? ' is-canceled' : ''}${hasOpenPicker ? ' has-open-picker' : ''}" data-issue-row-number="${escapeHtml(attrId)}" data-issue-row-key="${escapeHtml(issueKey)}" ${hasSubIssues ? `data-expand-issue="${escapeHtml(attrId)}" style="cursor:pointer"` : ''}>
           <div class="roadmap-left">
             ${statusPickerHtml}
             ${issueBadgeHtml}
@@ -5276,11 +5363,20 @@
 
     const openMembers = bundleGroup.items;
     const allMembers = Array.isArray(bundleGroup.allItems) && bundleGroup.allItems.length > 0 ? bundleGroup.allItems : openMembers;
+    const openMemberIds = openMembers.map((m) => resolveIssueIdentityUi(m)).filter(Boolean);
+    const sortedOpenMemberIds = [...openMemberIds].sort((a, b) => {
+      if (a.provider !== b.provider) return a.provider === 'github' ? -1 : 1;
+      if (a.provider === 'linear' && a.prefix !== b.prefix) return a.prefix < b.prefix ? -1 : 1;
+      return a.number - b.number;
+    });
+    const allGitHubMembers = sortedOpenMemberIds.length > 0 && sortedOpenMemberIds.every((id) => id.provider === 'github');
+    const openKeys = sortedOpenMemberIds.map((id) => id.key);
+    const openAttrIds = sortedOpenMemberIds.map((id) => id.attrId);
     const openNums = Array.isArray(bundleGroup.openIssueNumbers) && bundleGroup.openIssueNumbers.length > 0
       ? bundleGroup.openIssueNumbers
-      : openMembers.map((m) => Number(m.number)).filter((n) => Number.isInteger(n) && n > 0);
-    const openRefsLabel = openNums.map((n) => `#${n}`).join(', ');
-    const openNumsCsv = openNums.join(',');
+      : sortedOpenMemberIds.map((id) => id.number);
+    const openRefsLabel = allGitHubMembers ? openNums.map((n) => `#${n}`).join(', ') : (openKeys.length > 0 ? openKeys.join(', ') : openNums.map((n) => `#${n}`).join(', '));
+    const openIdsCsv = allGitHubMembers ? openNums.join(',') : (openAttrIds.length > 0 ? openAttrIds.join(',') : openNums.join(','));
 
     const linkedAtomics = Array.isArray(bundleGroup.activeAtomicProjects) ? bundleGroup.activeAtomicProjects : [];
     const linkedCount = linkedAtomics.length;
@@ -5299,15 +5395,20 @@
       ? bundleGroup.launchTitle.trim()
       : formatBundleLaunchTitle(slug, openMembers);
     const memberSummaryLines = openMembers.map((m) => {
-      const cleanT = extractInlineBundleTagUi(String(m.title || '')).cleanText || `Issue #${m.number}`;
-      return `#${m.number}: ${cleanT}`;
+      const id = resolveIssueIdentityUi(m);
+      const label = id ? id.key : `#${m.number}`;
+      const cleanT = extractInlineBundleTagUi(String(m.title || '')).cleanText || `Issue ${label}`;
+      return `${label}: ${cleanT}`;
     });
     const bundleTooltip = `Issue bundle:${slug} (${openMembers.length} open) — ${memberSummaryLines.join(' • ')}`;
 
-    const memberLinksHtml = openMembers.slice(0, 6).map((m) => renderSessionIssueLink(`#${m.number}`, {
-      repoWebUrl: opts.repoWebUrl || null,
-      issues: allMembers
-    })).join('');
+    const memberLinksHtml = openMembers.slice(0, 6).map((m) => {
+      const id = resolveIssueIdentityUi(m);
+      return renderSessionIssueLink(id ? id.key : `#${m.number}`, {
+        repoWebUrl: opts.repoWebUrl || null,
+        issues: allMembers
+      });
+    }).join('');
     const overflowCount = openMembers.length > 6 ? `<span class="inline-pill issue-label-pill">+${openMembers.length - 6}</span>` : '';
 
     const countMetaHtml = `<span class="roadmap-meta" title="Completed issues in bundle:${escapeHtml(slug)}">${completedCount}/${totalCount}</span>`;
@@ -5317,7 +5418,8 @@
     });
 
     const isLaunchPending = typeof pendingLaunchSet.has === 'function'
-      && openNums.some((n) => pendingLaunchSet.has(n) || pendingLaunchSet.has(`#${n}`));
+      && (openMemberIds.some((id) => pendingLaunchSet.has(id.attrId) || pendingLaunchSet.has(id.key) || (id.provider === 'github' && pendingLaunchSet.has(id.number)))
+        || openNums.some((n) => pendingLaunchSet.has(n) || pendingLaunchSet.has(`#${n}`)));
     let bundleActionHtml;
     if (isLaunchPending) {
       bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn is-loading" disabled title="Launching worker for bundle:${escapeHtml(slug)}...">${LOADER_HTML}</button>`;
@@ -5329,7 +5431,7 @@
         recommendedModel: bundleGroup.recommendedModel || null
       });
     } else {
-      bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openNumsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
+      bundleActionHtml = `${modelIconHtml}<button type="button" class="icon-btn" data-new-sess-bundle="${escapeHtml(slug)}" data-bundle-issues="${escapeHtml(openIdsCsv)}" data-bundle-title="${escapeHtml(launchTitle)}" title="Start single worker session for bundle:${escapeHtml(slug)} (${escapeHtml(openRefsLabel)})">${PLUS_SVG}</button>`;
     }
 
     const subRowsHtml = `<div id="${sublistId}" class="roadmap-sublist issue-bundle-sublist${isCollapsed ? ' hidden' : ''}"${isCollapsed ? ' hidden aria-hidden="true"' : ''}>${openMembers.map((sub) => renderIssueRow(sub, { ...opts, isExpanded: undefined, isSubIssue: true, insideBundle: true })).join('')}</div>`;

@@ -508,9 +508,47 @@
     return parsed;
   }
 
-  function countProjectsForIssue(state, issueNum) {
-    if (!state || !Number.isInteger(issueNum) || issueNum <= 0) return 0;
-    const ref = `#${issueNum}`;
+  function parseIssueAttrId(raw) {
+    if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+      return { provider: 'github', key: `#${raw}`, attrId: String(raw), issueNumber: raw };
+    }
+    const clean = String(raw || '').trim().replace(/^\[+|\]+$/g, '').trim();
+    if (!clean) return null;
+    const ghMatch = clean.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+    if (ghMatch) {
+      const num = parseInt(ghMatch[1], 10);
+      return { provider: 'github', key: `#${num}`, attrId: String(num), issueNumber: num };
+    }
+    const linMatch = clean.match(/^([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)$/);
+    if (linMatch) {
+      const prefix = linMatch[1].toUpperCase();
+      if (prefix !== 'GH' && prefix !== 'ISSUE') {
+        const key = `${prefix}-${parseInt(linMatch[2], 10)}`;
+        return { provider: 'linear', key, attrId: key, issueNumber: key };
+      }
+    }
+    return null;
+  }
+
+  function parseSelectedIssueKeys(selectedIssues) {
+    if (!Array.isArray(selectedIssues)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const ref of selectedIssues) {
+      const parsed = parseIssueAttrId(ref);
+      if (parsed && !seen.has(parsed.key)) {
+        seen.add(parsed.key);
+        out.push(parsed.key);
+      }
+    }
+    return out;
+  }
+
+  function countProjectsForIssue(state, issueKeyOrNum) {
+    if (!state) return 0;
+    const parsed = parseIssueAttrId(issueKeyOrNum);
+    if (!parsed) return 0;
+    const ref = parsed.key;
     const all = state.atomicProjects || [];
     return all.filter((s) => (Array.isArray(s.issues) && s.issues.includes(ref)) || s.issue === ref).length;
   }
@@ -1812,12 +1850,10 @@
           escapeHtml,
           apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
-            launchedIssueNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
+            launchedIssueNums = parseSelectedIssueKeys(selectedIssues);
             if (launchedIssueNums.length > 0) {
-              for (const n of launchedIssueNums) {
-                pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+              for (const key of launchedIssueNums) {
+                pendingIssueNumbers.set(key, countProjectsForIssue(currentState, key));
               }
               render();
             }
@@ -1829,9 +1865,9 @@
               const cleanupNums = [...launchedIssueNums];
               setTimeout(() => {
                 let removed = false;
-                for (const n of cleanupNums) {
-                  if (pendingIssueNumbers.has(n)) {
-                    pendingIssueNumbers.delete(n);
+                for (const key of cleanupNums) {
+                  if (pendingIssueNumbers.has(key)) {
+                    pendingIssueNumbers.delete(key);
                     removed = true;
                   }
                 }
@@ -1840,14 +1876,12 @@
             }
           },
           onError: (err, selectedIssues) => {
-            const parsedNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
-            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            const parsedKeys = parseSelectedIssueKeys(selectedIssues);
+            const targetNums = parsedKeys.length > 0 ? parsedKeys : launchedIssueNums;
             let removed = false;
-            for (const n of targetNums) {
-              if (pendingIssueNumbers.has(n)) {
-                pendingIssueNumbers.delete(n);
+            for (const key of targetNums) {
+              if (pendingIssueNumbers.has(key)) {
+                pendingIssueNumbers.delete(key);
                 removed = true;
               }
             }
@@ -2543,10 +2577,15 @@
         if (e && typeof e.stopPropagation === 'function') {
           e.stopPropagation();
         }
-        const rawNum = parseInt(el.getAttribute('data-expand-issue') || '', 10);
-        if (!Number.isInteger(rawNum) || rawNum <= 0) return;
-        if (expandedIssues.has(rawNum)) expandedIssues.delete(rawNum);
-        else expandedIssues.add(rawNum);
+        const parsed = parseIssueAttrId(el.getAttribute('data-expand-issue') || '');
+        if (!parsed) return;
+        const expandKey = parsed.attrId;
+        if (expandedIssues.has(expandKey) || (parsed.provider === 'github' && expandedIssues.has(parsed.issueNumber))) {
+          expandedIssues.delete(expandKey);
+          if (parsed.provider === 'github') expandedIssues.delete(parsed.issueNumber);
+        } else {
+          expandedIssues.add(expandKey);
+        }
         render();
       };
     });
@@ -2597,14 +2636,11 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         const bundleSlug = (btn.getAttribute('data-new-sess-bundle') || '').trim().toLowerCase();
-        const rawNumsCsv = btn.getAttribute('data-bundle-issues') || '';
-        const bundleNums = rawNumsCsv
-          .split(',')
-          .map((s) => parseInt(s.trim(), 10))
-          .filter((n) => Number.isInteger(n) && n > 0);
-        if (!bundleSlug || bundleNums.length === 0) return;
+        const rawIdsCsv = btn.getAttribute('data-bundle-issues') || '';
+        const bundleKeys = parseSelectedIssueKeys(rawIdsCsv.split(',').map((s) => s.trim()).filter(Boolean));
+        if (!bundleSlug || bundleKeys.length === 0) return;
         const bundleTitle = btn.getAttribute('data-bundle-title') || `Bundle ${bundleSlug}`;
-        let launchedIssueNums = [...bundleNums];
+        let launchedIssueKeys = [...bundleKeys];
         const launchOpts = resolveLaunchWorkspaceOptions(btn);
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
@@ -2614,30 +2650,28 @@
           loadIssues: launchOpts.loadIssues,
           availableModels,
           activeModelId,
-          preselectedIssues: bundleNums.map((n) => `#${n}`),
+          preselectedIssues: bundleKeys,
           preselectedBundle: bundleSlug,
           preselectedTitle: bundleTitle,
           escapeHtml,
           apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
-            const parsedNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
-            launchedIssueNums = parsedNums.length > 0 ? parsedNums : [...bundleNums];
-            for (const n of launchedIssueNums) {
-              pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+            const parsedKeys = parseSelectedIssueKeys(selectedIssues);
+            launchedIssueKeys = parsedKeys.length > 0 ? parsedKeys : [...bundleKeys];
+            for (const key of launchedIssueKeys) {
+              pendingIssueNumbers.set(key, countProjectsForIssue(currentState, key));
             }
             render();
           },
           onCompleted: () => {
             activeModalAction = null;
             setTimeout(() => refresh(true), 1200);
-            const cleanupNums = [...launchedIssueNums];
+            const cleanupKeys = [...launchedIssueKeys];
             setTimeout(() => {
               let removed = false;
-              for (const n of cleanupNums) {
-                if (pendingIssueNumbers.has(n)) {
-                  pendingIssueNumbers.delete(n);
+              for (const key of cleanupKeys) {
+                if (pendingIssueNumbers.has(key)) {
+                  pendingIssueNumbers.delete(key);
                   removed = true;
                 }
               }
@@ -2645,14 +2679,12 @@
             }, 15000);
           },
           onError: (err, selectedIssues) => {
-            const parsedNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
-            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            const parsedKeys = parseSelectedIssueKeys(selectedIssues);
+            const targetKeys = parsedKeys.length > 0 ? parsedKeys : launchedIssueKeys;
             let removed = false;
-            for (const n of targetNums) {
-              if (pendingIssueNumbers.has(n)) {
-                pendingIssueNumbers.delete(n);
+            for (const key of targetKeys) {
+              if (pendingIssueNumbers.has(key)) {
+                pendingIssueNumbers.delete(key);
                 removed = true;
               }
             }
@@ -2666,10 +2698,10 @@
     document.querySelectorAll('[data-issue-status-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-status-toggle') || '', 10);
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
-        if (pendingIssueStateNums.has(issueNumber)) return;
-        const key = `status:${issueNumber}`;
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-status-toggle') || '');
+        if (!parsed) return;
+        if (pendingIssueStateNums.has(parsed.attrId)) return;
+        const key = `status:${parsed.attrId}`;
         openGitDropdownId = null;
         openOverflowMenuId = null;
         openIssuePickerKey = openIssuePickerKey === key ? null : key;
@@ -2681,33 +2713,34 @@
     document.querySelectorAll('[data-issue-status-set]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-status-set') || '', 10);
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-status-set') || '');
         const nextStateVal = btn.getAttribute('data-issue-next-state');
         const stateReason = btn.getAttribute('data-issue-state-reason');
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0 || (nextStateVal !== 'OPEN' && nextStateVal !== 'CLOSED')) {
+        if (!parsed || (nextStateVal !== 'OPEN' && nextStateVal !== 'CLOSED')) {
           return;
         }
-        if (pendingIssueStateNums.has(issueNumber)) return;
+        if (pendingIssueStateNums.has(parsed.attrId)) return;
         openIssuePickerKey = null;
-        pendingIssueStateNums.add(issueNumber);
+        pendingIssueStateNums.add(parsed.attrId);
         render(true);
         try {
           const payload = {
-            issueNumber,
+            issueNumber: parsed.issueNumber,
+            issueKey: parsed.key,
             state: nextStateVal,
             ...(typeof stateReason === 'string' && stateReason.trim() ? { stateReason: stateReason.trim() } : {})
           };
           const nextBoardState = await apiCall('/api/issue-state', 'POST', payload);
           applyNextState(nextBoardState);
         } catch (err) {
-          console.error(`Failed to set #${issueNumber} to ${nextStateVal}:`, err);
+          console.error(`Failed to set ${parsed.key} to ${nextStateVal}:`, err);
           if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
             window.SolonyPrimitives.showErrorToast(document, {
-              message: `Failed to update status for #${issueNumber}: ${err?.message || 'Unknown error'}`
+              message: `Failed to update status for ${parsed.key}: ${err?.message || 'Unknown error'}`
             });
           }
         } finally {
-          pendingIssueStateNums.delete(issueNumber);
+          pendingIssueStateNums.delete(parsed.attrId);
           render(true);
         }
       };
@@ -2739,10 +2772,10 @@
     document.querySelectorAll('[data-issue-priority-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-priority-toggle') || '', 10);
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
-        if (pendingIssueUpdateNums.has(issueNumber)) return;
-        const key = `priority:${issueNumber}`;
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-priority-toggle') || '');
+        if (!parsed) return;
+        if (pendingIssueUpdateNums.has(parsed.attrId)) return;
+        const key = `priority:${parsed.attrId}`;
         openGitDropdownId = null;
         openOverflowMenuId = null;
         openIssuePickerKey = openIssuePickerKey === key ? null : key;
@@ -2754,10 +2787,10 @@
     document.querySelectorAll('[data-issue-model-toggle]').forEach((btn) => {
       btn.onclick = (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-model-toggle') || '', 10);
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
-        if (pendingIssueUpdateNums.has(issueNumber)) return;
-        const key = `model:${issueNumber}`;
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-model-toggle') || '');
+        if (!parsed) return;
+        if (pendingIssueUpdateNums.has(parsed.attrId)) return;
+        const key = `model:${parsed.attrId}`;
         openGitDropdownId = null;
         openOverflowMenuId = null;
         openIssuePickerKey = openIssuePickerKey === key ? null : key;
@@ -2769,26 +2802,27 @@
     document.querySelectorAll('[data-issue-priority-set]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-priority-set') || '', 10);
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-priority-set') || '');
         const rawPriority = btn.getAttribute('data-priority-value');
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
-        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        if (!parsed) return;
+        const issueNumber = parsed.issueNumber;
+        if (pendingIssueUpdateNums.has(parsed.attrId)) return;
         const priority = (typeof rawPriority === 'string' && rawPriority.trim()) ? rawPriority.trim().toUpperCase() : null;
         openIssuePickerKey = null;
-        pendingIssueUpdateNums.add(issueNumber);
+        pendingIssueUpdateNums.add(parsed.attrId);
         render(true);
         try {
           const nextBoardState = await apiCall('/api/issue-update', 'POST', { issueNumber, priority });
           applyNextState(nextBoardState);
         } catch (err) {
-          console.error(`Failed to update priority for #${issueNumber}:`, err);
+          console.error(`Failed to update priority for ${parsed.key}:`, err);
           if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
             window.SolonyPrimitives.showErrorToast(document, {
-              message: `Failed to update priority for #${issueNumber}: ${err?.message || 'Unknown error'}`
+              message: `Failed to update priority for ${parsed.key}: ${err?.message || 'Unknown error'}`
             });
           }
         } finally {
-          pendingIssueUpdateNums.delete(issueNumber);
+          pendingIssueUpdateNums.delete(parsed.attrId);
           render(true);
         }
       };
@@ -2797,26 +2831,27 @@
     document.querySelectorAll('[data-issue-model-set]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
-        const issueNumber = parseInt(btn.getAttribute('data-issue-model-set') || '', 10);
+        const parsed = parseIssueAttrId(btn.getAttribute('data-issue-model-set') || '');
         const rawModelTag = btn.getAttribute('data-model-tag');
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) return;
-        if (pendingIssueUpdateNums.has(issueNumber)) return;
+        if (!parsed) return;
+        const issueNumber = parsed.issueNumber;
+        if (pendingIssueUpdateNums.has(parsed.attrId)) return;
         const modelTag = (typeof rawModelTag === 'string' && rawModelTag.trim()) ? rawModelTag.trim().toLowerCase() : null;
         openIssuePickerKey = null;
-        pendingIssueUpdateNums.add(issueNumber);
+        pendingIssueUpdateNums.add(parsed.attrId);
         render(true);
         try {
           const nextBoardState = await apiCall('/api/issue-update', 'POST', { issueNumber, modelTag });
           applyNextState(nextBoardState);
         } catch (err) {
-          console.error(`Failed to update AI model for #${issueNumber}:`, err);
+          console.error(`Failed to update AI model for ${parsed.key}:`, err);
           if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
             window.SolonyPrimitives.showErrorToast(document, {
-              message: `Failed to update AI model for #${issueNumber}: ${err?.message || 'Unknown error'}`
+              message: `Failed to update AI model for ${parsed.key}: ${err?.message || 'Unknown error'}`
             });
           }
         } finally {
-          pendingIssueUpdateNums.delete(issueNumber);
+          pendingIssueUpdateNums.delete(parsed.attrId);
           render(true);
         }
       };
@@ -2830,10 +2865,11 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
-        const issueNum = parseInt(btn.getAttribute('data-new-sess-issue') || '', 10);
-        if (!Number.isInteger(issueNum) || issueNum <= 0) return;
-        const issueTitle = btn.getAttribute('data-issue-title') || `Issue #${issueNum}`;
-        let launchedIssueNums = [issueNum];
+        const rawAttr = btn.getAttribute('data-issue-key') || btn.getAttribute('data-new-sess-issue') || '';
+        const parsed = parseIssueAttrId(rawAttr);
+        if (!parsed) return;
+        const issueTitle = btn.getAttribute('data-issue-title') || `Issue ${parsed.key}`;
+        let launchedIssueKeys = [parsed.key];
         const launchOpts = resolveLaunchWorkspaceOptions(btn);
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
@@ -2843,29 +2879,27 @@
           loadIssues: launchOpts.loadIssues,
           availableModels,
           activeModelId,
-          preselectedIssues: [`#${issueNum}`],
+          preselectedIssues: [parsed.key],
           preselectedTitle: issueTitle,
           escapeHtml,
           apiCall: launchOpts.apiCall,
           onLaunchStart: (selectedIssues) => {
-            const parsedNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
-            launchedIssueNums = parsedNums.length > 0 ? parsedNums : [issueNum];
-            for (const n of launchedIssueNums) {
-              pendingIssueNumbers.set(n, countProjectsForIssue(currentState, n));
+            const parsedKeys = parseSelectedIssueKeys(selectedIssues);
+            launchedIssueKeys = parsedKeys.length > 0 ? parsedKeys : [parsed.key];
+            for (const key of launchedIssueKeys) {
+              pendingIssueNumbers.set(key, countProjectsForIssue(currentState, key));
             }
             render();
           },
           onCompleted: () => {
             activeModalAction = null;
             setTimeout(() => refresh(true), 1200);
-            const cleanupNums = [...launchedIssueNums];
+            const cleanupKeys = [...launchedIssueKeys];
             setTimeout(() => {
               let removed = false;
-              for (const n of cleanupNums) {
-                if (pendingIssueNumbers.has(n)) {
-                  pendingIssueNumbers.delete(n);
+              for (const key of cleanupKeys) {
+                if (pendingIssueNumbers.has(key)) {
+                  pendingIssueNumbers.delete(key);
                   removed = true;
                 }
               }
@@ -2873,14 +2907,12 @@
             }, 15000);
           },
           onError: (err, selectedIssues) => {
-            const parsedNums = Array.isArray(selectedIssues)
-              ? selectedIssues.map((ref) => parseInt(String(ref || '').replace(/\D+/g, ''), 10)).filter((n) => Number.isInteger(n) && n > 0)
-              : [];
-            const targetNums = parsedNums.length > 0 ? parsedNums : launchedIssueNums;
+            const parsedKeys = parseSelectedIssueKeys(selectedIssues);
+            const targetKeys = parsedKeys.length > 0 ? parsedKeys : launchedIssueKeys;
             let removed = false;
-            for (const n of targetNums) {
-              if (pendingIssueNumbers.has(n)) {
-                pendingIssueNumbers.delete(n);
+            for (const key of targetKeys) {
+              if (pendingIssueNumbers.has(key)) {
+                pendingIssueNumbers.delete(key);
                 removed = true;
               }
             }

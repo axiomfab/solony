@@ -264,8 +264,40 @@
     `.trim();
   }
 
+  const MODALS_GITHUB_ALIAS_PREFIXES = new Set(['GH', 'ISSUE']);
+
+  function parseModalIssueToken(rawToken) {
+    const token = String(rawToken || '').replace(/^\[+|\]+$/g, '').trim();
+    if (!token) return null;
+    const ghUrlMatch = token.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
+    const ghRefMatch = token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+    const numStr = ghUrlMatch ? ghUrlMatch[1] : (ghRefMatch ? ghRefMatch[1] : null);
+    if (numStr) {
+      const number = parseInt(numStr, 10);
+      return { provider: 'github', key: `#${number}`, number, prefix: null };
+    }
+    const linUrlMatch = token.match(/^https?:\/\/linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)(?:\/[^\s]*)?$/i);
+    const linRefMatch = token.match(/^([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)$/);
+    const linMatch = linUrlMatch || linRefMatch;
+    if (linMatch) {
+      const prefix = linMatch[1].toUpperCase();
+      const number = parseInt(linMatch[2], 10);
+      if (!MODALS_GITHUB_ALIAS_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        return { provider: 'linear', key: `${prefix}-${number}`, number, prefix };
+      }
+    }
+    return null;
+  }
+
+  function compareModalIssueTokens(a, b) {
+    if (a.provider !== b.provider) return a.provider === 'github' ? -1 : 1;
+    if (a.provider === 'linear' && a.prefix !== b.prefix) return a.prefix < b.prefix ? -1 : 1;
+    return a.number - b.number;
+  }
+
   /**
-   * Parses comma/space/bracket-separated GitHub issue inputs into canonical `#N` strings.
+   * Parses comma/space/bracket-separated GitHub (`#N`) or Linear (`AXI-12`) issue inputs
+   * into canonical sorted keys.
    *
    * @param {string} rawInput
    * @returns {string[]}
@@ -280,18 +312,16 @@
     if (tokens.length === 0) {
       throw new Error(`CRITICAL: Invalid GitHub issue reference '${rawInput}'.`);
     }
-    const nums = new Set();
+    const parsedMap = new Map();
     for (const rawToken of tokens) {
       const token = rawToken.replace(/^\[+|\]+$/g, '').trim();
-      const urlMatch = token.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
-      const refMatch = token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
-      const numStr = urlMatch ? urlMatch[1] : (refMatch ? refMatch[1] : null);
-      if (!numStr) {
-        throw new Error(`CRITICAL: Invalid GitHub issue reference '${token}'. Expected '#N' values.`);
+      const parsed = parseModalIssueToken(token);
+      if (!parsed) {
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${token}'. Expected '#N' or 'KEY-N' values.`);
       }
-      nums.add(parseInt(numStr, 10));
+      parsedMap.set(parsed.key, parsed);
     }
-    return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
+    return [...parsedMap.values()].sort(compareModalIssueTokens).map((p) => p.key);
   }
 
   const MODEL_TAG_SYNTAX_RE = /^[a-z0-9](?:[a-z0-9._/@-]*[a-z0-9])?$/;
@@ -496,21 +526,30 @@
       ? requireChipPicker().buildIssuePickerCatalog(issuesOrCatalog)
       : issuesOrCatalog;
 
-    const byNum = new Map();
+    const byKey = new Map();
     for (const entry of catalog) {
-      if (entry && Number.isInteger(Number(entry.number)) && Number(entry.number) > 0) {
-        byNum.set(Number(entry.number), entry);
+      if (!entry || typeof entry !== 'object') continue;
+      const rawKey = (typeof entry.id === 'string' && entry.id.trim())
+        ? entry.id.trim()
+        : ((typeof entry.key === 'string' && entry.key.trim())
+            ? entry.key.trim()
+            : ((typeof entry.identifier === 'string' && entry.identifier.trim())
+                ? entry.identifier.trim()
+                : (Number.isInteger(Number(entry.number)) && Number(entry.number) > 0 ? `#${Number(entry.number)}` : '')));
+      const parsedEntry = rawKey ? parseModalIssueToken(rawKey) : null;
+      if (parsedEntry) {
+        byKey.set(parsedEntry.key, entry);
       }
     }
 
     let bestDetails = null;
     let bestRank = -1;
     for (const rawRef of issueRefs) {
-      const num = typeof rawRef === 'number'
-        ? rawRef
-        : parseInt(String(rawRef || '').trim().replace(/^(?:\[)?(?:#|GH-|issue-)/i, ''), 10);
-      if (!Number.isInteger(num) || num <= 0) continue;
-      const entry = byNum.get(num);
+      const parsedRef = typeof rawRef === 'number'
+        ? (Number.isInteger(rawRef) && rawRef > 0 ? { key: `#${rawRef}` } : null)
+        : parseModalIssueToken(String(rawRef || ''));
+      if (!parsedRef) continue;
+      const entry = byKey.get(parsedRef.key);
       if (!entry) continue;
       const recTag = typeof entry.recommendedModel === 'string' ? entry.recommendedModel.trim() : '';
       if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
@@ -525,7 +564,7 @@
             : (matchedModel && typeof matchedModel.label === 'string' && matchedModel.label.trim()
                 ? matchedModel.label.trim()
                 : resolved);
-          const issueId = `#${num}`;
+          const issueId = parsedRef.key;
           bestDetails = {
             sourceKind: 'issue',
             issueId,

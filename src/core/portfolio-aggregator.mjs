@@ -19,14 +19,17 @@ import {
   resolveEffectiveSessionProgress
 } from './session-manager.mjs';
 import {
+  compareIssueKeys,
   computeIssuesVersion,
   enrichIssuesWithSessions,
-  extractIssueReferences,
+  extractIssueKeyReferences,
   fetchGitHubIssues,
   getGitHubIssuesMeta,
   getGitHubIssuesVersion,
+  getIssueKey,
   getRepoRemoteInfo,
-  hasCachedGitHubIssues
+  hasCachedGitHubIssues,
+  parseIssueKey
 } from './github-issues.mjs';
 import {
   enrichIssuesWithMilestones,
@@ -152,9 +155,14 @@ export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scra
     throw new TypeError('CRITICAL: issuesMeta must be a plain object, null, or undefined.');
   }
 
+  const allKeysSet = new Set();
   const allNumbersSet = new Set();
   for (const iss of rawIssues) {
-    if (iss && typeof iss === 'object' && Number.isInteger(iss.number) && iss.number > 0) {
+    if (!iss || typeof iss !== 'object') continue;
+    try {
+      allKeysSet.add(getIssueKey(iss));
+    } catch { /* ignore */ }
+    if (Number.isInteger(iss.number) && iss.number > 0) {
       allNumbersSet.add(iss.number);
     }
   }
@@ -168,14 +176,17 @@ export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scra
     const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
     if (isClosed) loadedClosedCount += 1;
     else loadedOpenCount += 1;
+    const parentKey = typeof iss.parentIssueKey === 'string' && iss.parentIssueKey.trim() ? iss.parentIssueKey.trim() : null;
     const parentNum = Number(iss.parentIssueNumber);
-    const isChild = Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum);
+    const isChild = (parentKey && allKeysSet.has(parentKey))
+      || (Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
     if (!isChild) {
       if (isClosed) topLevelClosedCount += 1;
       else topLevelOpenCount += 1;
     }
   }
 
+  const linkedKeySet = new Set();
   const linkedNumSet = new Set();
   for (const sess of [...atomicProjects, ...scratchSessions]) {
     if (!sess || typeof sess !== 'object') continue;
@@ -185,15 +196,33 @@ export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scra
     ];
     for (const ref of refs) {
       if (typeof ref === 'number' && Number.isInteger(ref) && ref > 0) {
+        linkedKeySet.add(`#${ref}`);
         linkedNumSet.add(ref);
       } else if (typeof ref === 'string' && ref.trim()) {
-        for (const n of extractIssueReferences(ref)) linkedNumSet.add(n);
+        const direct = parseIssueKey(ref.trim());
+        if (direct) {
+          linkedKeySet.add(direct.key);
+          if (direct.provider === 'github') linkedNumSet.add(direct.number);
+        } else {
+          for (const k of extractIssueKeyReferences(ref)) {
+            linkedKeySet.add(k);
+            const p = parseIssueKey(k);
+            if (p && p.provider === 'github') linkedNumSet.add(p.number);
+          }
+        }
       }
     }
   }
 
-  const linkedRaw = linkedNumSet.size > 0
-    ? rawIssues.filter((iss) => iss && Number.isInteger(iss.number) && linkedNumSet.has(iss.number))
+  const linkedRaw = linkedKeySet.size > 0
+    ? rawIssues.filter((iss) => {
+        if (!iss || typeof iss !== 'object') return false;
+        try {
+          return linkedKeySet.has(getIssueKey(iss));
+        } catch {
+          return false;
+        }
+      })
     : [];
   const linkedIssues = linkedRaw.length > 0
     ? enrichIssuesWithSessions(linkedRaw, atomicProjects)
@@ -223,7 +252,8 @@ export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scra
       loadedClosedCount,
       openTruncated,
       closedTruncated,
-      linkedIssueNumbers: Array.from(linkedNumSet).sort((a, b) => a - b)
+      linkedIssueNumbers: Array.from(linkedNumSet).sort((a, b) => a - b),
+      linkedIssueKeys: Array.from(linkedKeySet).sort(compareIssueKeys)
     }
   };
 }
@@ -469,22 +499,23 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const enrichedAll = readJsonDirectory(sessionsDir).map((s) => enrichSessionForRead(s, gitStateCache, inMemoryArchiveJobs, hydration, hydrationTracker, root));
 
   const collectSafeIssues = (values) => {
-    const nums = new Set();
+    const keys = new Set();
     for (const val of values) {
       if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
-        nums.add(val);
+        keys.add(`#${val}`);
       } else if (typeof val === 'string' && val.trim()) {
         const trimmed = val.trim();
-        if (/^[1-9]\d*$/.test(trimmed)) {
-          nums.add(Number.parseInt(trimmed, 10));
+        const direct = parseIssueKey(trimmed);
+        if (direct) {
+          keys.add(direct.key);
         } else {
-          for (const n of extractIssueReferences(trimmed)) {
-            nums.add(n);
+          for (const k of extractIssueKeyReferences(trimmed)) {
+            keys.add(k);
           }
         }
       }
     }
-    return Array.from(nums).sort((a, b) => a - b).map((n) => `#${n}`);
+    return Array.from(keys).sort(compareIssueKeys);
   };
 
   // Filter out child subagents and archived conversations
