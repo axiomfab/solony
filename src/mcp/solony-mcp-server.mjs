@@ -48,6 +48,7 @@ function summarizeWorkspaceConfig(workspace) {
     description: workspace.description ?? '',
     enabled: workspace.enabled !== false,
     defaultBranchStrategy: workspace.defaultBranchStrategy || 'isolated_worktree',
+    milestoneSource: workspace.milestoneSource || 'auto',
     linear: workspace.linear ?? null,
     issueViews: Array.isArray(workspace.issueViews) ? workspace.issueViews : []
   };
@@ -124,7 +125,7 @@ export function executeToolCall(name, args, context = {}) {
     }
     case 'solony_update_workspace_config': {
       const patch = {};
-      for (const k of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']) {
+      for (const k of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy', 'milestoneSource']) {
         if (args[k] !== undefined) patch[k] = args[k];
       }
       const record = updateWorkspaceConfig(workspacePath, patch);

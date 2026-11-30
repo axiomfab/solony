@@ -62,6 +62,11 @@ export const TOOLS = Object.freeze([
           enum: ['isolated_worktree', 'current_branch', null],
           description: 'Default branch & worktree strategy for new worker launches ("isolated_worktree" or "current_branch", or null to reset to "isolated_worktree").'
         },
+        milestoneSource: {
+          type: ['string', 'null'],
+          enum: ['auto', 'linear', 'github', null],
+          description: 'Milestone source for Issues overview grouping ("auto" = Linear if bound else GitHub, "linear", or "github"; null resets to "auto").'
+        },
         linear: {
           type: ['object', 'null'],
           description: 'Optional Linear project binding ({ team?, project?, githubSync? }), or null to remove binding.',

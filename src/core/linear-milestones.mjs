@@ -1012,34 +1012,49 @@ export function getWorkspaceLinearMilestones(canonicalRoot, options = {}) {
 
 /**
  * Enriches an array of GitHub issue objects (and any nested `subIssues`) with Linear `milestone`
- * metadata (`{ id, name, sortOrder, targetDate, linearIdentifier, linearUrl }`) from `milestoneSnapshot`.
+ * metadata (`{ id, name, sortOrder, targetDate, source: 'linear', linearIdentifier, linearUrl }`) from `milestoneSnapshot`.
+ * When `options.stripGitHubMilestones` is `true`, any native GitHub milestones (`source === 'github'`) on
+ * issues not mapped in `milestoneSnapshot` are removed so Linear-only mode never leaks GitHub milestones.
  *
  * @param {Array<object>} issues
  * @param {object|null|undefined} milestoneSnapshot
+ * @param {{ stripGitHubMilestones?: boolean }} [options={}]
  * @returns {Array<object>}
  */
-export function enrichIssuesWithMilestones(issues, milestoneSnapshot) {
+export function enrichIssuesWithMilestones(issues, milestoneSnapshot, options = {}) {
   if (!Array.isArray(issues)) {
     throw new TypeError('CRITICAL: issues must be an Array.');
   }
   if (milestoneSnapshot !== null && milestoneSnapshot !== undefined && !isPlainObject(milestoneSnapshot)) {
     throw new TypeError('CRITICAL: milestoneSnapshot must be a plain object, null, or undefined.');
   }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const stripGitHubMilestones = Boolean(options?.stripGitHubMilestones);
   const issueMap = isPlainObject(milestoneSnapshot?.issueMap) ? milestoneSnapshot.issueMap : null;
-  if (!issueMap || Object.keys(issueMap).length === 0) {
+  if ((!issueMap || Object.keys(issueMap).length === 0) && !stripGitHubMilestones) {
     return issues;
   }
 
   const enrichOne = (issue) => {
     if (!isPlainObject(issue)) return issue;
-    const mapped = Number.isInteger(issue.number) && issue.number > 0
+    const mapped = (issueMap && Number.isInteger(issue.number) && issue.number > 0)
       ? issueMap[String(issue.number)]
       : null;
     const nextSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0
       ? issue.subIssues.map(enrichOne)
       : issue.subIssues;
 
-    if (!mapped && nextSubIssues === issue.subIssues) {
+    const existingIsGitHub = Boolean(
+      issue.milestone &&
+      typeof issue.milestone === 'object' &&
+      !Array.isArray(issue.milestone) &&
+      issue.milestone.source === 'github'
+    );
+    const shouldStripExisting = !mapped && stripGitHubMilestones && existingIsGitHub;
+
+    if (!mapped && !shouldStripExisting && nextSubIssues === issue.subIssues) {
       return issue;
     }
 
@@ -1049,16 +1064,22 @@ export function enrichIssuesWithMilestones(issues, milestoneSnapshot) {
           name: mapped.milestoneName,
           sortOrder: typeof mapped.sortOrder === 'number' && Number.isFinite(mapped.sortOrder) ? mapped.sortOrder : 0,
           targetDate: mapped.targetDate || null,
+          source: 'linear',
           ...(mapped.linearIdentifier ? { linearIdentifier: mapped.linearIdentifier } : {}),
           ...(mapped.linearUrl ? { linearUrl: mapped.linearUrl } : {})
         }
-      : (issue.milestone || null);
+      : (shouldStripExisting ? null : (issue.milestone || null));
 
-    return {
+    const next = {
       ...issue,
-      ...(milestone ? { milestone } : {}),
       ...(nextSubIssues !== issue.subIssues ? { subIssues: nextSubIssues } : {})
     };
+    if (milestone) {
+      next.milestone = milestone;
+    } else if (shouldStripExisting) {
+      delete next.milestone;
+    }
+    return next;
   };
 
   return issues.map(enrichOne);

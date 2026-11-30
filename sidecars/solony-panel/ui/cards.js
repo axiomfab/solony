@@ -5796,11 +5796,18 @@
         emptyHint: closedEmptyHint
       });
 
-      const hasLinearMilestoneContext = Boolean(
+      const issueHasMilestone = (iss) => {
+        if (!iss || typeof iss !== 'object') return false;
+        if (iss.milestone && typeof iss.milestone === 'object' && typeof iss.milestone.name === 'string' && iss.milestone.name.trim()) {
+          return true;
+        }
+        return Array.isArray(iss.subIssues) && iss.subIssues.some(issueHasMilestone);
+      };
+      const hasMilestoneContext = Boolean(
         (ws.linear && (ws.linear.project || ws.linear.team)) ||
         (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0) ||
         issuesGroupBy === 'milestone' ||
-        rawIssues.some((i) => i && i.milestone)
+        rawIssues.some(issueHasMilestone)
       );
       const sortToggleBtnHtml = renderIssuesSortToggleButton({
         isExpanded: issuesSortDrawerExpanded,
@@ -5811,7 +5818,7 @@
         isExpanded: issuesSortDrawerExpanded,
         groupBy: issuesGroupBy,
         orderBy: issuesOrderBy,
-        showMilestoneOption: hasLinearMilestoneContext
+        showMilestoneOption: hasMilestoneContext
       });
 
       return `
