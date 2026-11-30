@@ -1052,6 +1052,8 @@
         `;
         const openSettings = (targetTab = 'workspace') => {
           if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
+            const prevMilestoneSource = currentState.workspace.milestoneSource || 'auto';
+            const prevEffectiveMilestoneSource = currentState.workspace.effectiveMilestoneSource || null;
             const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
             activeModalAction = promptWorkspaceSettings({
               doc: document,
@@ -1060,7 +1062,17 @@
               loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
               activeTab: targetTab === 'integrations' ? 'integrations' : 'workspace',
               apiCall,
-              onCompleted: onModalStateCompleted
+              onCompleted: (nextState) => {
+                onModalStateCompleted(nextState);
+                const nextMilestoneSource = nextState?.workspace?.milestoneSource || 'auto';
+                const nextEffectiveMilestoneSource = nextState?.workspace?.effectiveMilestoneSource || null;
+                if (
+                  issuesTabState.loaded &&
+                  (prevMilestoneSource !== nextMilestoneSource || prevEffectiveMilestoneSource !== nextEffectiveMilestoneSource)
+                ) {
+                  syncIssuesTabIfNeeded(currentState, { force: true });
+                }
+              }
             });
           }
         };

@@ -3,7 +3,12 @@ import { basename, join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, readCurrentBranchFast, resolveCanonicalRootFast } from './git-resolver.mjs';
 import { cleanPromptText } from './brain-inspector.mjs';
-import { readPersistedDefaultBranchStrategy, readPersistedIssueViews } from './initializers.mjs';
+import {
+  readPersistedDefaultBranchStrategy,
+  readPersistedIssueViews,
+  readPersistedMilestoneSource,
+  resolveEffectiveMilestoneSource
+} from './initializers.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
   buildPostConflictWrapUpState,
@@ -444,6 +449,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   }
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
   cleanWorkspace.defaultBranchStrategy = readPersistedDefaultBranchStrategy(cleanWorkspace.defaultBranchStrategy);
+  cleanWorkspace.milestoneSource = readPersistedMilestoneSource(cleanWorkspace.milestoneSource);
   const normalizedIssueViews = readPersistedIssueViews(cleanWorkspace.issueViews);
   if (normalizedIssueViews.length > 0) {
     cleanWorkspace.issueViews = normalizedIssueViews;
@@ -578,20 +584,26 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const issuesMeta = getGitHubIssuesMeta(root);
   const issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
 
+  const effectiveMilestoneSource = resolveEffectiveMilestoneSource(
+    cleanWorkspace.milestoneSource,
+    cleanWorkspace.linear || null
+  );
   let linearSnapshot = null;
-  try {
-    linearSnapshot = getWorkspaceLinearMilestones(root, {
-      linear: cleanWorkspace.linear || null,
-      remoteInfo,
-      nonBlocking: hydration === 'background'
-    });
-  } catch {
-    // Graceful degradation when Linear milestones are unavailable
+  if (effectiveMilestoneSource === 'linear') {
+    try {
+      linearSnapshot = getWorkspaceLinearMilestones(root, {
+        linear: cleanWorkspace.linear || null,
+        remoteInfo,
+        nonBlocking: hydration === 'background'
+      });
+    } catch {
+      // Graceful degradation when Linear milestones are unavailable
+    }
   }
-  const milestoneEnrichedIssues = linearSnapshot
-    ? enrichIssuesWithMilestones(rawIssues, linearSnapshot)
+  const milestoneEnrichedIssues = effectiveMilestoneSource === 'linear'
+    ? enrichIssuesWithMilestones(rawIssues, linearSnapshot, { stripGitHubMilestones: true })
     : rawIssues;
-  const linearMilestonesMeta = linearSnapshot
+  const linearMilestonesMeta = (effectiveMilestoneSource === 'linear' && linearSnapshot)
     ? {
         project: linearSnapshot.project || null,
         milestones: Array.isArray(linearSnapshot.milestones) ? linearSnapshot.milestones : [],
@@ -628,6 +640,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     canonicalRoot: root,
     workspace: {
       ...cleanWorkspace,
+      effectiveMilestoneSource,
       ...workspaceIssuesPayload,
       ...(linearMilestonesMeta ? { linearMilestones: linearMilestonesMeta } : {}),
       currentBranch: readCurrentBranchFast(root),

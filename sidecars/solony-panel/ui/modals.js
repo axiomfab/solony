@@ -2479,6 +2479,12 @@
     const defaultBranchStrategy = (typeof workspace.defaultBranchStrategy === 'string' && workspace.defaultBranchStrategy.trim() === 'current_branch')
       ? 'current_branch'
       : 'isolated_worktree';
+    const rawMilestoneSource = typeof workspace.milestoneSource === 'string'
+      ? workspace.milestoneSource.trim().toLowerCase()
+      : 'auto';
+    const milestoneSource = (rawMilestoneSource === 'linear' || rawMilestoneSource === 'github')
+      ? rawMilestoneSource
+      : 'auto';
 
     const creds = (options && options.linearCredentials && typeof options.linearCredentials === 'object')
       ? options.linearCredentials
@@ -2571,6 +2577,22 @@
           </label>
           <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
             Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
+          </div>
+        </div>
+        <div class="modal-section" style="margin-top:12px">
+          <div class="modal-section-header">
+            <span class="modal-section-title">Issues Milestone Source</span>
+          </div>
+          <div class="form-group" style="min-width:0;margin-bottom:4px">
+            <label for="inp-ws-milestone-source">Milestone Source</label>
+            <select id="inp-ws-milestone-source">
+              <option value="auto"${milestoneSource === 'auto' ? ' selected' : ''}>Auto (Linear if bound, else GitHub)</option>
+              <option value="linear"${milestoneSource === 'linear' ? ' selected' : ''}>Linear</option>
+              <option value="github"${milestoneSource === 'github' ? ' selected' : ''}>GitHub</option>
+            </select>
+            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+              Controls whether <strong>Group by: Milestone</strong> uses Linear Project Milestones or native GitHub Milestones for this workspace.
+            </div>
           </div>
         </div>
       </div>
@@ -2674,6 +2696,7 @@
       const teamEl = doc.getElementById('inp-ws-linear-team');
       const projectEl = doc.getElementById('inp-ws-linear-project');
       const syncEl = doc.getElementById('inp-ws-linear-sync');
+      const milestoneSourceEl = doc.getElementById('inp-ws-milestone-source');
       const errEl = doc.getElementById('ws-settings-error');
 
       const name = nameEl && typeof nameEl.value === 'string' ? nameEl.value.trim() : '';
@@ -2686,6 +2709,10 @@
       const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
       const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
       const githubSync = syncEl ? Boolean(syncEl.checked) : true;
+      const rawMsSource = milestoneSourceEl && typeof milestoneSourceEl.value === 'string'
+        ? milestoneSourceEl.value.trim().toLowerCase()
+        : 'auto';
+      const milestoneSource = (rawMsSource === 'linear' || rawMsSource === 'github') ? rawMsSource : 'auto';
 
       if (!name) {
         setWorkspaceSettingsTab(doc, 'workspace');
@@ -2704,6 +2731,7 @@
         name,
         description,
         defaultBranchStrategy,
+        milestoneSource,
         linear,
         ...(clearLinearApiKey ? { clearLinearApiKey: true } : (linearApiKey ? { linearApiKey } : {}))
       };

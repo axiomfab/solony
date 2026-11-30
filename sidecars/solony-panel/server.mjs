@@ -22,6 +22,7 @@ import {
   initProgram,
   initWorkspace,
   getWorkspaceConfig,
+  resolveEffectiveMilestoneSource,
   resolveWorkspaceIssueViews,
   updateWorkspaceConfig,
   invalidateSessionGitStateCache,
@@ -415,7 +416,7 @@ app.api('/api/workspace-config', (data) => {
   }
 
   const patch = {};
-  for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']) {
+  for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy', 'milestoneSource']) {
     if (data[key] !== undefined) patch[key] = data[key];
   }
   if (Object.keys(patch).length > 0) {
@@ -427,7 +428,7 @@ app.api('/api/workspace-config', (data) => {
   if (credentialChanged) {
     clearLinearCatalogCache();
   }
-  if (data.linear !== undefined || credentialChanged) {
+  if (data.linear !== undefined || data.milestoneSource !== undefined || credentialChanged) {
     clearLinearMilestonesCache(canonicalRoot);
     refreshLinearMilestonesInBackground(canonicalRoot).catch(() => {});
   }
@@ -822,16 +823,32 @@ app.api('/api/github-issues', async (data) => {
     ))
   );
 
+  let effectiveMilestoneSource = 'github';
+  try {
+    const wsCfg = getWorkspaceConfig(canonicalRoot)?.workspace;
+    effectiveMilestoneSource = resolveEffectiveMilestoneSource(wsCfg?.milestoneSource, wsCfg?.linear || null);
+  } catch {
+    effectiveMilestoneSource = 'github';
+  }
+  const useLinearMilestones = effectiveMilestoneSource === 'linear';
+  const applyMilestones = (items, linearSnap) => (useLinearMilestones
+    ? enrichIssuesWithMilestones(items, linearSnap, { stripGitHubMilestones: true })
+    : items);
+
   if (!wantsPagination) {
     if (wantsRefresh) {
       const [freshIssues, linearSnapshot] = await Promise.all([
         refreshGitHubIssuesInBackground(canonicalRoot),
-        refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+        useLinearMilestones
+          ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+          : Promise.resolve(null)
       ]);
-      return enrichIssuesWithMilestones(freshIssues, linearSnapshot);
+      return applyMilestones(freshIssues, linearSnapshot);
     }
-    const linearSnapshot = getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true });
-    return enrichIssuesWithMilestones(fetchGitHubIssues(canonicalRoot), linearSnapshot);
+    const linearSnapshot = useLinearMilestones
+      ? getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true })
+      : null;
+    return applyMilestones(fetchGitHubIssues(canonicalRoot), linearSnapshot);
   }
 
   const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
@@ -872,13 +889,15 @@ app.api('/api/github-issues', async (data) => {
         ...(orderBy !== undefined ? { orderBy } : {}),
         forceRefresh: wantsRefresh
       }),
-      wantsRefresh
-        ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
-        : Promise.resolve(getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true }))
+      useLinearMilestones
+        ? (wantsRefresh
+            ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+            : Promise.resolve(getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true })))
+        : Promise.resolve(null)
     ]);
 
     const enrichList = (items) => enrichIssuesWithSessions(
-      enrichIssuesWithMilestones(items, linearSnapshot),
+      applyMilestones(items, linearSnapshot),
       atomicProjects
     );
 
@@ -908,10 +927,12 @@ app.api('/api/github-issues', async (data) => {
   if (wantsRefresh) {
     const [, freshLinear] = await Promise.all([
       refreshGitHubIssuesInBackground(canonicalRoot),
-      refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+      useLinearMilestones
+        ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+        : Promise.resolve(null)
     ]);
     linearSnapshot = freshLinear;
-  } else {
+  } else if (useLinearMilestones) {
     linearSnapshot = getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true });
   }
 
@@ -938,7 +959,7 @@ app.api('/api/github-issues', async (data) => {
     }
   }
 
-  const milestoneEnrichedRaw = enrichIssuesWithMilestones(rawIssues, linearSnapshot);
+  const milestoneEnrichedRaw = applyMilestones(rawIssues, linearSnapshot);
 
   const paged = paginateGitHubIssues(milestoneEnrichedRaw, {
     section,

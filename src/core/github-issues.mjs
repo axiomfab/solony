@@ -96,7 +96,7 @@ const inflightSearch = new Map();
 let rateLimitedUntilMs = 0;
 
 function buildIssueListArgs(state, limit) {
-  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url,createdAt,updatedAt,closedAt', '--limit', String(limit)];
+  return ['issue', 'list', '--state', state, '--json', 'number,title,state,stateReason,labels,url,createdAt,updatedAt,closedAt,milestone', '--limit', String(limit)];
 }
 
 /**
@@ -122,6 +122,7 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        createdAt',
   '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
+  '        milestone { number title dueOn state url }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
   '      }',
@@ -139,6 +140,7 @@ export const GH_GRAPHQL_ISSUES_QUERY = [
   '        updatedAt',
   '        closedAt',
   '        labels(first: 20) { nodes { name } }',
+  '        milestone { number title dueOn state url }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
   '      }',
@@ -165,6 +167,7 @@ export const GH_GRAPHQL_OPEN_ISSUES_PAGE_QUERY = [
   '        createdAt',
   '        updatedAt',
   '        labels(first: 20) { nodes { name } }',
+  '        milestone { number title dueOn state url }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
   '      }',
@@ -192,6 +195,7 @@ export const GH_GRAPHQL_CLOSED_ISSUES_PAGE_QUERY = [
   '        updatedAt',
   '        closedAt',
   '        labels(first: 20) { nodes { name } }',
+  '        milestone { number title dueOn state url }',
   '        parent { number }',
   '        subIssuesSummary { total completed }',
   '      }',
@@ -449,6 +453,76 @@ function isRateLimitBackoffActive(nowMs = Date.now()) {
   return rateLimitedUntilMs > 0 && nowMs < rateLimitedUntilMs;
 }
 
+/**
+ * Normalizes a raw GitHub milestone object (from GraphQL `milestone { number title dueOn state url }`,
+ * REST `/search/issues` `milestone { number title due_on state html_url }`, `gh issue list --json milestone`,
+ * or persisted `.solony/issues.json`) into the shared Solony milestone shape:
+ * `{ id, name, sortOrder: null, targetDate, source: 'github', url, number?, state? }`.
+ * Returns `null` when `rawMilestone` is `null` or `undefined`.
+ *
+ * @param {unknown} rawMilestone
+ * @returns {{ id: string, name: string, sortOrder: null, targetDate: string|null, source: 'github', url: string|null, number?: number, state?: string }|null}
+ */
+export function normalizeGitHubMilestone(rawMilestone) {
+  if (rawMilestone === null || rawMilestone === undefined) {
+    return null;
+  }
+  if (typeof rawMilestone !== 'object' || Array.isArray(rawMilestone)) {
+    throw new TypeError('CRITICAL: rawMilestone must be a plain object, null, or undefined.');
+  }
+  const rawName = rawMilestone.title !== undefined ? rawMilestone.title : rawMilestone.name;
+  if (typeof rawName !== 'string' || !rawName.trim()) {
+    throw new TypeError('CRITICAL: rawMilestone.title (or name) must be a non-empty string.');
+  }
+  const name = rawName.trim();
+
+  let number = null;
+  if (typeof rawMilestone.number === 'number' && Number.isInteger(rawMilestone.number) && rawMilestone.number > 0) {
+    number = rawMilestone.number;
+  } else if (typeof rawMilestone.number === 'string' && /^[1-9]\d*$/.test(rawMilestone.number.trim())) {
+    number = Number.parseInt(rawMilestone.number.trim(), 10);
+  }
+
+  let id;
+  if (typeof rawMilestone.id === 'string' && rawMilestone.id.trim()) {
+    id = rawMilestone.id.trim();
+  } else if (number !== null) {
+    id = `gh-milestone-${number}`;
+  } else {
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'milestone';
+    id = `gh-milestone-${slug}`;
+  }
+
+  const rawDue = rawMilestone.dueOn !== undefined
+    ? rawMilestone.dueOn
+    : (rawMilestone.due_on !== undefined ? rawMilestone.due_on : rawMilestone.targetDate);
+  let targetDate = null;
+  if (typeof rawDue === 'string' && rawDue.trim()) {
+    const trimmedDue = rawDue.trim();
+    const isoDateMatch = trimmedDue.match(/^(\d{4}-\d{2}-\d{2})/);
+    targetDate = isoDateMatch ? isoDateMatch[1] : trimmedDue;
+  }
+
+  const rawUrl = rawMilestone.html_url !== undefined ? rawMilestone.html_url : rawMilestone.url;
+  const url = (typeof rawUrl === 'string' && rawUrl.trim()) ? rawUrl.trim() : null;
+
+  const rawState = typeof rawMilestone.state === 'string' && rawMilestone.state.trim()
+    ? rawMilestone.state.trim().toUpperCase()
+    : null;
+  const state = (rawState === 'OPEN' || rawState === 'CLOSED') ? rawState : null;
+
+  return {
+    id,
+    name,
+    sortOrder: null,
+    targetDate,
+    source: 'github',
+    url,
+    ...(number !== null ? { number } : {}),
+    ...(state ? { state } : {})
+  };
+}
+
 function normalizeGraphQlIssueNode(node) {
   if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
   const labels = Array.isArray(node.labels?.nodes)
@@ -468,6 +542,15 @@ function normalizeGraphQlIssueNode(node) {
   const closedAtRaw = node.closedAt ?? node.closed_at ?? null;
   const closedAt = typeof closedAtRaw === 'string' && closedAtRaw.trim() ? closedAtRaw.trim() : null;
 
+  let milestone = null;
+  if (node.milestone && typeof node.milestone === 'object' && !Array.isArray(node.milestone)) {
+    try {
+      milestone = normalizeGitHubMilestone(node.milestone);
+    } catch {
+      milestone = null;
+    }
+  }
+
   return {
     number: node.number,
     title: node.title,
@@ -480,6 +563,7 @@ function normalizeGraphQlIssueNode(node) {
     labels,
     parentIssueNumber,
     subIssues: subIssueNodes,
+    ...(milestone ? { milestone } : {}),
     ...(node.subIssuesSummary ? { subIssuesSummary: node.subIssuesSummary } : {})
   };
 }
@@ -781,7 +865,10 @@ export function computeIssuesVersion(issues, meta = null) {
       ? iss.labels.map((l) => (typeof l === 'string' ? l : (l && typeof l.name === 'string' ? l.name : ''))).join(',')
       : '';
     const subLen = Array.isArray(iss.subIssues) ? iss.subIssues.length : 0;
-    hasher.update(`${iss.number ?? ''}|${iss.state ?? ''}|${iss.stateReason ?? ''}|${iss.title ?? ''}|${labelStr}|${iss.parentIssueNumber ?? ''}|${subLen}\n`);
+    const msSig = iss.milestone && typeof iss.milestone === 'object'
+      ? `|ms:${iss.milestone.id ?? ''}:${iss.milestone.name ?? ''}:${iss.milestone.targetDate ?? ''}`
+      : '';
+    hasher.update(`${iss.number ?? ''}|${iss.state ?? ''}|${iss.stateReason ?? ''}|${iss.title ?? ''}|${labelStr}|${iss.parentIssueNumber ?? ''}|${subLen}${msSig}\n`);
   }
   return `v1:${issues.length}:${hasher.digest('hex').slice(0, 12)}`;
 }
@@ -2083,6 +2170,19 @@ function categorizeIssueAtDepth(issue, depth) {
   const rawClosedAt = issue.closedAt !== undefined ? issue.closedAt : issue.closed_at;
   const closedAt = (typeof rawClosedAt === 'string' && rawClosedAt.trim()) ? rawClosedAt.trim() : null;
 
+  let milestone = null;
+  if (issue.milestone && typeof issue.milestone === 'object' && !Array.isArray(issue.milestone)) {
+    if (issue.milestone.source === 'linear' || (typeof issue.milestone.sortOrder === 'number' && Number.isFinite(issue.milestone.sortOrder))) {
+      milestone = issue.milestone;
+    } else {
+      try {
+        milestone = normalizeGitHubMilestone(issue.milestone);
+      } catch {
+        milestone = null;
+      }
+    }
+  }
+
   return {
     number: rawNum,
     title,
@@ -2103,6 +2203,7 @@ function categorizeIssueAtDepth(issue, depth) {
     parentIssueNumber,
     subIssues,
     subIssuesSummary,
+    ...(milestone ? { milestone } : {}),
     ...(assignees.length > 0 ? { assignees } : {})
   };
 }

@@ -263,6 +263,68 @@ export function readPersistedDefaultBranchStrategy(rawStrategy) {
   }
 }
 
+export const DEFAULT_MILESTONE_SOURCE = 'auto';
+export const VALID_MILESTONE_SOURCES = new Set(['auto', 'linear', 'github']);
+
+/**
+ * Validates and normalizes a workspace `milestoneSource` setting.
+ * Accepts `'auto'`, `'linear'`, `'github'`, or `null`/`undefined` (defaults to `'auto'`).
+ * @param {unknown} source
+ * @returns {'auto'|'linear'|'github'}
+ */
+export function normalizeMilestoneSource(source) {
+  if (source === undefined || source === null) {
+    return DEFAULT_MILESTONE_SOURCE;
+  }
+  if (typeof source !== 'string') {
+    throw new TypeError('CRITICAL: milestoneSource must be "auto", "linear", or "github".');
+  }
+  const normalized = source.trim().toLowerCase();
+  if (!VALID_MILESTONE_SOURCES.has(normalized)) {
+    throw new TypeError('CRITICAL: milestoneSource must be "auto", "linear", or "github".');
+  }
+  return /** @type {'auto'|'linear'|'github'} */ (normalized);
+}
+
+/**
+ * Safely reads `milestoneSource` from a persisted workspace object without throwing on legacy/malformed data.
+ * @param {unknown} rawSource
+ * @returns {'auto'|'linear'|'github'}
+ */
+export function readPersistedMilestoneSource(rawSource) {
+  try {
+    return normalizeMilestoneSource(rawSource);
+  } catch {
+    return DEFAULT_MILESTONE_SOURCE;
+  }
+}
+
+/**
+ * Resolves the active milestone source (`'linear'` or `'github'`) for a workspace given its
+ * configured `milestoneSource` preference (`'auto' | 'linear' | 'github'`) and optional `linear` binding.
+ * - `'auto'`: `'linear'` when a Linear project or team is bound, otherwise `'github'`.
+ * - `'linear'`: `'linear'`.
+ * - `'github'`: `'github'`.
+ *
+ * @param {unknown} milestoneSource
+ * @param {object|null|undefined} linearConfig
+ * @returns {'linear'|'github'}
+ */
+export function resolveEffectiveMilestoneSource(milestoneSource, linearConfig) {
+  const normalized = normalizeMilestoneSource(milestoneSource);
+  if (linearConfig !== undefined && linearConfig !== null && (typeof linearConfig !== 'object' || Array.isArray(linearConfig))) {
+    throw new TypeError('CRITICAL: linearConfig must be a plain object, null, or undefined.');
+  }
+  if (normalized === 'linear') return 'linear';
+  if (normalized === 'github') return 'github';
+  const hasLinearBinding = Boolean(
+    linearConfig &&
+    ((typeof linearConfig.project === 'string' && linearConfig.project.trim()) ||
+      (typeof linearConfig.team === 'string' && linearConfig.team.trim()))
+  );
+  return hasLinearBinding ? 'linear' : 'github';
+}
+
 /**
  * Initializes a Solony Workspace (.solony/workspace.json and sessions/).
  * @param {string} canonicalRoot
@@ -291,6 +353,9 @@ export function initWorkspace(canonicalRoot, options) {
   const normalizedDefaultBranchStrategy = options.defaultBranchStrategy !== undefined
     ? normalizeDefaultBranchStrategy(options.defaultBranchStrategy)
     : undefined;
+  const normalizedMilestoneSource = options.milestoneSource !== undefined
+    ? normalizeMilestoneSource(options.milestoneSource)
+    : undefined;
 
   const root = normalizePath(canonicalRoot);
   if (!existsSync(root)) {
@@ -306,12 +371,14 @@ export function initWorkspace(canonicalRoot, options) {
   let existingLinear = null;
   let existingIssueViews = [];
   let existingDefaultBranchStrategy = DEFAULT_BRANCH_STRATEGY;
+  let existingMilestoneSource = DEFAULT_MILESTONE_SOURCE;
   if (existsSync(workspaceFile)) {
     const prev = readJsonSafe(workspaceFile, null);
     if (prev && typeof prev === 'object') {
       existingLinear = readPersistedLinearConfig(prev.linear);
       existingIssueViews = readPersistedIssueViews(prev.issueViews);
       existingDefaultBranchStrategy = readPersistedDefaultBranchStrategy(prev.defaultBranchStrategy);
+      existingMilestoneSource = readPersistedMilestoneSource(prev.milestoneSource);
     }
   }
 
@@ -322,6 +389,9 @@ export function initWorkspace(canonicalRoot, options) {
   const effectiveDefaultBranchStrategy = normalizedDefaultBranchStrategy !== undefined
     ? normalizedDefaultBranchStrategy
     : existingDefaultBranchStrategy;
+  const effectiveMilestoneSource = normalizedMilestoneSource !== undefined
+    ? normalizedMilestoneSource
+    : existingMilestoneSource;
 
   const workspaceData = {
     schemaVersion: '0.2.0',
@@ -330,6 +400,7 @@ export function initWorkspace(canonicalRoot, options) {
     enabled: true,
     description: options.description.trim(),
     defaultBranchStrategy: effectiveDefaultBranchStrategy,
+    milestoneSource: effectiveMilestoneSource,
     ...(effectiveLinear ? { linear: effectiveLinear } : {}),
     ...(effectiveIssueViews.length > 0 ? { issueViews: effectiveIssueViews } : {})
   };
@@ -362,9 +433,11 @@ export function getWorkspaceConfig(workspacePath) {
   const linear = readPersistedLinearConfig(rest.linear);
   const issueViews = readPersistedIssueViews(rest.issueViews);
   const defaultBranchStrategy = readPersistedDefaultBranchStrategy(rest.defaultBranchStrategy);
+  const milestoneSource = readPersistedMilestoneSource(rest.milestoneSource);
   const workspace = {
     ...rest,
     defaultBranchStrategy,
+    milestoneSource,
     linear,
     issueViews
   };
@@ -390,7 +463,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     throw new TypeError('CRITICAL: patch must be a non-null plain object.');
   }
 
-  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']);
+  const allowedKeys = new Set(['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy', 'milestoneSource']);
   const unknownKeys = Object.keys(patch).filter((k) => !allowedKeys.has(k));
   if (unknownKeys.length > 0) {
     throw new TypeError(`CRITICAL: Unsupported workspace config patch field(s): ${unknownKeys.join(', ')}.`);
@@ -398,7 +471,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
 
   const providedKeys = Object.keys(patch).filter((k) => patch[k] !== undefined);
   if (providedKeys.length === 0) {
-    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, linear, issueViews, or defaultBranchStrategy).');
+    throw new TypeError('CRITICAL: patch must specify at least one field to update (name, description, enabled, linear, issueViews, defaultBranchStrategy, or milestoneSource).');
   }
 
   if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim() || /[\r\n]/.test(patch.name))) {
@@ -414,6 +487,9 @@ export function updateWorkspaceConfig(workspacePath, patch) {
   const normalizedIssueViews = patch.issueViews !== undefined ? normalizeIssueViews(patch.issueViews) : undefined;
   const normalizedDefaultBranchStrategy = patch.defaultBranchStrategy !== undefined
     ? normalizeDefaultBranchStrategy(patch.defaultBranchStrategy)
+    : undefined;
+  const normalizedMilestoneSource = patch.milestoneSource !== undefined
+    ? normalizeMilestoneSource(patch.milestoneSource)
     : undefined;
 
   const { canonicalRoot, workspaceFile, workspace: current } = getWorkspaceConfig(workspacePath);
@@ -436,6 +512,9 @@ export function updateWorkspaceConfig(workspacePath, patch) {
   }
   if (normalizedDefaultBranchStrategy !== undefined) {
     next.defaultBranchStrategy = normalizedDefaultBranchStrategy;
+  }
+  if (normalizedMilestoneSource !== undefined) {
+    next.milestoneSource = normalizedMilestoneSource;
   }
   if (normalizedLinear !== undefined) {
     if (normalizedLinear === null) {
@@ -460,6 +539,7 @@ export function updateWorkspaceConfig(workspacePath, patch) {
     workspace: {
       ...next,
       defaultBranchStrategy: readPersistedDefaultBranchStrategy(next.defaultBranchStrategy),
+      milestoneSource: readPersistedMilestoneSource(next.milestoneSource),
       linear: readPersistedLinearConfig(next.linear),
       issueViews: readPersistedIssueViews(next.issueViews)
     }
