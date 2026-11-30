@@ -1098,6 +1098,7 @@ test('Git Lifecycle Wrap-Up in Archive Modal (#14) - Happy Path: renders top Git
     pushRemote: true,
     closeIssue: true,
     issueNumbers: [14],
+    issueKeys: ['#14'],
     issueComment: 'Completed issue #14.'
   });
 });
@@ -8402,6 +8403,83 @@ test('Progressive issue label chip collapse via CSS container queries (#192) - H
   // 7. Failure paths: strict input validation
   assert.throws(() => renderIssueTypeAndLabels(null), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => renderIssueTypeAndLabels({ number: 192 }, 'invalid'), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+test('Archive & Wrap-Up modal supports linked Linear issues AXI-37 (#194)', async () => {
+  // 1. resolveArchiveWrapUpDefaults extracts AXI-37 from issues and annotationTitle
+  const linearSess = {
+    conversationId: 'conv-linear-ui-194',
+    tier: 'ATOMIC',
+    title: 'Reduce formality in Section 3',
+    annotationTitle: '[AXI-37] Reduce formality in Section 3',
+    issues: ['AXI-37'],
+    progress: { percent: 100, status: 'COMPLETED' },
+    isLinkedWorktree: false,
+    git: { branch: 'main', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+  };
+  const linearDefaults = resolveArchiveWrapUpDefaults(linearSess);
+  assert.deepEqual(linearDefaults.issueKeys, ['AXI-37']);
+  assert.deepEqual(linearDefaults.issueNumbers, []);
+  assert.equal(linearDefaults.defaultCloseIssue, true);
+
+  // 2. buildArchiveSessionForm renders Linear Issues section, close checkbox, and remarks textarea
+  const linearFormHtml = buildArchiveSessionForm({
+    sessionTitle: linearSess.annotationTitle,
+    issueKeys: linearDefaults.issueKeys,
+    issueNumbers: linearDefaults.issueNumbers,
+    defaultCloseIssue: linearDefaults.defaultCloseIssue
+  });
+  assert.match(linearFormHtml, /<span>Linear Issues<\/span>/);
+  assert.match(linearFormHtml, /id="inp-arch-close-issue" value="AXI-37" checked/);
+  assert.match(linearFormHtml, /Close linked Linear Issue <strong>AXI-37<\/strong>/);
+  assert.match(linearFormHtml, /id="inp-arch-issue-comment"/);
+
+  // 3. Mixed GitHub + Linear issues
+  const mixedFormHtml = buildArchiveSessionForm({
+    sessionTitle: 'Mixed task',
+    issueKeys: ['#12', 'AXI-37'],
+    defaultCloseIssue: true
+  });
+  assert.match(mixedFormHtml, /<span>Linked Issues<\/span>/);
+  assert.match(mixedFormHtml, /Close linked Issues <strong>#12, AXI-37<\/strong>/);
+
+  // 4. buildClientArchiveWrapUpPlan uses Linear-aware step label
+  const linearPlan = buildClientArchiveWrapUpPlan({
+    conversationId: 'conv-linear-ui-194',
+    closeIssue: true,
+    issueKeys: ['AXI-37'],
+    issueNumbers: []
+  });
+  assert.equal(linearPlan[0].activeLabel, 'Closing Linear issue AXI-37…');
+  assert.equal(linearPlan[0].doneLabel, 'Closed AXI-37');
+
+  // 5. promptArchiveSession submits issueKeys: ['AXI-37'] to /api/archive-session
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove: () => {}, add: () => {} } },
+    'inp-arch-push': { checked: true },
+    'inp-arch-close-issue': { checked: true },
+    'inp-arch-issue-comment': { value: 'Reduced formality in Section 3.' }
+  };
+  let capturedPayload = null;
+  const confirmAction = promptArchiveSession({
+    doc: {
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null
+    },
+    sess: linearSess,
+    apiCall: async (_url, _method, body) => {
+      capturedPayload = body;
+      return { workspaces: [] };
+    },
+    onCompleted: () => {}
+  });
+  await confirmAction();
+  assert.deepEqual(capturedPayload.issueKeys, ['AXI-37']);
+  assert.deepEqual(capturedPayload.issueNumbers, []);
+  assert.equal(capturedPayload.closeIssue, true);
+  assert.equal(capturedPayload.issueComment, 'Reduced formality in Section 3.');
 });
 
 

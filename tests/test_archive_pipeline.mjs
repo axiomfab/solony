@@ -14,6 +14,7 @@ import {
   createSubprocessTimeoutError,
   resolveArchiveCommitTarget,
   refreshSessionGitAfterCommit,
+  collectIssueKeysForClose,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,
@@ -434,6 +435,7 @@ test('collectIssueNumbersForClose & sanitizeArchiveWrapUpOptions (R21 / #51) - H
     pushRemote: true,
     closeIssue: true,
     issueNumbers: [10, 51],
+    issueKeys: ['#10', '#51'],
     issueComment: 'Shipped'
   });
 
@@ -1980,6 +1982,132 @@ test('Archive wrap-up close_issue failure (#119, #120) - halts with FAILED statu
         && /Failed to close GitHub issue #120/.test(err.message)
     );
     assert.equal(asyncGuardArchiveCalled, false);
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('collectIssueKeysForClose, buildArchiveWrapUpPlan & executeArchiveWrapUpPipelineAsync (#194) - Happy Path & Failure Paths: closes linked Linear issues (AXI-37) and mixed GitHub+Linear issues', async () => {
+  // 1. collectIssueKeysForClose & sanitizeArchiveWrapUpOptions
+  assert.deepEqual(
+    collectIssueKeysForClose(null, { issueKeys: ['axi-37', '#12'] }, { issues: ['#99'] }),
+    ['#12', 'AXI-37']
+  );
+  assert.deepEqual(
+    collectIssueKeysForClose(null, {}, { issues: ['AXI-37'], annotationTitle: '[AXI-37] Reduce formality in Section 3' }),
+    ['AXI-37']
+  );
+  const sanitizedLinear = sanitizeArchiveWrapUpOptions({
+    conversationId: 'conv-lin',
+    closeIssue: true,
+    issueKeys: ['axi-37', '#5', 'AXI-37'],
+    issueNumbers: [5],
+    issueComment: 'Done'
+  });
+  assert.deepEqual(sanitizedLinear.issueKeys, ['#5', 'AXI-37']);
+  assert.deepEqual(sanitizedLinear.issueNumbers, [5]);
+
+  // 2. buildArchiveWrapUpPlan uses tracker-aware labels
+  const linearPlan = buildArchiveWrapUpPlan(
+    { conversationId: 'conv-lin', closeIssue: true, issueKeys: ['AXI-37'] },
+    null
+  );
+  assert.equal(linearPlan[0].activeLabel, 'Closing Linear issue AXI-37…');
+  assert.equal(linearPlan[0].doneLabel, 'Closed AXI-37');
+
+  const mixedPlan = buildArchiveWrapUpPlan(
+    { conversationId: 'conv-mix', closeIssue: true, issueKeys: ['#12', 'AXI-37'] },
+    null
+  );
+  assert.equal(mixedPlan[0].activeLabel, 'Closing issues #12, AXI-37…');
+  assert.equal(mixedPlan[0].doneLabel, 'Closed #12, AXI-37');
+
+  // Failure paths for collectIssueKeysForClose & sanitizeArchiveWrapUpOptions
+  assert.throws(() => collectIssueKeysForClose(123, {}), {
+    name: 'TypeError',
+    message: /CRITICAL: root must be a string, null, or undefined\./
+  });
+  assert.throws(() => sanitizeArchiveWrapUpOptions({ conversationId: 'c1', issueKeys: 'AXI-37' }), {
+    name: 'TypeError',
+    message: /CRITICAL: data\.issueKeys must be an Array when provided\./
+  });
+
+  // 3. executeArchiveWrapUpPipelineAsync closes Linear issue via closeLinearIssueFn
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-linear-archive-'));
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'linear-archive-test', name: 'Linear Archive Test', description: 'Linear archive test' });
+    const convLin = 'conv-linear-close-194';
+    elevateSession(tmpDir, convLin, {
+      title: 'Reduce formality in Section 3',
+      issues: ['AXI-37']
+    });
+
+    const closedLinearCalls = [];
+    const closedGhCalls = [];
+    let archivedId = null;
+
+    await executeArchiveWrapUpPipelineAsync(
+      tmpDir,
+      {
+        conversationId: convLin,
+        closeIssue: true,
+        issueKeys: ['AXI-37'],
+        issueNumbers: [],
+        issueComment: 'Closed AXI-37 on wrap-up'
+      },
+      {
+        closeLinearIssueFn: async (root, params) => {
+          closedLinearCalls.push({ root, params });
+          return { canonicalRoot: root, issue: { key: params.issueKey, state: 'CLOSED' } };
+        },
+        closeIssueFn: async (root, params) => {
+          closedGhCalls.push({ root, params });
+          return { number: params.issueNumber, state: 'CLOSED', ghClosed: true };
+        },
+        archiveFn: async (_root, id) => {
+          archivedId = id;
+          return { status: 'ARCHIVED' };
+        }
+      }
+    );
+
+    assert.equal(closedLinearCalls.length, 1);
+    assert.equal(closedLinearCalls[0].params.issueKey, 'AXI-37');
+    assert.equal(closedLinearCalls[0].params.comment, 'Closed AXI-37 on wrap-up');
+    assert.equal(closedGhCalls.length, 0);
+    assert.equal(archivedId, convLin);
+
+    // 4. Failure path: closeLinearIssueFn error halts pipeline without archiving
+    const convLinFail = 'conv-linear-fail-194';
+    elevateSession(tmpDir, convLinFail, {
+      title: 'Linear Fail',
+      issues: ['AXI-37']
+    });
+    let failArchiveCalled = false;
+    await assert.rejects(
+      () => executeArchiveWrapUpPipelineAsync(
+        tmpDir,
+        {
+          conversationId: convLinFail,
+          closeIssue: true,
+          issueKeys: ['AXI-37']
+        },
+        {
+          closeLinearIssueFn: async () => {
+            throw new Error('CRITICAL: Linear API key missing.');
+          },
+          archiveFn: async () => {
+            failArchiveCalled = true;
+            return { status: 'ARCHIVED' };
+          }
+        }
+      ),
+      (err) => err.code === 'LINEAR_ISSUE_CLOSE_FAILED'
+        && err.failedStepId === 'close_issue'
+        && /Linear API key missing/.test(err.message)
+    );
+    assert.equal(failArchiveCalled, false);
   } finally {
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -289,6 +289,61 @@
     return null;
   }
 
+  const MODALS_NON_ISSUE_KEY_PREFIXES = new Set([
+    'GH', 'ISSUE',
+    'UTF', 'SHA', 'ISO', 'HTTP', 'HTTPS', 'TLS', 'SSL', 'AES', 'MD',
+    'CRC', 'RFC', 'ECMA', 'POSIX', 'ASCII', 'BASE', 'WIN', 'X86', 'ES'
+  ]);
+
+  function extractModalIssueTokensFromText(text) {
+    if (typeof text !== 'string' || !text.trim()) return [];
+    const tokenMap = new Map();
+    const ghPatterns = [
+      /(?:^|[^\w])#([1-9]\d*)\b/g,
+      /(?:^|[^\w])(?:GH|issue)[-_]([1-9]\d*)\b/gi,
+      /https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\b/gi
+    ];
+    for (const re of ghPatterns) {
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const number = parseInt(m[1], 10);
+        if (Number.isInteger(number) && number > 0) {
+          const key = `#${number}`;
+          tokenMap.set(key, { provider: 'github', key, number, prefix: null });
+        }
+      }
+    }
+    const linUrlRe = /https?:\/\/linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)\b/gi;
+    let m;
+    while ((m = linUrlRe.exec(text)) !== null) {
+      const prefix = m[1].toUpperCase();
+      const number = parseInt(m[2], 10);
+      if (!MODALS_GITHUB_ALIAS_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        const key = `${prefix}-${number}`;
+        tokenMap.set(key, { provider: 'linear', key, number, prefix });
+      }
+    }
+    const bracketedLinRe = /\[([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)\]/g;
+    while ((m = bracketedLinRe.exec(text)) !== null) {
+      const prefix = m[1].toUpperCase();
+      const number = parseInt(m[2], 10);
+      if (!MODALS_NON_ISSUE_KEY_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        const key = `${prefix}-${number}`;
+        tokenMap.set(key, { provider: 'linear', key, number, prefix });
+      }
+    }
+    const bareLinRe = /(?:^|[^\w-])([A-Z][A-Z0-9]+)-([1-9]\d*)(?![\w-])/g;
+    while ((m = bareLinRe.exec(text)) !== null) {
+      const prefix = m[1];
+      const number = parseInt(m[2], 10);
+      if (!MODALS_NON_ISSUE_KEY_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        const key = `${prefix}-${number}`;
+        tokenMap.set(key, { provider: 'linear', key, number, prefix });
+      }
+    }
+    return [...tokenMap.values()].sort(compareModalIssueTokens);
+  }
+
   function compareModalIssueTokens(a, b) {
     if (a.provider !== b.provider) return a.provider === 'github' ? -1 : 1;
     if (a.provider === 'linear' && a.prefix !== b.prefix) return a.prefix < b.prefix ? -1 : 1;
@@ -1676,40 +1731,46 @@
     const worktreeCleaned = Boolean(sess.git?.worktreeCleaned);
     const isWorkCompleted = !isScratch && (pct >= 80 || isMerged || worktreeCleaned);
 
-    const issueNums = new Set();
-    const extractNums = (text) => {
+    const issueTokenMap = new Map();
+    const addToken = (tok) => {
+      if (tok && tok.key && !issueTokenMap.has(tok.key)) {
+        issueTokenMap.set(tok.key, tok);
+      }
+    };
+    const extractTokens = (text) => {
       if (typeof text !== 'string' || !text.trim()) return;
-      const trimmed = text.trim();
-      if (/^[1-9]\d*$/.test(trimmed)) {
-        issueNums.add(parseInt(trimmed, 10));
+      const direct = parseModalIssueToken(text);
+      if (direct) {
+        addToken(direct);
         return;
       }
-      const re = /(?:https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/|(?:^|[^\w])(?:#|GH-|issue-))([1-9]\d*)\b/gi;
-      let m;
-      while ((m = re.exec(trimmed)) !== null) {
-        const n = parseInt(m[1], 10);
-        if (Number.isInteger(n) && n > 0) issueNums.add(n);
+      for (const tok of extractModalIssueTokensFromText(text)) {
+        addToken(tok);
       }
     };
 
     if (Array.isArray(sess.issues)) {
       for (const entry of sess.issues) {
         if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) {
-          issueNums.add(entry);
+          addToken({ provider: 'github', key: `#${entry}`, number: entry, prefix: null });
         } else if (typeof entry === 'string') {
-          extractNums(entry);
+          extractTokens(entry);
         }
       }
     }
-    extractNums(sess.issue || '');
-    extractNums(sess.title || '');
-    extractNums(sess.annotationTitle || '');
+    extractTokens(sess.issue || '');
+    extractTokens(sess.title || '');
+    extractTokens(sess.annotationTitle || '');
 
     const savedOpts = (sess.archiveWrapUp && sess.archiveWrapUp.requestOptions && typeof sess.archiveWrapUp.requestOptions === 'object' && !Array.isArray(sess.archiveWrapUp.requestOptions))
       ? sess.archiveWrapUp.requestOptions
       : null;
 
-    const issueNumbers = [...issueNums].sort((a, b) => a - b);
+    const sortedTokens = [...issueTokenMap.values()].sort(compareModalIssueTokens);
+    const issueKeys = sortedTokens.map((t) => t.key);
+    const issueNumbers = sortedTokens
+      .filter((t) => t.provider === 'github')
+      .map((t) => t.number);
     const rawTitle = (sess.title || sess.annotationTitle || sess.summary || `Session ${String(sess.conversationId || '').slice(0, 8)}`)
       .replace(/^(?:\[[^\]]+\]\s*)+/, '')
       .trim() || 'session changes';
@@ -1737,7 +1798,7 @@
     const defaultPushRemote = (savedOpts && typeof savedOpts.pushRemote === 'boolean')
       ? savedOpts.pushRemote
       : computedPushRemote;
-    const defaultCloseIssue = issueNumbers.length > 0
+    const defaultCloseIssue = issueKeys.length > 0
       ? (savedOpts && typeof savedOpts.closeIssue === 'boolean' ? savedOpts.closeIssue : Boolean(isWorkCompleted))
       : false;
     const defaultComment = (savedOpts && typeof savedOpts.issueComment === 'string' && savedOpts.issueComment.trim())
@@ -1759,6 +1820,7 @@
       defaultPruneWorktree,
       defaultPushRemote,
       issueNumbers,
+      issueKeys,
       defaultCloseIssue,
       ...(defaultComment ? { defaultComment } : {})
     };
@@ -1803,7 +1865,25 @@
       : Boolean(isLinkedWorktree && pruneEnabled);
     const pushChecked = params.defaultPushRemote !== undefined ? Boolean(params.defaultPushRemote) : true;
 
-    const issueNumbers = Array.isArray(params.issueNumbers) ? params.issueNumbers.filter((n) => Number.isInteger(n) && n > 0) : [];
+    const issueTokenMap = new Map();
+    if (Array.isArray(params.issueKeys)) {
+      for (const raw of params.issueKeys) {
+        const parsed = typeof raw === 'number'
+          ? (Number.isInteger(raw) && raw > 0 ? { provider: 'github', key: `#${raw}`, number: raw, prefix: null } : null)
+          : parseModalIssueToken(raw);
+        if (parsed && !issueTokenMap.has(parsed.key)) issueTokenMap.set(parsed.key, parsed);
+      }
+    }
+    if (Array.isArray(params.issueNumbers)) {
+      for (const n of params.issueNumbers) {
+        if (Number.isInteger(n) && n > 0) {
+          const key = `#${n}`;
+          if (!issueTokenMap.has(key)) issueTokenMap.set(key, { provider: 'github', key, number: n, prefix: null });
+        }
+      }
+    }
+    const sortedTokens = [...issueTokenMap.values()].sort(compareModalIssueTokens);
+    const issueKeys = sortedTokens.map((t) => t.key);
     const closeChecked = params.defaultCloseIssue ? ' checked' : '';
     const defaultComment = typeof params.defaultComment === 'string' ? params.defaultComment : '';
     const errorMessage = typeof params.errorMessage === 'string' && params.errorMessage.trim() ? params.errorMessage.trim() : '';
@@ -1860,16 +1940,24 @@
       ${commitOptionHtml}${worktreeOptionsHtml}${pushOptionHtml}
     </div>`;
 
-    const issueLabel = issueNumbers.map((n) => `#${n}`).join(', ');
-    const issuesSectionHtml = issueNumbers.length > 0
+    const issueLabel = issueKeys.join(', ');
+    const hasLinearIssues = sortedTokens.some((t) => t.provider === 'linear');
+    const hasGitHubIssues = sortedTokens.some((t) => t.provider === 'github');
+    const trackerTitle = hasLinearIssues && !hasGitHubIssues
+      ? 'Linear Issues'
+      : (hasGitHubIssues && !hasLinearIssues ? 'GitHub Issues' : 'Linked Issues');
+    const trackerPrefix = hasLinearIssues && !hasGitHubIssues
+      ? 'Linear '
+      : (hasGitHubIssues && !hasLinearIssues ? 'GitHub ' : '');
+    const issuesSectionHtml = issueKeys.length > 0
       ? `<div class="modal-section section-issues">
            <div class="modal-section-header tone-issues">
              <span class="modal-section-icon chip-icon" aria-hidden="true">${issueIcon}</span>
-             <span>GitHub Issues</span>
+             <span>${trackerTitle}</span>
            </div>
            <label class="archive-option-row">
-             <input type="checkbox" id="inp-arch-close-issue" value="${esc(issueNumbers.join(','))}"${closeChecked} />
-             <span>Close linked GitHub Issue${issueNumbers.length > 1 ? 's' : ''} <strong>${esc(issueLabel)}</strong></span>
+             <input type="checkbox" id="inp-arch-close-issue" value="${esc(issueKeys.join(','))}"${closeChecked} />
+             <span>Close linked ${trackerPrefix}Issue${issueKeys.length > 1 ? 's' : ''} <strong>${esc(issueLabel)}</strong></span>
            </label>
            <div class="form-group" id="grp-arch-issue-comment" style="margin-top:4px;margin-bottom:0;${params.defaultCloseIssue ? '' : 'display:none'}">
              <label for="inp-arch-issue-comment">Closing Remarks / Summary (Optional)</label>
@@ -1901,10 +1989,32 @@
       throw new TypeError('CRITICAL: payload.conversationId must be a non-empty string.');
     }
 
-    const issueNums = Array.isArray(payload.issueNumbers)
-      ? payload.issueNumbers.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
-      : [];
-    const issueTag = issueNums.length > 0 ? issueNums.map((n) => `#${n}`).join(', ') : '';
+    const issueTokenMap = new Map();
+    if (Array.isArray(payload.issueKeys)) {
+      for (const raw of payload.issueKeys) {
+        const parsed = typeof raw === 'number'
+          ? (Number.isInteger(raw) && raw > 0 ? { provider: 'github', key: `#${raw}`, number: raw, prefix: null } : null)
+          : parseModalIssueToken(raw);
+        if (parsed && !issueTokenMap.has(parsed.key)) issueTokenMap.set(parsed.key, parsed);
+      }
+    }
+    if (Array.isArray(payload.issueNumbers)) {
+      for (const raw of payload.issueNumbers) {
+        const n = Number(raw);
+        if (Number.isInteger(n) && n > 0) {
+          const key = `#${n}`;
+          if (!issueTokenMap.has(key)) issueTokenMap.set(key, { provider: 'github', key, number: n, prefix: null });
+        }
+      }
+    }
+    const sortedTokens = [...issueTokenMap.values()].sort(compareModalIssueTokens);
+    const issueKeys = sortedTokens.map((t) => t.key);
+    const issueTag = issueKeys.length > 0 ? issueKeys.join(', ') : '';
+    const hasLinear = sortedTokens.some((t) => t.provider === 'linear');
+    const hasGitHub = sortedTokens.some((t) => t.provider === 'github');
+    const trackerPrefix = hasLinear && !hasGitHub
+      ? 'Linear '
+      : (hasGitHub && !hasLinear ? 'GitHub ' : '');
 
     const steps = [];
     if (payload.commitChanges) {
@@ -1920,10 +2030,10 @@
       steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
     }
     if (payload.closeIssue) {
-      const noun = issueNums.length > 1 ? 'issues' : 'issue';
+      const noun = issueKeys.length > 1 ? 'issues' : 'issue';
       steps.push({
         id: 'close_issue',
-        activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+        activeLabel: issueTag ? `Closing ${trackerPrefix}${noun} ${issueTag}…` : `Closing linked ${trackerPrefix}issue(s)…`,
         doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
       });
     }
@@ -2043,6 +2153,7 @@
       defaultPruneWorktree: defaults.defaultPruneWorktree,
       defaultPushRemote: defaults.defaultPushRemote,
       issueNumbers: defaults.issueNumbers,
+      issueKeys: defaults.issueKeys,
       defaultCloseIssue: defaults.defaultCloseIssue,
       ...(defaults.defaultComment ? { defaultComment: defaults.defaultComment } : {}),
       ...(retryErrorMessage ? { errorMessage: retryErrorMessage } : {})
@@ -2078,6 +2189,7 @@
         pushRemote,
         closeIssue,
         issueNumbers: defaults.issueNumbers,
+        issueKeys: defaults.issueKeys,
         issueComment
       };
 
