@@ -3,7 +3,12 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath } from './git-resolver.mjs';
-import { extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
+import {
+  compareIssueKeys,
+  extractIssueKeyReferences,
+  normalizeSessionIssues,
+  parseIssueKey
+} from './github-issues.mjs';
 import {
   CHECKPOINT_STATUS_VALUES,
   clearBrainInspectorCache,
@@ -314,22 +319,23 @@ export function writeScratchSession(canonicalRoot, payload) {
  * @returns {string[]} Sorted canonical `#N` strings.
  */
 function collectSafeIssuesFromMetadata(values) {
-  const nums = new Set();
+  const keys = new Set();
   for (const val of values) {
     if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
-      nums.add(val);
+      keys.add(`#${val}`);
     } else if (typeof val === 'string' && val.trim()) {
       const trimmed = val.trim();
-      if (/^[1-9]\d*$/.test(trimmed)) {
-        nums.add(Number.parseInt(trimmed, 10));
+      const direct = parseIssueKey(trimmed);
+      if (direct) {
+        keys.add(direct.key);
       } else {
-        for (const n of extractIssueReferences(trimmed)) {
-          nums.add(n);
+        for (const k of extractIssueKeyReferences(trimmed)) {
+          keys.add(k);
         }
       }
     }
   }
-  return Array.from(nums).sort((a, b) => a - b).map((n) => `#${n}`);
+  return Array.from(keys).sort(compareIssueKeys);
 }
 
 /**
@@ -359,11 +365,11 @@ export function evaluateAutoElevation(sessionData) {
   let elevationReason = sessionData.elevationReason || null;
   let extractedTitle = sessionData.title || null;
 
-  // Detect sessions launched via "+ New Session" on an Issue row or titled with [#...]
+  // Detect sessions launched via "+ New Session" on an Issue row or titled with [#...] / [AXI-12]
   const promptText = String(sessionData.firstPrompt || sessionData.lastPrompt || sessionData.summary || '');
-  const issPromptMatch = promptText.match(/Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+([^\r\n.]+)/i);
+  const issPromptMatch = promptText.match(/Start an Atomic Project addressing (?:(?:GitHub|Linear)\s+)?Issues?\s*(?:\[[^\]]+\]\s*)+([^\r\n.]+)/i);
   const titleText = String(sessionData.annotationTitle || sessionData.title || sessionData.summary || '');
-  const issTitleMatch = titleText.match(/^(?:\[(?:#|GH-|issue-)?\d+\]\s*)+([^\r\n.]+)/i);
+  const issTitleMatch = titleText.match(/^(?:\[(?:(?:#|GH-|issue-)?\d+|[A-Z][A-Z0-9]+-[1-9]\d*)\]\s*)+([^\r\n.]+)/i);
 
   if (issPromptMatch) {
     if (!extractedTitle) extractedTitle = issPromptMatch[1].trim();
@@ -402,9 +408,9 @@ export function evaluateAutoElevation(sessionData) {
   } else if (!sessionData.issuesExplicit) {
     resolvedIssues = collectSafeIssuesFromMetadata([
       ...existingStoredIssues,
-      ...extractIssueReferences(branch),
-      ...extractIssueReferences(sessionData.annotationTitle || sessionData.title || ''),
-      ...(issPromptMatch ? extractIssueReferences(issPromptMatch[0]) : [])
+      ...extractIssueKeyReferences(branch),
+      ...extractIssueKeyReferences(sessionData.annotationTitle || sessionData.title || ''),
+      ...(issPromptMatch ? extractIssueKeyReferences(issPromptMatch[0]) : [])
     ]);
   } else if (existingStoredIssues.length > 0) {
     resolvedIssues = existingStoredIssues;

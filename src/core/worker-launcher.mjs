@@ -13,7 +13,15 @@ import {
   normalizePath
 } from './git-resolver.mjs';
 import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
-import { ISSUE_BUNDLE_SLUG_RE, categorizeIssue, extractInlineBundleTag, extractIssueReferences, normalizeSessionIssues } from './github-issues.mjs';
+import {
+  ISSUE_BUNDLE_SLUG_RE,
+  categorizeIssue,
+  extractInlineBundleTag,
+  extractIssueKeyReferences,
+  issueKeyToWorktreeSlugPrefix,
+  normalizeSessionIssues,
+  parseIssueKey
+} from './github-issues.mjs';
 
 export {
   DEFAULT_AGY_MODELS,
@@ -50,14 +58,14 @@ const VALID_BRANCH_STRATEGIES = new Set(['isolated_worktree', 'current_branch', 
 
 function cleanRawTitle(rawTitle) {
   let clean = extractInlineBundleTag(rawTitle).cleanText
-    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing GitHub Issues?\s*(?:\[[^\]]+\]\s*)+/i, '')
+    .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing (?:(?:GitHub|Linear)\s+)?Issues?\s*(?:\[[^\]]+\]\s*)+/i, '')
     .replace(/^(?:\/(?:plan|goal|boost)\s+)?Start an Atomic Project addressing\s*/i, '')
     .replace(/^Atomic Project:?\s*/i, '')
     .trim();
 
-  // Strip leading/trailing numeric issue bracket prefixes (preserving non-issue tags like [webgpu])
-  clean = clean.replace(/^(?:\[(?:#|GH-|issue-)?\d+\]\s*)+/i, '').trim();
-  clean = clean.replace(/(?:\s*\[(?:#|GH-|issue-)?\d+\])+\s*$/i, '').trim();
+  // Strip leading/trailing issue bracket prefixes (GitHub #N / GH-N / issue-N and Linear KEY-N; preserves non-issue tags like [webgpu])
+  clean = clean.replace(/^(?:\[(?:(?:#|GH-|issue-)?\d+|[A-Z][A-Z0-9]+-[1-9]\d*)\]\s*)+/i, '').trim();
+  clean = clean.replace(/(?:\s*\[(?:(?:#|GH-|issue-)?\d+|[A-Z][A-Z0-9]+-[1-9]\d*)\])+\s*$/i, '').trim();
   return clean.replace(/^\s*(?:\[\s*\]\s*)+/, '').trim() || rawTitle.trim();
 }
 
@@ -178,12 +186,21 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     ? normalizeSessionIssues(options.issue)
     : [];
   const explicitIssues = normalizeSessionIssues([...explicitFromArray, ...explicitFromScalar]);
-  const titleIssueRefs = extractIssueReferences(options.title).map((n) => `#${n}`);
+  const titleIssueRefs = extractIssueKeyReferences(options.title);
   const issuesExplicit = options.issuesExplicit === true;
   const resolvedIssues = explicitIssues.length > 0
     ? explicitIssues
     : (issuesExplicit ? [] : titleIssueRefs);
   const resolvedIssue = resolvedIssues.length > 0 ? resolvedIssues[0] : null;
+
+  let preferredBranchName = null;
+  if (options.branchName !== undefined && options.branchName !== null) {
+    if (typeof options.branchName !== 'string') {
+      throw new TypeError('CRITICAL: options.branchName must be a string or null when provided.');
+    }
+    const cleanBranch = options.branchName.trim();
+    if (cleanBranch) preferredBranchName = cleanBranch;
+  }
 
   let explicitBundle = null;
   if (options.bundle !== undefined && options.bundle !== null) {
@@ -201,37 +218,45 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
 
   let inferredBundle = null;
   const bundledIssueSummaries = [];
-  if (resolvedIssues.length > 1) {
+  if (resolvedIssues.length > 0) {
     const issuesFile = join(root, '.solony', 'issues.json');
     const localIssues = existsSync(issuesFile) ? readJsonSafe(issuesFile, null) : null;
     if (Array.isArray(localIssues)) {
-      const byNum = new Map();
+      const byKey = new Map();
       const indexIssue = (raw) => {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
         try {
           const cat = categorizeIssue(raw);
-          byNum.set(cat.number, cat);
-          for (const sub of cat.subIssues || []) byNum.set(sub.number, sub);
+          byKey.set(cat.key, cat);
+          for (const sub of cat.subIssues || []) byKey.set(sub.key, sub);
         } catch { /* ignore malformed cached issue */ }
       };
       for (const raw of localIssues) indexIssue(raw);
 
-      const matchedBundles = new Set();
-      let allMatchedHaveBundle = true;
-      for (const ref of resolvedIssues) {
-        const num = Number.parseInt(ref.slice(1), 10);
-        const hit = byNum.get(num);
-        if (hit && hit.title && hit.title !== `#${num}`) {
-          bundledIssueSummaries.push({ ref, title: hit.title.replace(/[\r\n\]]+/g, ' ').trim() });
-        }
-        if (hit && hit.bundle) {
-          matchedBundles.add(hit.bundle);
-        } else {
-          allMatchedHaveBundle = false;
+      if (!preferredBranchName && resolvedIssues.length === 1) {
+        const singleHit = byKey.get(resolvedIssues[0]);
+        if (singleHit && typeof singleHit.branchName === 'string' && singleHit.branchName.trim()) {
+          preferredBranchName = singleHit.branchName.trim();
         }
       }
-      if (allMatchedHaveBundle && matchedBundles.size === 1) {
-        inferredBundle = [...matchedBundles][0];
+
+      if (resolvedIssues.length > 1) {
+        const matchedBundles = new Set();
+        let allMatchedHaveBundle = true;
+        for (const ref of resolvedIssues) {
+          const hit = byKey.get(ref);
+          if (hit && hit.title && hit.title !== ref) {
+            bundledIssueSummaries.push({ ref, title: hit.title.replace(/[\r\n\]]+/g, ' ').trim() });
+          }
+          if (hit && hit.bundle) {
+            matchedBundles.add(hit.bundle);
+          } else {
+            allMatchedHaveBundle = false;
+          }
+        }
+        if (allMatchedHaveBundle && matchedBundles.size === 1) {
+          inferredBundle = [...matchedBundles][0];
+        }
       }
     }
   }
@@ -263,6 +288,7 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
     issuesExplicit,
     resolvedIssue,
     resolvedIssues,
+    preferredBranchName,
     bundle,
     bundledIssueSummaries,
     customBranch,
@@ -276,11 +302,16 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   const modePrefix = plan.executionMode === 'plan'
     ? '/plan '
     : (plan.executionMode === 'goal' ? '/goal ' : (plan.executionMode === 'boost' ? '/boost ' : ''));
+  const hasNonGitHubIssue = plan.resolvedIssues.some((ref) => {
+    const parsed = parseIssueKey(ref);
+    return parsed && parsed.provider !== 'github';
+  });
+  const issueNoun = hasNonGitHubIssue ? 'Issue' : 'GitHub Issue';
   let corePrompt;
   if (plan.resolvedIssues.length > 1) {
-    corePrompt = `Start an Atomic Project addressing GitHub Issues [${plan.resolvedIssues.join('] [')}] ${plan.cleanPromptTitle}.`;
+    corePrompt = `Start an Atomic Project addressing ${issueNoun}s [${plan.resolvedIssues.join('] [')}] ${plan.cleanPromptTitle}.`;
   } else if (plan.resolvedIssue) {
-    corePrompt = `Start an Atomic Project addressing GitHub Issue [${plan.resolvedIssue}] ${plan.cleanPromptTitle}.`;
+    corePrompt = `Start an Atomic Project addressing ${issueNoun} [${plan.resolvedIssue}] ${plan.cleanPromptTitle}.`;
   } else {
     corePrompt = `Start an Atomic Project addressing ${plan.cleanPromptTitle}.`;
   }
@@ -345,8 +376,31 @@ function* ensureCustomBranchWorktreeSteps(root, customBranch) {
 
 function resolveIsolatedWorktreeKey(plan) {
   if (plan.bundle) return `bundle-${plan.bundle}`;
-  if (plan.resolvedIssue) return `issue-${plan.resolvedIssue.replace(/^#/, '')}`;
+  if (plan.resolvedIssue) return issueKeyToWorktreeSlugPrefix(plan.resolvedIssue);
   return 'worker';
+}
+
+function ensureBranchWorktreeSync(root, branchName) {
+  ensureGitExclude(root);
+  const slug = branchName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
+  const wtPath = normalizePath(join(root, '.solony', 'worktrees', slug));
+  if (existsSync(join(wtPath, '.git'))) {
+    return { worktreePath: wtPath, branchName, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
+  }
+  try {
+    cleanupBrokenWorktreeDir(wtPath);
+    mkdirSync(dirname(wtPath), { recursive: true });
+    try {
+      execFileSync('git', ['-C', root, 'worktree', 'prune'], GIT_EXEC_OPTS);
+    } catch {
+      // Non-fatal stale worktree prune error
+    }
+    execFileSync('git', ['-C', root, 'worktree', 'add', '-B', branchName, wtPath], GIT_EXEC_OPTS);
+    return { worktreePath: wtPath, branchName, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
+  } catch {
+    cleanupBrokenWorktreeDir(wtPath);
+    return { worktreePath: root, branchName, isLinkedWorktree: false, git: getGitMetadata(root) };
+  }
 }
 
 /**
@@ -361,30 +415,14 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
   let worktreeInfo;
 
   if (plan.branchStrategy === 'isolated_worktree') {
-    const wt = ensureWorktree(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle);
-    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
-  } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
-    ensureGitExclude(plan.root);
-    const slug = plan.customBranch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'custom';
-    const wtPath = normalizePath(join(plan.root, '.solony', 'worktrees', slug));
-    if (existsSync(join(wtPath, '.git'))) {
-      worktreeInfo = { worktreePath: wtPath, branchName: plan.customBranch, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
+    if (plan.preferredBranchName && !plan.bundle) {
+      worktreeInfo = ensureBranchWorktreeSync(plan.root, plan.preferredBranchName);
     } else {
-      try {
-        cleanupBrokenWorktreeDir(wtPath);
-        mkdirSync(dirname(wtPath), { recursive: true });
-        try {
-          execFileSync('git', ['-C', plan.root, 'worktree', 'prune'], GIT_EXEC_OPTS);
-        } catch {
-          // Non-fatal stale worktree prune error
-        }
-        execFileSync('git', ['-C', plan.root, 'worktree', 'add', '-B', plan.customBranch, wtPath], GIT_EXEC_OPTS);
-        worktreeInfo = { worktreePath: wtPath, branchName: plan.customBranch, isLinkedWorktree: true, git: getGitMetadata(wtPath) };
-      } catch {
-        cleanupBrokenWorktreeDir(wtPath);
-        worktreeInfo = { worktreePath: plan.root, branchName: plan.customBranch, isLinkedWorktree: false, git: getGitMetadata(plan.root) };
-      }
+      const wt = ensureWorktree(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle);
+      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
     }
+  } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
+    worktreeInfo = ensureBranchWorktreeSync(plan.root, plan.customBranch);
   } else {
     const meta = getGitMetadata(plan.root);
     worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, git: meta };
@@ -406,8 +444,12 @@ export async function prepareWorkerLaunchAsync(canonicalRoot, options) {
   let worktreeInfo;
 
   if (plan.branchStrategy === 'isolated_worktree') {
-    const wt = await ensureWorktreeAsync(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle, { execFileFn: runner });
-    worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+    if (plan.preferredBranchName && !plan.bundle) {
+      worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.preferredBranchName), runner);
+    } else {
+      const wt = await ensureWorktreeAsync(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle, { execFileFn: runner });
+      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+    }
   } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
     worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.customBranch), runner);
   } else {

@@ -50,12 +50,14 @@
     }
   }
 
+  const GITHUB_ALIAS_PREFIXES = new Set(['GH', 'ISSUE']);
+
   /**
-   * Parses a direct GitHub issue input (`#123`, `123`, `GH-123`, or GitHub issue URL) into `#N`,
-   * returning `null` when `rawQuery` is not a direct single issue reference.
+   * Parses a direct GitHub (`#123`, `123`, `GH-123`, GitHub URL) or Linear (`AXI-12`, Linear URL)
+   * issue input into `{ id, number, provider, prefix }`, returning `null` when not a direct ref.
    *
    * @param {string} rawQuery
-   * @returns {{ id: string, number: number } | null}
+   * @returns {{ id: string, number: number, provider: 'github'|'linear', prefix: string|null } | null}
    */
   function parseDirectIssueToken(rawQuery) {
     if (typeof rawQuery !== 'string') {
@@ -63,17 +65,37 @@
     }
     const clean = rawQuery.trim().replace(/^\[+|\]+$/g, '').replace(/[,;]+$/, '').trim();
     if (!clean) return null;
-    const urlMatch = clean.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
-    const refMatch = clean.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
-    const numStr = urlMatch ? urlMatch[1] : (refMatch ? refMatch[1] : null);
-    if (!numStr) return null;
-    const number = parseInt(numStr, 10);
-    if (!Number.isInteger(number) || number <= 0) return null;
-    return { id: `#${number}`, number };
+    const ghUrlMatch = clean.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
+    const ghRefMatch = clean.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+    const numStr = ghUrlMatch ? ghUrlMatch[1] : (ghRefMatch ? ghRefMatch[1] : null);
+    if (numStr) {
+      const number = parseInt(numStr, 10);
+      if (!Number.isInteger(number) || number <= 0) return null;
+      return { id: `#${number}`, number };
+    }
+    const linUrlMatch = clean.match(/^https?:\/\/linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)(?:\/[^\s]*)?$/i);
+    const linRefMatch = clean.match(/^([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)$/);
+    const linMatch = linUrlMatch || linRefMatch;
+    if (linMatch) {
+      const prefix = linMatch[1].toUpperCase();
+      const number = parseInt(linMatch[2], 10);
+      if (!GITHUB_ALIAS_PREFIXES.has(prefix) && Number.isInteger(number) && number > 0) {
+        return { id: `${prefix}-${number}`, number, provider: 'linear', prefix };
+      }
+    }
+    return null;
+  }
+
+  function compareIssueTokens(a, b) {
+    const provA = a.provider || 'github';
+    const provB = b.provider || 'github';
+    if (provA !== provB) return provA === 'github' ? -1 : 1;
+    if (provA === 'linear' && a.prefix !== b.prefix) return a.prefix < b.prefix ? -1 : 1;
+    return a.number - b.number;
   }
 
   /**
-   * Normalizes picker values for `'issues'` into sorted `#N` references.
+   * Normalizes picker values for `'issues'` into sorted canonical references (`#N` and `AXI-12`).
    *
    * @param {'issues'} kind
    * @param {string|Array<string|number>|null|undefined} values
@@ -111,15 +133,15 @@
       }
     }
 
-    const nums = new Set();
+    const parsedMap = new Map();
     for (const raw of rawParts) {
       const parsed = parseDirectIssueToken(raw);
       if (!parsed) {
-        throw new Error(`CRITICAL: Invalid GitHub issue reference '${raw.replace(/^\[+|\]+$/g, '')}'. Expected '#N' values.`);
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${raw.replace(/^\[+|\]+$/g, '')}'. Expected '#N' or 'KEY-N' values.`);
       }
-      nums.add(parsed.number);
+      parsedMap.set(parsed.id, parsed);
     }
-    return [...nums].sort((a, b) => a - b).map((n) => `#${n}`);
+    return [...parsedMap.values()].sort(compareIssueTokens).map((p) => p.id);
   }
 
   function extractInlineBundleTag(rawText) {
@@ -202,12 +224,21 @@
     const out = [];
     const visit = (iss, depth) => {
       if (!iss || typeof iss !== 'object' || depth > 8) return;
-      const num = Number(iss.number);
-      if (!Number.isInteger(num) || num <= 0 || seen.has(num)) return;
-      seen.add(num);
+      let parsed = null;
+      if (typeof iss.key === 'string' && iss.key.trim()) {
+        parsed = parseDirectIssueToken(iss.key);
+      } else if (typeof iss.identifier === 'string' && iss.identifier.trim()) {
+        parsed = parseDirectIssueToken(iss.identifier);
+      } else if (iss.number !== undefined && iss.number !== null) {
+        parsed = parseDirectIssueToken(String(iss.number));
+      }
+      if (!parsed || seen.has(parsed.id)) return;
+      seen.add(parsed.id);
+      const num = parsed.number;
+      const issueId = parsed.id;
       const rawState = typeof iss.state === 'string' ? iss.state.trim().toUpperCase() : 'OPEN';
       const state = rawState === 'CLOSED' ? 'CLOSED' : 'OPEN';
-      const rawTitle = typeof iss.title === 'string' && iss.title.trim() !== `#${num}` ? iss.title.trim() : '';
+      const rawTitle = typeof iss.title === 'string' && iss.title.trim() !== issueId ? iss.title.trim() : '';
       const parsedInline = extractInlineBundleTag(rawTitle);
       const parsedLabels = extractIssueLabelsMeta(iss.labels);
       const explicitModel = (typeof iss.recommendedModel === 'string' && ISSUE_MODEL_TAG_SYNTAX_RE.test(iss.recommendedModel.trim().toLowerCase()))
@@ -224,14 +255,17 @@
         : null;
       const type = iss.type === 'bug' || iss.type === 'feature' ? iss.type : 'task';
       const url = typeof iss.url === 'string' ? iss.url.trim() : '';
+      const branchName = typeof iss.branchName === 'string' && iss.branchName.trim() ? iss.branchName.trim() : null;
       out.push({
-        id: `#${num}`,
+        id: issueId,
+        key: issueId,
         number: num,
-        label: `#${num}`,
+        label: issueId,
         title: parsedInline.cleanText || rawTitle,
         state,
         type,
         url,
+        ...(branchName ? { branchName } : {}),
         recommendedModel: parsedLabels.recommendedModel || explicitModel || null,
         wave: parsedLabels.wave || explicitWave || null,
         bundle: parsedLabels.bundle || explicitBundle || parsedInline.bundle || null,
@@ -267,21 +301,25 @@
       throw new TypeError('CRITICAL: selectedRefs must be an Array.');
     }
 
-    const selectedNums = new Set();
+    const selectedIds = new Set();
     for (const ref of selectedRefs) {
       if (typeof ref === 'string') {
         const p = parseDirectIssueToken(ref);
-        if (p) selectedNums.add(p.number);
+        if (p) selectedIds.add(p.id);
       }
     }
 
     const q = query.trim().toLowerCase();
     const numProbe = q.replace(/^(?:#|gh-|issue-)/i, '');
     const matched = catalog.filter((item) => {
-      if (!item || !Number.isInteger(item.number) || selectedNums.has(item.number)) return false;
+      if (!item) return false;
+      const itemId = typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : (Number.isInteger(item.number) ? `#${item.number}` : '');
+      if (!itemId || selectedIds.has(itemId)) return false;
       if (!q) return true;
-      const numStr = String(item.number);
-      const labelLower = `#${numStr}`;
+      const numStr = Number.isInteger(item.number) ? String(item.number) : '';
+      const labelLower = String(item.label || itemId).toLowerCase();
       const titleLower = String(item.title || '').toLowerCase();
       const typeLower = String(item.type || '').toLowerCase();
       return labelLower.includes(q)
@@ -291,28 +329,31 @@
     });
 
     const sorted = [...matched].sort((a, b) => {
-      if (numProbe && /^\d+$/.test(numProbe)) {
-        const aExact = String(a.number) === numProbe;
-        const bExact = String(b.number) === numProbe;
-        if (aExact !== bExact) return aExact ? -1 : 1;
+      const aId = String(a.id || `#${a.number}`).toLowerCase();
+      const bId = String(b.id || `#${b.number}`).toLowerCase();
+      if (q) {
+        const aExactId = aId === q || (numProbe && /^\d+$/.test(numProbe) && String(a.number) === numProbe);
+        const bExactId = bId === q || (numProbe && /^\d+$/.test(numProbe) && String(b.number) === numProbe);
+        if (aExactId !== bExactId) return aExactId ? -1 : 1;
       }
       const aClosed = a.state === 'CLOSED';
       const bClosed = b.state === 'CLOSED';
       if (aClosed !== bClosed) return aClosed ? 1 : -1;
-      return b.number - a.number;
+      return (Number(b.number) || 0) - (Number(a.number) || 0);
     });
 
     const direct = parseDirectIssueToken(query);
-    if (direct && !selectedNums.has(direct.number) && !sorted.some((i) => i.number === direct.number)) {
-      const inFullCatalog = catalog.find((i) => i && i.number === direct.number);
+    if (direct && !selectedIds.has(direct.id) && !sorted.some((i) => (i.id || `#${i.number}`) === direct.id)) {
+      const inFullCatalog = catalog.find((i) => i && (i.id || `#${i.number}`) === direct.id);
       if (inFullCatalog) {
         sorted.unshift(inFullCatalog);
       } else {
         sorted.unshift({
           id: direct.id,
+          key: direct.id,
           number: direct.number,
           label: direct.id,
-          title: `Link GitHub issue ${direct.id}`,
+          title: direct.provider === 'linear' ? `Link Linear issue ${direct.id}` : `Link GitHub issue ${direct.id}`,
           state: 'UNKNOWN',
           type: 'task',
           url: '',

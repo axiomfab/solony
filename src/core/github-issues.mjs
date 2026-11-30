@@ -4,6 +4,27 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, ensureGitExclude } from './git-resolver.mjs';
+import {
+  GITHUB_ISSUE_KEY_RE,
+  LINEAR_ISSUE_KEY_RE,
+  parseIssueKey,
+  normalizeIssueKey,
+  getIssueKey,
+  compareIssueKeys,
+  extractIssueKeyReferences,
+  issueKeyToWorktreeSlugPrefix
+} from './issue-keys.mjs';
+
+export {
+  GITHUB_ISSUE_KEY_RE,
+  LINEAR_ISSUE_KEY_RE,
+  parseIssueKey,
+  normalizeIssueKey,
+  getIssueKey,
+  compareIssueKeys,
+  extractIssueKeyReferences,
+  issueKeyToWorktreeSlugPrefix
+};
 
 export const WAVE_VALUE_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
@@ -687,6 +708,7 @@ export function assembleIssueHierarchy(issues) {
   if (!Array.isArray(issues)) {
     throw new TypeError('CRITICAL: issues must be an Array.');
   }
+  const byKey = new Map();
   const byNumber = new Map();
   for (let i = 0; i < issues.length; i += 1) {
     const item = issues[i];
@@ -694,48 +716,69 @@ export function assembleIssueHierarchy(issues) {
       throw new TypeError(`CRITICAL: issues[${i}] must be a non-null plain object.`);
     }
     const cat = categorizeIssue(item);
-    byNumber.set(cat.number, cat);
+    byKey.set(cat.key, cat);
+    if (cat.key.startsWith('#') && Number.isInteger(cat.number) && cat.number > 0) {
+      byNumber.set(cat.number, cat.key);
+    }
   }
 
   const childrenMap = new Map();
-  const registerChild = (parentNum, childObj) => {
-    if (!Number.isInteger(parentNum) || parentNum <= 0 || !childObj || childObj.number === parentNum) return;
-    if (!childrenMap.has(parentNum)) childrenMap.set(parentNum, new Map());
-    const childMap = childrenMap.get(parentNum);
-    const normalizedChild = childObj.parentIssueNumber === parentNum
+  const registerChild = (parentKey, childObj) => {
+    if (typeof parentKey !== 'string' || !parentKey || !childObj || childObj.key === parentKey) return;
+    if (!childrenMap.has(parentKey)) childrenMap.set(parentKey, new Map());
+    const childMap = childrenMap.get(parentKey);
+    const parentParsed = parseIssueKey(parentKey);
+    const parentNum = parentParsed && parentParsed.provider === 'github' ? parentParsed.number : null;
+    const normalizedChild = (childObj.parentIssueKey === parentKey && (parentNum === null || childObj.parentIssueNumber === parentNum))
       ? childObj
-      : { ...childObj, parentIssueNumber: parentNum };
-    childMap.set(normalizedChild.number, normalizedChild);
-    const topEntry = byNumber.get(normalizedChild.number);
-    if (topEntry && !topEntry.parentIssueNumber) {
-      byNumber.set(normalizedChild.number, { ...topEntry, parentIssueNumber: parentNum });
+      : {
+          ...childObj,
+          ...(parentNum !== null ? { parentIssueNumber: parentNum } : {}),
+          parentIssueKey: parentKey
+        };
+    childMap.set(normalizedChild.key, normalizedChild);
+    const topEntry = byKey.get(normalizedChild.key);
+    if (topEntry && !topEntry.parentIssueKey && !topEntry.parentIssueNumber) {
+      byKey.set(normalizedChild.key, {
+        ...topEntry,
+        ...(parentNum !== null ? { parentIssueNumber: parentNum } : {}),
+        parentIssueKey: parentKey
+      });
     }
   };
 
-  for (const issue of byNumber.values()) {
-    if (Number.isInteger(issue.parentIssueNumber) && issue.parentIssueNumber > 0 && byNumber.has(issue.parentIssueNumber)) {
-      registerChild(issue.parentIssueNumber, issue);
+  for (const issue of byKey.values()) {
+    const resolvedParentKey = (typeof issue.parentIssueKey === 'string' && byKey.has(issue.parentIssueKey))
+      ? issue.parentIssueKey
+      : (Number.isInteger(issue.parentIssueNumber) && issue.parentIssueNumber > 0 && byNumber.has(issue.parentIssueNumber)
+          ? byNumber.get(issue.parentIssueNumber)
+          : null);
+    if (resolvedParentKey) {
+      registerChild(resolvedParentKey, issue);
     }
     if (Array.isArray(issue.subIssues)) {
       for (const sub of issue.subIssues) {
-        registerChild(issue.number, sub);
+        registerChild(issue.key, sub);
       }
     }
   }
 
-  const buildSubTree = (parentNum, depth, visited) => {
+  const buildSubTree = (parentKey, depth, visited) => {
     if (depth >= MAX_SUBISSUE_DEPTH) return [];
-    const childMap = childrenMap.get(parentNum);
+    const childMap = childrenMap.get(parentKey);
     if (!childMap || childMap.size === 0) return [];
     const nextVisited = new Set(visited);
-    nextVisited.add(parentNum);
+    nextVisited.add(parentKey);
+
+    const parentParsed = parseIssueKey(parentKey);
+    const parentNum = parentParsed && parentParsed.provider === 'github' ? parentParsed.number : null;
 
     const children = [];
-    const sortedNums = Array.from(childMap.keys()).sort((a, b) => a - b);
-    for (const childNum of sortedNums) {
-      if (nextVisited.has(childNum)) continue;
-      const baseChild = byNumber.get(childNum) || childMap.get(childNum);
-      const nestedSubs = buildSubTree(childNum, depth + 1, nextVisited);
+    const sortedKeys = Array.from(childMap.keys()).sort(compareIssueKeys);
+    for (const childKey of sortedKeys) {
+      if (nextVisited.has(childKey)) continue;
+      const baseChild = byKey.get(childKey) || childMap.get(childKey);
+      const nestedSubs = buildSubTree(childKey, depth + 1, nextVisited);
       const subIssuesSummary = nestedSubs.length > 0
         ? {
             total: nestedSubs.length,
@@ -746,6 +789,7 @@ export function assembleIssueHierarchy(issues) {
       children.push({
         ...baseChild,
         parentIssueNumber: baseChild.parentIssueNumber || parentNum,
+        parentIssueKey: baseChild.parentIssueKey || parentKey,
         subIssues: nestedSubs,
         subIssuesSummary
       });
@@ -754,8 +798,8 @@ export function assembleIssueHierarchy(issues) {
   };
 
   const assembled = [];
-  for (const issue of byNumber.values()) {
-    const subIssues = buildSubTree(issue.number, 0, new Set());
+  for (const issue of byKey.values()) {
+    const subIssues = buildSubTree(issue.key, 0, new Set());
     const subIssuesSummary = subIssues.length > 0
       ? {
           total: subIssues.length,
@@ -769,7 +813,7 @@ export function assembleIssueHierarchy(issues) {
       subIssuesSummary
     });
   }
-  return assembled.sort((a, b) => a.number - b.number);
+  return assembled.sort((a, b) => compareIssueKeys(a.key, b.key));
 }
 
 export function clearGitHubIssuesCache() {
@@ -1774,56 +1818,33 @@ export function getRepoRemoteInfo(canonicalRoot) {
 }
 
 export function extractIssueReferences(text) {
-  if (typeof text !== 'string') {
-    throw new TypeError('CRITICAL: text must be a string.');
-  }
-  if (!text.trim()) return [];
-
-  const issues = new Set();
-  const patterns = [
-    /(?:^|[^\w])#(\d+)\b/g,
-    /(?:^|[^\w])(?:GH|issue)[-_](\d+)\b/gi,
-    /https?:\/\/github\.com\/[^/]+\/[^/]+\/issues\/(\d+)\b/gi
-  ];
-  for (const re of patterns) {
-    let match;
-    while ((match = re.exec(text)) !== null) {
-      const num = parseInt(match[1], 10);
-      if (!Number.isNaN(num) && num > 0) issues.add(num);
-    }
-  }
-  return Array.from(issues).sort((a, b) => a - b);
+  const keys = extractIssueKeyReferences(text);
+  return keys.map((key) => {
+    const parsed = parseIssueKey(key);
+    return parsed && parsed.provider === 'github' ? parsed.number : key;
+  });
 }
 
 /**
- * Normalizes single or multiple GitHub issue references into a deduplicated,
- * numerically sorted array of canonical `#N` strings (e.g. `['#33', '#34']`).
+ * Normalizes single or multiple GitHub (`#33`) or Linear (`AXI-12`) issue references into a
+ * deduplicated, naturally sorted array of canonical issue key strings (e.g. `['#33', '#34', 'AXI-12']`).
  *
  * Accepts `null`/`undefined` (returning `[]`), a positive integer (`33`), a comma-,
- * space-, semicolon-, or bracket-separated string (`'#33, #34'`, `'[#33][#34]'`),
+ * space-, semicolon-, or bracket-separated string (`'#33, #34'`, `'[#33][#34]'`, `'AXI-12, SOL-42'`),
  * or an Array of strings/positive integers. Throws on unsupported types or invalid tokens.
  *
  * @param {string|number|Array<string|number>|null|undefined} input - Raw issue reference(s).
- * @returns {string[]} Deduplicated, ascending `#N` issue identifiers.
+ * @returns {string[]} Deduplicated, naturally sorted canonical issue keys.
  */
 export function normalizeSessionIssues(input) {
   if (input === null || input === undefined) {
     return [];
   }
 
-  const numbers = new Set();
-  const addNumber = (num) => {
-    if (!Number.isInteger(num) || num <= 0) {
-      throw new RangeError(`CRITICAL: Issue number must be a positive integer, received ${num}.`);
-    }
-    numbers.add(num);
-  };
+  const keys = new Set();
 
   if (typeof input === 'number') {
-    if (!Number.isFinite(input) || !Number.isInteger(input) || input <= 0) {
-      throw new RangeError(`CRITICAL: Issue number must be a positive integer, received ${input}.`);
-    }
-    return [`#${input}`];
+    return [normalizeIssueKey(input)];
   }
 
   if (typeof input === 'string') {
@@ -1834,22 +1855,16 @@ export function normalizeSessionIssues(input) {
     const normalizedText = trimmed.replace(/\]\s*\[/g, ' ');
     const tokens = normalizedText.split(/[\s,;]+/).filter(Boolean);
     if (tokens.length === 0) {
-      throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or comma-separated positive integers.`);
+      throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or 'KEY-N' (e.g. AXI-12).`);
     }
     for (const rawToken of tokens) {
       const token = rawToken.replace(/^\[+|\]+$/g, '').trim();
       if (!token) {
-        throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or comma-separated positive integers.`);
+        throw new Error(`CRITICAL: Invalid GitHub issue reference '${input}'. Expected '#N' or 'KEY-N' (e.g. AXI-12).`);
       }
-      const urlMatch = token.match(/^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)\/?$/i);
-      const refMatch = token.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
-      const numStr = urlMatch ? urlMatch[1] : (refMatch ? refMatch[1] : null);
-      if (!numStr) {
-        throw new Error(`CRITICAL: Invalid GitHub issue reference '${token}'. Expected '#N' or positive integer.`);
-      }
-      addNumber(Number.parseInt(numStr, 10));
+      keys.add(normalizeIssueKey(token));
     }
-    return Array.from(numbers).sort((a, b) => a - b).map((n) => `#${n}`);
+    return Array.from(keys).sort(compareIssueKeys);
   }
 
   if (Array.isArray(input)) {
@@ -1862,10 +1877,10 @@ export function normalizeSessionIssues(input) {
         throw new Error(`CRITICAL: Issue list element at index ${i} must not be empty.`);
       }
       for (const ref of normalizeSessionIssues(item)) {
-        addNumber(Number.parseInt(ref.slice(1), 10));
+        keys.add(ref);
       }
     }
-    return Array.from(numbers).sort((a, b) => a - b).map((n) => `#${n}`);
+    return Array.from(keys).sort(compareIssueKeys);
   }
 
   throw new TypeError('CRITICAL: issues must be a string, positive integer, Array, or null.');
@@ -2043,18 +2058,49 @@ function parseOptionalPositiveIssueNumber(val) {
   return null;
 }
 
+function parseOptionalIssueKey(val) {
+  if (val === null || val === undefined) return null;
+  if (typeof val !== 'string' && typeof val !== 'number') return null;
+  const parsed = parseIssueKey(val);
+  return parsed ? parsed.key : null;
+}
+
 function categorizeIssueAtDepth(issue, depth) {
   if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
     throw new TypeError('CRITICAL: issue must be a non-array object.');
   }
-  let rawNum = issue.number;
-  if (typeof rawNum === 'string') {
-    const cleanStr = rawNum.trim().replace(/^#/, '');
-    rawNum = /^\d+$/.test(cleanStr) ? parseInt(cleanStr, 10) : NaN;
+
+  let parsedKey = null;
+  if (typeof issue.key === 'string' && issue.key.trim()) {
+    parsedKey = parseIssueKey(issue.key);
+    if (!parsedKey) {
+      throw new TypeError(`CRITICAL: issue.key '${issue.key}' is not a valid issue key.`);
+    }
+  } else if (typeof issue.identifier === 'string' && issue.identifier.trim()) {
+    parsedKey = parseIssueKey(issue.identifier);
+    if (!parsedKey) {
+      throw new TypeError(`CRITICAL: issue.identifier '${issue.identifier}' is not a valid issue key.`);
+    }
+  } else {
+    let rawNum = issue.number;
+    if (typeof rawNum === 'string') {
+      const cleanStr = rawNum.trim().replace(/^#/, '');
+      rawNum = /^\d+$/.test(cleanStr) ? parseInt(cleanStr, 10) : NaN;
+    }
+    if (typeof rawNum !== 'number' || !Number.isInteger(rawNum) || rawNum <= 0) {
+      throw new TypeError('CRITICAL: issue must have a positive integer number. Provide issue.number or a valid issue.key/identifier.');
+    }
+    parsedKey = { provider: 'github', key: `#${rawNum}`, number: rawNum, prefix: null };
   }
-  if (typeof rawNum !== 'number' || !Number.isInteger(rawNum) || rawNum <= 0) {
-    throw new TypeError('CRITICAL: issue must have a positive integer number.');
-  }
+
+  const issueKey = parsedKey.key;
+  const rawNum = parsedKey.number;
+  const branchName = (typeof issue.branchName === 'string' && issue.branchName.trim())
+    ? issue.branchName.trim()
+    : null;
+  const provider = (typeof issue.provider === 'string' && issue.provider.trim())
+    ? issue.provider.trim().toLowerCase()
+    : (parsedKey.provider === 'linear' ? 'linear' : null);
 
   const title = typeof issue.title === 'string' ? issue.title : '';
   const state = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
@@ -2131,13 +2177,22 @@ function categorizeIssueAtDepth(issue, depth) {
       ? issue.parentIssueNumber
       : (issue.parent?.number ?? (parentUrlMatch ? parentUrlMatch[1] : null))
   );
+  const parentIssueKey = parseOptionalIssueKey(
+    issue.parentIssueKey !== undefined
+      ? issue.parentIssueKey
+      : (issue.parent?.key ?? issue.parent?.identifier ?? (parentIssueNumber ? `#${parentIssueNumber}` : null))
+  );
 
   const subIssues = (depth < MAX_SUBISSUE_DEPTH && Array.isArray(issue.subIssues))
     ? issue.subIssues
         .filter((sub) => sub && typeof sub === 'object' && !Array.isArray(sub))
         .map((sub) => {
           const normalizedSub = categorizeIssueAtDepth(sub, depth + 1);
-          return normalizedSub.parentIssueNumber ? normalizedSub : { ...normalizedSub, parentIssueNumber: rawNum };
+          const nextParentNum = normalizedSub.parentIssueNumber || (parsedKey.provider === 'github' ? rawNum : null);
+          const nextParentKey = normalizedSub.parentIssueKey || issueKey;
+          return (normalizedSub.parentIssueNumber === nextParentNum && normalizedSub.parentIssueKey === nextParentKey)
+            ? normalizedSub
+            : { ...normalizedSub, parentIssueNumber: nextParentNum, parentIssueKey: nextParentKey };
         })
     : [];
 
@@ -2184,6 +2239,7 @@ function categorizeIssueAtDepth(issue, depth) {
   }
 
   return {
+    key: issueKey,
     number: rawNum,
     title,
     state,
@@ -2201,8 +2257,11 @@ function categorizeIssueAtDepth(issue, depth) {
     bundle,
     priority,
     parentIssueNumber,
+    ...(parentIssueKey ? { parentIssueKey } : {}),
     subIssues,
     subIssuesSummary,
+    ...(branchName ? { branchName } : {}),
+    ...(provider ? { provider } : {}),
     ...(milestone ? { milestone } : {}),
     ...(assignees.length > 0 ? { assignees } : {})
   };
@@ -2385,12 +2444,17 @@ export function sortIssuesByGroupAndOrder(issues, options = {}) {
   }
 
   const compareOrder = (a, b) => {
-    const numA = Number(a.number) || 0;
-    const numB = Number(b.number) || 0;
+    const compareKeysAsc = () => {
+      try {
+        return compareIssueKeys(getIssueKey(a), getIssueKey(b));
+      } catch {
+        return (Number(a.number) || 0) - (Number(b.number) || 0);
+      }
+    };
     if (orderBy === 'priority') {
       const pDiff = getIssuePriorityRank(a) - getIssuePriorityRank(b);
       if (pDiff !== 0) return pDiff;
-      return numA - numB;
+      return compareKeysAsc();
     }
     if (orderBy === 'newest') {
       const tsA = parseIssueTimestampMs(a);
@@ -2398,7 +2462,7 @@ export function sortIssuesByGroupAndOrder(issues, options = {}) {
       if (tsA !== null && tsB !== null && tsA !== tsB) return tsB - tsA;
       if (tsA !== null && tsB === null) return -1;
       if (tsA === null && tsB !== null) return 1;
-      return numB - numA;
+      return -compareKeysAsc();
     }
     if (orderBy === 'oldest') {
       const tsA = parseIssueTimestampMs(a);
@@ -2406,9 +2470,9 @@ export function sortIssuesByGroupAndOrder(issues, options = {}) {
       if (tsA !== null && tsB !== null && tsA !== tsB) return tsA - tsB;
       if (tsA !== null && tsB === null) return -1;
       if (tsA === null && tsB !== null) return 1;
-      return numA - numB;
+      return compareKeysAsc();
     }
-    return numA - numB;
+    return compareKeysAsc();
   };
 
   return [...issues].sort((a, b) => {
@@ -2510,7 +2574,13 @@ export function summarizeIssueBundles(issues) {
 
   const summaries = [];
   for (const [bundle, members] of buckets.entries()) {
-    const sortedMembers = [...members].sort((a, b) => a.number - b.number);
+    const sortedMembers = [...members].sort((a, b) => {
+      try {
+        return compareIssueKeys(getIssueKey(a), getIssueKey(b));
+      } catch {
+        return (Number(a.number) || 0) - (Number(b.number) || 0);
+      }
+    });
     const openMembers = sortedMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() !== 'CLOSED');
     const closedMembers = sortedMembers.filter((m) => String(m.state || 'OPEN').toUpperCase() === 'CLOSED');
     const activePool = openMembers.length > 0 ? openMembers : sortedMembers;
@@ -2535,6 +2605,14 @@ export function summarizeIssueBundles(issues) {
     }
 
     const modeMember = activePool.find((m) => typeof m.executionMode === 'string' && m.executionMode.trim());
+    const memberKey = (m) => {
+      try {
+        return getIssueKey(m);
+      } catch {
+        return `#${m.number}`;
+      }
+    };
+    const hasNonGitHub = sortedMembers.some((m) => !memberKey(m).startsWith('#'));
     summaries.push({
       bundle,
       wave: effectiveWave,
@@ -2543,6 +2621,11 @@ export function summarizeIssueBundles(issues) {
       openIssueNumbers: openMembers.map((m) => m.number),
       closedIssueNumbers: closedMembers.map((m) => m.number),
       issueNumbers: sortedMembers.map((m) => m.number),
+      ...(hasNonGitHub ? {
+        openIssueKeys: openMembers.map(memberKey),
+        closedIssueKeys: closedMembers.map(memberKey),
+        issueKeys: sortedMembers.map(memberKey)
+      } : {}),
       total: sortedMembers.length,
       completed: closedMembers.length
     });
@@ -2668,33 +2751,34 @@ export function enrichIssuesWithSessions(issues, atomicProjects = []) {
     throw new TypeError('CRITICAL: atomicProjects must be an Array.');
   }
 
-  const extractSessionIssueNums = (proj) => {
-    const nums = new Set();
+  const extractSessionIssueKeys = (proj) => {
+    const keys = new Set();
     const rawEntries = [
       ...(Array.isArray(proj?.issues) ? proj.issues : []),
       ...(proj?.issue !== undefined && proj?.issue !== null ? [proj.issue] : [])
     ];
     for (const entry of rawEntries) {
       if (typeof entry === 'number' && Number.isInteger(entry) && entry > 0) {
-        nums.add(entry);
+        keys.add(`#${entry}`);
       } else if (typeof entry === 'string' && entry.trim()) {
         const clean = entry.trim();
-        if (/^[1-9]\d*$/.test(clean)) {
-          nums.add(parseInt(clean, 10));
+        const direct = parseIssueKey(clean);
+        if (direct) {
+          keys.add(direct.key);
         } else {
-          for (const n of extractIssueReferences(clean)) nums.add(n);
+          for (const k of extractIssueKeyReferences(clean)) keys.add(k);
         }
       }
     }
-    return nums;
+    return keys;
   };
 
   const projectsByIssue = new Map();
   for (const proj of atomicProjects) {
     if (!proj || typeof proj !== 'object') continue;
-    for (const num of extractSessionIssueNums(proj)) {
-      if (!projectsByIssue.has(num)) projectsByIssue.set(num, []);
-      projectsByIssue.get(num).push({
+    for (const key of extractSessionIssueKeys(proj)) {
+      if (!projectsByIssue.has(key)) projectsByIssue.set(key, []);
+      projectsByIssue.get(key).push({
         conversationId: proj.conversationId,
         title: proj.title || proj.annotationTitle || proj.summary || '',
         isWorking: Boolean(proj.isWorking),
@@ -2709,10 +2793,11 @@ export function enrichIssuesWithSessions(issues, atomicProjects = []) {
     if (!iss || typeof iss !== 'object' || Array.isArray(iss)) {
       throw new TypeError('CRITICAL: issue entry must be a non-null plain object.');
     }
-    const normalized = (typeof iss.number === 'number' && Array.isArray(iss.displayLabels))
+    const normalized = (typeof iss.key === 'string' && iss.key.trim() && Array.isArray(iss.displayLabels))
       ? iss
       : categorizeIssueAtDepth(iss, depth);
-    const linkedAtomics = projectsByIssue.get(normalized.number) || [];
+    const issueKey = normalized.key || getIssueKey(normalized);
+    const linkedAtomics = projectsByIssue.get(issueKey) || [];
     const enrichedSubs = (depth < MAX_SUBISSUE_DEPTH && Array.isArray(normalized.subIssues) && normalized.subIssues.length > 0)
       ? normalized.subIssues.map((sub) => enrichSingleIssue(sub, depth + 1))
       : [];
@@ -3619,7 +3704,7 @@ export function filterIssuesBySearchQuery(issues, rawQuery, options = {}) {
     }
 
     if (parsed.textTerms.length > 0) {
-      const hay = `#${iss.number} ${iss.title || ''} ${(iss.labels || []).join(' ')}`.toLowerCase();
+      const hay = `${iss.key || `#${iss.number}`} #${iss.number} ${iss.title || ''} ${(iss.labels || []).join(' ')}`.toLowerCase();
       for (const rawTerm of parsed.textTerms) {
         if (/^in:/i.test(rawTerm) || /^sort:/i.test(rawTerm)) continue;
         const cleanTerm = unquoteSearchValue(rawTerm).toLowerCase();

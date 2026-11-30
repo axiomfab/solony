@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
-import { closeGitHubIssue, extractIssueReferences } from './github-issues.mjs';
+import { closeGitHubIssue, extractIssueReferences, parseIssueKey } from './github-issues.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
   MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
@@ -87,8 +87,9 @@ export function createSubprocessTimeoutError(actionDescription, timeoutMs) {
 }
 
 function parsePositiveIssueNumber(raw) {
-  const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const parsed = parseIssueKey(raw);
+  return parsed && parsed.provider === 'github' ? parsed.number : null;
 }
 
 /**
@@ -128,13 +129,15 @@ export function collectIssueNumbersForClose(root, data, existingSession = null) 
         if (direct !== null) {
           issueNums.add(direct);
         } else if (typeof entry === 'string') {
-          for (const n of extractIssueReferences(entry)) issueNums.add(n);
+          for (const n of extractIssueReferences(entry)) {
+            if (typeof n === 'number' && Number.isInteger(n) && n > 0) issueNums.add(n);
+          }
         }
       }
     }
     const textSources = `${existingSession?.issue || ''} ${existingSession?.title || ''} ${existingSession?.annotationTitle || ''}`;
     for (const n of extractIssueReferences(textSources)) {
-      issueNums.add(n);
+      if (typeof n === 'number' && Number.isInteger(n) && n > 0) issueNums.add(n);
     }
   }
   return [...issueNums].sort((a, b) => a - b);
