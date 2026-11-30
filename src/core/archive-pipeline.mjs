@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
-import { closeGitHubIssue, extractIssueReferences, parseIssueKey } from './github-issues.mjs';
+import { closeGitHubIssue, parseIssueKey } from './github-issues.mjs';
+import { compareIssueKeys, extractIssueKeyReferences } from './issue-keys.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
   MERGE_CONFLICT_RESOLVED_WRAPUP_MESSAGE,
@@ -92,15 +93,21 @@ function parsePositiveIssueNumber(raw) {
   return parsed && parsed.provider === 'github' ? parsed.number : null;
 }
 
+function parseCanonicalIssueKey(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const parsed = parseIssueKey(raw);
+  return parsed ? parsed.key : null;
+}
+
 /**
- * Collects unique, ascending GitHub issue numbers to close from wrap-up request options
- * and session metadata.
+ * Collects unique, naturally sorted canonical issue keys (`#123`, `AXI-37`) to close
+ * from wrap-up request options and session metadata.
  * @param {string|null|undefined} root
  * @param {object} data
  * @param {object|null} [existingSession=null]
- * @returns {number[]}
+ * @returns {string[]}
  */
-export function collectIssueNumbersForClose(root, data, existingSession = null) {
+export function collectIssueKeysForClose(root, data, existingSession = null) {
   if (root !== null && root !== undefined && typeof root !== 'string') {
     throw new TypeError('CRITICAL: root must be a string, null, or undefined.');
   }
@@ -111,36 +118,64 @@ export function collectIssueNumbersForClose(root, data, existingSession = null) 
     throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
   }
 
-  const issueNums = new Set();
-  if (Array.isArray(data.issueNumbers)) {
-    for (const n of data.issueNumbers) {
-      const parsed = parsePositiveIssueNumber(n);
-      if (parsed !== null) issueNums.add(parsed);
+  const issueKeys = new Set();
+  if (Array.isArray(data.issueKeys)) {
+    for (const k of data.issueKeys) {
+      const parsed = parseCanonicalIssueKey(k);
+      if (parsed !== null) issueKeys.add(parsed);
     }
   }
-  if (data.issueNumber !== undefined && data.issueNumber !== null) {
-    const parsed = parsePositiveIssueNumber(data.issueNumber);
-    if (parsed !== null) issueNums.add(parsed);
+  if (Array.isArray(data.issueNumbers)) {
+    for (const n of data.issueNumbers) {
+      const parsed = parseCanonicalIssueKey(n);
+      if (parsed !== null) issueKeys.add(parsed);
+    }
   }
-  if (issueNums.size === 0) {
+  if (data.issueKey !== undefined && data.issueKey !== null) {
+    const parsed = parseCanonicalIssueKey(data.issueKey);
+    if (parsed !== null) issueKeys.add(parsed);
+  }
+  if (data.issueNumber !== undefined && data.issueNumber !== null) {
+    const parsed = parseCanonicalIssueKey(data.issueNumber);
+    if (parsed !== null) issueKeys.add(parsed);
+  }
+  if (issueKeys.size === 0) {
     if (Array.isArray(existingSession?.issues)) {
       for (const entry of existingSession.issues) {
-        const direct = parsePositiveIssueNumber(entry);
+        const direct = parseCanonicalIssueKey(entry);
         if (direct !== null) {
-          issueNums.add(direct);
+          issueKeys.add(direct);
         } else if (typeof entry === 'string') {
-          for (const n of extractIssueReferences(entry)) {
-            if (typeof n === 'number' && Number.isInteger(n) && n > 0) issueNums.add(n);
+          for (const ref of extractIssueKeyReferences(entry)) {
+            issueKeys.add(ref);
           }
         }
       }
     }
     const textSources = `${existingSession?.issue || ''} ${existingSession?.title || ''} ${existingSession?.annotationTitle || ''}`;
-    for (const n of extractIssueReferences(textSources)) {
-      if (typeof n === 'number' && Number.isInteger(n) && n > 0) issueNums.add(n);
+    for (const ref of extractIssueKeyReferences(textSources)) {
+      issueKeys.add(ref);
     }
   }
-  return [...issueNums].sort((a, b) => a - b);
+  return [...issueKeys].sort(compareIssueKeys);
+}
+
+/**
+ * Collects unique, ascending GitHub issue numbers to close from wrap-up request options
+ * and session metadata.
+ * @param {string|null|undefined} root
+ * @param {object} data
+ * @param {object|null} [existingSession=null]
+ * @returns {number[]}
+ */
+export function collectIssueNumbersForClose(root, data, existingSession = null) {
+  const keys = collectIssueKeysForClose(root, data, existingSession);
+  const nums = [];
+  for (const k of keys) {
+    const num = parsePositiveIssueNumber(k);
+    if (num !== null) nums.push(num);
+  }
+  return nums.sort((a, b) => a - b);
 }
 
 function stripCriticalPrefix(rawMessage) {
@@ -164,8 +199,13 @@ export function buildArchiveWrapUpPlan(data, existingSession = null) {
     throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
   }
 
-  const previewIssues = collectIssueNumbersForClose(null, data, existingSession);
-  const issueTag = previewIssues.length > 0 ? previewIssues.map((n) => `#${n}`).join(', ') : '';
+  const previewKeys = collectIssueKeysForClose(null, data, existingSession);
+  const issueTag = previewKeys.length > 0 ? previewKeys.join(', ') : '';
+  const hasLinear = previewKeys.some((k) => parseIssueKey(k)?.provider === 'linear');
+  const hasGitHub = previewKeys.some((k) => parseIssueKey(k)?.provider === 'github');
+  const trackerPrefix = hasLinear && !hasGitHub
+    ? 'Linear '
+    : (hasGitHub && !hasLinear ? 'GitHub ' : '');
 
   const steps = [];
   if (data.commitChanges) {
@@ -181,10 +221,10 @@ export function buildArchiveWrapUpPlan(data, existingSession = null) {
     steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
   }
   if (data.closeIssue) {
-    const noun = previewIssues.length > 1 ? 'issues' : 'issue';
+    const noun = previewKeys.length > 1 ? 'issues' : 'issue';
     steps.push({
       id: 'close_issue',
-      activeLabel: issueTag ? `Closing GitHub ${noun} ${issueTag}…` : 'Closing linked GitHub issue(s)…',
+      activeLabel: issueTag ? `Closing ${trackerPrefix}${noun} ${issueTag}…` : `Closing linked ${trackerPrefix}issue(s)…`,
       doneLabel: issueTag ? `Closed ${issueTag}` : 'Closed issue(s)'
     });
   }
@@ -340,15 +380,37 @@ export function sanitizeArchiveWrapUpOptions(data) {
   if (data.issueNumbers !== undefined && data.issueNumbers !== null && !Array.isArray(data.issueNumbers)) {
     throw new TypeError('CRITICAL: data.issueNumbers must be an Array when provided.');
   }
+  if (data.issueKeys !== undefined && data.issueKeys !== null && !Array.isArray(data.issueKeys)) {
+    throw new TypeError('CRITICAL: data.issueKeys must be an Array when provided.');
+  }
 
   const issueNumbers = [];
   const seenNums = new Set();
+  const issueKeys = [];
+  const seenKeys = new Set();
+  const addKey = (raw) => {
+    const parsed = parseIssueKey(raw);
+    if (!parsed) return;
+    if (!seenKeys.has(parsed.key)) {
+      seenKeys.add(parsed.key);
+      issueKeys.push(parsed.key);
+    }
+    if (parsed.provider === 'github' && !seenNums.has(parsed.number)) {
+      seenNums.add(parsed.number);
+      issueNumbers.push(parsed.number);
+    }
+  };
+
+  if (Array.isArray(data.issueKeys)) {
+    for (const raw of data.issueKeys) {
+      if (typeof raw === 'string' || typeof raw === 'number') addKey(raw);
+    }
+  }
   if (Array.isArray(data.issueNumbers)) {
     for (const raw of data.issueNumbers) {
       const parsed = typeof raw === 'string' ? parseInt(raw.replace(/\D/g, ''), 10) : Number(raw);
-      if (Number.isInteger(parsed) && parsed > 0 && !seenNums.has(parsed)) {
-        seenNums.add(parsed);
-        issueNumbers.push(parsed);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        addKey(parsed);
       }
     }
   }
@@ -362,6 +424,7 @@ export function sanitizeArchiveWrapUpOptions(data) {
     pushRemote: Boolean(data.pushRemote),
     closeIssue: Boolean(data.closeIssue),
     issueNumbers: issueNumbers.sort((a, b) => a - b),
+    issueKeys: issueKeys.sort(compareIssueKeys),
     issueComment: typeof data.issueComment === 'string' ? data.issueComment.trim() : ''
   };
 }
@@ -524,16 +587,27 @@ function runPushStep(root, exec, timeoutMs) {
   }
 }
 
-function runCloseIssueStep(root, data, existingSession, closeIssueFn, timeoutMs) {
-  const issueNums = collectIssueNumbersForClose(root, data, existingSession);
+function runCloseIssueStep(root, data, existingSession, closeIssueFn, closeLinearIssueFn, timeoutMs) {
+  const issueKeys = collectIssueKeysForClose(root, data, existingSession);
   const comment = typeof data.issueComment === 'string' && data.issueComment.trim()
     ? data.issueComment.trim()
     : '';
-  for (const num of issueNums) {
-    const res = closeIssueFn(root, { issueNumber: num, comment, timeoutMs });
+  for (const key of issueKeys) {
+    const parsed = parseIssueKey(key);
+    if (!parsed) continue;
+    if (parsed.provider === 'linear') {
+      if (typeof closeLinearIssueFn !== 'function') {
+        const err = new Error(`CRITICAL: Synchronous archive pipeline cannot close Linear issue ${parsed.key}; use executeArchiveWrapUpPipelineAsync.`);
+        err.code = 'LINEAR_ISSUE_CLOSE_FAILED';
+        throw err;
+      }
+      closeLinearIssueFn(root, { issueKey: parsed.key, comment }, { timeoutMs });
+      continue;
+    }
+    const res = closeIssueFn(root, { issueNumber: parsed.number, comment, timeoutMs });
     if (res && typeof res === 'object' && res.ghClosed === false) {
       const detail = typeof res.error === 'string' && res.error.trim() ? `: ${res.error.trim()}` : '';
-      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${num}${detail}`);
+      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${parsed.number}${detail}`);
       closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
       throw closeErr;
     }
@@ -585,6 +659,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   const mergeFn = deps.mergeFn || mergeSessionBranch;
   const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
   const closeIssueFn = deps.closeIssueFn || closeGitHubIssue;
+  const closeLinearIssueFn = typeof deps.closeLinearIssueFn === 'function' ? deps.closeLinearIssueFn : null;
   const archiveFn = deps.archiveFn || archiveSession;
   const onStepProgress = typeof deps.onStepProgress === 'function' ? deps.onStepProgress : null;
 
@@ -702,12 +777,12 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     if (onlyStep === 'push') return { ok: true, step: 'push', completedSteps: [...completedSteps] };
   }
 
-  // Step 5: Close linked GitHub Issue(s)
+  // Step 5: Close linked Issue(s)
   if (shouldRun('close_issue', data.closeIssue)) {
-    const meta = stepMetaFor('close_issue', 'Closing linked GitHub issue(s)…', 'Closed issue(s)');
+    const meta = stepMetaFor('close_issue', 'Closing linked issue(s)…', 'Closed issue(s)');
     runTrackedStep(meta, () => {
       const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-      runCloseIssueStep(root, data, latestSession, closeIssueFn, timeoutMs);
+      runCloseIssueStep(root, data, latestSession, closeIssueFn, closeLinearIssueFn, timeoutMs);
     });
     if (onlyStep === 'close_issue') return { ok: true, step: 'close_issue', completedSteps: [...completedSteps] };
   }

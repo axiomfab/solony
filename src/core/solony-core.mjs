@@ -139,6 +139,7 @@ export {
   createSubprocessTimeoutError,
   resolveArchiveCommitTarget,
   refreshSessionGitAfterCommit,
+  collectIssueKeysForClose,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   formatArchiveWrapUpProgressMessage,

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
 import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
-import { closeGitHubIssueAsync } from './github-issues.mjs';
+import { closeGitHubIssueAsync, parseIssueKey } from './github-issues.mjs';
+import { closeLinearIssue } from './linear-issues.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
@@ -19,6 +20,7 @@ import {
   ARCHIVE_WRAP_UP_STEP_IDS,
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,
+  collectIssueKeysForClose,
   collectIssueNumbersForClose,
   createSubprocessTimeoutError,
   formatArchiveWrapUpProgressMessage,
@@ -49,6 +51,7 @@ const OPTIONAL_DEP_FUNCTIONS = [
   'mergeFn',
   'cleanupFn',
   'closeIssueFn',
+  'closeLinearIssueFn',
   'archiveFn',
   'sendMessageAsyncFn',
   'agentApiExecFileFn',
@@ -198,7 +201,8 @@ function buildRequestOptions(cleanData) {
   const { conversationId: _unused, ...rest } = cleanData;
   return {
     ...rest,
-    issueNumbers: [...cleanData.issueNumbers]
+    issueNumbers: [...cleanData.issueNumbers],
+    issueKeys: Array.isArray(cleanData.issueKeys) ? [...cleanData.issueKeys] : []
   };
 }
 
@@ -253,6 +257,9 @@ function serializeJob(entry) {
           ...entry.requestOptions,
           issueNumbers: Array.isArray(entry.requestOptions.issueNumbers)
             ? [...entry.requestOptions.issueNumbers]
+            : [],
+          issueKeys: Array.isArray(entry.requestOptions.issueKeys)
+            ? [...entry.requestOptions.issueKeys]
             : []
         }
       : undefined,
@@ -309,13 +316,30 @@ async function runPushStepAsync(root, execRunner, { timeoutMs, signal }) {
 }
 
 async function runCloseIssueStepAsync(root, cleanData, existingSession, deps, timeoutMs) {
-  const issueNums = collectIssueNumbersForClose(root, cleanData, existingSession);
+  const issueKeys = collectIssueKeysForClose(root, cleanData, existingSession);
   const comment = cleanData.issueComment || '';
-  for (const num of issueNums) {
+  for (const key of issueKeys) {
+    const parsed = parseIssueKey(key);
+    if (!parsed) continue;
+    if (parsed.provider === 'linear') {
+      try {
+        if (deps.closeLinearIssueFn) {
+          await deps.closeLinearIssueFn(root, { issueKey: parsed.key, comment }, { timeoutMs });
+        } else {
+          await closeLinearIssue(root, { issueKey: parsed.key, comment }, { timeoutMs });
+        }
+      } catch (err) {
+        if (err && typeof err === 'object' && Object.isExtensible(err) && !err.code) {
+          err.code = 'LINEAR_ISSUE_CLOSE_FAILED';
+        }
+        throw err;
+      }
+      continue;
+    }
     const res = deps.closeIssueFn
-      ? await deps.closeIssueFn(root, { issueNumber: num, comment, timeoutMs })
+      ? await deps.closeIssueFn(root, { issueNumber: parsed.number, comment, timeoutMs })
       : await closeGitHubIssueAsync(root, {
-          issueNumber: num,
+          issueNumber: parsed.number,
           comment,
           timeoutMs,
           ...(deps.execAsyncFn ? { execAsyncFn: deps.execAsyncFn } : {}),
@@ -323,7 +347,7 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, deps, ti
         });
     if (res && typeof res === 'object' && res.ghClosed === false) {
       const detail = typeof res.error === 'string' && res.error.trim() ? `: ${res.error.trim()}` : '';
-      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${num}${detail}`);
+      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${parsed.number}${detail}`);
       closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
       throw closeErr;
     }
