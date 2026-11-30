@@ -4057,6 +4057,123 @@
   }
 
   /**
+   * Promotes open sub-issues carrying `wave:*` or `bundle:*` labels out of their open parent
+   * Epic's nested `subIssues` list into the top-level open/bundle pipeline when `Group by: Wave`
+   * is active (#183). Preserves the parent's `subIssuesSummary` (e.g. `0/4`) and avoids
+   * duplicating promoted children under the parent Epic, while leaving unwaved/unbundled
+   * sub-issues nested normally.
+   *
+   * @param {Array<object>} openIssues
+   * @param {Array<object>} [allIssues=openIssues]
+   * @returns {{ openIssues: Array<object>, allIssues: Array<object> }}
+   */
+  function promoteActionableSubIssuesForWave(openIssues, allIssues = openIssues) {
+    if (!Array.isArray(openIssues)) {
+      throw new TypeError('CRITICAL: openIssues must be an Array.');
+    }
+    if (!Array.isArray(allIssues)) {
+      throw new TypeError('CRITICAL: allIssues must be an Array when provided.');
+    }
+    const seenOpenKeys = new Set();
+    for (let i = 0; i < openIssues.length; i += 1) {
+      const iss = openIssues[i];
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) {
+        throw new TypeError(`CRITICAL: openIssues[${i}] must be a non-null plain object.`);
+      }
+      const id = resolveIssueIdentityUi(iss);
+      const key = id ? id.key : (Number.isInteger(Number(iss.number)) && Number(iss.number) > 0 ? `#${Number(iss.number)}` : '');
+      if (key) seenOpenKeys.add(key);
+    }
+
+    const seenAllKeys = new Set();
+    const outAll = [];
+    for (const iss of allIssues) {
+      if (!iss || typeof iss !== 'object' || Array.isArray(iss)) continue;
+      const id = resolveIssueIdentityUi(iss);
+      const key = id ? id.key : (Number.isInteger(Number(iss.number)) && Number(iss.number) > 0 ? `#${Number(iss.number)}` : '');
+      if (key) {
+        if (seenAllKeys.has(key)) continue;
+        seenAllKeys.add(key);
+      }
+      outAll.push(iss);
+    }
+
+    const outOpen = [];
+    for (const iss of openIssues) {
+      const subs = Array.isArray(iss.subIssues) ? iss.subIssues : [];
+      if (subs.length === 0) {
+        outOpen.push(iss);
+        continue;
+      }
+
+      const promoted = [];
+      const remaining = [];
+      for (const sub of subs) {
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+        const subClosed = String(sub.state || 'OPEN').toUpperCase() === 'CLOSED';
+        const hasWaveOrBundle = Boolean(resolveEffectiveIssueWave(sub) || resolveEffectiveIssueBundle(sub));
+        if (!subClosed && hasWaveOrBundle) {
+          promoted.push(sub);
+        } else {
+          remaining.push(sub);
+        }
+      }
+
+      if (promoted.length === 0) {
+        outOpen.push(iss);
+        continue;
+      }
+
+      const origTotal = subs.length;
+      const origCompleted = subs.filter((s) => String(s?.state || 'OPEN').toUpperCase() === 'CLOSED').length;
+      const origPct = origTotal > 0 ? Math.round((origCompleted / origTotal) * 100) : 0;
+      const preservedSummary = iss.subIssuesSummary || {
+        total: origTotal,
+        completed: origCompleted,
+        percent: origPct
+      };
+
+      outOpen.push({
+        ...iss,
+        subIssues: remaining,
+        subIssuesSummary: preservedSummary
+      });
+
+      const parentId = resolveIssueIdentityUi(iss);
+      const parentRef = {
+        number: parentId ? parentId.number : (Number(iss.number) || 0),
+        key: parentId ? parentId.key : `#${iss.number}`,
+        title: typeof iss.title === 'string' ? iss.title.trim() : '',
+        url: typeof iss.url === 'string' ? iss.url.trim() : ''
+      };
+
+      for (const sub of subs) {
+        if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+        const subId = resolveIssueIdentityUi(sub);
+        const subKey = subId ? subId.key : (Number.isInteger(Number(sub.number)) && Number(sub.number) > 0 ? `#${Number(sub.number)}` : '');
+        if (subKey && !seenAllKeys.has(subKey)) {
+          seenAllKeys.add(subKey);
+          outAll.push(sub);
+        }
+      }
+
+      for (const sub of promoted) {
+        const subId = resolveIssueIdentityUi(sub);
+        const subKey = subId ? subId.key : (Number.isInteger(Number(sub.number)) && Number(sub.number) > 0 ? `#${Number(sub.number)}` : '');
+        if (subKey && seenOpenKeys.has(subKey)) continue;
+        if (subKey) seenOpenKeys.add(subKey);
+        outOpen.push({
+          ...sub,
+          parentIssueNumber: sub.parentIssueNumber || parentRef.number,
+          promotedFromParent: parentRef
+        });
+      }
+    }
+
+    return { openIssues: outOpen, allIssues: outAll };
+  }
+
+  /**
    * Groups open top-level GitHub issues sharing a `bundle:<slug>` label into collapsible
    * bundle group entries while leaving unbundled open issues in place.
    *
@@ -5238,6 +5355,29 @@
       isPending: isUpdatingIssue
     });
     const typeAndLabelsHtml = renderIssueTypeAndLabels(issue, { hideBundlePill: Boolean(opts.insideBundle) });
+    let parentRefHtml = '';
+    if (issue.promotedFromParent && typeof issue.promotedFromParent === 'object') {
+      const p = issue.promotedFromParent;
+      const pKey = typeof p.key === 'string' && p.key.trim()
+        ? p.key.trim()
+        : (Number.isInteger(Number(p.number)) && Number(p.number) > 0 ? `#${Number(p.number)}` : '');
+      if (pKey) {
+        const pTitle = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : '';
+        const tooltip = pTitle ? `Sub-issue of ${pKey}: ${pTitle}` : `Sub-issue of ${pKey}`;
+        const repoBase = typeof opts.repoWebUrl === 'string' && /^https?:\/\//i.test(opts.repoWebUrl.trim())
+          ? opts.repoWebUrl.trim().replace(/\/+$/, '')
+          : '';
+        let pHref = '';
+        if (typeof p.url === 'string' && /^https?:\/\//i.test(p.url.trim())) {
+          pHref = p.url.trim();
+        } else if (repoBase && Number.isInteger(Number(p.number)) && Number(p.number) > 0 && pKey.startsWith('#')) {
+          pHref = `${repoBase}/issues/${Number(p.number)}`;
+        }
+        parentRefHtml = pHref
+          ? `<a class="inline-pill issue-label-pill issue-parent-pill" href="${escapeHtml(pHref)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(tooltip)}" data-issue-parent-ref="${escapeHtml(pKey)}" onclick="event.stopPropagation()">↳ ${escapeHtml(pKey)}</a>`
+          : `<span class="inline-pill issue-label-pill issue-parent-pill" title="${escapeHtml(tooltip)}" data-issue-parent-ref="${escapeHtml(pKey)}">↳ ${escapeHtml(pKey)}</span>`;
+      }
+    }
 
     const hasSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0;
     const isExpanded = opts.isExpanded !== undefined
@@ -5288,6 +5428,7 @@
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
           </div>
           <div class="roadmap-right">
+            ${parentRefHtml}
             ${typeAndLabelsHtml}
             ${subSummaryHtml}
             ${rightActionHtml}
@@ -5311,6 +5452,7 @@
             <span class="roadmap-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
           </div>
           <div class="roadmap-right">
+            ${parentRefHtml}
             ${typeAndLabelsHtml}
             ${subSummaryHtml}
             ${rightActionHtml}
@@ -5822,7 +5964,10 @@
             ? (issuesMeta.openCount + issuesMeta.closedCount)
             : topLevelIssues.length);
 
-      const bundledOpenEntries = groupOpenIssuesIntoBundles(rawOpenIssues, topLevelIssues);
+      const wavePromotion = issuesGroupBy === 'wave'
+        ? promoteActionableSubIssuesForWave(rawOpenIssues, topLevelIssues)
+        : { openIssues: rawOpenIssues, allIssues: topLevelIssues };
+      const bundledOpenEntries = groupOpenIssuesIntoBundles(wavePromotion.openIssues, wavePromotion.allIssues);
       const orderedOpenEntries = hasExplicitOrderBy
         ? sortIssueEntriesByOrder(bundledOpenEntries, issuesOrderBy)
         : (issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries);
@@ -6608,6 +6753,7 @@
     buildIssueModelPickerOptions,
     renderIssueModelPicker,
     sortIssuesByWave,
+    promoteActionableSubIssuesForWave,
     groupOpenIssuesIntoBundles,
     groupOpenIssuesByWave,
     ISSUE_VISUAL_STATUSES,
