@@ -2,7 +2,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { TOOLS } from './tool-schemas.mjs';
-import { getWorkspaceConfig, updateWorkspaceConfig } from '../core/initializers.mjs';
+import { getWorkspaceConfig, readPersistedIssueTracker, updateWorkspaceConfig } from '../core/initializers.mjs';
 import {
   attachSessionIssues,
   detachSessionIssues,
@@ -14,10 +14,20 @@ import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
 import {
   closeWorkspaceIssue,
   createWorkspaceIssue,
+  filterAndSummarizeWorkspaceIssues,
   listWorkspaceIssues,
+  parseIssueListOptions,
   reopenWorkspaceIssue,
   updateWorkspaceIssue
 } from '../core/issue-mutations.mjs';
+import {
+  closeLinearIssue,
+  createLinearIssue,
+  getWorkspaceLinearIssues,
+  refreshLinearIssuesInBackground,
+  reopenLinearIssue,
+  updateLinearIssue
+} from '../core/linear-issues.mjs';
 
 /**
  * Solony MCP service: dependency-free stdio JSON-RPC 2.0 server (newline-delimited) that exposes
@@ -48,10 +58,41 @@ function summarizeWorkspaceConfig(workspace) {
     description: workspace.description ?? '',
     enabled: workspace.enabled !== false,
     defaultBranchStrategy: workspace.defaultBranchStrategy || 'isolated_worktree',
+    issueTracker: workspace.issueTracker || 'github',
     milestoneSource: workspace.milestoneSource || 'auto',
     linear: workspace.linear ?? null,
     issueViews: Array.isArray(workspace.issueViews) ? workspace.issueViews : []
   };
+}
+
+function resolveWorkspaceIssueTrackerSafe(workspacePath) {
+  try {
+    const record = getWorkspaceConfig(workspacePath);
+    return {
+      canonicalRoot: record.canonicalRoot,
+      issueTracker: readPersistedIssueTracker(record.workspace?.issueTracker),
+      linear: record.workspace?.linear || null
+    };
+  } catch {
+    return { canonicalRoot: null, issueTracker: 'github', linear: null };
+  }
+}
+
+function buildLinearContextOptions(context, linearConfig) {
+  return {
+    linear: linearConfig,
+    ...(Array.isArray(context.availableModels) ? { availableModels: context.availableModels } : {}),
+    ...(typeof context.linearApiKey === 'string' && context.linearApiKey.trim() ? { apiKey: context.linearApiKey.trim() } : {}),
+    ...(typeof context.fetchImpl === 'function' ? { fetchImpl: context.fetchImpl } : {}),
+    ...(typeof context.linearEndpoint === 'string' && context.linearEndpoint.trim() ? { endpoint: context.linearEndpoint.trim() } : {})
+  };
+}
+
+function normalizeLinearIssueRef(rawIssueRef) {
+  if (typeof rawIssueRef !== 'string' || !rawIssueRef.trim()) {
+    throw new TypeError('CRITICAL: issueNumber must be a non-empty Linear issue key (e.g. "AXI-12") when issueTracker is "linear".');
+  }
+  return rawIssueRef.trim();
 }
 
 /**
@@ -125,7 +166,7 @@ export function executeToolCall(name, args, context = {}) {
     }
     case 'solony_update_workspace_config': {
       const patch = {};
-      for (const k of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy', 'milestoneSource']) {
+      for (const k of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy', 'milestoneSource', 'issueTracker']) {
         if (args[k] !== undefined) patch[k] = args[k];
       }
       const record = updateWorkspaceConfig(workspacePath, patch);
@@ -175,10 +216,48 @@ export function executeToolCall(name, args, context = {}) {
       for (const k of ['state', 'type', 'wave', 'bundle', 'priority', 'sortBy', 'forceRefresh']) {
         if (args[k] !== undefined) listOpts[k] = args[k];
       }
+      const trackerCtx = resolveWorkspaceIssueTrackerSafe(workspacePath);
+      if (trackerCtx.issueTracker === 'linear' && trackerCtx.canonicalRoot) {
+        const parsed = parseIssueListOptions(listOpts);
+        const linearOpts = buildLinearContextOptions(context, trackerCtx.linear);
+        return (async () => {
+          let snap = null;
+          if (args.forceRefresh === true) {
+            snap = await refreshLinearIssuesInBackground(trackerCtx.canonicalRoot, linearOpts);
+          } else {
+            snap = getWorkspaceLinearIssues(trackerCtx.canonicalRoot, linearOpts);
+            if (!snap && trackerCtx.linear) {
+              snap = await refreshLinearIssuesInBackground(trackerCtx.canonicalRoot, linearOpts);
+            }
+          }
+          const allIssues = Array.isArray(snap?.issues) ? snap.issues : [];
+          return filterAndSummarizeWorkspaceIssues(trackerCtx.canonicalRoot, allIssues, parsed);
+        })();
+      }
       if (context.execFn) listOpts.execFn = context.execFn;
       return listWorkspaceIssues(workspacePath, listOpts);
     }
     case 'solony_create_issue': {
+      const trackerCtx = resolveWorkspaceIssueTrackerSafe(workspacePath);
+      if (trackerCtx.issueTracker === 'linear' && trackerCtx.canonicalRoot) {
+        const linearOpts = buildLinearContextOptions(context, trackerCtx.linear);
+        const createParams = {
+          title: /** @type {string} */ (args.title),
+          modelTag: /** @type {string} */ (args.modelTag),
+          ...(args.body !== undefined && args.body !== null ? { description: /** @type {string} */ (args.body) } : {}),
+          ...(args.wave !== undefined && args.wave !== null ? { wave: /** @type {number|string} */ (args.wave) } : {}),
+          ...(args.bundle !== undefined && args.bundle !== null ? { bundle: /** @type {string} */ (args.bundle) } : {}),
+          ...(args.priority !== undefined && args.priority !== null ? { priority: /** @type {string} */ (args.priority) } : {}),
+          ...(args.labels !== undefined && args.labels !== null
+            ? {
+                labels: Array.isArray(args.labels)
+                  ? args.labels
+                  : String(args.labels).split(',').map((s) => s.trim()).filter(Boolean)
+              }
+            : {})
+        };
+        return createLinearIssue(trackerCtx.canonicalRoot, createParams, linearOpts);
+      }
       const createParams = {
         title: /** @type {string} */ (args.title),
         modelTag: /** @type {string} */ (args.modelTag),
@@ -193,6 +272,27 @@ export function executeToolCall(name, args, context = {}) {
       return createWorkspaceIssue(workspacePath, createParams);
     }
     case 'solony_update_issue': {
+      const trackerCtx = resolveWorkspaceIssueTrackerSafe(workspacePath);
+      if (trackerCtx.issueTracker === 'linear' && trackerCtx.canonicalRoot) {
+        const issueKey = normalizeLinearIssueRef(args.issueNumber);
+        const linearOpts = buildLinearContextOptions(context, trackerCtx.linear);
+        const normalizeOptLabels = (val) => (val === undefined || val === null
+          ? undefined
+          : (Array.isArray(val) ? val : String(val).split(',').map((s) => s.trim()).filter(Boolean)));
+        const addLabels = normalizeOptLabels(args.addLabels);
+        const removeLabels = normalizeOptLabels(args.removeLabels);
+        return updateLinearIssue(trackerCtx.canonicalRoot, {
+          issueKey,
+          ...(args.title !== undefined && args.title !== null ? { title: /** @type {string} */ (args.title) } : {}),
+          ...(args.body !== undefined && args.body !== null ? { description: /** @type {string} */ (args.body) } : {}),
+          ...(args.modelTag !== undefined ? { modelTag: /** @type {string|null} */ (args.modelTag) } : {}),
+          ...(args.wave !== undefined ? { wave: /** @type {number|string|null} */ (args.wave) } : {}),
+          ...(args.bundle !== undefined ? { bundle: /** @type {string|null} */ (args.bundle) } : {}),
+          ...(args.priority !== undefined ? { priority: /** @type {string|null} */ (args.priority) } : {}),
+          ...(addLabels !== undefined ? { addLabels } : {}),
+          ...(removeLabels !== undefined ? { removeLabels } : {})
+        }, linearOpts);
+      }
       const updateParams = {
         issueNumber: /** @type {number|string} */ (args.issueNumber),
         ...(args.title !== undefined ? { title: /** @type {string|null} */ (args.title) } : {}),
@@ -208,18 +308,38 @@ export function executeToolCall(name, args, context = {}) {
       };
       return updateWorkspaceIssue(workspacePath, updateParams);
     }
-    case 'solony_close_issue':
+    case 'solony_close_issue': {
+      const trackerCtx = resolveWorkspaceIssueTrackerSafe(workspacePath);
+      if (trackerCtx.issueTracker === 'linear' && trackerCtx.canonicalRoot) {
+        const issueKey = normalizeLinearIssueRef(args.issueNumber);
+        const linearOpts = buildLinearContextOptions(context, trackerCtx.linear);
+        return closeLinearIssue(trackerCtx.canonicalRoot, {
+          issueKey,
+          ...(typeof args.comment === 'string' && args.comment.trim() ? { comment: args.comment.trim() } : {})
+        }, linearOpts);
+      }
       return closeWorkspaceIssue(workspacePath, {
         issueNumber: /** @type {number|string} */ (args.issueNumber),
         ...(args.comment !== undefined ? { comment: /** @type {string|null} */ (args.comment) } : {}),
         ...(context.execFn ? { execFn: context.execFn } : {})
       });
-    case 'solony_reopen_issue':
+    }
+    case 'solony_reopen_issue': {
+      const trackerCtx = resolveWorkspaceIssueTrackerSafe(workspacePath);
+      if (trackerCtx.issueTracker === 'linear' && trackerCtx.canonicalRoot) {
+        const issueKey = normalizeLinearIssueRef(args.issueNumber);
+        const linearOpts = buildLinearContextOptions(context, trackerCtx.linear);
+        return reopenLinearIssue(trackerCtx.canonicalRoot, {
+          issueKey,
+          ...(typeof args.comment === 'string' && args.comment.trim() ? { comment: args.comment.trim() } : {})
+        }, linearOpts);
+      }
       return reopenWorkspaceIssue(workspacePath, {
         issueNumber: /** @type {number|string} */ (args.issueNumber),
         ...(args.comment !== undefined ? { comment: /** @type {string|null} */ (args.comment) } : {}),
         ...(context.execFn ? { execFn: context.execFn } : {})
       });
+    }
     default:
       throw new Error(`CRITICAL: Tool '${tool}' has no handler.`);
   }
@@ -257,6 +377,15 @@ export function handleMessage(msg, context = {}) {
     const args = params && typeof params === 'object' && params.arguments !== undefined ? params.arguments : {};
     try {
       const result = executeToolCall(/** @type {string} */ (name), /** @type {Record<string, unknown>} */ (args), context);
+      if (result && typeof (/** @type {Promise<unknown>} */ (result)).then === 'function') {
+        return (/** @type {Promise<unknown>} */ (result)).then(
+          (resolved) => ({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(resolved, null, 2) }] } }),
+          (err) => {
+            const message = err instanceof Error ? err.message : String(err);
+            return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: message }], isError: true } };
+          }
+        );
+      }
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] } };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -283,13 +412,20 @@ export function startStdioServer(input, output) {
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let response;
+    let responseOrPromise;
     try {
-      response = handleMessage(JSON.parse(trimmed));
+      responseOrPromise = handleMessage(JSON.parse(trimmed));
     } catch (err) {
-      response = { jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err instanceof Error ? err.message : String(err)}` } };
+      responseOrPromise = { jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err instanceof Error ? err.message : String(err)}` } };
     }
-    if (response) output.write(`${JSON.stringify(response)}\n`);
+    if (!responseOrPromise) return;
+    if (typeof (/** @type {Promise<unknown>} */ (responseOrPromise)).then === 'function') {
+      (/** @type {Promise<Record<string, unknown>|null>} */ (responseOrPromise)).then((resolved) => {
+        if (resolved) output.write(`${JSON.stringify(resolved)}\n`);
+      });
+    } else {
+      output.write(`${JSON.stringify(responseOrPromise)}\n`);
+    }
   });
   return rl;
 }

@@ -99,14 +99,11 @@ function persistIssuesSnapshot(canonicalRoot, issues) {
 }
 
 /**
- * Lists GitHub issues for the workspace via Solony's GitHub integration, optionally filtering
- * by state (`OPEN` | `CLOSED` | `ALL`), type (`bug` | `feature` | `task`), `wave`, or `bundle`,
- * and optionally sorting naturally by execution wave (`sortBy: "wave"`).
- * @param {string} workspacePath
- * @param {{ state?: 'OPEN'|'CLOSED'|'ALL', type?: 'bug'|'feature'|'task', wave?: number|string, bundle?: string, sortBy?: 'default'|'wave', forceRefresh?: boolean, execFn?: Function }} [options={}]
- * @returns {{ canonicalRoot: string, counts: { total: number, open: number, closed: number, bugs: number, features: number, tasks: number }, bundles: Array<Record<string, unknown>>, issues: Array<Record<string, unknown>> }}
+ * Validates and normalizes filter/sort options for workspace issue listing.
+ * @param {object} [options={}]
+ * @returns {{ filterState: string, filterType: string|null, filterWave: string|null, filterBundle: string|null, filterPriority: string|null, sortBy: 'default'|'wave', opts: object }}
  */
-export function listWorkspaceIssues(workspacePath, options = {}) {
+export function parseIssueListOptions(options = {}) {
   const opts = requirePlainObject(options, 'options');
   let filterState = 'ALL';
   if (opts.state !== undefined) {
@@ -182,16 +179,23 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
     throw new TypeError('CRITICAL: options.execFn must be a function when provided.');
   }
 
-  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
-  const fetchOpts = {
-    forceRefresh: Boolean(opts.forceRefresh),
-    ...(opts.execFn ? { execFn: /** @type {Function} */ (opts.execFn) } : {})
-  };
-  const allIssues = fetchGitHubIssues(canonicalRoot, fetchOpts);
-  if (opts.forceRefresh === true) {
-    persistIssuesSnapshot(canonicalRoot, allIssues);
-  }
+  return { filterState, filterType, filterWave, filterBundle, filterPriority, sortBy, opts };
+}
 
+/**
+ * Applies validated issue filters, wave sorting, and bundle summaries to a normalized issue array.
+ * @param {string} canonicalRoot
+ * @param {Array<Record<string, unknown>>} allIssues
+ * @param {{ filterState: string, filterType: string|null, filterWave: string|null, filterBundle: string|null, filterPriority: string|null, sortBy: 'default'|'wave' }} parsed
+ */
+export function filterAndSummarizeWorkspaceIssues(canonicalRoot, allIssues, parsed) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!Array.isArray(allIssues)) {
+    throw new TypeError('CRITICAL: allIssues must be an Array.');
+  }
+  const { filterState, filterType, filterWave, filterBundle, filterPriority, sortBy } = parsed;
   const counts = {
     total: allIssues.length,
     open: allIssues.filter((i) => i.state === 'OPEN').length,
@@ -222,6 +226,31 @@ export function listWorkspaceIssues(workspacePath, options = {}) {
 
   const bundles = summarizeIssueBundles(filtered);
   return { canonicalRoot, counts, bundles, issues: filtered };
+}
+
+/**
+ * Lists GitHub issues for the workspace via Solony's GitHub integration, optionally filtering
+ * by state (`OPEN` | `CLOSED` | `ALL`), type (`bug` | `feature` | `task`), `wave`, or `bundle`,
+ * and optionally sorting naturally by execution wave (`sortBy: "wave"`).
+ * @param {string} workspacePath
+ * @param {{ state?: 'OPEN'|'CLOSED'|'ALL', type?: 'bug'|'feature'|'task', wave?: number|string, bundle?: string, sortBy?: 'default'|'wave', forceRefresh?: boolean, execFn?: Function }} [options={}]
+ * @returns {{ canonicalRoot: string, counts: { total: number, open: number, closed: number, bugs: number, features: number, tasks: number }, bundles: Array<Record<string, unknown>>, issues: Array<Record<string, unknown>> }}
+ */
+export function listWorkspaceIssues(workspacePath, options = {}) {
+  const parsed = parseIssueListOptions(options);
+  const { opts } = parsed;
+
+  const { canonicalRoot } = getWorkspaceConfig(workspacePath);
+  const fetchOpts = {
+    forceRefresh: Boolean(opts.forceRefresh),
+    ...(opts.execFn ? { execFn: /** @type {Function} */ (opts.execFn) } : {})
+  };
+  const allIssues = fetchGitHubIssues(canonicalRoot, fetchOpts);
+  if (opts.forceRefresh === true) {
+    persistIssuesSnapshot(canonicalRoot, allIssues);
+  }
+
+  return filterAndSummarizeWorkspaceIssues(canonicalRoot, allIssues, parsed);
 }
 
 const ISSUE_MODEL_LABEL_COLOR = '5319e7';

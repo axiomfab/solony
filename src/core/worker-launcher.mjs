@@ -219,8 +219,14 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
   let inferredBundle = null;
   const bundledIssueSummaries = [];
   if (resolvedIssues.length > 0) {
-    const issuesFile = join(root, '.solony', 'issues.json');
-    const localIssues = existsSync(issuesFile) ? readJsonSafe(issuesFile, null) : null;
+    const wsCfg = readJsonSafe(join(root, '.solony', 'workspace.json'), null);
+    const isLinearTracker = typeof wsCfg?.issueTracker === 'string' && wsCfg.issueTracker.trim().toLowerCase() === 'linear';
+    const linearSnapFile = join(root, '.solony', 'linear-issues.json');
+    const ghIssuesFile = join(root, '.solony', 'issues.json');
+    const linearSnap = isLinearTracker && existsSync(linearSnapFile) ? readJsonSafe(linearSnapFile, null) : null;
+    const localIssues = isLinearTracker
+      ? (Array.isArray(linearSnap?.issues) ? linearSnap.issues : null)
+      : (existsSync(ghIssuesFile) ? readJsonSafe(ghIssuesFile, null) : null);
     if (Array.isArray(localIssues)) {
       const byKey = new Map();
       const indexIssue = (raw) => {

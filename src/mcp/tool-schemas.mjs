@@ -19,7 +19,7 @@ const TARGET_PROPERTIES = Object.freeze({
 });
 
 const SINGLE_ISSUE_PROPERTY = Object.freeze({
-  description: 'Single GitHub issue reference: a positive integer (56) or a "#56" string.',
+  description: 'Single issue reference: a GitHub positive integer (56) or "#56" string, or a Linear issue key ("AXI-12").',
   anyOf: [
     { type: 'integer', minimum: 1 },
     { type: 'string' }
@@ -27,7 +27,7 @@ const SINGLE_ISSUE_PROPERTY = Object.freeze({
 });
 
 const ISSUES_PROPERTY = Object.freeze({
-  description: 'GitHub issue reference(s): a positive integer (8), a "#8" string, a comma-separated string ("#8, #9"), or an array of them.',
+  description: 'Issue reference(s): a GitHub positive integer (8) or "#8" string, a Linear issue key ("AXI-12"), a comma-separated string ("#8, #9" or "AXI-12, AXI-13"), or an array of them.',
   anyOf: [
     { type: 'integer', minimum: 1 },
     { type: 'string' },
@@ -39,7 +39,7 @@ const ISSUES_PROPERTY = Object.freeze({
 export const TOOLS = Object.freeze([
   {
     name: 'solony_get_workspace_config',
-    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, optional Linear binding { team, project, githubSync }, and optional custom issueViews).',
+    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, issueTracker "github"|"linear", optional Linear binding { team, project, githubSync }, and optional custom issueViews).',
     inputSchema: {
       type: 'object',
       properties: { ...WORKSPACE_PROPERTY },
@@ -49,7 +49,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_workspace_config',
-    description: 'Update Solony workspace metadata (name, description, enabled), optional Linear project binding ({ team, project, githubSync }, or null to unbind), and/or custom Saved Views (issueViews, or null to clear) in .solony/workspace.json.',
+    description: 'Update Solony workspace metadata (name, description, enabled), issueTracker ("github"|"linear"), optional Linear project binding ({ team, project, githubSync }, or null to unbind), and/or custom Saved Views (issueViews, or null to clear) in .solony/workspace.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,6 +61,11 @@ export const TOOLS = Object.freeze([
           type: ['string', 'null'],
           enum: ['isolated_worktree', 'current_branch', null],
           description: 'Default branch & worktree strategy for new worker launches ("isolated_worktree" or "current_branch", or null to reset to "isolated_worktree").'
+        },
+        issueTracker: {
+          type: ['string', 'null'],
+          enum: ['github', 'linear', null],
+          description: 'Active issue tracker backend for this workspace ("github" or "linear", or null to reset to "github").'
         },
         milestoneSource: {
           type: ['string', 'null'],
@@ -195,7 +200,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_create_issue',
-    description: 'Create a new GitHub issue via gh with a required, validated model:<tag> label (plus optional P0-P4, wave:<INTEGER>, and bundle:<slug> labels, auto-creating missing labels in GitHub) and immediately refresh .solony/issues.json.',
+    description: 'Create a new issue in the active workspace tracker (GitHub via gh or Linear via GraphQL) with a required, validated model:<tag> label (plus optional P0-P4, wave:<INTEGER>, and bundle:<slug> labels) and immediately refresh the local cache.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -230,7 +235,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_issue',
-    description: 'Update an existing GitHub issue via gh (title, body, labels, modelTag, wave, bundle, and/or priority). Validates modelTag/wave/bundle/priority, auto-creates missing labels in GitHub, and swaps or clears (null) old model:*, wave:*, bundle:*, and P0-P4 labels so at most one of each remains.',
+    description: 'Update an existing issue in the active workspace tracker (GitHub #N or Linear AXI-N): title, body, labels, modelTag, wave, bundle, and/or priority.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -271,13 +276,13 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_close_issue',
-    description: 'Close a GitHub issue via gh (with optional closing comment) and immediately refresh .solony/issues.json so the Solony UI updates.',
+    description: 'Close an issue in the active workspace tracker (GitHub #N or Linear AXI-N) with an optional closing comment and immediately refresh the local cache.',
     inputSchema: {
       type: 'object',
       properties: {
         ...WORKSPACE_PROPERTY,
         issueNumber: SINGLE_ISSUE_PROPERTY,
-        comment: { type: ['string', 'null'], description: 'Optional closing comment passed to gh issue close --comment.' }
+        comment: { type: ['string', 'null'], description: 'Optional closing comment.' }
       },
       required: ['workspacePath', 'issueNumber'],
       additionalProperties: false
@@ -285,13 +290,13 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_reopen_issue',
-    description: 'Reopen a closed GitHub issue via gh (with optional comment) and immediately refresh .solony/issues.json so the Solony UI updates.',
+    description: 'Reopen a closed issue in the active workspace tracker (GitHub #N or Linear AXI-N) with an optional comment and immediately refresh the local cache.',
     inputSchema: {
       type: 'object',
       properties: {
         ...WORKSPACE_PROPERTY,
         issueNumber: SINGLE_ISSUE_PROPERTY,
-        comment: { type: ['string', 'null'], description: 'Optional comment passed to gh issue reopen --comment.' }
+        comment: { type: ['string', 'null'], description: 'Optional comment.' }
       },
       required: ['workspacePath', 'issueNumber'],
       additionalProperties: false

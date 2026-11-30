@@ -5,15 +5,16 @@ description: Manage Solony Workspaces, Programs, GitHub Issues, Linear bindings,
 
 # Solony Manager Skill
 
-Solony separates enduring **Workspaces** (`.solony/workspace.json`) from fluid **Projects** (`SCRATCH` -> `ATOMIC`), running an **Issues-only workflow** backed by GitHub Issues (with roadmaps and milestones maintained externally in Linear when needed). Both the **Sidecar UI** and you (the **Chat Agent**) read and write the exact same JSON files inside `<canonical-root>/.solony/`.
+Solony separates enduring **Workspaces** (`.solony/workspace.json`) from fluid **Projects** (`SCRATCH` -> `ATOMIC`), running an **Issues-only workflow** backed by the workspace's configured `issueTracker` (**GitHub Issues** by default, or **Linear**). Both the **Sidecar UI** and you (the **Chat Agent**) read and write the exact same JSON files inside `<canonical-root>/.solony/`.
 
 ## 1. File Locations (`<canonical-root>/.solony/`)
 
 Always resolve the canonical Git root via `git rev-parse --path-format=absolute --git-common-dir` (stripping trailing `/.git`) so linked worktrees share state cleanly.
 
 1. **Workspace Config (`<canonical-root>/.solony/workspace.json`)**:
-   - Stores `workspaceId`, `name`, `enabled`, `description`, and optional `linear` binding (`{ team, project, githubSync }`).
-   - Optional `linear` binding associates the workspace with a Linear team/project (where roadmaps and milestones live) and records whether two-way Linear ↔ GitHub sync is active (e.g. `{ "team": "ENG", "project": "Solony", "githubSync": true }`).
+   - Stores `workspaceId`, `name`, `enabled`, `description`, `issueTracker` (`"github"` | `"linear"`, default `"github"`), and `linear` binding (`{ team, project, githubSync }`).
+   - When `issueTracker` is `"linear"`, `linear.team` / `linear.project` scopes all board, sidecar, and MCP issue operations directly to Linear (with alphanumeric keys like `AXI-12`).
+   - When `issueTracker` is `"github"`, an optional `linear` binding can still associate the workspace with a Linear team/project for milestone grouping.
 2. **Sessions & Atomic Projects (`<canonical-root>/.solony/sessions/<conversationId>.json`)**:
    - Gitignored via `.git/info/exclude` (`.solony/sessions/`).
    - Starts as thin `"tier": "SCRATCH"`.
@@ -44,14 +45,14 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 
 | Tool | Extra arguments | Effect |
 |---|---|---|
-| `solony_get_workspace_config` | – | Read workspace metadata (`workspaceId`, `name`, `description`, `enabled`) and optional Linear project binding (`linear: { team, project, githubSync }`). |
-| `solony_update_workspace_config` | `name?`, `description?`, `enabled?`, `linear?` (`{ team?, project?, githubSync? }` or `null`) | Update workspace metadata and/or bind/unbind a Linear project in `.solony/workspace.json`. |
+| `solony_get_workspace_config` | – | Read workspace metadata (`workspaceId`, `name`, `description`, `enabled`, `issueTracker`) and Linear project binding (`linear: { team, project, githubSync }`). |
+| `solony_update_workspace_config` | `name?`, `description?`, `enabled?`, `issueTracker?` (`"github"`/`"linear"`), `linear?` (`{ team?, project?, githubSync? }` or `null`) | Update workspace metadata, switch `issueTracker`, and/or bind/unbind a Linear project in `.solony/workspace.json`. |
 | `solony_get_available_models` | `refresh?` (`boolean`), `workspacePath?` | List discovered Antigravity models, `activeModelId`, and canonical `model:<tag>` aliases. |
-| `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `wave?`, `bundle?`, `priority?` (`P0`–`P4`), `sortBy?` (`default`/`wave`), `forceRefresh?` | List workspace GitHub issues and bundle summaries, optionally filtered/sorted by wave, bundle, or priority. |
-| `solony_create_issue` | `title`, `modelTag`, `body?`, `wave?` (`1`, `2`), `bundle?` (`"when-ui"`), `priority?` (`"P0"`–`"P4"`), `labels?` | Create a GitHub issue with validated `model:<tag>` (and optional `P0`–`P4`, `wave:<INTEGER>`, `bundle:<slug>`) labels, auto-creating missing labels and refreshing `.solony/issues.json`. |
-| `solony_update_issue` | `issueNumber`, `title?`, `body?`, `modelTag?`, `wave?` (`1`/`null`), `bundle?` (`"when-ui"`/`null`), `priority?` (`"P0"`–`"P4"`/`null`), `addLabels?`, `removeLabels?` | Update a GitHub issue and swap/clear outdated `model:*`, `wave:*`, `bundle:*`, and `P0`–`P4` priority labels atomically. |
-| `solony_close_issue` | `issueNumber`, `comment?` | Close a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
-| `solony_reopen_issue` | `issueNumber`, `comment?` | Reopen a GitHub issue via `gh` and immediately refresh `.solony/issues.json`. |
+| `solony_list_issues` | `state?` (`OPEN`/`CLOSED`/`ALL`), `type?` (`bug`/`feature`/`task`), `wave?`, `bundle?`, `priority?` (`P0`–`P4`), `sortBy?` (`default`/`wave`), `forceRefresh?` | List workspace issues from the active tracker (`github` or `linear`) and bundle summaries, optionally filtered/sorted by wave, bundle, or priority. |
+| `solony_create_issue` | `title`, `modelTag`, `body?`, `wave?` (`1`, `2`), `bundle?` (`"when-ui"`), `priority?` (`"P0"`–`"P4"`), `labels?` | Create an issue in the active tracker (`github` or `linear`) with validated `model:<tag>` (and optional `P0`–`P4`, `wave:<INTEGER>`, `bundle:<slug>`) labels, auto-creating missing labels and refreshing the local cache. |
+| `solony_update_issue` | `issueNumber` (`#N` or `"AXI-12"`), `title?`, `body?`, `modelTag?`, `wave?` (`1`/`null`), `bundle?` (`"when-ui"`/`null`), `priority?` (`"P0"`–`"P4"`/`null`), `addLabels?`, `removeLabels?` | Update an issue in the active tracker and swap/clear outdated `model:*`, `wave:*`, `bundle:*`, and `P0`–`P4` priority labels atomically. |
+| `solony_close_issue` | `issueNumber` (`#N` or `"AXI-12"`), `comment?` | Close an issue in the active tracker and immediately refresh the local cache. |
+| `solony_reopen_issue` | `issueNumber` (`#N` or `"AXI-12"`), `comment?` | Reopen an issue in the active tracker and immediately refresh the local cache. |
 
 ### Issue Creation, Priority (`P0`–`P4`), Model Labeling, Waves & Bundling Rules
 
@@ -66,21 +67,16 @@ Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** a
 4. **Execution Waves (`wave:<INTEGER>`) & `P3`/`P4` Exclusion:** Pass `wave` (`1`, `2`, ...) to `solony_create_issue` / `solony_update_issue` (or `null` to clear) to order independent vs. dependent issues into execution waves. **Ignore `P3` and `P4` issues by default when organizing issues into `wave:<N>` labels** — do not assign `wave:<N>` to `P3`/`P4` issues unless the user explicitly asks to include `P3`/`P4` issues or names specific issue numbers. Query `solony_list_issues` with `wave` or `sortBy: "wave"` when dispatching workers wave-by-wave.
 5. **Issue Bundling (`bundle:<slug>`):** When multiple peer issues touch overlapping files or belong in one cohesive worker pass, attach a shared `bundle:<slug>` label (e.g. `bundle: "when-ui"`) via `solony_create_issue` / `solony_update_issue` instead of creating synthetic umbrella issues (reserve GitHub sub-issues for multi-worker Epic decomposition). In the Solony `Issues` tab, open issues sharing `bundle:<slug>` group under one bundle row whose `+` button launches a single worker addressing and closing all bundled issues together.
 
-### Linear + GitHub Two-Way Sync: Roadmaps, Milestones & Duplicate-Free Issue Creation
+### Active Issue Tracker Workflow (`github` vs. `linear`)
 
-Roadmaps and milestones are maintained externally in **Linear** when needed. Before creating issues in a workspace that uses Linear, check whether a Linear binding with GitHub sync is configured via `solony_get_workspace_config` (or the `Linear Binding` line in the `SessionStart` workspace context). When `linear.githubSync` is `true`, **never** create a GitHub issue via `solony_create_issue` and then call Linear `save_issue` without an `id` — Linear's two-way sync already auto-creates a Linear issue from the GitHub issue, so a second `save_issue` creates a duplicate Linear issue and a second synced GitHub issue.
-
-Use one of these two duplicate-free workflows instead:
-
-1. **Option A (Linear-first — Recommended when assigning a Linear project and/or milestone):**
-   - Resolve the appropriate `model:<tag>` label (validated via `solony_get_available_models`).
-   - Create the issue via Linear `save_issue` with `team`, `project` (from `workspace.linear`), `milestone` (if applicable), and `labels` (including `model:<tag>`).
-   - Let Linear's two-way GitHub sync auto-create the linked GitHub issue.
-   - Call `solony_list_issues(workspacePath, forceRefresh: true)` to refresh `.solony/issues.json` and retrieve the synced GitHub `#N` number.
-2. **Option B (GitHub-first):**
-   - Create the GitHub issue via `solony_create_issue` (with `modelTag`).
-   - Do **not** call Linear `save_issue` without an `id` afterward.
-   - Instead, look up the auto-synced Linear issue (e.g., via Linear `list_issues` matching the title or GitHub issue number) and call Linear `save_issue` **with that existing `id`** to attach `project` and `milestone`.
+Always check `issueTracker` via `solony_get_workspace_config` before referencing issue keys:
+1. **Linear-native Workspaces (`issueTracker: "linear"`):**
+   - Use `solony_list_issues`, `solony_create_issue`, `solony_update_issue`, `solony_close_issue`, and `solony_reopen_issue` directly — they route natively to Linear via `linear-issues.mjs` and refresh `.solony/linear-issues.json`.
+   - Pass Linear issue keys (e.g. `"AXI-12"`) to `issueNumber` and `solony_attach_issue` / `solony_detach_issue`.
+   - No GitHub duplicate-prevention workaround is needed because GitHub Issues is not used as the tracker.
+2. **GitHub Workspaces (`issueTracker: "github"`, Default):**
+   - Issues use `#N` references and `.solony/issues.json`.
+   - If an optional `linear` binding with `githubSync: true` is also configured for hybrid milestone tracking, avoid creating duplicate issues by either creating Linear-first and running `solony_list_issues(..., forceRefresh: true)` or creating via `solony_create_issue` and updating the auto-synced Linear issue by its existing `id`.
 
 ## 3. Common Chat Operations (Manual Fallback)
 

@@ -2524,6 +2524,11 @@
     const milestoneSource = (rawMilestoneSource === 'linear' || rawMilestoneSource === 'github')
       ? rawMilestoneSource
       : 'auto';
+    const rawIssueTracker = typeof workspace.issueTracker === 'string'
+      ? workspace.issueTracker.trim().toLowerCase()
+      : 'github';
+    const issueTracker = rawIssueTracker === 'linear' ? 'linear' : 'github';
+    const isLinearTracker = issueTracker === 'linear';
 
     const creds = (options && options.linearCredentials && typeof options.linearCredentials === 'object')
       ? options.linearCredentials
@@ -2585,6 +2590,22 @@
       <div id="panel-settings-integrations" class="settings-tab-panel${isIntegrationsTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-integrations"${isIntegrationsTab ? '' : ' hidden'}>
         <div class="modal-section">
           <div class="modal-section-header">
+            <span class="modal-section-title">Issue Tracker</span>
+          </div>
+          <div class="form-group" style="min-width:0;margin-bottom:4px">
+            <label for="inp-ws-issue-tracker">Active Issue Tracker</label>
+            <select id="inp-ws-issue-tracker">
+              <option value="github"${issueTracker === 'github' ? ' selected' : ''}>GitHub Issues (Default)</option>
+              <option value="linear"${issueTracker === 'linear' ? ' selected' : ''}>Linear</option>
+            </select>
+            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+              Selects whether the Issues tab, worker launch, and MCP issue tools use GitHub Issues or Linear.
+            </div>
+            ${isLinearTracker && (!hasApiKey || (!teamVal && !projectVal)) ? `<div id="ws-linear-tracker-hint" class="modal-wip-note" style="margin-top:6px">Linear tracker is active: ${!hasApiKey ? 'configure a Linear API Key below and ' : ''}bind a Linear Team or Project to load issues.</div>` : ''}
+          </div>
+        </div>
+        <div class="modal-section" style="margin-top:12px">
+          <div class="modal-section-header">
             <span class="modal-section-title">Plugin-Wide Credentials</span>
           </div>
           <div class="form-group" style="min-width:0;margin-bottom:8px">
@@ -2601,24 +2622,26 @@
         </div>
         <div class="modal-section" style="margin-top:12px">
           <div class="modal-section-header">
-            <span class="modal-section-title">Workspace Linear Binding (Optional)</span>
-            <span class="badge badge-wip" title="Work in Progress">WIP</span>
+            <span class="modal-section-title" id="ws-linear-binding-title">${isLinearTracker ? 'Linear Workspace Binding' : 'Workspace Linear Binding (Optional)'}</span>
+            ${isLinearTracker ? '' : '<span class="badge badge-wip" title="Work in Progress">WIP</span>'}
           </div>
-          <div class="modal-wip-note">
+          ${isLinearTracker ? '' : `<div class="modal-wip-note" id="ws-linear-hybrid-wip-note">
             Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
-          </div>
+          </div>`}
           <div id="ws-linear-binding-fields">
             ${linearFieldsHtml}
           </div>
-          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
-            <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
-            <span>Two-way Linear ↔ GitHub issue sync is active</span>
-          </label>
-          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-            Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
+          <div id="ws-linear-hybrid-sync-group" class="${isLinearTracker ? 'hidden' : ''}">
+            <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
+              <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
+              <span>Two-way Linear ↔ GitHub issue sync is active</span>
+            </label>
+            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+              Persisted to <code>.solony/workspace.json</code>. Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
+            </div>
           </div>
         </div>
-        <div class="modal-section" style="margin-top:12px">
+        <div id="ws-milestone-source-section" class="modal-section${isLinearTracker ? ' hidden' : ''}" style="margin-top:12px">
           <div class="modal-section-header">
             <span class="modal-section-title">Issues Milestone Source</span>
           </div>
@@ -2736,6 +2759,7 @@
       const projectEl = doc.getElementById('inp-ws-linear-project');
       const syncEl = doc.getElementById('inp-ws-linear-sync');
       const milestoneSourceEl = doc.getElementById('inp-ws-milestone-source');
+      const issueTrackerEl = doc.getElementById('inp-ws-issue-tracker');
       const errEl = doc.getElementById('ws-settings-error');
 
       const name = nameEl && typeof nameEl.value === 'string' ? nameEl.value.trim() : '';
@@ -2752,6 +2776,10 @@
         ? milestoneSourceEl.value.trim().toLowerCase()
         : 'auto';
       const milestoneSource = (rawMsSource === 'linear' || rawMsSource === 'github') ? rawMsSource : 'auto';
+      const rawIssueTracker = issueTrackerEl && typeof issueTrackerEl.value === 'string'
+        ? issueTrackerEl.value.trim().toLowerCase()
+        : 'github';
+      const issueTracker = rawIssueTracker === 'linear' ? 'linear' : 'github';
 
       if (!name) {
         setWorkspaceSettingsTab(doc, 'workspace');
@@ -2771,6 +2799,7 @@
         description,
         defaultBranchStrategy,
         milestoneSource,
+        issueTracker,
         linear,
         ...(clearLinearApiKey ? { clearLinearApiKey: true } : (linearApiKey ? { linearApiKey } : {}))
       };
@@ -2798,6 +2827,25 @@
     const tabIntegrationsEl = doc.getElementById('tab-settings-integrations');
     if (tabIntegrationsEl) {
       tabIntegrationsEl.onclick = () => setWorkspaceSettingsTab(doc, 'integrations');
+    }
+    const issueTrackerEl = doc.getElementById('inp-ws-issue-tracker');
+    if (issueTrackerEl) {
+      issueTrackerEl.onchange = () => {
+        const isLin = typeof issueTrackerEl.value === 'string' && issueTrackerEl.value.trim().toLowerCase() === 'linear';
+        const toggleHidden = (id, hide) => {
+          const el = doc.getElementById(id);
+          if (el && el.classList && typeof el.classList.toggle === 'function') {
+            el.classList.toggle('hidden', hide);
+          }
+        };
+        toggleHidden('ws-linear-hybrid-sync-group', isLin);
+        toggleHidden('ws-milestone-source-section', isLin);
+        toggleHidden('ws-linear-hybrid-wip-note', isLin);
+        const bindingTitleEl = doc.getElementById('ws-linear-binding-title');
+        if (bindingTitleEl) {
+          bindingTitleEl.textContent = isLin ? 'Linear Workspace Binding' : 'Workspace Linear Binding (Optional)';
+        }
+      };
     }
 
     const wireLinearTeamChangeHandler = () => {

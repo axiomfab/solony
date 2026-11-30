@@ -5,6 +5,7 @@ import { normalizePath, readCurrentBranchFast, resolveCanonicalRootFast } from '
 import { cleanPromptText } from './brain-inspector.mjs';
 import {
   readPersistedDefaultBranchStrategy,
+  readPersistedIssueTracker,
   readPersistedIssueViews,
   readPersistedMilestoneSource,
   resolveEffectiveMilestoneSource
@@ -35,6 +36,7 @@ import {
   enrichIssuesWithMilestones,
   getWorkspaceLinearMilestones
 } from './linear-milestones.mjs';
+import { getWorkspaceLinearIssues } from './linear-issues.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -480,6 +482,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
   cleanWorkspace.defaultBranchStrategy = readPersistedDefaultBranchStrategy(cleanWorkspace.defaultBranchStrategy);
   cleanWorkspace.milestoneSource = readPersistedMilestoneSource(cleanWorkspace.milestoneSource);
+  cleanWorkspace.issueTracker = readPersistedIssueTracker(cleanWorkspace.issueTracker);
   const normalizedIssueViews = readPersistedIssueViews(cleanWorkspace.issueViews);
   if (normalizedIssueViews.length > 0) {
     cleanWorkspace.issueViews = normalizedIssueViews;
@@ -605,42 +608,78 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     (s) => s.tier === 'SCRATCH' || s.tier === 'SCRATCH_LOCKED'
   ), { customOrderMap: scratchOrderMap });
 
-  if (onProgress) {
-    onProgress({ phase: 'issues', label: 'Loading GitHub issues…', detail: cleanWorkspace.name || basename(root) });
-  }
   let remoteInfo = null;
   try { remoteInfo = getRepoRemoteInfo(root); } catch { /* optional remote */ }
-  const issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
-  const rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
-  const issuesMeta = getGitHubIssuesMeta(root);
-  const issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
 
-  const effectiveMilestoneSource = resolveEffectiveMilestoneSource(
-    cleanWorkspace.milestoneSource,
-    cleanWorkspace.linear || null
-  );
-  let linearSnapshot = null;
-  if (effectiveMilestoneSource === 'linear') {
-    try {
-      linearSnapshot = getWorkspaceLinearMilestones(root, {
-        linear: cleanWorkspace.linear || null,
-        remoteInfo,
-        nonBlocking: hydration === 'background'
-      });
-    } catch {
-      // Graceful degradation when Linear milestones are unavailable
+  let rawIssues = [];
+  let issuesMeta = null;
+  let issuesVersion = null;
+  let issuesCold = false;
+  let effectiveMilestoneSource = 'github';
+  let milestoneEnrichedIssues = [];
+  let linearMilestonesMeta = null;
+
+  if (cleanWorkspace.issueTracker === 'linear') {
+    if (onProgress) {
+      onProgress({ phase: 'issues', label: 'Loading Linear issues…', detail: cleanWorkspace.name || basename(root) });
     }
-  }
-  const milestoneEnrichedIssues = effectiveMilestoneSource === 'linear'
-    ? enrichIssuesWithMilestones(rawIssues, linearSnapshot, { stripGitHubMilestones: true })
-    : rawIssues;
-  const linearMilestonesMeta = (effectiveMilestoneSource === 'linear' && linearSnapshot)
-    ? {
-        project: linearSnapshot.project || null,
-        milestones: Array.isArray(linearSnapshot.milestones) ? linearSnapshot.milestones : [],
-        fetchedAt: linearSnapshot.fetchedAt || null
+    let linearIssuesSnapshot = null;
+    try {
+      linearIssuesSnapshot = getWorkspaceLinearIssues(root, { linear: cleanWorkspace.linear || null });
+    } catch {
+      // Graceful degradation when Linear issues are unavailable
+    }
+    rawIssues = Array.isArray(linearIssuesSnapshot?.issues) ? linearIssuesSnapshot.issues : [];
+    issuesMeta = linearIssuesSnapshot?.meta || null;
+    issuesVersion = linearIssuesSnapshot?.version || computeIssuesVersion(rawIssues, issuesMeta);
+    issuesCold = hydration === 'background' && !linearIssuesSnapshot && Boolean(
+      cleanWorkspace.linear && (cleanWorkspace.linear.team || cleanWorkspace.linear.project)
+    );
+    effectiveMilestoneSource = 'linear';
+    milestoneEnrichedIssues = rawIssues;
+    if (linearIssuesSnapshot) {
+      linearMilestonesMeta = {
+        project: linearIssuesSnapshot.project || null,
+        milestones: Array.isArray(linearIssuesSnapshot.milestones) ? linearIssuesSnapshot.milestones : [],
+        fetchedAt: linearIssuesSnapshot.fetchedAt || null
+      };
+    }
+  } else {
+    if (onProgress) {
+      onProgress({ phase: 'issues', label: 'Loading GitHub issues…', detail: cleanWorkspace.name || basename(root) });
+    }
+    issuesCold = hydration === 'background' && !hasCachedGitHubIssues(root);
+    rawIssues = fetchGitHubIssues(root, { remoteInfo, nonBlocking: hydration === 'background' });
+    issuesMeta = getGitHubIssuesMeta(root);
+    issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
+
+    effectiveMilestoneSource = resolveEffectiveMilestoneSource(
+      cleanWorkspace.milestoneSource,
+      cleanWorkspace.linear || null
+    );
+    let linearSnapshot = null;
+    if (effectiveMilestoneSource === 'linear') {
+      try {
+        linearSnapshot = getWorkspaceLinearMilestones(root, {
+          linear: cleanWorkspace.linear || null,
+          remoteInfo,
+          nonBlocking: hydration === 'background'
+        });
+      } catch {
+        // Graceful degradation when Linear milestones are unavailable
       }
-    : null;
+    }
+    milestoneEnrichedIssues = effectiveMilestoneSource === 'linear'
+      ? enrichIssuesWithMilestones(rawIssues, linearSnapshot, { stripGitHubMilestones: true })
+      : rawIssues;
+    linearMilestonesMeta = (effectiveMilestoneSource === 'linear' && linearSnapshot)
+      ? {
+          project: linearSnapshot.project || null,
+          milestones: Array.isArray(linearSnapshot.milestones) ? linearSnapshot.milestones : [],
+          fetchedAt: linearSnapshot.fetchedAt || null
+        }
+      : null;
+  }
 
   let workspaceIssuesPayload;
   if (issuesMode === 'summary') {
