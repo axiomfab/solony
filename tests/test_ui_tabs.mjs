@@ -8318,6 +8318,93 @@ test('enrichIssueForUiIfNeeded & Issues tab (#191): Linear issue AXI-30 links ac
   assert.equal(mode, 'plan');
 });
 
+test('Progressive issue label chip collapse via CSS container queries (#192) - Happy Path & Failure Paths', () => {
+  const { renderIssueTypeAndLabels, renderIssueRow } = globalThis.SolonyCards;
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const stylesCss = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+
+  // 1. Happy path: 3 display labels emit primary + 2 secondary chips, medium +2 pill, and narrow tag-count pill
+  const threeLabelsHtml = renderIssueTypeAndLabels({
+    number: 192,
+    state: 'OPEN',
+    type: 'feature',
+    labels: ['enhancement', 'case-study', 'writing', 'research', 'model:hydrogen', 'P2']
+  });
+  assert.match(threeLabelsHtml, /class="issue-label-group" data-label-count="3"/);
+  assert.match(threeLabelsHtml, /class="inline-pill issue-label-pill issue-label-chip is-primary"[^>]*>case-study<\/span>/);
+  assert.match(threeLabelsHtml, /class="inline-pill issue-label-pill issue-label-chip is-secondary"[^>]*>writing<\/span>/);
+  assert.match(threeLabelsHtml, /class="inline-pill issue-label-pill issue-label-chip is-secondary"[^>]*>research<\/span>/);
+  assert.doesNotMatch(threeLabelsHtml, /issue-label-overflow-wide/);
+  assert.match(
+    threeLabelsHtml,
+    /class="inline-pill issue-label-pill issue-label-overflow-medium"[^>]*title="Labels: case-study, writing, research"[^>]*>\+2<\/span>/
+  );
+  assert.match(
+    threeLabelsHtml,
+    /class="inline-pill issue-label-pill issue-label-summary-narrow"[^>]*title="Labels \(3\): case-study, writing, research"[^>]*>[\s\S]*issue-label-tag-icon[\s\S]*<span>3<\/span><\/span>/
+  );
+
+  // 2. Happy path: 4+ display labels emit wide +1 pill, medium +3 pill, and narrow 4 pill
+  const fourLabelsHtml = renderIssueTypeAndLabels({
+    number: 193,
+    state: 'OPEN',
+    type: 'task',
+    labels: ['alpha', 'beta', 'gamma', 'delta']
+  });
+  assert.match(fourLabelsHtml, /class="issue-label-group" data-label-count="4"/);
+  assert.match(fourLabelsHtml, /class="inline-pill issue-label-pill issue-label-overflow-wide" title="delta">\+1<\/span>/);
+  assert.match(fourLabelsHtml, /class="inline-pill issue-label-pill issue-label-overflow-medium"[^>]*title="Labels: alpha, beta, gamma, delta"[^>]*>\+3<\/span>/);
+  assert.match(fourLabelsHtml, /class="inline-pill issue-label-pill issue-label-summary-narrow"[^>]*>[\s\S]*<span>4<\/span><\/span>/);
+
+  // 3. Happy path: 1 display label omits medium +N overflow pill but keeps narrow tag-count pill
+  const oneLabelHtml = renderIssueTypeAndLabels({
+    number: 194,
+    state: 'OPEN',
+    type: 'task',
+    labels: ['case-study']
+  });
+  assert.match(oneLabelHtml, /class="issue-label-group" data-label-count="1"/);
+  assert.match(oneLabelHtml, /issue-label-chip is-primary"[^>]*>case-study<\/span>/);
+  assert.doesNotMatch(oneLabelHtml, /issue-label-overflow-medium/);
+  assert.doesNotMatch(oneLabelHtml, /issue-label-overflow-wide/);
+  assert.match(oneLabelHtml, /issue-label-summary-narrow"[^>]*>[\s\S]*<span>1<\/span><\/span>/);
+
+  // 4. Happy path: 0 display labels omits .issue-label-group entirely
+  const zeroLabelsHtml = renderIssueTypeAndLabels({
+    number: 195,
+    state: 'OPEN',
+    type: 'bug',
+    labels: ['bug', 'model:hydrogen', 'P1']
+  });
+  assert.doesNotMatch(zeroLabelsHtml, /issue-label-group/);
+  assert.match(zeroLabelsHtml, /issue-type-pill is-bug/);
+
+  // 5. Happy path: renderIssueRow keeps priority, sub-issue toggle, model spark, and + controls outside .issue-label-group
+  const fullRowHtml = renderIssueRow({
+    number: 192,
+    title: 'Draft cross-cutting case study',
+    state: 'OPEN',
+    type: 'feature',
+    labels: ['enhancement', 'case-study', 'writing', 'research', 'P2', 'model:hydrogen'],
+    subIssues: [{ number: 199, title: 'Sub', state: 'OPEN', labels: [] }],
+    subIssuesSummary: { total: 1, completed: 0 }
+  });
+  assert.match(fullRowHtml, /data-issue-priority="P2"/);
+  assert.match(fullRowHtml, /sub-issues-toggle-btn[^>]*>[\s\S]*0\/1/);
+  assert.match(fullRowHtml, /issue-label-group/);
+  assert.match(fullRowHtml, /data-new-sess-issue="192"/);
+
+  // 6. Happy path: styles.css defines container-type: inline-size and @container breakpoints at 620px and 439px (<440px)
+  assert.match(stylesCss, /\.issues-sections\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*issues-pane;/s);
+  assert.match(stylesCss, /@container\s+issues-pane\s+\(max-width:\s*620px\)\s*\{[\s\S]*?\.issue-label-chip\.is-secondary[\s\S]*?\.issue-label-overflow-wide[\s\S]*?display:\s*none;[\s\S]*?\.issue-label-overflow-medium[\s\S]*?display:\s*inline-flex;/s);
+  assert.match(stylesCss, /@container\s+issues-pane\s+\(max-width:\s*439px\)\s*\{[\s\S]*?\.issue-label-chip[\s\S]*?\.issue-label-overflow-medium[\s\S]*?display:\s*none;[\s\S]*?\.issue-label-summary-narrow[\s\S]*?display:\s*inline-flex;/s);
+
+  // 7. Failure paths: strict input validation
+  assert.throws(() => renderIssueTypeAndLabels(null), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueTypeAndLabels({ number: 192 }, 'invalid'), { name: 'TypeError', message: /CRITICAL:/ });
+});
+
+
 
 
 

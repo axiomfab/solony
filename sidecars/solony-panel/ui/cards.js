@@ -14,6 +14,7 @@
   const ARCHIVE_SPINNER_SVG = `<svg class="archive-progress-spinner-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" opacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9"/></svg>`;
   const SORT_SVG = `<svg class="meta-icon sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" title="Sort order"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>`;
   const BUNDLE_LAYERS_SVG = `<svg class="issue-bundle-icon bundle-stack-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="bundle-layer bundle-layer-top" d="M8 2.25 2.25 5.25 8 8.25l5.75-3L8 2.25Z"/><path class="bundle-layer bundle-layer-mid" d="M2.25 8 8 11l5.75-3"/><path class="bundle-layer bundle-layer-bot" d="M2.25 10.75 8 13.75l5.75-3"/></svg>`;
+  const TAG_SVG = `<svg class="issue-label-tag-icon" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5.25 5.25a1.2 1.2 0 0 1 0 1.7l-3.8 3.8a1.2 1.2 0 0 1-1.7 0L2.5 8.5Z"/><circle cx="5.75" cy="5.75" r="0.85" fill="currentColor" stroke="none"/></svg>`;
   const FALLBACK_AI_MODEL_SVG = '<svg class="meta-icon ai-model-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.2 C8.5 5.4 10.6 7.5 14.8 8 C10.6 8.5 8.5 10.6 8 14.8 C7.5 10.6 5.4 8.5 1.2 8 C5.4 7.5 7.5 5.4 8 1.2 Z"/></svg>';
 
   function getAiModelSvg() {
@@ -4777,7 +4778,21 @@
     return { hasGroups: groups.length > 0, groups };
   }
 
+  /**
+   * Renders issue type, bundle, and progressively collapsible display label pills.
+   * Container queries collapse display labels at 620px (1st chip + +N) and <440px (tag-count pill).
+   * @param {object} issue
+   * @param {object} [options={}]
+   * @returns {string}
+   */
   function renderIssueTypeAndLabels(issue, options = {}) {
+    if (!issue || typeof issue !== 'object' || Array.isArray(issue)) {
+      throw new TypeError('CRITICAL: issue must be a non-null plain object.');
+    }
+    if (options !== null && options !== undefined && (typeof options !== 'object' || Array.isArray(options))) {
+      throw new TypeError('CRITICAL: options must be a plain object when provided.');
+    }
+    const opts = options || {};
     const pills = [];
     const rawType = typeof issue.type === 'string' ? issue.type.trim().toLowerCase() : 'task';
     if (rawType === 'bug') {
@@ -4786,7 +4801,7 @@
       pills.push(`<span class="inline-pill issue-type-pill is-feature" title="Issue type: Feature / Enhancement">feature</span>`);
     }
 
-    if (!options.hideBundlePill) {
+    if (!opts.hideBundlePill) {
       const bundleSlug = resolveEffectiveIssueBundle(issue);
       if (bundleSlug) {
         const isClosed = String(issue.state || 'OPEN').toUpperCase() === 'CLOSED';
@@ -4808,11 +4823,30 @@
       seen.add(clean);
       extraLabels.push(clean);
     }
-    for (const lbl of extraLabels.slice(0, 3)) {
-      pills.push(`<span class="inline-pill issue-label-pill" title="GitHub label: ${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>`);
-    }
-    if (extraLabels.length > 3) {
-      pills.push(`<span class="inline-pill issue-label-pill" title="${escapeHtml(extraLabels.slice(3).join(', '))}">+${extraLabels.length - 3}</span>`);
+    if (extraLabels.length > 0) {
+      const groupParts = [];
+      extraLabels.slice(0, 3).forEach((lbl, idx) => {
+        const tierCls = idx === 0 ? 'is-primary' : 'is-secondary';
+        groupParts.push(
+          `<span class="inline-pill issue-label-pill issue-label-chip ${tierCls}" title="GitHub label: ${escapeHtml(lbl)}">${escapeHtml(lbl)}</span>`
+        );
+      });
+      if (extraLabels.length > 3) {
+        groupParts.push(
+          `<span class="inline-pill issue-label-pill issue-label-overflow-wide" title="${escapeHtml(extraLabels.slice(3).join(', '))}">+${extraLabels.length - 3}</span>`
+        );
+      }
+      if (extraLabels.length >= 2) {
+        const fullTooltip = `Labels: ${extraLabels.join(', ')}`;
+        groupParts.push(
+          `<span class="inline-pill issue-label-pill issue-label-overflow-medium" title="${escapeHtml(fullTooltip)}" aria-label="${extraLabels.length - 1} more labels: ${escapeHtml(extraLabels.slice(1).join(', '))}">+${extraLabels.length - 1}</span>`
+        );
+      }
+      const narrowTooltip = `Labels (${extraLabels.length}): ${extraLabels.join(', ')}`;
+      groupParts.push(
+        `<span class="inline-pill issue-label-pill issue-label-summary-narrow" title="${escapeHtml(narrowTooltip)}" aria-label="${extraLabels.length} labels: ${escapeHtml(extraLabels.join(', '))}">${TAG_SVG}<span>${extraLabels.length}</span></span>`
+      );
+      pills.push(`<span class="issue-label-group" data-label-count="${extraLabels.length}">${groupParts.join('')}</span>`);
     }
     return pills.join('');
   }
@@ -6817,6 +6851,7 @@
     resolveIssueVisualStatus,
     renderIssueStatusIconSvg,
     renderIssueStatusPicker,
+    renderIssueTypeAndLabels,
     renderIssueRow,
     renderIssueBundleRow,
     renderIssueProgressRing,
