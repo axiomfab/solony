@@ -2111,7 +2111,7 @@ export function categorizeIssue(issue) {
   return categorizeIssueAtDepth(issue, 0);
 }
 
-export const VALID_ISSUE_GROUP_BY = Object.freeze(['wave', 'priority', 'created', 'none']);
+export const VALID_ISSUE_GROUP_BY = Object.freeze(['wave', 'milestone', 'priority', 'created', 'none']);
 export const VALID_ISSUE_ORDER_BY = Object.freeze(['priority', 'newest', 'oldest', 'number']);
 export const DEFAULT_ISSUE_GROUP_BY = 'wave';
 export const DEFAULT_ISSUE_ORDER_BY = 'number';
@@ -2322,6 +2322,23 @@ export function sortIssuesByGroupAndOrder(issues, options = {}) {
         const waveB = b.wave !== undefined ? b.wave : categorizeIssue(b).wave;
         const waveDiff = compareWaveValues(waveA, waveB);
         if (waveDiff !== 0) return waveDiff;
+      } else if (groupBy === 'milestone') {
+        const mA = a.milestone && typeof a.milestone === 'object' && typeof a.milestone.name === 'string' && a.milestone.name.trim() ? a.milestone : null;
+        const mB = b.milestone && typeof b.milestone === 'object' && typeof b.milestone.name === 'string' && b.milestone.name.trim() ? b.milestone : null;
+        if (Boolean(mA) !== Boolean(mB)) return mA ? -1 : 1;
+        if (mA && mB) {
+          const ordA = typeof mA.sortOrder === 'number' && Number.isFinite(mA.sortOrder) ? mA.sortOrder : Number.POSITIVE_INFINITY;
+          const ordB = typeof mB.sortOrder === 'number' && Number.isFinite(mB.sortOrder) ? mB.sortOrder : Number.POSITIVE_INFINITY;
+          if (ordA !== ordB) return ordA - ordB;
+          const dA = typeof mA.targetDate === 'string' && mA.targetDate.trim() ? mA.targetDate.trim() : null;
+          const dB = typeof mB.targetDate === 'string' && mB.targetDate.trim() ? mB.targetDate.trim() : null;
+          if (dA !== dB) {
+            if (dA && dB) return dA.localeCompare(dB);
+            return dA ? -1 : 1;
+          }
+          const nameDiff = mA.name.trim().localeCompare(mB.name.trim(), undefined, { sensitivity: 'base' });
+          if (nameDiff !== 0) return nameDiff;
+        }
       } else if (groupBy === 'priority') {
         const pDiff = getIssuePriorityRank(a) - getIssuePriorityRank(b);
         if (pDiff !== 0) return pDiff;

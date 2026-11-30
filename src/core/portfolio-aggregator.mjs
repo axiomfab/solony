@@ -23,6 +23,10 @@ import {
   getRepoRemoteInfo,
   hasCachedGitHubIssues
 } from './github-issues.mjs';
+import {
+  enrichIssuesWithMilestones,
+  getWorkspaceLinearMilestones
+} from './linear-milestones.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -574,10 +578,31 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const issuesMeta = getGitHubIssuesMeta(root);
   const issuesVersion = getGitHubIssuesVersion(root) || computeIssuesVersion(rawIssues, issuesMeta);
 
+  let linearSnapshot = null;
+  try {
+    linearSnapshot = getWorkspaceLinearMilestones(root, {
+      linear: cleanWorkspace.linear || null,
+      remoteInfo,
+      nonBlocking: hydration === 'background'
+    });
+  } catch {
+    // Graceful degradation when Linear milestones are unavailable
+  }
+  const milestoneEnrichedIssues = linearSnapshot
+    ? enrichIssuesWithMilestones(rawIssues, linearSnapshot)
+    : rawIssues;
+  const linearMilestonesMeta = linearSnapshot
+    ? {
+        project: linearSnapshot.project || null,
+        milestones: Array.isArray(linearSnapshot.milestones) ? linearSnapshot.milestones : [],
+        fetchedAt: linearSnapshot.fetchedAt || null
+      }
+    : null;
+
   let workspaceIssuesPayload;
   if (issuesMode === 'summary') {
     const { linkedIssues, issuesSummary } = buildWorkspaceIssuesSummary(
-      rawIssues,
+      milestoneEnrichedIssues,
       atomicProjects,
       scratchSessions,
       issuesMeta,
@@ -590,7 +615,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       ...(issuesMeta ? { issuesMeta } : {})
     };
   } else {
-    const issues = enrichIssuesWithSessions(rawIssues, atomicProjects);
+    const issues = enrichIssuesWithSessions(milestoneEnrichedIssues, atomicProjects);
     workspaceIssuesPayload = {
       issues,
       issuesVersion,
@@ -604,6 +629,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
     workspace: {
       ...cleanWorkspace,
       ...workspaceIssuesPayload,
+      ...(linearMilestonesMeta ? { linearMilestones: linearMilestonesMeta } : {}),
       currentBranch: readCurrentBranchFast(root),
       repoWebUrl: remoteInfo?.webUrl || null
     },

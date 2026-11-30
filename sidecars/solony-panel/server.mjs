@@ -64,7 +64,13 @@ import {
   formatInitialThemeBootScript,
   writeJsonAtomic,
   readUiPrefs,
-  updateUiPrefs
+  updateUiPrefs,
+  clearLinearMilestonesCache,
+  enrichIssuesWithMilestones,
+  getLinearCredentialStatus,
+  getWorkspaceLinearMilestones,
+  refreshLinearMilestonesInBackground,
+  setLinearApiKey
 } from '../../src/core/solony-core.mjs';
 
 export {
@@ -181,6 +187,7 @@ function buildStateSnapshot(wsPath, options = {}) {
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       uiPrefs: readUiPrefs(),
+      linearCredentials: getLinearCredentialStatus(),
       hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
       hydrationDetails
     };
@@ -203,6 +210,7 @@ function buildStateSnapshot(wsPath, options = {}) {
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       uiPrefs: readUiPrefs(),
+      linearCredentials: getLinearCredentialStatus(),
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree,
       hydrating: Boolean(board.hydrating || modelCatalog.hydrating),
@@ -289,6 +297,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       uiPrefs: readUiPrefs(),
+      linearCredentials: getLinearCredentialStatus(),
       hydrating: Boolean(portfolio.hydrating || modelCatalog.hydrating),
       hydrationDetails
     };
@@ -344,6 +353,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       availableModels: modelCatalog.models,
       activeModelId: modelCatalog.activeModelId,
       uiPrefs: readUiPrefs(),
+      linearCredentials: getLinearCredentialStatus(),
       worktreePath: modeInfo.worktreePath,
       isLinkedWorktree: modeInfo.isLinkedWorktree,
       hydrating: Boolean(board.hydrating || modelCatalog.hydrating),
@@ -393,12 +403,34 @@ app.api('/api/workspace-config', (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
+  let credentialChanged = false;
+  if (data.clearLinearApiKey === true) {
+    setLinearApiKey(null);
+    credentialChanged = true;
+  } else if (typeof data.linearApiKey === 'string' && data.linearApiKey.trim()) {
+    setLinearApiKey(data.linearApiKey.trim());
+    credentialChanged = true;
+  }
+
   const patch = {};
   for (const key of ['name', 'description', 'enabled', 'linear', 'issueViews', 'defaultBranchStrategy']) {
     if (data[key] !== undefined) patch[key] = data[key];
   }
-  updateWorkspaceConfig(canonicalRoot, patch);
-  return getWorkspaceBoardState(canonicalRoot);
+  if (Object.keys(patch).length > 0) {
+    updateWorkspaceConfig(canonicalRoot, patch);
+  } else if (!credentialChanged) {
+    updateWorkspaceConfig(canonicalRoot, patch);
+  }
+
+  if (data.linear !== undefined || credentialChanged) {
+    clearLinearMilestonesCache(canonicalRoot);
+    refreshLinearMilestonesInBackground(canonicalRoot).catch(() => {});
+  }
+
+  return {
+    ...getWorkspaceBoardState(canonicalRoot),
+    linearCredentials: getLinearCredentialStatus()
+  };
 }, 'POST');
 
 app.api('/api/init-program', (data) => {
@@ -762,9 +794,14 @@ app.api('/api/github-issues', async (data) => {
 
   if (!wantsPagination) {
     if (wantsRefresh) {
-      return refreshGitHubIssuesInBackground(canonicalRoot);
+      const [freshIssues, linearSnapshot] = await Promise.all([
+        refreshGitHubIssuesInBackground(canonicalRoot),
+        refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+      ]);
+      return enrichIssuesWithMilestones(freshIssues, linearSnapshot);
     }
-    return fetchGitHubIssues(canonicalRoot);
+    const linearSnapshot = getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true });
+    return enrichIssuesWithMilestones(fetchGitHubIssues(canonicalRoot), linearSnapshot);
   }
 
   const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
@@ -790,20 +827,30 @@ app.api('/api/github-issues', async (data) => {
   }
 
   if (wantsSearch) {
-    const searched = await searchGitHubIssuesAsync(canonicalRoot, {
-      query: effectiveQuery,
-      section,
-      ...(page !== undefined ? { page } : {}),
-      ...(openPage !== undefined ? { openPage } : {}),
-      ...(closedPage !== undefined ? { closedPage } : {}),
-      ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
-      ...(cursor !== undefined ? { cursor } : {}),
-      upToPage,
-      sort,
-      ...(groupBy !== undefined ? { groupBy } : {}),
-      ...(orderBy !== undefined ? { orderBy } : {}),
-      forceRefresh: wantsRefresh
-    });
+    const [searched, linearSnapshot] = await Promise.all([
+      searchGitHubIssuesAsync(canonicalRoot, {
+        query: effectiveQuery,
+        section,
+        ...(page !== undefined ? { page } : {}),
+        ...(openPage !== undefined ? { openPage } : {}),
+        ...(closedPage !== undefined ? { closedPage } : {}),
+        ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        upToPage,
+        sort,
+        ...(groupBy !== undefined ? { groupBy } : {}),
+        ...(orderBy !== undefined ? { orderBy } : {}),
+        forceRefresh: wantsRefresh
+      }),
+      wantsRefresh
+        ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+        : Promise.resolve(getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true }))
+    ]);
+
+    const enrichList = (items) => enrichIssuesWithSessions(
+      enrichIssuesWithMilestones(items, linearSnapshot),
+      atomicProjects
+    );
 
     if (searched.section === 'all') {
       return {
@@ -811,24 +858,31 @@ app.api('/api/github-issues', async (data) => {
         ...(viewId ? { view: viewId } : {}),
         open: {
           ...searched.open,
-          items: enrichIssuesWithSessions(searched.open.items, atomicProjects)
+          items: enrichList(searched.open.items)
         },
         closed: {
           ...searched.closed,
-          items: enrichIssuesWithSessions(searched.closed.items, atomicProjects)
+          items: enrichList(searched.closed.items)
         },
-        issues: enrichIssuesWithSessions(searched.issues, atomicProjects)
+        issues: enrichList(searched.issues)
       };
     }
     return {
       ...searched,
       ...(viewId ? { view: viewId } : {}),
-      items: enrichIssuesWithSessions(searched.items, atomicProjects)
+      items: enrichList(searched.items)
     };
   }
 
+  let linearSnapshot = null;
   if (wantsRefresh) {
-    await refreshGitHubIssuesInBackground(canonicalRoot);
+    const [, freshLinear] = await Promise.all([
+      refreshGitHubIssuesInBackground(canonicalRoot),
+      refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
+    ]);
+    linearSnapshot = freshLinear;
+  } else {
+    linearSnapshot = getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true });
   }
 
   let rawIssues = fetchGitHubIssues(canonicalRoot, { nonBlocking: false });
@@ -854,7 +908,9 @@ app.api('/api/github-issues', async (data) => {
     }
   }
 
-  const paged = paginateGitHubIssues(rawIssues, {
+  const milestoneEnrichedRaw = enrichIssuesWithMilestones(rawIssues, linearSnapshot);
+
+  const paged = paginateGitHubIssues(milestoneEnrichedRaw, {
     section,
     ...(page !== undefined ? { page } : {}),
     ...(openPage !== undefined ? { openPage } : {}),

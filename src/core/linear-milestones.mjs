@@ -1,0 +1,897 @@
+import { chmodSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
+import { normalizePath } from './git-resolver.mjs';
+import { getRepoRemoteInfo } from './github-issues.mjs';
+import { getWorkspaceConfig } from './initializers.mjs';
+
+export const LINEAR_GRAPHQL_ENDPOINT = 'https://api.linear.app/graphql';
+export const LINEAR_MILESTONES_CACHE_TTL_MS = 5 * 60 * 1000;
+export const LINEAR_GRAPHQL_TIMEOUT_MS = 10_000;
+export const LINEAR_ISSUES_PAGE_SIZE = 100;
+export const LINEAR_MAX_ISSUE_PAGES = 20;
+
+const GITHUB_ISSUE_URL_RE = /^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/([1-9]\d*)(?:[/?#].*)?$/i;
+
+const LINEAR_PROJECTS_QUERY = `
+query SolonyLinearProjects($after: String) {
+  projects(first: 100, after: $after) {
+    nodes {
+      id
+      name
+      slugId
+      teams(first: 20) {
+        nodes {
+          id
+          key
+          name
+        }
+      }
+      projectMilestones(first: 100) {
+        nodes {
+          id
+          name
+          sortOrder
+          targetDate
+        }
+      }
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}
+`;
+
+const LINEAR_PROJECT_ISSUES_QUERY = `
+query SolonyLinearProjectIssues($projectId: String!, $after: String) {
+  project(id: $projectId) {
+    id
+    issues(first: 100, after: $after) {
+      nodes {
+        id
+        identifier
+        url
+        projectMilestone {
+          id
+          name
+          sortOrder
+          targetDate
+        }
+        attachments(first: 20) {
+          nodes {
+            url
+            sourceType
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+}
+`;
+
+/** @type {Map<string, { snapshot: object, projectKey: string, fetchedAtMs: number }>} */
+const milestonesMemoryCache = new Map();
+/** @type {Map<string, Promise<object|null>>} */
+const inflightRefreshes = new Map();
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Resolves the user-level credentials file path strictly outside any Git repository:
+ * `~/.gemini/antigravity/plugin_data/solony/credentials.json` (overridable via `options.filePath`
+ * or `SOLONY_CREDENTIALS_PATH` for tests).
+ *
+ * @param {{ filePath?: string, env?: Record<string, string|undefined> }} [options={}]
+ * @returns {string}
+ */
+export function resolveCredentialsFilePath(options = {}) {
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const opts = options || {};
+  if (opts.filePath !== undefined) {
+    if (typeof opts.filePath !== 'string' || !opts.filePath.trim()) {
+      throw new TypeError('CRITICAL: options.filePath must be a non-empty string when provided.');
+    }
+    return opts.filePath.trim();
+  }
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  if (typeof env.SOLONY_CREDENTIALS_PATH === 'string' && env.SOLONY_CREDENTIALS_PATH.trim()) {
+    return env.SOLONY_CREDENTIALS_PATH.trim();
+  }
+  return join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'solony', 'credentials.json');
+}
+
+/**
+ * Returns a non-reversible masked preview of an API key suitable for UI status display.
+ *
+ * @param {string} apiKey
+ * @returns {string}
+ */
+export function maskApiKey(apiKey) {
+  if (typeof apiKey !== 'string' || !apiKey.trim()) {
+    throw new TypeError('CRITICAL: apiKey must be a non-empty string.');
+  }
+  const clean = apiKey.trim();
+  if (clean.length <= 8) {
+    return '••••';
+  }
+  const prefix = clean.startsWith('lin_api_') && clean.length >= 14
+    ? clean.slice(0, 8)
+    : clean.slice(0, 4);
+  const suffix = clean.slice(-4);
+  return `${prefix}••••${suffix}`;
+}
+
+/**
+ * Resolves the Linear Personal API Key from user-level `credentials.json` first,
+ * falling back to `process.env.LINEAR_API_KEY`.
+ * Internal helper — never expose the returned `apiKey` to HTTP API responses.
+ *
+ * @param {{ filePath?: string, env?: Record<string, string|undefined> }} [options={}]
+ * @returns {{ apiKey: string|null, source: 'config'|'env'|null }}
+ */
+export function getLinearApiKey(options = {}) {
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const opts = options || {};
+  const filePath = resolveCredentialsFilePath(opts);
+  const raw = readJsonSafe(filePath, null);
+  const storedKey = isPlainObject(raw) && isPlainObject(raw.linear) && typeof raw.linear.apiKey === 'string'
+    ? raw.linear.apiKey.trim()
+    : '';
+  if (storedKey) {
+    return { apiKey: storedKey, source: 'config' };
+  }
+  const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
+  const envKey = typeof env.LINEAR_API_KEY === 'string' ? env.LINEAR_API_KEY.trim() : '';
+  if (envKey) {
+    return { apiKey: envKey, source: 'env' };
+  }
+  return { apiKey: null, source: null };
+}
+
+/**
+ * Returns safe, non-secret Linear credential status metadata for `/api/state` and Settings UI.
+ * Never includes the raw API key.
+ *
+ * @param {{ filePath?: string, env?: Record<string, string|undefined> }} [options={}]
+ * @returns {{ hasLinearApiKey: boolean, source: 'config'|'env'|null, maskedKey: string|null }}
+ */
+export function getLinearCredentialStatus(options = {}) {
+  const { apiKey, source } = getLinearApiKey(options);
+  return {
+    hasLinearApiKey: Boolean(apiKey),
+    source,
+    maskedKey: apiKey ? maskApiKey(apiKey) : null
+  };
+}
+
+/**
+ * Atomically saves or clears the user-level Linear Personal API Key in
+ * `~/.gemini/antigravity/plugin_data/solony/credentials.json` (never inside any Git repo).
+ * Pass `null` to remove the stored key.
+ *
+ * @param {string|null} apiKey
+ * @param {{ filePath?: string, env?: Record<string, string|undefined> }} [options={}]
+ * @returns {{ hasLinearApiKey: boolean, source: 'config'|'env'|null, maskedKey: string|null }}
+ */
+export function setLinearApiKey(apiKey, options = {}) {
+  if (apiKey !== null && (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey))) {
+    throw new TypeError('CRITICAL: apiKey must be a non-empty single-line string or null.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const filePath = resolveCredentialsFilePath(options);
+  const existing = readJsonSafe(filePath, null);
+  const next = isPlainObject(existing) ? { ...existing } : {};
+
+  if (apiKey === null) {
+    if (isPlainObject(next.linear)) {
+      const nextLinear = { ...next.linear };
+      delete nextLinear.apiKey;
+      delete nextLinear.updatedAt;
+      if (Object.keys(nextLinear).length > 0) {
+        next.linear = nextLinear;
+      } else {
+        delete next.linear;
+      }
+    }
+  } else {
+    const existingLinear = isPlainObject(next.linear) ? next.linear : {};
+    next.linear = {
+      ...existingLinear,
+      apiKey: apiKey.trim(),
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  writeJsonAtomic(filePath, next);
+  try {
+    chmodSync(filePath, 0o600);
+  } catch {
+    // Non-POSIX filesystems (e.g. Windows) may ignore POSIX chmod bits
+  }
+
+  return getLinearCredentialStatus(options);
+}
+
+/**
+ * Parses a GitHub issue attachment URL (`https://github.com/<owner>/<repo>/issues/<number>`).
+ * Returns `null` when the URL is not a GitHub issue URL.
+ *
+ * @param {string} url
+ * @returns {{ owner: string, repo: string, slug: string, issueNumber: number }|null}
+ */
+export function parseGitHubIssueAttachmentUrl(url) {
+  if (typeof url !== 'string') {
+    throw new TypeError('CRITICAL: url must be a string.');
+  }
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(GITHUB_ISSUE_URL_RE);
+  if (!match) return null;
+  const owner = match[1];
+  const repo = match[2];
+  const issueNumber = Number.parseInt(match[3], 10);
+  if (!Number.isInteger(issueNumber) || issueNumber < 1) return null;
+  return {
+    owner,
+    repo,
+    slug: `${owner}/${repo}`.toLowerCase(),
+    issueNumber
+  };
+}
+
+/**
+ * Comparator for Linear milestones: `sortOrder` ascending (numeric), then `targetDate` ascending
+ * (nulls last), then `name` ascending.
+ *
+ * @param {object|null|undefined} a
+ * @param {object|null|undefined} b
+ * @returns {number}
+ */
+export function compareLinearMilestones(a, b) {
+  const hasA = isPlainObject(a) && typeof a.name === 'string' && a.name.trim().length > 0;
+  const hasB = isPlainObject(b) && typeof b.name === 'string' && b.name.trim().length > 0;
+  if (hasA !== hasB) return hasA ? -1 : 1;
+  if (!hasA && !hasB) return 0;
+
+  const orderA = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.POSITIVE_INFINITY;
+  const orderB = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.POSITIVE_INFINITY;
+  if (orderA !== orderB) return orderA - orderB;
+
+  const dateA = typeof a.targetDate === 'string' && a.targetDate.trim() ? a.targetDate.trim() : null;
+  const dateB = typeof b.targetDate === 'string' && b.targetDate.trim() ? b.targetDate.trim() : null;
+  if (dateA !== dateB) {
+    if (dateA && dateB) return dateA.localeCompare(dateB);
+    return dateA ? -1 : 1;
+  }
+
+  return a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' });
+}
+
+function normalizeMilestoneNode(node) {
+  if (!isPlainObject(node)) return null;
+  const id = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : null;
+  const name = typeof node.name === 'string' && node.name.trim() ? node.name.trim() : null;
+  if (!id || !name) return null;
+  const sortOrder = typeof node.sortOrder === 'number' && Number.isFinite(node.sortOrder)
+    ? node.sortOrder
+    : 0;
+  const targetDate = typeof node.targetDate === 'string' && node.targetDate.trim()
+    ? node.targetDate.trim()
+    : null;
+  return { id, name, sortOrder, targetDate };
+}
+
+/**
+ * Builds a deterministic `githubIssueNumber -> milestone` mapping from Linear project metadata
+ * and issues, matching GitHub issue attachments against `repoInfo` (`owner/repo`).
+ *
+ * @param {{
+ *   project?: { id?: string, name?: string, slugId?: string }|null,
+ *   milestones?: Array<object>,
+ *   issues?: Array<object>
+ * }} projectData
+ * @param {{ owner: string, repo: string }} repoInfo
+ * @param {{ fetchedAtMs?: number }} [options={}]
+ * @returns {{
+ *   schemaVersion: number,
+ *   repoSlug: string,
+ *   project: { id: string|null, name: string|null, slugId: string|null },
+ *   milestones: Array<{ id: string, name: string, sortOrder: number, targetDate: string|null }>,
+ *   issueMap: Record<string, { milestoneId: string, milestoneName: string, sortOrder: number, targetDate: string|null, linearIdentifier: string|null, linearUrl: string|null }>,
+ *   fetchedAt: string,
+ *   fetchedAtMs: number
+ * }}
+ */
+export function buildMilestoneIssueMap(projectData, repoInfo, options = {}) {
+  if (!isPlainObject(projectData)) {
+    throw new TypeError('CRITICAL: projectData must be a non-null plain object.');
+  }
+  if (!isPlainObject(repoInfo) || typeof repoInfo.owner !== 'string' || !repoInfo.owner.trim() || typeof repoInfo.repo !== 'string' || !repoInfo.repo.trim()) {
+    throw new TypeError('CRITICAL: repoInfo must be a plain object with non-empty owner and repo strings.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+
+  const targetSlug = `${repoInfo.owner.trim()}/${repoInfo.repo.trim()}`.toLowerCase();
+  const milestonesById = new Map();
+
+  const rawMilestones = Array.isArray(projectData.milestones) ? projectData.milestones : [];
+  for (const m of rawMilestones) {
+    const norm = normalizeMilestoneNode(m);
+    if (norm) milestonesById.set(norm.id, norm);
+  }
+
+  const rawIssues = Array.isArray(projectData.issues) ? projectData.issues : [];
+  const issueMap = {};
+
+  for (const issue of rawIssues) {
+    if (!isPlainObject(issue)) continue;
+    const rawMilestone = isPlainObject(issue.projectMilestone)
+      ? normalizeMilestoneNode(issue.projectMilestone)
+      : (typeof issue.milestoneId === 'string' && milestonesById.has(issue.milestoneId)
+          ? milestonesById.get(issue.milestoneId)
+          : null);
+    if (!rawMilestone) continue;
+
+    if (!milestonesById.has(rawMilestone.id)) {
+      milestonesById.set(rawMilestone.id, rawMilestone);
+    }
+    const milestone = milestonesById.get(rawMilestone.id);
+
+    const attachmentNodes = Array.isArray(issue.attachments?.nodes)
+      ? issue.attachments.nodes
+      : (Array.isArray(issue.attachments) ? issue.attachments : []);
+
+    for (const att of attachmentNodes) {
+      if (!isPlainObject(att) || typeof att.url !== 'string') continue;
+      const parsed = parseGitHubIssueAttachmentUrl(att.url);
+      if (!parsed || parsed.slug !== targetSlug) continue;
+
+      const key = String(parsed.issueNumber);
+      issueMap[key] = {
+        milestoneId: milestone.id,
+        milestoneName: milestone.name,
+        sortOrder: milestone.sortOrder,
+        targetDate: milestone.targetDate,
+        linearIdentifier: typeof issue.identifier === 'string' && issue.identifier.trim() ? issue.identifier.trim() : null,
+        linearUrl: typeof issue.url === 'string' && issue.url.trim() ? issue.url.trim() : null
+      };
+    }
+  }
+
+  const milestones = Array.from(milestonesById.values()).sort(compareLinearMilestones);
+  const fetchedAtMs = typeof options?.fetchedAtMs === 'number' && Number.isFinite(options.fetchedAtMs)
+    ? options.fetchedAtMs
+    : Date.now();
+  const rawProj = isPlainObject(projectData.project) ? projectData.project : {};
+
+  return {
+    schemaVersion: 1,
+    repoSlug: targetSlug,
+    project: {
+      id: typeof rawProj.id === 'string' && rawProj.id.trim() ? rawProj.id.trim() : null,
+      name: typeof rawProj.name === 'string' && rawProj.name.trim() ? rawProj.name.trim() : null,
+      slugId: typeof rawProj.slugId === 'string' && rawProj.slugId.trim() ? rawProj.slugId.trim() : null
+    },
+    milestones,
+    issueMap,
+    fetchedAt: new Date(fetchedAtMs).toISOString(),
+    fetchedAtMs
+  };
+}
+
+/**
+ * Executes a single Linear GraphQL POST request using built-in `fetch`.
+ *
+ * @param {string} apiKey
+ * @param {string} query
+ * @param {object} [variables={}]
+ * @param {{ fetchImpl?: Function, endpoint?: string, timeoutMs?: number }} [options={}]
+ * @returns {Promise<object>}
+ */
+export async function executeLinearGraphQl(apiKey, query, variables = {}, options = {}) {
+  if (typeof apiKey !== 'string' || !apiKey.trim()) {
+    throw new TypeError('CRITICAL: apiKey must be a non-empty string.');
+  }
+  if (typeof query !== 'string' || !query.trim()) {
+    throw new TypeError('CRITICAL: query must be a non-empty string.');
+  }
+  if (!isPlainObject(variables)) {
+    throw new TypeError('CRITICAL: variables must be a non-null plain object.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+
+  const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('CRITICAL: fetch is not available in this Node.js runtime.');
+  }
+
+  const endpoint = typeof options?.endpoint === 'string' && options.endpoint.trim()
+    ? options.endpoint.trim()
+    : LINEAR_GRAPHQL_ENDPOINT;
+  const timeoutMs = typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : LINEAR_GRAPHQL_TIMEOUT_MS;
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: apiKey.trim()
+      },
+      body: JSON.stringify({ query, variables }),
+      ...(controller ? { signal: controller.signal } : {})
+    });
+
+    if (!res || !res.ok) {
+      const status = res?.status ?? 'unknown';
+      throw new Error(`Linear GraphQL request failed with HTTP ${status}.`);
+    }
+
+    const payload = await res.json();
+    if (!isPlainObject(payload)) {
+      throw new Error('Linear GraphQL response was not a JSON object.');
+    }
+    if (Array.isArray(payload.errors) && payload.errors.length > 0) {
+      const firstMsg = payload.errors[0]?.message || 'Unknown GraphQL error';
+      throw new Error(`Linear GraphQL error: ${firstMsg}`);
+    }
+    return isPlainObject(payload.data) ? payload.data : {};
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function matchesLinearTeam(projectNode, teamFilter) {
+  if (!teamFilter) return true;
+  const needle = teamFilter.trim().toLowerCase();
+  const teams = Array.isArray(projectNode?.teams?.nodes) ? projectNode.teams.nodes : [];
+  return teams.some((t) => (
+    isPlainObject(t) && (
+      (typeof t.key === 'string' && t.key.trim().toLowerCase() === needle) ||
+      (typeof t.name === 'string' && t.name.trim().toLowerCase() === needle) ||
+      (typeof t.id === 'string' && t.id.trim().toLowerCase() === needle)
+    )
+  ));
+}
+
+function matchesLinearProject(projectNode, projectFilter) {
+  if (!isPlainObject(projectNode) || !projectFilter) return false;
+  const needle = projectFilter.trim().toLowerCase();
+  const id = typeof projectNode.id === 'string' ? projectNode.id.trim().toLowerCase() : '';
+  const slugId = typeof projectNode.slugId === 'string' ? projectNode.slugId.trim().toLowerCase() : '';
+  const name = typeof projectNode.name === 'string' ? projectNode.name.trim().toLowerCase() : '';
+  return id === needle || slugId === needle || name === needle;
+}
+
+/**
+ * Fetches Linear project milestones and paginated issues for the bound Linear project
+ * and builds a `githubIssueNumber -> milestone` mapping for `repoInfo`.
+ *
+ * @param {string} apiKey
+ * @param {{ project: string, team?: string|null }} linearConfig
+ * @param {{ owner: string, repo: string }} repoInfo
+ * @param {{ fetchImpl?: Function, endpoint?: string, timeoutMs?: number, maxPages?: number }} [options={}]
+ * @returns {Promise<object|null>}
+ */
+export async function fetchLinearProjectMilestonesAsync(apiKey, linearConfig, repoInfo, options = {}) {
+  if (typeof apiKey !== 'string' || !apiKey.trim()) {
+    throw new TypeError('CRITICAL: apiKey must be a non-empty string.');
+  }
+  if (!isPlainObject(linearConfig) || typeof linearConfig.project !== 'string' || !linearConfig.project.trim()) {
+    throw new TypeError('CRITICAL: linearConfig must be a plain object with a non-empty project string.');
+  }
+  if (!isPlainObject(repoInfo) || typeof repoInfo.owner !== 'string' || !repoInfo.owner.trim() || typeof repoInfo.repo !== 'string' || !repoInfo.repo.trim()) {
+    throw new TypeError('CRITICAL: repoInfo must be a plain object with non-empty owner and repo strings.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+
+  const projectNeedle = linearConfig.project.trim();
+  const teamNeedle = typeof linearConfig.team === 'string' && linearConfig.team.trim()
+    ? linearConfig.team.trim()
+    : null;
+  const maxPages = typeof options?.maxPages === 'number' && Number.isInteger(options.maxPages) && options.maxPages > 0
+    ? options.maxPages
+    : LINEAR_MAX_ISSUE_PAGES;
+
+  // Step 1: Resolve project by id, slugId, or case-insensitive name (optionally scoped by team)
+  let matchedProject = null;
+  let fallbackProject = null;
+  let projectCursor = null;
+  for (let page = 0; page < 10; page += 1) {
+    const data = await executeLinearGraphQl(apiKey, LINEAR_PROJECTS_QUERY, { after: projectCursor }, options);
+    const nodes = Array.isArray(data?.projects?.nodes) ? data.projects.nodes : [];
+    for (const proj of nodes) {
+      if (!matchesLinearProject(proj, projectNeedle)) continue;
+      if (matchesLinearTeam(proj, teamNeedle)) {
+        matchedProject = proj;
+        break;
+      }
+      if (!fallbackProject) fallbackProject = proj;
+    }
+    if (matchedProject) break;
+    const pageInfo = data?.projects?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
+    projectCursor = pageInfo.endCursor;
+  }
+
+  const targetProject = matchedProject || fallbackProject;
+  if (!targetProject || typeof targetProject.id !== 'string' || !targetProject.id.trim()) {
+    return null;
+  }
+
+  // Step 2: Paginate project issues with milestones & GitHub attachments
+  const allIssues = [];
+  let issueCursor = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const data = await executeLinearGraphQl(
+      apiKey,
+      LINEAR_PROJECT_ISSUES_QUERY,
+      { projectId: targetProject.id, after: issueCursor },
+      options
+    );
+    const issueConn = data?.project?.issues;
+    const nodes = Array.isArray(issueConn?.nodes) ? issueConn.nodes : [];
+    allIssues.push(...nodes);
+    const pageInfo = issueConn?.pageInfo;
+    if (!pageInfo?.hasNextPage || !pageInfo?.endCursor) break;
+    issueCursor = pageInfo.endCursor;
+  }
+
+  const rawMilestones = Array.isArray(targetProject.projectMilestones?.nodes)
+    ? targetProject.projectMilestones.nodes
+    : [];
+
+  return buildMilestoneIssueMap(
+    {
+      project: {
+        id: targetProject.id,
+        name: targetProject.name || null,
+        slugId: targetProject.slugId || null
+      },
+      milestones: rawMilestones,
+      issues: allIssues
+    },
+    repoInfo
+  );
+}
+
+/**
+ * Reads cached Linear milestones snapshot from `<canonicalRoot>/.solony/linear-milestones.json`.
+ * Returns `null` when missing or malformed.
+ *
+ * @param {string} canonicalRoot
+ * @returns {object|null}
+ */
+export function readCachedLinearMilestones(canonicalRoot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  const root = normalizePath(canonicalRoot.trim());
+  const cacheFile = join(root, '.solony', 'linear-milestones.json');
+  if (!existsSync(cacheFile)) return null;
+  const parsed = readJsonSafe(cacheFile, null);
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.milestones) || !isPlainObject(parsed.issueMap)) {
+    return null;
+  }
+  const fetchedAtMs = typeof parsed.fetchedAtMs === 'number' && Number.isFinite(parsed.fetchedAtMs)
+    ? parsed.fetchedAtMs
+    : (typeof parsed.fetchedAt === 'string' && Number.isFinite(Date.parse(parsed.fetchedAt))
+        ? Date.parse(parsed.fetchedAt)
+        : 0);
+  return {
+    ...parsed,
+    fetchedAtMs
+  };
+}
+
+/**
+ * Atomically writes a Linear milestones snapshot to `<canonicalRoot>/.solony/linear-milestones.json`.
+ *
+ * @param {string} canonicalRoot
+ * @param {object} snapshot
+ * @returns {string} Path written.
+ */
+export function writeCachedLinearMilestones(canonicalRoot, snapshot) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!isPlainObject(snapshot) || !Array.isArray(snapshot.milestones) || !isPlainObject(snapshot.issueMap)) {
+    throw new TypeError('CRITICAL: snapshot must be a plain object with milestones Array and issueMap object.');
+  }
+  const root = normalizePath(canonicalRoot.trim());
+  const cacheFile = join(root, '.solony', 'linear-milestones.json');
+  writeJsonAtomic(cacheFile, snapshot);
+  return normalizePath(cacheFile);
+}
+
+/**
+ * Checks whether a cached Linear milestones snapshot is still within `ttlMs`.
+ *
+ * @param {object|null} snapshot
+ * @param {number} [ttlMs=LINEAR_MILESTONES_CACHE_TTL_MS]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {boolean}
+ */
+export function isLinearMilestonesCacheFresh(snapshot, ttlMs = LINEAR_MILESTONES_CACHE_TTL_MS, nowMs = Date.now()) {
+  if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs < 0) {
+    throw new TypeError('CRITICAL: ttlMs must be a non-negative finite number.');
+  }
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('CRITICAL: nowMs must be a finite number.');
+  }
+  if (!isPlainObject(snapshot)) return false;
+  const ts = typeof snapshot.fetchedAtMs === 'number' && Number.isFinite(snapshot.fetchedAtMs)
+    ? snapshot.fetchedAtMs
+    : (typeof snapshot.fetchedAt === 'string' ? Date.parse(snapshot.fetchedAt) : NaN);
+  if (!Number.isFinite(ts) || ts <= 0) return false;
+  return (nowMs - ts) < ttlMs;
+}
+
+function buildLinearBindingKey(linearConfig) {
+  if (!isPlainObject(linearConfig) || typeof linearConfig.project !== 'string' || !linearConfig.project.trim()) {
+    return '';
+  }
+  const team = typeof linearConfig.team === 'string' ? linearConfig.team.trim().toLowerCase() : '';
+  const project = linearConfig.project.trim().toLowerCase();
+  return `${team}::${project}`;
+}
+
+/**
+ * Clears in-memory Linear milestones cache for a single workspace or all workspaces.
+ *
+ * @param {string|null} [canonicalRoot=null]
+ */
+export function clearLinearMilestonesCache(canonicalRoot = null) {
+  if (canonicalRoot === null || canonicalRoot === undefined) {
+    milestonesMemoryCache.clear();
+    return;
+  }
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string, null, or undefined.');
+  }
+  milestonesMemoryCache.delete(normalizePath(canonicalRoot.trim()));
+}
+
+/**
+ * Refreshes Linear project milestones for a workspace in the background, deduplicating concurrent
+ * requests and writing the result to `.solony/linear-milestones.json`.
+ * Gracefully returns `null` (or existing cache) without throwing when Linear is not configured or unreachable.
+ *
+ * @param {string} canonicalRoot
+ * @param {{
+ *   linear?: object|null,
+ *   remoteInfo?: object|null,
+ *   credentialsOptions?: object,
+ *   fetchImpl?: Function,
+ *   endpoint?: string,
+ *   timeoutMs?: number
+ * }} [options={}]
+ * @returns {Promise<object|null>}
+ */
+export function refreshLinearMilestonesInBackground(canonicalRoot, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const root = normalizePath(canonicalRoot.trim());
+  if (inflightRefreshes.has(root)) {
+    return inflightRefreshes.get(root);
+  }
+
+  const task = (async () => {
+    try {
+      let linearConfig = options?.linear;
+      if (linearConfig === undefined) {
+        try {
+          linearConfig = getWorkspaceConfig(root).workspace?.linear || null;
+        } catch {
+          linearConfig = null;
+        }
+      }
+      const projectKey = buildLinearBindingKey(linearConfig);
+      if (!projectKey) {
+        milestonesMemoryCache.delete(root);
+        return null;
+      }
+
+      const { apiKey } = getLinearApiKey(options?.credentialsOptions || {});
+      if (!apiKey) {
+        return readCachedLinearMilestones(root);
+      }
+
+      let remoteInfo = options?.remoteInfo;
+      if (!remoteInfo) {
+        try {
+          remoteInfo = getRepoRemoteInfo(root);
+        } catch {
+          remoteInfo = null;
+        }
+      }
+      if (!remoteInfo || !remoteInfo.owner || !remoteInfo.repo) {
+        return readCachedLinearMilestones(root);
+      }
+
+      const snapshot = await fetchLinearProjectMilestonesAsync(apiKey, linearConfig, remoteInfo, options);
+      if (!snapshot) {
+        return readCachedLinearMilestones(root);
+      }
+
+      const persisted = {
+        ...snapshot,
+        bindingKey: projectKey
+      };
+      writeCachedLinearMilestones(root, persisted);
+      milestonesMemoryCache.set(root, {
+        snapshot: persisted,
+        projectKey,
+        fetchedAtMs: persisted.fetchedAtMs
+      });
+      return persisted;
+    } catch (err) {
+      console.warn(`[solony:linear] milestone sync skipped for '${root}': ${err?.message || err}`);
+      return readCachedLinearMilestones(root);
+    } finally {
+      inflightRefreshes.delete(root);
+    }
+  })();
+
+  inflightRefreshes.set(root, task);
+  return task;
+}
+
+/**
+ * Returns the cached Linear milestones snapshot for a workspace immediately (never blocking),
+ * triggering an asynchronous background refresh when the workspace has a Linear project binding
+ * + API key and the cache is missing, stale, or bound to a different project.
+ *
+ * @param {string} canonicalRoot
+ * @param {{
+ *   linear?: object|null,
+ *   remoteInfo?: object|null,
+ *   nonBlocking?: boolean,
+ *   ttlMs?: number,
+ *   nowMs?: number,
+ *   credentialsOptions?: object,
+ *   fetchImpl?: Function
+ * }} [options={}]
+ * @returns {object|null}
+ */
+export function getWorkspaceLinearMilestones(canonicalRoot, options = {}) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const root = normalizePath(canonicalRoot.trim());
+  const ttlMs = typeof options?.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs >= 0
+    ? options.ttlMs
+    : LINEAR_MILESTONES_CACHE_TTL_MS;
+  const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+    ? options.nowMs
+    : Date.now();
+
+  let linearConfig = options?.linear;
+  if (linearConfig === undefined) {
+    try {
+      linearConfig = getWorkspaceConfig(root).workspace?.linear || null;
+    } catch {
+      linearConfig = null;
+    }
+  }
+  const projectKey = buildLinearBindingKey(linearConfig);
+
+  let cached = milestonesMemoryCache.get(root)?.snapshot || null;
+  if (!cached) {
+    cached = readCachedLinearMilestones(root);
+    if (cached) {
+      milestonesMemoryCache.set(root, {
+        snapshot: cached,
+        projectKey: cached.bindingKey || projectKey,
+        fetchedAtMs: cached.fetchedAtMs || 0
+      });
+    }
+  }
+
+  const bindingMatches = !projectKey || !cached?.bindingKey || cached.bindingKey === projectKey;
+  const effectiveCached = bindingMatches ? cached : null;
+
+  if (projectKey) {
+    const isFresh = Boolean(effectiveCached && isLinearMilestonesCacheFresh(effectiveCached, ttlMs, nowMs));
+    if (!isFresh) {
+      const { apiKey } = getLinearApiKey(options?.credentialsOptions || {});
+      if (apiKey) {
+        // Trigger non-blocking background refresh
+        refreshLinearMilestonesInBackground(root, {
+          linear: linearConfig,
+          remoteInfo: options?.remoteInfo,
+          credentialsOptions: options?.credentialsOptions,
+          fetchImpl: options?.fetchImpl
+        }).catch(() => {});
+      }
+    }
+  }
+
+  return effectiveCached;
+}
+
+/**
+ * Enriches an array of GitHub issue objects (and any nested `subIssues`) with Linear `milestone`
+ * metadata (`{ id, name, sortOrder, targetDate, linearIdentifier, linearUrl }`) from `milestoneSnapshot`.
+ *
+ * @param {Array<object>} issues
+ * @param {object|null|undefined} milestoneSnapshot
+ * @returns {Array<object>}
+ */
+export function enrichIssuesWithMilestones(issues, milestoneSnapshot) {
+  if (!Array.isArray(issues)) {
+    throw new TypeError('CRITICAL: issues must be an Array.');
+  }
+  if (milestoneSnapshot !== null && milestoneSnapshot !== undefined && !isPlainObject(milestoneSnapshot)) {
+    throw new TypeError('CRITICAL: milestoneSnapshot must be a plain object, null, or undefined.');
+  }
+  const issueMap = isPlainObject(milestoneSnapshot?.issueMap) ? milestoneSnapshot.issueMap : null;
+  if (!issueMap || Object.keys(issueMap).length === 0) {
+    return issues;
+  }
+
+  const enrichOne = (issue) => {
+    if (!isPlainObject(issue)) return issue;
+    const mapped = Number.isInteger(issue.number) && issue.number > 0
+      ? issueMap[String(issue.number)]
+      : null;
+    const nextSubIssues = Array.isArray(issue.subIssues) && issue.subIssues.length > 0
+      ? issue.subIssues.map(enrichOne)
+      : issue.subIssues;
+
+    if (!mapped && nextSubIssues === issue.subIssues) {
+      return issue;
+    }
+
+    const milestone = mapped
+      ? {
+          id: mapped.milestoneId,
+          name: mapped.milestoneName,
+          sortOrder: typeof mapped.sortOrder === 'number' && Number.isFinite(mapped.sortOrder) ? mapped.sortOrder : 0,
+          targetDate: mapped.targetDate || null,
+          ...(mapped.linearIdentifier ? { linearIdentifier: mapped.linearIdentifier } : {}),
+          ...(mapped.linearUrl ? { linearUrl: mapped.linearUrl } : {})
+        }
+      : (issue.milestone || null);
+
+    return {
+      ...issue,
+      ...(milestone ? { milestone } : {}),
+      ...(nextSubIssues !== issue.subIssues ? { subIssues: nextSubIssues } : {})
+    };
+  };
+
+  return issues.map(enrichOne);
+}
