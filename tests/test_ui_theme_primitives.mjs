@@ -496,8 +496,9 @@ test('Approved Phase 2 UI Refinements (#152): zero legacy dark hexes, no striket
   assert.doesNotMatch(stylesCss, legacyDarkHexes);
   assert.doesNotMatch(tabsCss, legacyDarkHexes);
 
-  // 2. Zero strikethrough on closed issues, sub-issues, pills, or pickers
-  assert.doesNotMatch(stylesCss, /text-decoration:\s*line-through/i);
+  // 2. Issue titles remain un-struck on closed items, while closed issue-number pills use subtle strikethrough (#185)
+  assert.match(stylesCss, /\.roadmap-row\.is-shipped \.roadmap-title,[\s\S]*?text-decoration:\s*none;/s);
+  assert.match(stylesCss, /a\.inline-pill-link\.is-closed,\s*\.inline-pill\.is-closed:not\(\.issue-bundle-pill\)\s*\{[^}]*text-decoration:\s*line-through;/s);
   assert.doesNotMatch(tabsCss, /text-decoration:\s*line-through/i);
 
   // 3. Distinct P2 (amber --sol-status-warning) vs P3 (neutral slate --sol-bg-muted / --sol-text-secondary)
