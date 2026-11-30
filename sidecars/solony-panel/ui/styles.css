@@ -2415,6 +2415,33 @@ a.inline-pill-link.is-closed,
 #modal-body .meta-row {
   justify-content: flex-start;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+#modal-body .meta-row.modal-helper-text {
+  display: block;
+  line-height: 1.45;
+}
+
+#modal-body .meta-row code,
+#modal-body .modal-helper-text code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid var(--sol-border-hairline);
+  margin-bottom: 12px;
+}
+
+.settings-tab-panel {
+  display: flex;
+  flex-direction: column;
 }
 
 .form-group {
