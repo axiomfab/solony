@@ -2313,9 +2313,10 @@
   }
 
   /**
-   * Builds the HTML form for editing workspace metadata and optional Linear project binding.
+   * Builds the HTML form for editing workspace metadata, Linear project binding,
+   * and plugin-wide settings across Workspace and Plugin tabs (#171).
    * @param {object} workspace
-   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null }} [options={}]
+   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, activeTab?: 'workspace'|'plugin' }} [options={}]
    * @returns {string}
    */
   function buildWorkspaceSettingsForm(workspace, options = {}) {
@@ -2328,6 +2329,12 @@
     if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
       throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
     }
+    const activeTab = (options && options.activeTab !== undefined) ? options.activeTab : 'workspace';
+    if (activeTab !== 'workspace' && activeTab !== 'plugin') {
+      throw new TypeError('CRITICAL: options.activeTab must be "workspace" or "plugin".');
+    }
+    const isWorkspaceTab = activeTab === 'workspace';
+    const isPluginTab = activeTab === 'plugin';
 
     const linear = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear))
       ? workspace.linear
@@ -2365,66 +2372,137 @@
 
     return `
       <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
-      <div class="form-group">
-        <label for="inp-ws-name">Workspace Name</label>
-        <input id="inp-ws-name" value="${escapeAttrHtml(workspace.name)}" placeholder="Workspace name" />
+      <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" class="tab-btn settings-tab-btn${isWorkspaceTab ? ' active' : ''}" id="tab-settings-workspace" role="tab" aria-selected="${isWorkspaceTab ? 'true' : 'false'}" aria-controls="panel-settings-workspace" data-settings-tab="workspace">Workspace</button>
+        <button type="button" class="tab-btn settings-tab-btn${isPluginTab ? ' active' : ''}" id="tab-settings-plugin" role="tab" aria-selected="${isPluginTab ? 'true' : 'false'}" aria-controls="panel-settings-plugin" data-settings-tab="plugin">Plugin</button>
       </div>
-      <div class="form-group">
-        <label for="inp-ws-desc">Description</label>
-        <input id="inp-ws-desc" value="${escapeAttrHtml(descVal)}" placeholder="Optional workspace description" />
-      </div>
-      <div class="form-group" style="min-width:0">
-        <label for="inp-ws-branch-strategy">Default Branch Strategy</label>
-        <select id="inp-ws-branch-strategy">
-          <option value="isolated_worktree"${defaultBranchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
-          <option value="current_branch"${defaultBranchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
-        </select>
-        <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-          Preselected for new worker launches and one-click issue launches in this workspace.
+      <div id="panel-settings-workspace" class="settings-tab-panel${isWorkspaceTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-workspace"${isWorkspaceTab ? '' : ' hidden'}>
+        <div class="form-group">
+          <label for="inp-ws-name">Workspace Name</label>
+          <input id="inp-ws-name" value="${escapeAttrHtml(workspace.name)}" placeholder="Workspace name" />
         </div>
-      </div>
-      <div class="modal-section" style="margin-top:12px">
-        <div class="modal-section-header">
-          <span class="modal-section-title">Linear Integration (Optional)</span>
-          <span class="badge badge-wip" title="Work in Progress">WIP</span>
+        <div class="form-group">
+          <label for="inp-ws-desc">Description</label>
+          <input id="inp-ws-desc" value="${escapeAttrHtml(descVal)}" placeholder="Optional workspace description" />
         </div>
-        <div class="modal-wip-note">
-          Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
+        <div class="form-group" style="min-width:0">
+          <label for="inp-ws-branch-strategy">Default Branch Strategy</label>
+          <select id="inp-ws-branch-strategy">
+            <option value="isolated_worktree"${defaultBranchStrategy === 'isolated_worktree' ? ' selected' : ''}>Dedicated Worktree (Isolated Branch)</option>
+            <option value="current_branch"${defaultBranchStrategy === 'current_branch' ? ' selected' : ''}>Current Branch (In-place)</option>
+          </select>
+          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+            Preselected for new worker launches and one-click issue launches in this workspace.
+          </div>
         </div>
-        <div class="form-group" style="min-width:0;margin-bottom:8px">
-          <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <span>Linear API Key</span>
-            <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
+        <div class="modal-section" style="margin-top:12px">
+          <div class="modal-section-header">
+            <span class="modal-section-title">Linear Integration (Optional)</span>
+            <span class="badge badge-wip" title="Work in Progress">WIP</span>
+          </div>
+          <div class="modal-wip-note">
+            Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div class="form-group" style="min-width:0">
+              <label for="inp-ws-linear-team">Linear Team</label>
+              <input id="inp-ws-linear-team" value="${escapeAttrHtml(teamVal)}" placeholder="e.g. ENG" />
+            </div>
+            <div class="form-group" style="min-width:0">
+              <label for="inp-ws-linear-project">Linear Project</label>
+              <input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />
+            </div>
+          </div>
+          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
+            <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
+            <span>Two-way Linear ↔ GitHub issue sync is active</span>
           </label>
-          <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
-          ${clearKeyRowHtml}
-          <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-            Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>).
+          <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+            Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
           </div>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div class="form-group" style="min-width:0">
-            <label for="inp-ws-linear-team">Linear Team</label>
-            <input id="inp-ws-linear-team" value="${escapeAttrHtml(teamVal)}" placeholder="e.g. ENG" />
+      </div>
+      <div id="panel-settings-plugin" class="settings-tab-panel${isPluginTab ? '' : ' hidden'}" role="tabpanel" aria-labelledby="tab-settings-plugin"${isPluginTab ? '' : ' hidden'}>
+        <div class="modal-section">
+          <div class="modal-section-header">
+            <span class="modal-section-title">Plugin-Wide Credentials</span>
           </div>
-          <div class="form-group" style="min-width:0">
-            <label for="inp-ws-linear-project">Linear Project</label>
-            <input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />
+          <div class="form-group" style="min-width:0;margin-bottom:8px">
+            <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>Linear API Key</span>
+              <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
+            </label>
+            <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
+            ${clearKeyRowHtml}
+            <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+              Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>). Falls back to <code>LINEAR_API_KEY</code> env if unset.
+            </div>
           </div>
-        </div>
-        <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
-          <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
-          <span>Two-way Linear ↔ GitHub issue sync is active</span>
-        </label>
-        <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-          Leave both Team and Project blank to remove the Linear binding. When GitHub sync is active, agents are instructed to create issues Linear-first or update the auto-synced Linear issue to prevent duplicates.
         </div>
       </div>
     `;
   }
 
   /**
-   * Opens the Workspace Settings modal to update workspace metadata and Linear project binding.
+   * Switches the active tab inside the Settings modal between 'workspace' and 'plugin'.
+   * @param {Document} doc
+   * @param {'workspace'|'plugin'} tab
+   */
+  function setWorkspaceSettingsTab(doc, tab) {
+    assertDocument(doc);
+    if (tab !== 'workspace' && tab !== 'plugin') {
+      throw new TypeError('CRITICAL: tab must be "workspace" or "plugin".');
+    }
+
+    const isWorkspace = tab === 'workspace';
+    const wsTabEl = doc.getElementById('tab-settings-workspace');
+    const pluginTabEl = doc.getElementById('tab-settings-plugin');
+    const wsPanelEl = doc.getElementById('panel-settings-workspace');
+    const pluginPanelEl = doc.getElementById('panel-settings-plugin');
+
+    const syncTabBtn = (el, active) => {
+      if (!el) return;
+      if (el.classList) {
+        if (typeof el.classList.toggle === 'function') {
+          el.classList.toggle('active', active);
+        } else if (active && typeof el.classList.add === 'function') {
+          el.classList.add('active');
+        } else if (!active && typeof el.classList.remove === 'function') {
+          el.classList.remove('active');
+        }
+      }
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+    };
+
+    const syncPanel = (el, active) => {
+      if (!el) return;
+      if (el.classList) {
+        if (typeof el.classList.toggle === 'function') {
+          el.classList.toggle('hidden', !active);
+        } else if (!active && typeof el.classList.add === 'function') {
+          el.classList.add('hidden');
+        } else if (active && typeof el.classList.remove === 'function') {
+          el.classList.remove('hidden');
+        }
+      }
+      el.hidden = !active;
+      if (typeof el.setAttribute === 'function' && typeof el.removeAttribute === 'function') {
+        if (active) el.removeAttribute('hidden');
+        else el.setAttribute('hidden', '');
+      }
+    };
+
+    syncTabBtn(wsTabEl, isWorkspace);
+    syncTabBtn(pluginTabEl, !isWorkspace);
+    syncPanel(wsPanelEl, isWorkspace);
+    syncPanel(pluginPanelEl, !isWorkspace);
+  }
+
+  /**
+   * Opens the Workspace Settings modal to update workspace metadata, Linear project binding,
+   * and plugin-wide Linear API credentials.
    * @param {object} ctx
    * @returns {Function}
    */
@@ -2432,7 +2510,7 @@
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
     }
-    const { doc, workspace, apiCall, onCompleted, linearCredentials } = ctx;
+    const { doc, workspace, apiCall, onCompleted, linearCredentials, activeTab } = ctx;
     assertDocument(doc);
     if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       throw new TypeError('CRITICAL: ctx.workspace must be a non-null plain object.');
@@ -2441,7 +2519,10 @@
       throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
     }
 
-    return openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace, { linearCredentials: linearCredentials || null }), async () => {
+    const action = openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace, {
+      linearCredentials: linearCredentials || null,
+      ...(activeTab !== undefined ? { activeTab } : {})
+    }), async () => {
       const nameEl = doc.getElementById('inp-ws-name');
       const descEl = doc.getElementById('inp-ws-desc');
       const branchStrategyEl = doc.getElementById('inp-ws-branch-strategy');
@@ -2464,6 +2545,7 @@
       const githubSync = syncEl ? Boolean(syncEl.checked) : true;
 
       if (!name) {
+        setWorkspaceSettingsTab(doc, 'workspace');
         if (errEl) {
           errEl.textContent = 'Workspace name is required.';
           if (errEl.classList && typeof errEl.classList.remove === 'function') errEl.classList.remove('hidden');
@@ -2498,6 +2580,17 @@
         }
       }
     });
+
+    const tabWsEl = doc.getElementById('tab-settings-workspace');
+    if (tabWsEl) {
+      tabWsEl.onclick = () => setWorkspaceSettingsTab(doc, 'workspace');
+    }
+    const tabPluginEl = doc.getElementById('tab-settings-plugin');
+    if (tabPluginEl) {
+      tabPluginEl.onclick = () => setWorkspaceSettingsTab(doc, 'plugin');
+    }
+
+    return action;
   }
 
   /**
@@ -2639,6 +2732,7 @@
     buildEnrollWorkspaceSuggestionsHtml,
     buildEnrollWorkspaceForm,
     buildWorkspaceSettingsForm,
+    setWorkspaceSettingsTab,
     buildSaveIssueViewForm,
     promptEditSession,
     promptLaunchWorkerSession,

@@ -7432,7 +7432,7 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
     renderWorkspaceTabPanel,
     filterIssuesForUi
   } = globalThis.SolonyCards;
-  const { buildWorkspaceSettingsForm, promptWorkspaceSettings } = globalThis.SolonyModals;
+  const { buildWorkspaceSettingsForm, setWorkspaceSettingsTab, promptWorkspaceSettings } = globalThis.SolonyModals;
 
   assert.ok(VALID_ISSUES_GROUP_BY.has('milestone'));
 
@@ -7499,14 +7499,33 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.deepEqual(filterIssuesForUi(filterPool, 'milestone:*').map((i) => i.number), [1, 2]);
   assert.deepEqual(filterIssuesForUi(filterPool, 'no:milestone').map((i) => i.number), [3]);
 
-  // 5. Settings modal Linear API Key input, masked status, Clear checkbox, and payload submission
+  // 5. Settings modal Workspace vs Plugin tabs (#171), Linear API Key input, masked status, Clear checkbox, and payload submission
   const settingsHtmlConfigured = buildWorkspaceSettingsForm(
     { name: 'Solony', description: 'Board', linear: { team: 'ENG', project: 'Solony', githubSync: true } },
     { linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' } }
   );
-  assert.match(settingsHtmlConfigured, /id="inp-ws-linear-api-key"[^>]*type="password"/);
-  assert.match(settingsHtmlConfigured, /Saved locally \(lin_api_••••1234\)/);
-  assert.match(settingsHtmlConfigured, /id="chk-ws-linear-api-key-clear"/);
+  assert.match(settingsHtmlConfigured, /id="tab-settings-workspace"[^>]*aria-selected="true"/);
+  assert.match(settingsHtmlConfigured, /id="tab-settings-plugin"[^>]*aria-selected="false"/);
+  assert.match(settingsHtmlConfigured, /id="panel-settings-workspace" class="settings-tab-panel"/);
+  assert.match(settingsHtmlConfigured, /id="panel-settings-plugin" class="settings-tab-panel hidden"[^>]*hidden/);
+  const wsPanelSplit = settingsHtmlConfigured.split('id="panel-settings-plugin"');
+  assert.equal(wsPanelSplit.length, 2);
+  assert.match(wsPanelSplit[0], /id="inp-ws-name"/);
+  assert.match(wsPanelSplit[0], /id="inp-ws-linear-team"/);
+  assert.doesNotMatch(wsPanelSplit[0], /id="inp-ws-linear-api-key"/);
+  assert.match(wsPanelSplit[1], /id="inp-ws-linear-api-key"[^>]*type="password"/);
+  assert.match(wsPanelSplit[1], /Saved locally \(lin_api_••••1234\)/);
+  assert.match(wsPanelSplit[1], /id="chk-ws-linear-api-key-clear"/);
+  assert.match(wsPanelSplit[1], /class="meta-row modal-helper-text"[^>]*>[\s\S]*~\/\.gemini\/antigravity\/plugin_data\/solony\/credentials\.json/);
+
+  const settingsHtmlPluginDefault = buildWorkspaceSettingsForm(
+    { name: 'Solony', description: 'Board' },
+    { activeTab: 'plugin', linearCredentials: { hasLinearApiKey: false, source: null, maskedKey: null } }
+  );
+  assert.match(settingsHtmlPluginDefault, /id="tab-settings-workspace"[^>]*aria-selected="false"/);
+  assert.match(settingsHtmlPluginDefault, /id="tab-settings-plugin"[^>]*aria-selected="true"/);
+  assert.match(settingsHtmlPluginDefault, /id="panel-settings-workspace" class="settings-tab-panel hidden"[^>]*hidden/);
+  assert.match(settingsHtmlPluginDefault, /id="panel-settings-plugin" class="settings-tab-panel"/);
 
   const settingsHtmlEnv = buildWorkspaceSettingsForm(
     { name: 'Solony', description: 'Board' },
@@ -7515,10 +7534,35 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.match(settingsHtmlEnv, /Configured via LINEAR_API_KEY env/);
   assert.doesNotMatch(settingsHtmlEnv, /id="chk-ws-linear-api-key-clear"/);
 
+  const makeMockClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? (set.delete(c), false) : (set.add(c), true)) : (force ? (set.add(c), true) : (set.delete(c), false))),
+      contains: (c) => set.has(c)
+    };
+  };
+  const makeMockAttrEl = (initialClasses = [], initialAttrs = {}) => {
+    const attrs = { ...initialAttrs };
+    return {
+      classList: makeMockClassList(initialClasses),
+      attrs,
+      hidden: initialClasses.includes('hidden'),
+      onclick: null,
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; }
+    };
+  };
+
   const elements = {
     'modal-title': { textContent: '' },
     'modal-body': { innerHTML: '' },
-    'modal-overlay': { classList: { add() {}, remove() {} } },
+    'modal-overlay': { classList: makeMockClassList(['hidden']) },
+    'tab-settings-workspace': makeMockAttrEl(['tab-btn', 'settings-tab-btn', 'active'], { 'aria-selected': 'true' }),
+    'tab-settings-plugin': makeMockAttrEl(['tab-btn', 'settings-tab-btn'], { 'aria-selected': 'false' }),
+    'panel-settings-workspace': makeMockAttrEl(['settings-tab-panel']),
+    'panel-settings-plugin': makeMockAttrEl(['settings-tab-panel', 'hidden'], { hidden: '' }),
     'inp-ws-name': { value: 'Solony' },
     'inp-ws-desc': { value: 'Board' },
     'inp-ws-branch-strategy': { value: 'isolated_worktree' },
@@ -7527,7 +7571,7 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
     'inp-ws-linear-team': { value: 'ENG' },
     'inp-ws-linear-project': { value: 'Solony' },
     'inp-ws-linear-sync': { checked: true },
-    'ws-settings-error': { textContent: '', classList: { add() {}, remove() {} } }
+    'ws-settings-error': { textContent: '', classList: makeMockClassList(['hidden']) }
   };
   const doc = { getElementById: (id) => elements[id] || null };
   let lastPayload = null;
@@ -7541,6 +7585,34 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
     },
     onCompleted: () => {}
   });
+
+  // Tab click switching
+  assert.equal(typeof elements['tab-settings-plugin'].onclick, 'function');
+  assert.equal(typeof elements['tab-settings-workspace'].onclick, 'function');
+  elements['tab-settings-plugin'].onclick();
+  assert.equal(elements['tab-settings-plugin'].classList.contains('active'), true);
+  assert.equal(elements['tab-settings-plugin'].attrs['aria-selected'], 'true');
+  assert.equal(elements['tab-settings-workspace'].classList.contains('active'), false);
+  assert.equal(elements['tab-settings-workspace'].attrs['aria-selected'], 'false');
+  assert.equal(elements['panel-settings-plugin'].classList.contains('hidden'), false);
+  assert.equal(elements['panel-settings-plugin'].hidden, false);
+  assert.equal(elements['panel-settings-workspace'].classList.contains('hidden'), true);
+  assert.equal(elements['panel-settings-workspace'].hidden, true);
+
+  elements['tab-settings-workspace'].onclick();
+  assert.equal(elements['tab-settings-workspace'].classList.contains('active'), true);
+  assert.equal(elements['panel-settings-workspace'].hidden, false);
+  assert.equal(elements['panel-settings-plugin'].hidden, true);
+
+  // Empty workspace name while on Plugin tab switches back to Workspace tab and shows error
+  setWorkspaceSettingsTab(doc, 'plugin');
+  elements['inp-ws-name'].value = '';
+  await confirmFn();
+  assert.equal(elements['tab-settings-workspace'].classList.contains('active'), true);
+  assert.equal(elements['panel-settings-workspace'].hidden, false);
+  assert.equal(elements['ws-settings-error'].textContent, 'Workspace name is required.');
+
+  elements['inp-ws-name'].value = 'Solony';
   await confirmFn();
   assert.equal(lastPayload.linearApiKey, 'lin_api_new_secret_5678');
   assert.equal(lastPayload.clearLinearApiKey, undefined);
@@ -7551,9 +7623,25 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
   assert.equal(lastPayload.clearLinearApiKey, true);
   assert.equal(lastPayload.linearApiKey, undefined);
 
+  // CSS path-wrapping rule (#171)
+  const stylesCss = fs.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(stylesCss, /#modal-body\s+\.meta-row[\s\S]*overflow-wrap:\s*anywhere/);
+
   // Failure paths
   assert.throws(
     () => buildWorkspaceSettingsForm({ name: 'Solony' }, /** @type {any} */ ('bad')),
     { name: 'TypeError', message: /CRITICAL: options/ }
+  );
+  assert.throws(
+    () => buildWorkspaceSettingsForm({ name: 'Solony' }, /** @type {any} */ ({ activeTab: 'invalid' })),
+    { name: 'TypeError', message: /CRITICAL: options\.activeTab/ }
+  );
+  assert.throws(
+    () => setWorkspaceSettingsTab(doc, /** @type {any} */ ('invalid')),
+    { name: 'TypeError', message: /CRITICAL: tab/ }
+  );
+  assert.throws(
+    () => setWorkspaceSettingsTab(/** @type {any} */ (null), 'plugin'),
+    { name: 'TypeError', message: /CRITICAL:/ }
   );
 });
