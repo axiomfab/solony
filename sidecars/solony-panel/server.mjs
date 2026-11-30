@@ -72,6 +72,7 @@ import {
   clearLinearMilestonesCache,
   closeLinearIssue,
   enrichIssuesWithMilestones,
+  enrichPaginatedLinearIssues,
   fetchLinearCatalog,
   getLinearCredentialStatus,
   getWorkspaceLinearIssues,
@@ -900,26 +901,7 @@ app.api('/api/github-issues', async (data) => {
         ...(orderBy !== undefined ? { orderBy } : {}),
         forceRefresh: wantsRefresh
       });
-      if (searched.section === 'all') {
-        return {
-          ...searched,
-          ...(viewId ? { view: viewId } : {}),
-          open: {
-            ...searched.open,
-            items: enrichIssuesWithSessions(searched.open.items, atomicProjects)
-          },
-          closed: {
-            ...searched.closed,
-            items: enrichIssuesWithSessions(searched.closed.items, atomicProjects)
-          },
-          issues: enrichIssuesWithSessions(searched.issues, atomicProjects)
-        };
-      }
-      return {
-        ...searched,
-        ...(viewId ? { view: viewId } : {}),
-        items: enrichIssuesWithSessions(searched.items, atomicProjects)
-      };
+      return enrichPaginatedLinearIssues(searched, atomicProjects, { viewId });
     }
 
     let snap = null;
@@ -945,26 +927,7 @@ app.api('/api/github-issues', async (data) => {
       version: snap?.version || null
     });
 
-    if (paged.section === 'all') {
-      return {
-        ...paged,
-        ...(viewId ? { view: viewId } : {}),
-        open: {
-          ...paged.open,
-          items: enrichIssuesWithSessions(paged.open.items, atomicProjects)
-        },
-        closed: {
-          ...paged.closed,
-          items: enrichIssuesWithSessions(paged.closed.items, atomicProjects)
-        },
-        issues: enrichIssuesWithSessions(paged.issues, atomicProjects)
-      };
-    }
-    return {
-      ...paged,
-      ...(viewId ? { view: viewId } : {}),
-      items: enrichIssuesWithSessions(paged.items, atomicProjects)
-    };
+    return enrichPaginatedLinearIssues(paged, atomicProjects, { viewId });
   }
 
   const useLinearMilestones = effectiveMilestoneSource === 'linear';
