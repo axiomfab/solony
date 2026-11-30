@@ -616,18 +616,33 @@
     const catalog = needsCatalogNormalize
       ? requireChipPicker().buildIssuePickerCatalog(issuesOrCatalog)
       : issuesOrCatalog;
-    const byNum = new Map();
+    const byKey = new Map();
     for (const entry of catalog) {
-      if (entry && Number.isInteger(Number(entry.number)) && Number(entry.number) > 0) {
-        byNum.set(Number(entry.number), entry);
+      if (!entry || typeof entry !== 'object') continue;
+      if (typeof entry.key === 'string' && entry.key.trim()) {
+        byKey.set(entry.key.trim().toUpperCase(), entry);
+      }
+      if (Number.isInteger(Number(entry.number)) && Number(entry.number) > 0) {
+        const ghKey = `#${Number(entry.number)}`;
+        if (!byKey.has(ghKey)) byKey.set(ghKey, entry);
       }
     }
     for (const rawRef of issueRefs) {
-      const num = typeof rawRef === 'number'
-        ? rawRef
-        : parseInt(String(rawRef || '').trim().replace(/^(?:\[)?(?:#|GH-|issue-)/i, ''), 10);
-      if (!Number.isInteger(num) || num <= 0) continue;
-      const entry = byNum.get(num);
+      let lookupKey = null;
+      if (typeof rawRef === 'number') {
+        if (Number.isInteger(rawRef) && rawRef > 0) lookupKey = `#${rawRef}`;
+      } else {
+        const clean = String(rawRef || '').trim().replace(/^\[+|\]+$/g, '').trim();
+        const ghMatch = clean.match(/^(?:#|GH-|issue-)?([1-9]\d*)$/i);
+        if (ghMatch) {
+          lookupKey = `#${parseInt(ghMatch[1], 10)}`;
+        } else {
+          const linMatch = clean.match(/^([A-Za-z][A-Za-z0-9]+)-([1-9]\d*)$/);
+          if (linMatch) lookupKey = `${linMatch[1].toUpperCase()}-${parseInt(linMatch[2], 10)}`;
+        }
+      }
+      if (!lookupKey) continue;
+      const entry = byKey.get(lookupKey);
       if (entry && typeof entry.executionMode === 'string' && validModes.has(entry.executionMode.trim().toLowerCase())) {
         return /** @type {'standard'|'plan'|'goal'|'boost'} */ (entry.executionMode.trim().toLowerCase());
       }

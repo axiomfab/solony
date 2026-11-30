@@ -460,9 +460,10 @@
     if (!Array.isArray(issueList)) return;
     for (const iss of issueList) {
       if (!iss || typeof iss !== 'object') continue;
-      const num = Number(iss.number);
-      if (Number.isInteger(num) && num > 0 && !map.has(num)) {
-        map.set(num, iss);
+      const ki = resolveKnownIssueKeyUi(iss);
+      const mapKey = ki ? ki.key : ((Number.isInteger(Number(iss.number)) && Number(iss.number) > 0) ? `#${Number(iss.number)}` : null);
+      if (mapKey && !map.has(mapKey)) {
+        map.set(mapKey, iss);
       }
       if (Array.isArray(iss.subIssues) && iss.subIssues.length > 0) {
         indexIssuesByNumber(iss.subIssues, map);
@@ -474,8 +475,9 @@
     if (!Array.isArray(freshList) || prevByNumber.size === 0) return freshList;
     return freshList.map((iss) => {
       if (!iss || typeof iss !== 'object' || Array.isArray(iss)) return iss;
-      const num = Number(iss.number);
-      const prev = (Number.isInteger(num) && num > 0) ? prevByNumber.get(num) : null;
+      const ki = resolveKnownIssueKeyUi(iss);
+      const mapKey = ki ? ki.key : ((Number.isInteger(Number(iss.number)) && Number(iss.number) > 0) ? `#${Number(iss.number)}` : null);
+      const prev = mapKey ? (prevByNumber.get(mapKey) || (ki && ki.provider === 'github' ? prevByNumber.get(ki.number) : null)) : null;
       const nextSubIssues = Array.isArray(iss.subIssues) && iss.subIssues.length > 0
         ? preserveIssueEnrichment(iss.subIssues, prevByNumber)
         : iss.subIssues;
