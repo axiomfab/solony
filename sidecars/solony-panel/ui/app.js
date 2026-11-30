@@ -1052,10 +1052,12 @@
         `;
         const openSettings = () => {
           if (typeof promptWorkspaceSettings === 'function' && currentState && currentState.workspace) {
+            const hasLinearApiKey = Boolean(currentState.linearCredentials && currentState.linearCredentials.hasLinearApiKey);
             activeModalAction = promptWorkspaceSettings({
               doc: document,
               workspace: currentState.workspace,
               linearCredentials: currentState.linearCredentials || null,
+              loadLinearCatalog: hasLinearApiKey ? () => apiCall('/api/linear-catalog', 'GET') : null,
               apiCall,
               onCompleted: onModalStateCompleted
             });

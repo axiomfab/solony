@@ -2313,10 +2313,143 @@
   }
 
   /**
+   * Filters Linear catalog projects to those associated with `teamKey` (case-insensitive),
+   * or returns all projects when `teamKey` is empty.
+   * @param {Array<object>} projects
+   * @param {string|null|undefined} teamKey
+   * @returns {Array<object>}
+   */
+  function filterLinearProjectsForTeam(projects, teamKey) {
+    if (!Array.isArray(projects)) {
+      throw new TypeError('CRITICAL: projects must be an array.');
+    }
+    if (teamKey !== undefined && teamKey !== null && typeof teamKey !== 'string') {
+      throw new TypeError('CRITICAL: teamKey must be a string, null, or undefined.');
+    }
+    const needle = typeof teamKey === 'string' ? teamKey.trim().toLowerCase() : '';
+    const validProjects = projects.filter((p) => p && typeof p === 'object' && typeof p.name === 'string' && p.name.trim());
+    if (!needle) {
+      return validProjects;
+    }
+    return validProjects.filter((p) => {
+      const pTeams = Array.isArray(p.teams) ? p.teams : [];
+      return pTeams.some((t) => (
+        t && typeof t === 'object' && (
+          (typeof t.key === 'string' && t.key.trim().toLowerCase() === needle) ||
+          (typeof t.name === 'string' && t.name.trim().toLowerCase() === needle) ||
+          (typeof t.id === 'string' && t.id.trim().toLowerCase() === needle)
+        )
+      ));
+    });
+  }
+
+  /**
+   * Builds the HTML for Linear Team & Project inputs (or `<select>` dropdowns when catalog is loaded)
+   * plus the inline catalog status/error hint (#172).
+   * @param {{
+   *   team?: string,
+   *   project?: string,
+   *   hasApiKey?: boolean,
+   *   linearCatalog?: { configured?: boolean, teams?: Array<object>, projects?: Array<object>, error?: string }|null,
+   *   linearCatalogLoading?: boolean
+   * }} [options={}]
+   * @returns {string}
+   */
+  function buildWorkspaceSettingsLinearFields(options = {}) {
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+      throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+    }
+    const opts = options || {};
+    const teamVal = typeof opts.team === 'string' ? opts.team.trim() : '';
+    const projectVal = typeof opts.project === 'string' ? opts.project.trim() : '';
+    const hasApiKey = Boolean(opts.hasApiKey);
+    const catalog = opts.linearCatalog && typeof opts.linearCatalog === 'object' && !Array.isArray(opts.linearCatalog)
+      ? opts.linearCatalog
+      : null;
+    const catalogReady = Boolean(
+      hasApiKey &&
+      catalog &&
+      catalog.configured !== false &&
+      !catalog.error &&
+      (Array.isArray(catalog.teams) || Array.isArray(catalog.projects))
+    );
+
+    let teamControlHtml = '';
+    let projectControlHtml = '';
+
+    if (catalogReady) {
+      const teams = (Array.isArray(catalog.teams) ? catalog.teams : [])
+        .filter((t) => t && typeof t === 'object' && typeof t.key === 'string' && t.key.trim() && typeof t.name === 'string' && t.name.trim());
+      const allProjects = Array.isArray(catalog.projects) ? catalog.projects : [];
+
+      const matchedTeam = teamVal
+        ? teams.find((t) => t.key.trim().toLowerCase() === teamVal.toLowerCase()) || null
+        : null;
+      const resolvedTeamKey = matchedTeam ? matchedTeam.key.trim() : teamVal;
+
+      const teamOptions = [
+        `<option value=""${!resolvedTeamKey ? ' selected' : ''}>None</option>`,
+        ...teams.map((t) => {
+          const key = t.key.trim();
+          const label = `${key} — ${t.name.trim()}`;
+          const isSelected = Boolean(matchedTeam && matchedTeam.key.trim() === key);
+          return `<option value="${escapeAttrHtml(key)}"${isSelected ? ' selected' : ''}>${escapeAttrHtml(label)}</option>`;
+        })
+      ];
+      if (teamVal && !matchedTeam) {
+        teamOptions.push(`<option value="${escapeAttrHtml(teamVal)}" selected>${escapeAttrHtml(teamVal)} (saved)</option>`);
+      }
+
+      const filteredProjects = filterLinearProjectsForTeam(allProjects, resolvedTeamKey);
+      const matchedProject = projectVal
+        ? filteredProjects.find((p) => p.name.trim().toLowerCase() === projectVal.toLowerCase()) || null
+        : null;
+      const projectOptions = [
+        `<option value=""${!projectVal ? ' selected' : ''}>None</option>`,
+        ...filteredProjects.map((p) => {
+          const name = p.name.trim();
+          const isSelected = Boolean(matchedProject && matchedProject.name.trim() === name);
+          return `<option value="${escapeAttrHtml(name)}"${isSelected ? ' selected' : ''}>${escapeAttrHtml(name)}</option>`;
+        })
+      ];
+      if (projectVal && !matchedProject) {
+        projectOptions.push(`<option value="${escapeAttrHtml(projectVal)}" selected>${escapeAttrHtml(projectVal)} (saved)</option>`);
+      }
+
+      teamControlHtml = `<select id="inp-ws-linear-team">${teamOptions.join('')}</select>`;
+      projectControlHtml = `<select id="inp-ws-linear-project">${projectOptions.join('')}</select>`;
+    } else {
+      teamControlHtml = `<input id="inp-ws-linear-team" value="${escapeAttrHtml(teamVal)}" placeholder="e.g. ENG" />`;
+      projectControlHtml = `<input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />`;
+    }
+
+    let statusHtml = `<div id="ws-linear-catalog-status" class="meta-row modal-helper-text hidden" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78"></div>`;
+    if (hasApiKey && opts.linearCatalogLoading) {
+      statusHtml = `<div id="ws-linear-catalog-status" class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">Loading Linear teams &amp; projects...</div>`;
+    } else if (hasApiKey && catalog && catalog.error) {
+      statusHtml = `<div id="ws-linear-catalog-status" class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);color:var(--sol-status-danger, #f87171)">Linear catalog unavailable: ${escapeAttrHtml(String(catalog.error))}</div>`;
+    }
+
+    return `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div class="form-group" style="min-width:0">
+          <label for="inp-ws-linear-team">Linear Team</label>
+          ${teamControlHtml}
+        </div>
+        <div class="form-group" style="min-width:0">
+          <label for="inp-ws-linear-project">Linear Project</label>
+          ${projectControlHtml}
+        </div>
+      </div>
+      ${statusHtml}
+    `;
+  }
+
+  /**
    * Builds the HTML form for editing workspace metadata, Linear project binding,
    * and plugin-wide settings across Workspace and Plugin tabs (#171).
    * @param {object} workspace
-   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, activeTab?: 'workspace'|'plugin' }} [options={}]
+   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'plugin' }} [options={}]
    * @returns {string}
    */
   function buildWorkspaceSettingsForm(workspace, options = {}) {
@@ -2370,6 +2503,14 @@
         `
       : '';
 
+    const linearFieldsHtml = buildWorkspaceSettingsLinearFields({
+      team: teamVal,
+      project: projectVal,
+      hasApiKey,
+      linearCatalog: options && options.linearCatalog ? options.linearCatalog : null,
+      linearCatalogLoading: Boolean(options && options.linearCatalogLoading)
+    });
+
     return `
       <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
       <div class="settings-tabs" role="tablist" aria-label="Settings sections">
@@ -2403,15 +2544,8 @@
           <div class="modal-wip-note">
             Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <div class="form-group" style="min-width:0">
-              <label for="inp-ws-linear-team">Linear Team</label>
-              <input id="inp-ws-linear-team" value="${escapeAttrHtml(teamVal)}" placeholder="e.g. ENG" />
-            </div>
-            <div class="form-group" style="min-width:0">
-              <label for="inp-ws-linear-project">Linear Project</label>
-              <input id="inp-ws-linear-project" value="${escapeAttrHtml(projectVal)}" placeholder="e.g. Solony" />
-            </div>
+          <div id="ws-linear-binding-fields">
+            ${linearFieldsHtml}
           </div>
           <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-normal);cursor:pointer">
             <input type="checkbox" id="inp-ws-linear-sync" ${githubSyncChecked ? 'checked' : ''} />
@@ -2510,7 +2644,7 @@
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
     }
-    const { doc, workspace, apiCall, onCompleted, linearCredentials, activeTab } = ctx;
+    const { doc, workspace, apiCall, onCompleted, linearCredentials, linearCatalog, loadLinearCatalog, activeTab } = ctx;
     assertDocument(doc);
     if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       throw new TypeError('CRITICAL: ctx.workspace must be a non-null plain object.');
@@ -2519,8 +2653,17 @@
       throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
     }
 
+    const creds = (linearCredentials && typeof linearCredentials === 'object')
+      ? linearCredentials
+      : ((workspace.linearCredentials && typeof workspace.linearCredentials === 'object') ? workspace.linearCredentials : null);
+    const hasApiKey = Boolean(creds && creds.hasLinearApiKey);
+    const shouldFetchCatalog = Boolean(hasApiKey && !linearCatalog && typeof loadLinearCatalog === 'function');
+    let activeCatalog = linearCatalog || null;
+
     const action = openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace, {
       linearCredentials: linearCredentials || null,
+      linearCatalog: activeCatalog,
+      linearCatalogLoading: shouldFetchCatalog,
       ...(activeTab !== undefined ? { activeTab } : {})
     }), async () => {
       const nameEl = doc.getElementById('inp-ws-name');
@@ -2588,6 +2731,87 @@
     const tabPluginEl = doc.getElementById('tab-settings-plugin');
     if (tabPluginEl) {
       tabPluginEl.onclick = () => setWorkspaceSettingsTab(doc, 'plugin');
+    }
+
+    const wireLinearTeamChangeHandler = () => {
+      if (!activeCatalog || activeCatalog.configured === false || activeCatalog.error) return;
+      const teamEl = doc.getElementById('inp-ws-linear-team');
+      if (!teamEl) return;
+      teamEl.onchange = () => {
+        const selectedTeam = typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
+        const projectEl = doc.getElementById('inp-ws-linear-project');
+        if (!projectEl) return;
+        const currentProject = typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
+        const allProjects = Array.isArray(activeCatalog.projects) ? activeCatalog.projects : [];
+        const filteredProjects = filterLinearProjectsForTeam(allProjects, selectedTeam);
+        const matchedProject = currentProject
+          ? filteredProjects.find((p) => p.name.trim().toLowerCase() === currentProject.toLowerCase()) || null
+          : null;
+        const nextProjectValue = matchedProject ? matchedProject.name.trim() : '';
+        const optionsHtml = [
+          `<option value=""${!nextProjectValue ? ' selected' : ''}>None</option>`,
+          ...filteredProjects.map((p) => {
+            const name = p.name.trim();
+            return `<option value="${escapeAttrHtml(name)}"${name === nextProjectValue ? ' selected' : ''}>${escapeAttrHtml(name)}</option>`;
+          })
+        ].join('');
+        projectEl.innerHTML = optionsHtml;
+        projectEl.value = nextProjectValue;
+      };
+    };
+
+    wireLinearTeamChangeHandler();
+
+    if (shouldFetchCatalog) {
+      Promise.resolve()
+        .then(() => loadLinearCatalog())
+        .then((catalog) => {
+          const container = doc.getElementById('ws-linear-binding-fields');
+          if (!container) return;
+          const teamEl = doc.getElementById('inp-ws-linear-team');
+          const projectEl = doc.getElementById('inp-ws-linear-project');
+          const currentTeam = teamEl && typeof teamEl.value === 'string'
+            ? teamEl.value.trim()
+            : (typeof workspace.linear?.team === 'string' ? workspace.linear.team : '');
+          const currentProject = projectEl && typeof projectEl.value === 'string'
+            ? projectEl.value.trim()
+            : (typeof workspace.linear?.project === 'string' ? workspace.linear.project : '');
+          activeCatalog = catalog && typeof catalog === 'object' ? catalog : null;
+          container.innerHTML = buildWorkspaceSettingsLinearFields({
+            team: currentTeam,
+            project: currentProject,
+            hasApiKey,
+            linearCatalog: activeCatalog,
+            linearCatalogLoading: false
+          });
+          wireLinearTeamChangeHandler();
+        })
+        .catch((err) => {
+          const container = doc.getElementById('ws-linear-binding-fields');
+          if (!container) return;
+          const teamEl = doc.getElementById('inp-ws-linear-team');
+          const projectEl = doc.getElementById('inp-ws-linear-project');
+          const currentTeam = teamEl && typeof teamEl.value === 'string'
+            ? teamEl.value.trim()
+            : (typeof workspace.linear?.team === 'string' ? workspace.linear.team : '');
+          const currentProject = projectEl && typeof projectEl.value === 'string'
+            ? projectEl.value.trim()
+            : (typeof workspace.linear?.project === 'string' ? workspace.linear.project : '');
+          const errCatalog = {
+            configured: true,
+            teams: [],
+            projects: [],
+            error: String(err?.message || 'Failed to load Linear catalog').replace(/^CRITICAL:\s*/i, '')
+          };
+          activeCatalog = errCatalog;
+          container.innerHTML = buildWorkspaceSettingsLinearFields({
+            team: currentTeam,
+            project: currentProject,
+            hasApiKey,
+            linearCatalog: errCatalog,
+            linearCatalogLoading: false
+          });
+        });
     }
 
     return action;
@@ -2731,6 +2955,8 @@
     buildArchiveSessionForm,
     buildEnrollWorkspaceSuggestionsHtml,
     buildEnrollWorkspaceForm,
+    filterLinearProjectsForTeam,
+    buildWorkspaceSettingsLinearFields,
     buildWorkspaceSettingsForm,
     setWorkspaceSettingsTab,
     buildSaveIssueViewForm,

@@ -7645,3 +7645,130 @@ test('Linear Milestone grouping, milestone search token, sort drawer visibility 
     { name: 'TypeError', message: /CRITICAL:/ }
   );
 });
+
+test('Workspace Settings Linear Team & Project dropdowns (#172) - Happy Path & Failure Paths', async () => {
+  const {
+    filterLinearProjectsForTeam,
+    buildWorkspaceSettingsLinearFields,
+    buildWorkspaceSettingsForm,
+    promptWorkspaceSettings
+  } = globalThis.SolonyModals;
+
+  const sampleCatalog = {
+    configured: true,
+    teams: [
+      { id: 't1', key: 'ENG', name: 'Engineering' },
+      { id: 't2', key: 'OPS', name: 'Operations' }
+    ],
+    projects: [
+      { id: 'p1', name: 'Solony', slugId: 'solony', state: 'started', teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }] },
+      { id: 'p2', name: 'Infra', slugId: 'infra', state: 'started', teams: [{ id: 't2', key: 'OPS', name: 'Operations' }] },
+      { id: 'p3', name: 'Shared', slugId: 'shared', state: 'started', teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }, { id: 't2', key: 'OPS', name: 'Operations' }] }
+    ]
+  };
+
+  // filterLinearProjectsForTeam filters by team key or returns all when empty
+  assert.deepEqual(filterLinearProjectsForTeam(sampleCatalog.projects, 'ENG').map((p) => p.name), ['Solony', 'Shared']);
+  assert.deepEqual(filterLinearProjectsForTeam(sampleCatalog.projects, 'ops').map((p) => p.name), ['Infra', 'Shared']);
+  assert.deepEqual(filterLinearProjectsForTeam(sampleCatalog.projects, '').map((p) => p.name), ['Solony', 'Infra', 'Shared']);
+
+  // Renders <select> dropdowns when API key is configured and catalog is loaded
+  const dropdownHtml = buildWorkspaceSettingsForm(
+    { name: 'Solony', linear: { team: 'ENG', project: 'Solony', githubSync: true } },
+    {
+      linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' },
+      linearCatalog: sampleCatalog
+    }
+  );
+  assert.match(dropdownHtml, /<select id="inp-ws-linear-team">/);
+  assert.match(dropdownHtml, /<option value="">None<\/option>/);
+  assert.match(dropdownHtml, /<option value="ENG" selected>ENG — Engineering<\/option>/);
+  assert.match(dropdownHtml, /<option value="OPS">OPS — Operations<\/option>/);
+  assert.match(dropdownHtml, /<select id="inp-ws-linear-project">/);
+  assert.match(dropdownHtml, /<option value="Solony" selected>Solony<\/option>/);
+  assert.match(dropdownHtml, /<option value="Shared">Shared<\/option>/);
+  assert.ok(!dropdownHtml.includes('<option value="Infra">'), 'Projects from other teams should be filtered out');
+
+  // Preserves custom saved team/project not returned in catalog
+  const customHtml = buildWorkspaceSettingsLinearFields({
+    team: 'CUSTOM_TEAM',
+    project: 'LegacyProj',
+    hasApiKey: true,
+    linearCatalog: sampleCatalog
+  });
+  assert.match(customHtml, /<option value="CUSTOM_TEAM" selected>CUSTOM_TEAM \(saved\)<\/option>/);
+  assert.match(customHtml, /<option value="LegacyProj" selected>LegacyProj \(saved\)<\/option>/);
+
+  // Falls back to text inputs when API key is not configured or catalog fails with error hint
+  const unconfiguredHtml = buildWorkspaceSettingsLinearFields({
+    team: 'ENG',
+    project: 'Solony',
+    hasApiKey: false,
+    linearCatalog: sampleCatalog
+  });
+  assert.match(unconfiguredHtml, /<input id="inp-ws-linear-team"/);
+  assert.match(unconfiguredHtml, /<input id="inp-ws-linear-project"/);
+
+  const errorHtml = buildWorkspaceSettingsLinearFields({
+    team: 'ENG',
+    project: 'Solony',
+    hasApiKey: true,
+    linearCatalog: { configured: true, teams: [], projects: [], error: 'HTTP 401' }
+  });
+  assert.match(errorHtml, /<input id="inp-ws-linear-team"/);
+  assert.match(errorHtml, /Linear catalog unavailable: HTTP 401/);
+
+  // promptWorkspaceSettings async catalog load & team-to-project onchange filtering
+  const teamEl = { value: 'ENG', onchange: null };
+  const projectEl = { value: 'Solony', innerHTML: '' };
+  const bindingContainer = { innerHTML: '' };
+  const modalTitle = { textContent: '' };
+  const modalBody = { innerHTML: '' };
+  const modalOverlay = { classList: { remove: () => {}, add: () => {}, toggle: () => {}, contains: () => false } };
+  const doc = {
+    getElementById: (id) => {
+      if (id === 'modal-title') return modalTitle;
+      if (id === 'modal-body') return modalBody;
+      if (id === 'modal-overlay') return modalOverlay;
+      if (id === 'ws-linear-binding-fields') return bindingContainer;
+      if (id === 'inp-ws-linear-team') return teamEl;
+      if (id === 'inp-ws-linear-project') return projectEl;
+      return null;
+    }
+  };
+  promptWorkspaceSettings({
+    doc,
+    workspace: { name: 'Solony', linear: { team: 'ENG', project: 'Solony' } },
+    linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' },
+    loadLinearCatalog: async () => sampleCatalog,
+    apiCall: async () => ({ mode: 'WORKSPACE' }),
+    onCompleted: () => {}
+  });
+
+  // Wait a microtask tick for async loadLinearCatalog promise chain
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.match(bindingContainer.innerHTML, /<select id="inp-ws-linear-team">/);
+  assert.equal(typeof teamEl.onchange, 'function');
+
+  // Switch team to OPS -> project dropdown updates to Infra + Shared and clears Solony
+  teamEl.value = 'OPS';
+  teamEl.onchange();
+  assert.match(projectEl.innerHTML, /<option value="Infra">Infra<\/option>/);
+  assert.match(projectEl.innerHTML, /<option value="Shared">Shared<\/option>/);
+  assert.ok(!projectEl.innerHTML.includes('Solony'));
+  assert.equal(projectEl.value, '');
+
+  // Failure paths
+  assert.throws(
+    () => filterLinearProjectsForTeam(/** @type {any} */ ('bad'), 'ENG'),
+    { name: 'TypeError', message: /CRITICAL: projects/ }
+  );
+  assert.throws(
+    () => filterLinearProjectsForTeam([], /** @type {any} */ (123)),
+    { name: 'TypeError', message: /CRITICAL: teamKey/ }
+  );
+  assert.throws(
+    () => buildWorkspaceSettingsLinearFields(/** @type {any} */ ('bad')),
+    { name: 'TypeError', message: /CRITICAL: options/ }
+  );
+});
