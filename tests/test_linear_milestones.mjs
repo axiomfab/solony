@@ -181,6 +181,7 @@ test('executeLinearGraphQl & fetchLinearProjectMilestonesAsync (#170) - Happy Pa
     const body = JSON.parse(init.body);
     calls.push({ auth: init.headers.Authorization, query: body.query, variables: body.variables });
     if (body.query.includes('SolonyLinearProjects')) {
+      assert.equal(body.query.includes('projectMilestones'), false);
       return {
         ok: true,
         status: 200,
@@ -192,13 +193,7 @@ test('executeLinearGraphQl & fetchLinearProjectMilestonesAsync (#170) - Happy Pa
                   id: 'proj-solony',
                   name: 'Solony',
                   slugId: 'solony-abc',
-                  teams: { nodes: [{ id: 't1', key: 'ENG', name: 'Engineering' }] },
-                  projectMilestones: {
-                    nodes: [
-                      { id: 'ms-b', name: 'Phase 2', sortOrder: 20, targetDate: '2027-01-15' },
-                      { id: 'ms-a', name: 'Phase 1', sortOrder: 10, targetDate: '2026-12-10' }
-                    ]
-                  }
+                  teams: { nodes: [{ id: 't1', key: 'ENG', name: 'Engineering' }] }
                 }
               ],
               pageInfo: { hasNextPage: false, endCursor: null }
@@ -207,6 +202,7 @@ test('executeLinearGraphQl & fetchLinearProjectMilestonesAsync (#170) - Happy Pa
         })
       };
     }
+    assert.equal(body.query.includes('projectMilestones'), true);
     if (body.variables.after === null) {
       return {
         ok: true,
@@ -215,6 +211,12 @@ test('executeLinearGraphQl & fetchLinearProjectMilestonesAsync (#170) - Happy Pa
           data: {
             project: {
               id: 'proj-solony',
+              projectMilestones: {
+                nodes: [
+                  { id: 'ms-b', name: 'Phase 2', sortOrder: 20, targetDate: '2027-01-15' },
+                  { id: 'ms-a', name: 'Phase 1', sortOrder: 10, targetDate: '2026-12-10' }
+                ]
+              },
               issues: {
                 nodes: [
                   {
@@ -277,6 +279,35 @@ test('executeLinearGraphQl & fetchLinearProjectMilestonesAsync (#170) - Happy Pa
   await assert.rejects(
     () => executeLinearGraphQl('lin_api_x', 'query {}', {}, { fetchImpl: async () => ({ ok: false, status: 401 }) }),
     { message: /HTTP 401/ }
+  );
+  await assert.rejects(
+    () => executeLinearGraphQl('lin_api_x', 'query {}', {}, {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          errors: [{
+            message: 'Query too complex',
+            extensions: {
+              code: 'INPUT_ERROR',
+              statusCode: 400,
+              userPresentableMessage: 'The query is too complex. Complexity: 25850. Maximum allowed complexity: 10000.'
+            }
+          }]
+        })
+      })
+    }),
+    { message: /HTTP 400: Query too complex.*Complexity: 25850/ }
+  );
+  await assert.rejects(
+    () => executeLinearGraphQl('lin_api_x', 'query {}', {}, {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 502,
+        json: async () => { throw new SyntaxError('Unexpected token <'); }
+      })
+    }),
+    { message: /HTTP 502\.$/ }
   );
   await assert.rejects(
     () => executeLinearGraphQl('lin_api_x', 'query {}', {}, {
