@@ -7782,3 +7782,135 @@ test('Workspace Settings Linear Team & Project dropdowns (#172) - Happy Path & F
     { name: 'TypeError', message: /CRITICAL: options/ }
   );
 });
+
+test('Group by Wave promotes waved and bundled Epic sub-issues (#183) - Happy Path & Failure Paths', () => {
+  const {
+    promoteActionableSubIssuesForWave,
+    renderWorkspaceTabPanel
+  } = globalThis.SolonyCards;
+
+  // 1. Direct helper Happy Path: promotes waved/bundled open sub-issues, preserves 1/5 summary, keeps unwaved open sub-issue nested
+  const epicDirect = {
+    number: 178,
+    title: 'Linear Tracker Epic',
+    state: 'OPEN',
+    url: 'https://github.com/org/repo/issues/178',
+    labels: ['epic'],
+    subIssues: [
+      { number: 177, title: 'Closed prior step', state: 'CLOSED', labels: ['wave:1', 'bundle:linear-tracker-wiring'] },
+      { number: 179, title: 'Wave 1 task A', state: 'OPEN', labels: ['wave:1'] },
+      { number: 181, title: 'Wave 2 bundled A', state: 'OPEN', labels: ['wave:2', 'bundle:linear-tracker-wiring'] },
+      { number: 182, title: 'Wave 2 bundled B', state: 'OPEN', labels: ['wave:2', 'bundle:linear-tracker-wiring'] },
+      { number: 185, title: 'Unwaved unbundled child', state: 'OPEN', labels: [] }
+    ]
+  };
+  const promotedResult = promoteActionableSubIssuesForWave([epicDirect], [epicDirect]);
+  assert.equal(promotedResult.openIssues.length, 4); // epicDirect + #179 + #181 + #182
+  const updatedEpic = promotedResult.openIssues[0];
+  assert.equal(updatedEpic.number, 178);
+  assert.deepEqual(updatedEpic.subIssues.map((s) => s.number), [177, 185]);
+  assert.deepEqual(updatedEpic.subIssuesSummary, { total: 5, completed: 1, percent: 20 });
+  const promoted179 = promotedResult.openIssues.find((i) => i.number === 179);
+  assert.equal(promoted179.promotedFromParent.number, 178);
+  assert.equal(promoted179.promotedFromParent.key, '#178');
+  assert.ok(promotedResult.allIssues.some((i) => i.number === 177), 'closed sub-issue preserved in allIssues for bundle counts');
+
+  // 2. Failure Paths 1 & 2 on promoteActionableSubIssuesForWave
+  assert.throws(
+    () => promoteActionableSubIssuesForWave(/** @type {any} */ ('bad')),
+    { name: 'TypeError', message: /CRITICAL: openIssues/ }
+  );
+  assert.throws(
+    () => promoteActionableSubIssuesForWave([], /** @type {any} */ ({})),
+    { name: 'TypeError', message: /CRITICAL: allIssues/ }
+  );
+  assert.throws(
+    () => promoteActionableSubIssuesForWave(/** @type {any} */ ([null])),
+    { name: 'TypeError', message: /CRITICAL: openIssues\[0\]/ }
+  );
+
+  // 3. End-to-end renderWorkspaceTabPanel: Group by Wave promotes #179-#182 into Wave 1, Wave 2 bundle row, and leaves #178 in Unassigned with 0/4
+  const epicIssue = {
+    number: 178,
+    title: 'Linear Tracker Integration',
+    state: 'OPEN',
+    url: 'https://github.com/org/repo/issues/178',
+    labels: ['enhancement'],
+    milestone: { id: 'ms-1', name: 'v0.3', sortOrder: 1 },
+    subIssues: [
+      { number: 179, title: 'Settings team dropdown', state: 'OPEN', labels: ['wave:1'] },
+      { number: 180, title: 'Cycle selector', state: 'OPEN', labels: ['wave:1'] },
+      { number: 181, title: 'Wire tracker adapter', state: 'OPEN', labels: ['wave:2', 'bundle:linear-tracker-wiring'] },
+      { number: 182, title: 'Wire sync hook', state: 'OPEN', labels: ['wave:2', 'bundle:linear-tracker-wiring'] }
+    ]
+  };
+  const makeState = () => ({
+    workspace: {
+      name: 'Solony',
+      repoWebUrl: 'https://github.com/org/repo',
+      issues: [epicIssue]
+    },
+    atomicProjects: [],
+    availableModels: []
+  });
+
+  const waveHtml = renderWorkspaceTabPanel(makeState(), {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'wave',
+    issuesSortMode: 'wave',
+    expandedIssues: new Set([178])
+  });
+  assert.match(waveHtml, /data-issues-section="wave-1"[\s\S]*Wave 1/);
+  assert.match(waveHtml, /data-issues-section="wave-2"[\s\S]*Wave 2/);
+  assert.match(waveHtml, /data-issues-section="wave-unassigned"[\s\S]*Unassigned/);
+  assert.match(waveHtml, /data-issue-bundle="linear-tracker-wiring"/);
+  assert.match(waveHtml, /data-new-sess-bundle="linear-tracker-wiring"[^>]*data-bundle-issues="181,182"/);
+  assert.match(waveHtml, /data-issue-parent-ref="#178"[^>]*>↳ #178<\/a>/);
+  assert.match(waveHtml, /<span class="roadmap-meta" title="Completed sub-issues">0\/4<\/span>/);
+  assert.ok(!waveHtml.includes('data-expand-issue="178"'), 'Epic #178 should not duplicate promoted sub-issues in Wave view');
+
+  // 4. Structural views (none & milestone) preserve Epic nesting and do not promote
+  const noneHtml = renderWorkspaceTabPanel(makeState(), {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'none',
+    expandedIssues: new Set([178])
+  });
+  assert.match(noneHtml, /data-expand-issue="178"/);
+  assert.ok(!noneHtml.includes('data-issue-bundle="linear-tracker-wiring"'));
+  assert.ok(!noneHtml.includes('data-issue-parent-ref="#178"'));
+
+  const milestoneHtml = renderWorkspaceTabPanel(makeState(), {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'milestone',
+    expandedIssues: new Set([178])
+  });
+  assert.match(milestoneHtml, /data-expand-issue="178"/);
+  assert.ok(!milestoneHtml.includes('data-issue-bundle="linear-tracker-wiring"'));
+  assert.ok(!milestoneHtml.includes('data-issue-parent-ref="#178"'));
+
+  // 5. Wave view without wave/bundle labels on sub-issues preserves Epic nesting
+  const unwavedEpic = {
+    number: 200,
+    title: 'Plain Epic',
+    state: 'OPEN',
+    labels: [],
+    subIssues: [{ number: 201, title: 'Plain child', state: 'OPEN', labels: [] }]
+  };
+  const unwavedWaveHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', issues: [unwavedEpic] },
+    atomicProjects: [],
+    availableModels: []
+  }, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'wave',
+    issuesSortMode: 'wave',
+    expandedIssues: new Set([200])
+  });
+  assert.match(unwavedWaveHtml, /data-expand-issue="200"/);
+  assert.ok(!unwavedWaveHtml.includes('data-issue-parent-ref="#200"'));
+});
+

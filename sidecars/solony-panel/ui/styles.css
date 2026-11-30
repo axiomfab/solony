@@ -3574,6 +3574,18 @@ a.chip-issue-link:hover {
   flex-shrink: 0;
 }
 
+.issue-parent-pill {
+  text-decoration: none;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+a.issue-parent-pill:hover {
+  opacity: 1;
+  color: var(--sol-text-primary);
+  border-color: var(--sol-border-strong);
+}
+
 .issue-worker-badge {
   display: inline-flex;
   align-items: center;
