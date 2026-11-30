@@ -240,13 +240,14 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
   const html = buildWorkspaceSettingsForm({
     name: 'Solony',
     description: 'Board plugin',
+    issueTracker: 'linear',
     linear: { team: 'ENG', project: 'Solony', githubSync: true }
   });
   assert.match(html, /value="ENG"/);
   assert.match(html, /value="Solony"/);
-  assert.match(html, /id="inp-ws-linear-sync" checked/);
-  assert.match(html, /class="badge badge-wip"[^>]*>WIP<\/span>/);
-  assert.match(html, /class="modal-wip-note"[^>]*>[\s\S]*Work in progress:/);
+  assert.doesNotMatch(html, /id="inp-ws-linear-sync"/);
+  assert.doesNotMatch(html, /badge-wip/);
+  assert.doesNotMatch(html, /modal-wip-note/);
 
   assert.throws(() => buildWorkspaceSettingsForm(null), { name: 'TypeError', message: /CRITICAL: workspace/ });
   assert.throws(() => buildWorkspaceSettingsForm({ name: '' }), { name: 'TypeError', message: /CRITICAL: workspace\.name/ });
@@ -289,9 +290,8 @@ test('buildWorkspaceSettingsForm & promptWorkspaceSettings (#113) - Happy Path &
       name: 'Solony',
       description: 'Updated',
       defaultBranchStrategy: 'isolated_worktree',
-      milestoneSource: 'auto',
       issueTracker: 'github',
-      linear: { team: 'ENG', project: 'Solony', githubSync: true }
+      linear: { team: 'ENG', project: 'Solony' }
     }
   });
   assert.ok(completedState);

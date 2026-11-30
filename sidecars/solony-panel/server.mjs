@@ -23,7 +23,6 @@ import {
   initWorkspace,
   getWorkspaceConfig,
   readPersistedIssueTracker,
-  resolveEffectiveMilestoneSource,
   resolveWorkspaceIssueViews,
   updateWorkspaceConfig,
   invalidateSessionGitStateCache,
@@ -71,15 +70,12 @@ import {
   clearLinearIssuesCache,
   clearLinearMilestonesCache,
   closeLinearIssue,
-  enrichIssuesWithMilestones,
   enrichPaginatedLinearIssues,
   fetchLinearCatalog,
   getLinearCredentialStatus,
   getWorkspaceLinearIssues,
-  getWorkspaceLinearMilestones,
   paginateLinearIssues,
   refreshLinearIssuesInBackground,
-  refreshLinearMilestonesInBackground,
   reopenLinearIssue,
   searchLinearIssuesAsync,
   setLinearApiKey,
@@ -441,7 +437,6 @@ app.api('/api/workspace-config', (data) => {
   if (data.linear !== undefined || data.milestoneSource !== undefined || data.issueTracker !== undefined || credentialChanged) {
     clearLinearMilestonesCache(canonicalRoot);
     clearLinearIssuesCache(canonicalRoot);
-    refreshLinearMilestonesInBackground(canonicalRoot).catch(() => {});
     try {
       const updatedCfg = getWorkspaceConfig(canonicalRoot)?.workspace;
       if (readPersistedIssueTracker(updatedCfg?.issueTracker) === 'linear') {
@@ -842,16 +837,11 @@ app.api('/api/github-issues', async (data) => {
 
   let wsCfg = null;
   let issueTracker = 'github';
-  let effectiveMilestoneSource = 'github';
   try {
     wsCfg = getWorkspaceConfig(canonicalRoot)?.workspace || null;
     issueTracker = readPersistedIssueTracker(wsCfg?.issueTracker);
-    effectiveMilestoneSource = issueTracker === 'linear'
-      ? 'linear'
-      : resolveEffectiveMilestoneSource(wsCfg?.milestoneSource, wsCfg?.linear || null);
   } catch {
     issueTracker = 'github';
-    effectiveMilestoneSource = 'github';
   }
 
   if (issueTracker === 'linear') {
@@ -930,25 +920,11 @@ app.api('/api/github-issues', async (data) => {
     return enrichPaginatedLinearIssues(paged, atomicProjects, { viewId });
   }
 
-  const useLinearMilestones = effectiveMilestoneSource === 'linear';
-  const applyMilestones = (items, linearSnap) => (useLinearMilestones
-    ? enrichIssuesWithMilestones(items, linearSnap, { stripGitHubMilestones: true })
-    : items);
-
   if (!wantsPagination) {
     if (wantsRefresh) {
-      const [freshIssues, linearSnapshot] = await Promise.all([
-        refreshGitHubIssuesInBackground(canonicalRoot),
-        useLinearMilestones
-          ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
-          : Promise.resolve(null)
-      ]);
-      return applyMilestones(freshIssues, linearSnapshot);
+      return await refreshGitHubIssuesInBackground(canonicalRoot);
     }
-    const linearSnapshot = useLinearMilestones
-      ? getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true })
-      : null;
-    return applyMilestones(fetchGitHubIssues(canonicalRoot), linearSnapshot);
+    return fetchGitHubIssues(canonicalRoot);
   }
 
   const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
@@ -974,32 +950,22 @@ app.api('/api/github-issues', async (data) => {
   }
 
   if (wantsSearch) {
-    const [searched, linearSnapshot] = await Promise.all([
-      searchGitHubIssuesAsync(canonicalRoot, {
-        query: effectiveQuery,
-        section,
-        ...(page !== undefined ? { page } : {}),
-        ...(openPage !== undefined ? { openPage } : {}),
-        ...(closedPage !== undefined ? { closedPage } : {}),
-        ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
-        ...(cursor !== undefined ? { cursor } : {}),
-        upToPage,
-        sort,
-        ...(groupBy !== undefined ? { groupBy } : {}),
-        ...(orderBy !== undefined ? { orderBy } : {}),
-        forceRefresh: wantsRefresh
-      }),
-      useLinearMilestones
-        ? (wantsRefresh
-            ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
-            : Promise.resolve(getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true })))
-        : Promise.resolve(null)
-    ]);
+    const searched = await searchGitHubIssuesAsync(canonicalRoot, {
+      query: effectiveQuery,
+      section,
+      ...(page !== undefined ? { page } : {}),
+      ...(openPage !== undefined ? { openPage } : {}),
+      ...(closedPage !== undefined ? { closedPage } : {}),
+      ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
+      ...(cursor !== undefined ? { cursor } : {}),
+      upToPage,
+      sort,
+      ...(groupBy !== undefined ? { groupBy } : {}),
+      ...(orderBy !== undefined ? { orderBy } : {}),
+      forceRefresh: wantsRefresh
+    });
 
-    const enrichList = (items) => enrichIssuesWithSessions(
-      applyMilestones(items, linearSnapshot),
-      atomicProjects
-    );
+    const enrichList = (items) => enrichIssuesWithSessions(items, atomicProjects);
 
     if (searched.section === 'all') {
       return {
@@ -1023,17 +989,8 @@ app.api('/api/github-issues', async (data) => {
     };
   }
 
-  let linearSnapshot = null;
   if (wantsRefresh) {
-    const [, freshLinear] = await Promise.all([
-      refreshGitHubIssuesInBackground(canonicalRoot),
-      useLinearMilestones
-        ? refreshLinearMilestonesInBackground(canonicalRoot).catch(() => null)
-        : Promise.resolve(null)
-    ]);
-    linearSnapshot = freshLinear;
-  } else if (useLinearMilestones) {
-    linearSnapshot = getWorkspaceLinearMilestones(canonicalRoot, { nonBlocking: true });
+    await refreshGitHubIssuesInBackground(canonicalRoot);
   }
 
   let rawIssues = fetchGitHubIssues(canonicalRoot, { nonBlocking: false });
@@ -1059,9 +1016,7 @@ app.api('/api/github-issues', async (data) => {
     }
   }
 
-  const milestoneEnrichedRaw = applyMilestones(rawIssues, linearSnapshot);
-
-  const paged = paginateGitHubIssues(milestoneEnrichedRaw, {
+  const paged = paginateGitHubIssues(rawIssues, {
     section,
     ...(page !== undefined ? { page } : {}),
     ...(openPage !== undefined ? { openPage } : {}),

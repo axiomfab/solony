@@ -263,67 +263,33 @@ test('portfolio-aggregator milestoneSource precedence: auto / linear / github (#
       }
     });
 
-    // 1. Default milestoneSource='auto' with NO Linear binding -> falls back to GitHub milestones
+    // 1. GitHub tracker with NO Linear binding -> uses native GitHub milestones
     clearGitHubIssuesCache(dir);
     clearLinearMilestonesCache(dir);
-    const stateAutoNoLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
-    assert.equal(stateAutoNoLinear.workspace.milestoneSource, 'auto');
-    assert.equal(stateAutoNoLinear.workspace.effectiveMilestoneSource, 'github');
-    const byNum1 = new Map(stateAutoNoLinear.workspace.issues.map((i) => [i.number, i]));
+    const stateGitHubNoLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
+    assert.equal(stateGitHubNoLinear.workspace.milestoneSource, 'auto');
+    assert.equal(stateGitHubNoLinear.workspace.effectiveMilestoneSource, 'github');
+    const byNum1 = new Map(stateGitHubNoLinear.workspace.issues.map((i) => [i.number, i]));
     assert.equal(byNum1.get(101).milestone.source, 'github');
     assert.equal(byNum1.get(101).milestone.name, 'GH v1.0');
     assert.equal(byNum1.get(102).milestone.source, 'github');
     assert.equal(byNum1.get(102).milestone.name, 'GH v2.0');
 
-    // 2. Bind Linear with milestoneSource='auto' -> uses Linear milestones and strips unmapped GitHub milestones
-    updateWorkspaceConfig(dir, { linear: { team: 'ENG', project: 'Solony', githubSync: true } });
+    // 2. GitHub tracker WITH Linear binding & legacy milestoneSource='linear' -> still uses native GitHub milestones (no hybrid stitching, #190)
+    updateWorkspaceConfig(dir, { linear: { team: 'ENG', project: 'Solony', githubSync: true }, milestoneSource: 'linear' });
     clearGitHubIssuesCache(dir);
     clearLinearMilestonesCache(dir);
-    const stateAutoWithLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
-    assert.equal(stateAutoWithLinear.workspace.milestoneSource, 'auto');
-    assert.equal(stateAutoWithLinear.workspace.effectiveMilestoneSource, 'linear');
-    const byNum2 = new Map(stateAutoWithLinear.workspace.issues.map((i) => [i.number, i]));
-    assert.equal(byNum2.get(101).milestone.source, 'linear');
-    assert.equal(byNum2.get(101).milestone.name, 'Linear Alpha');
-    assert.equal(byNum2.get(102).milestone, undefined);
+    const stateGitHubWithLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
+    assert.equal(stateGitHubWithLinear.workspace.milestoneSource, 'linear');
+    assert.equal(stateGitHubWithLinear.workspace.effectiveMilestoneSource, 'github');
+    assert.equal(stateGitHubWithLinear.workspace.linearMilestones, undefined);
+    const byNum2 = new Map(stateGitHubWithLinear.workspace.issues.map((i) => [i.number, i]));
+    assert.equal(byNum2.get(101).milestone.source, 'github');
+    assert.equal(byNum2.get(101).milestone.name, 'GH v1.0');
+    assert.equal(byNum2.get(102).milestone.source, 'github');
+    assert.equal(byNum2.get(102).milestone.name, 'GH v2.0');
 
-    // 3. Explicit milestoneSource='github' while Linear IS bound -> uses GitHub milestones
-    updateWorkspaceConfig(dir, { milestoneSource: 'github' });
-    clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
-    const stateForceGitHub = getWorkspaceBoardState(dir, { hydration: 'sync' });
-    assert.equal(stateForceGitHub.workspace.milestoneSource, 'github');
-    assert.equal(stateForceGitHub.workspace.effectiveMilestoneSource, 'github');
-    const byNum3 = new Map(stateForceGitHub.workspace.issues.map((i) => [i.number, i]));
-    assert.equal(byNum3.get(101).milestone.source, 'github');
-    assert.equal(byNum3.get(101).milestone.name, 'GH v1.0');
-    assert.equal(byNum3.get(102).milestone.source, 'github');
-    assert.equal(byNum3.get(102).milestone.name, 'GH v2.0');
-
-    // 4. Explicit milestoneSource='linear' -> uses Linear milestones only and strips GitHub milestones
-    updateWorkspaceConfig(dir, { milestoneSource: 'linear' });
-    clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
-    const stateForceLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
-    assert.equal(stateForceLinear.workspace.milestoneSource, 'linear');
-    assert.equal(stateForceLinear.workspace.effectiveMilestoneSource, 'linear');
-    const byNum4 = new Map(stateForceLinear.workspace.issues.map((i) => [i.number, i]));
-    assert.equal(byNum4.get(101).milestone.source, 'linear');
-    assert.equal(byNum4.get(102).milestone, undefined);
-
-    // 4b. Explicit milestoneSource='linear' with NO Linear snapshot -> strips all GitHub milestones
-    updateWorkspaceConfig(dir, { linear: null, milestoneSource: 'linear' });
-    rmSync(join(dir, '.solony', 'linear-milestones.json'), { force: true });
-    clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
-    const stateForceLinearEmpty = getWorkspaceBoardState(dir, { hydration: 'sync' });
-    assert.equal(stateForceLinearEmpty.workspace.milestoneSource, 'linear');
-    assert.equal(stateForceLinearEmpty.workspace.effectiveMilestoneSource, 'linear');
-    const byNum4b = new Map(stateForceLinearEmpty.workspace.issues.map((i) => [i.number, i]));
-    assert.equal(byNum4b.get(101).milestone, undefined);
-    assert.equal(byNum4b.get(102).milestone, undefined);
-
-    // 5. MCP round-trip for milestoneSource
+    // 3. MCP round-trip for backward-compatible milestoneSource read tolerance (#190)
     const mcpUpdated = executeToolCall('solony_update_workspace_config', {
       workspacePath: dir,
       milestoneSource: 'github'
@@ -333,7 +299,7 @@ test('portfolio-aggregator milestoneSource precedence: auto / linear / github (#
     assert.equal(mcpRead.workspace.milestoneSource, 'github');
     assert.equal(getWorkspaceConfig(dir).workspace.milestoneSource, 'github');
 
-    // 6. enrichIssuesWithMilestones stripGitHubMilestones option validation
+    // 4. enrichIssuesWithMilestones stripGitHubMilestones option validation
     assert.throws(() => enrichIssuesWithMilestones([], null, 'invalid'), {
       name: 'TypeError',
       message: /CRITICAL: options/
@@ -412,18 +378,18 @@ test('cards.js Group by Milestone with native GitHub milestones & Settings modal
   assert.deepEqual(filterIssuesForUi(ghEntries, 'milestone:*').map((i) => i.number), [3, 2, 1, 5]);
   assert.deepEqual(filterIssuesForUi(ghEntries, 'no:milestone').map((i) => i.number), [4]);
 
-  // 4. Settings modal Integrations tab renders Milestone Source selector and submits value
+  // 4. Settings modal Integrations tab omits removed Milestone Source selector and shows GitHub status (#190)
   const formHtml = buildWorkspaceSettingsForm(
-    { name: 'Solony', description: 'Board', milestoneSource: 'github' },
+    { name: 'Solony', description: 'Board', milestoneSource: 'github', repoWebUrl: 'https://github.com/acme/solony' },
     { activeTab: 'integrations' }
   );
   const integrationsSplit = formHtml.split('id="panel-settings-integrations"');
   assert.equal(integrationsSplit.length, 2);
   assert.doesNotMatch(integrationsSplit[0], /id="inp-ws-milestone-source"/);
-  assert.match(integrationsSplit[1], /id="inp-ws-milestone-source"/);
-  assert.match(integrationsSplit[1], /<option value="auto">Auto \(Linear if bound, else GitHub\)<\/option>/);
-  assert.match(integrationsSplit[1], /<option value="linear">Linear<\/option>/);
-  assert.match(integrationsSplit[1], /<option value="github" selected>GitHub<\/option>/);
+  assert.doesNotMatch(integrationsSplit[1], /id="inp-ws-milestone-source"/);
+  assert.match(integrationsSplit[1], /id="ws-github-integration-section" class="modal-section"/);
+  assert.match(integrationsSplit[1], /acme\/solony/);
+  assert.match(integrationsSplit[1], /id="ws-linear-integration-section" class="hidden"/);
 
   const elements = {
     'modal-title': { textContent: '' },
@@ -432,10 +398,9 @@ test('cards.js Group by Milestone with native GitHub milestones & Settings modal
     'inp-ws-name': { value: 'Solony' },
     'inp-ws-desc': { value: 'Board' },
     'inp-ws-branch-strategy': { value: 'isolated_worktree' },
-    'inp-ws-milestone-source': { value: 'github' },
+    'inp-ws-issue-tracker': { value: 'github' },
     'inp-ws-linear-team': { value: '' },
     'inp-ws-linear-project': { value: '' },
-    'inp-ws-linear-sync': { checked: true },
     'ws-settings-error': { textContent: '', classList: { add() {}, remove() {} } }
   };
   const doc = { getElementById: (id) => elements[id] || null };
@@ -445,10 +410,11 @@ test('cards.js Group by Milestone with native GitHub milestones & Settings modal
     workspace: { name: 'Solony', description: 'Board', milestoneSource: 'auto' },
     apiCall: async (_url, _method, body) => {
       capturedBody = body;
-      return { mode: 'WORKSPACE', workspace: { name: 'Solony', milestoneSource: body.milestoneSource } };
+      return { mode: 'WORKSPACE', workspace: { name: 'Solony', issueTracker: body.issueTracker } };
     },
     onCompleted: () => {}
   });
   await confirmFn();
-  assert.equal(capturedBody.milestoneSource, 'github');
+  assert.equal(capturedBody.milestoneSource, undefined);
+  assert.equal(capturedBody.issueTracker, 'github');
 });

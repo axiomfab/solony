@@ -198,8 +198,10 @@ test('SolonyModals & SolonyCards render Linear tracker Settings and Issues UI (#
   assert.match(linearFormHtml, /id="inp-ws-issue-tracker"/);
   assert.match(linearFormHtml, /<option value="linear" selected>/);
   assert.match(linearFormHtml, /id="ws-linear-tracker-hint"/);
-  assert.match(linearFormHtml, /id="ws-linear-hybrid-sync-group" class="hidden"/);
-  assert.match(linearFormHtml, /id="ws-milestone-source-section" class="modal-section hidden"/);
+  assert.match(linearFormHtml, /id="ws-github-integration-section" class="modal-section hidden"/);
+  assert.match(linearFormHtml, /id="ws-linear-integration-section" class=""/);
+  assert.doesNotMatch(linearFormHtml, /id="ws-linear-hybrid-sync-group"/);
+  assert.doesNotMatch(linearFormHtml, /id="ws-milestone-source-section"/);
 
   // promptWorkspaceSettings submits issueTracker
   let submittedPayload = null;
@@ -511,7 +513,7 @@ test('enrichPaginatedLinearIssues & /api/github-issues Linear section=all regres
 
     // 4. Server wiring check: server.mjs routes Linear search & pagination through enrichPaginatedLinearIssues
     const serverSrc = readFileSync(resolve('sidecars/solony-panel/server.mjs'), 'utf8');
-    const linearBranchMatch = serverSrc.match(/if \(issueTracker === 'linear'\) \{([\s\S]*?)\n\s*const useLinearMilestones/);
+    const linearBranchMatch = serverSrc.match(/if \(issueTracker === 'linear'\) \{([\s\S]*?)\n  \}\r?\n\r?\n  if \(!wantsPagination\)/);
     assert.ok(linearBranchMatch, 'Expected issueTracker === linear branch in server.mjs');
     const linearBranchSrc = linearBranchMatch[1];
     assert.match(linearBranchSrc, /enrichPaginatedLinearIssues\(searched,\s*atomicProjects/);
