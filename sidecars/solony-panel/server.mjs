@@ -65,8 +65,10 @@ import {
   writeJsonAtomic,
   readUiPrefs,
   updateUiPrefs,
+  clearLinearCatalogCache,
   clearLinearMilestonesCache,
   enrichIssuesWithMilestones,
+  fetchLinearCatalog,
   getLinearCredentialStatus,
   getWorkspaceLinearMilestones,
   refreshLinearMilestonesInBackground,
@@ -422,6 +424,9 @@ app.api('/api/workspace-config', (data) => {
     updateWorkspaceConfig(canonicalRoot, patch);
   }
 
+  if (credentialChanged) {
+    clearLinearCatalogCache();
+  }
   if (data.linear !== undefined || credentialChanged) {
     clearLinearMilestonesCache(canonicalRoot);
     refreshLinearMilestonesInBackground(canonicalRoot).catch(() => {});
@@ -432,6 +437,31 @@ app.api('/api/workspace-config', (data) => {
     linearCredentials: getLinearCredentialStatus()
   };
 }, 'POST');
+
+app.api('/api/linear-catalog', async (data) => {
+  const creds = getLinearCredentialStatus();
+  if (!creds.hasLinearApiKey) {
+    return { configured: false, teams: [], projects: [] };
+  }
+  const forceRefresh = Boolean(
+    data && (data.forceRefresh === '1' || data.forceRefresh === 'true' || data.forceRefresh === true)
+  );
+  try {
+    const catalog = await fetchLinearCatalog({ forceRefresh });
+    return {
+      configured: true,
+      teams: catalog.teams,
+      projects: catalog.projects
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      teams: [],
+      projects: [],
+      error: String(err?.message || 'Failed to load Linear catalog').replace(/^CRITICAL:\s*/i, '')
+    };
+  }
+}, 'GET');
 
 app.api('/api/init-program', (data) => {
   const wsPath = resolveTargetWorkspace(data);

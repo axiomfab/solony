@@ -13,10 +13,12 @@ import {
   compareLinearMilestones,
   buildMilestoneIssueMap,
   executeLinearGraphQl,
+  fetchLinearCatalog,
   fetchLinearProjectMilestonesAsync,
   readCachedLinearMilestones,
   writeCachedLinearMilestones,
   isLinearMilestonesCacheFresh,
+  clearLinearCatalogCache,
   clearLinearMilestonesCache,
   refreshLinearMilestonesInBackground,
   getWorkspaceLinearMilestones,
@@ -380,6 +382,143 @@ test('Cache read/write, TTL, background refresh, graceful degradation & enrichIs
     assert.throws(() => enrichIssuesWithMilestones([], /** @type {any} */ ('bad')), { name: 'TypeError', message: /CRITICAL:/ });
   } finally {
     clearLinearMilestonesCache(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fetchLinearCatalog (#172) - Happy Path: queries teams & projects, caches by TTL, and invalidates on key update', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'solony-linear-catalog-'));
+  try {
+    clearLinearCatalogCache();
+    const credsPath = join(dir, 'credentials.json');
+    setLinearApiKey('lin_api_catalog_1234', { filePath: credsPath, env: {} });
+
+    let fetchCount = 0;
+    const mockFetch = async (_url, init) => {
+      fetchCount += 1;
+      const body = JSON.parse(init.body);
+      assert.match(body.query, /teams\(first:\s*100\)/);
+      assert.match(body.query, /projects\(first:\s*100\)/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            teams: {
+              nodes: [
+                { id: 't2', key: 'OPS', name: 'Operations' },
+                { id: 't1', key: 'ENG', name: 'Engineering' }
+              ]
+            },
+            projects: {
+              nodes: [
+                {
+                  id: 'p2',
+                  name: 'Zeta',
+                  slugId: 'zeta',
+                  state: 'started',
+                  teams: { nodes: [{ id: 't2', key: 'OPS', name: 'Operations' }] }
+                },
+                {
+                  id: 'p1',
+                  name: 'Solony',
+                  slugId: 'solony',
+                  state: 'started',
+                  teams: { nodes: [{ id: 't1', key: 'ENG', name: 'Engineering' }] }
+                }
+              ]
+            }
+          }
+        })
+      };
+    };
+
+    const first = await fetchLinearCatalog({
+      credentialsOptions: { filePath: credsPath, env: {} },
+      fetchImpl: mockFetch,
+      nowMs: 1_000_000
+    });
+    assert.equal(fetchCount, 1);
+    assert.deepEqual(first.teams.map((t) => t.key), ['ENG', 'OPS']);
+    assert.deepEqual(first.projects.map((p) => p.name), ['Solony', 'Zeta']);
+    assert.equal(first.projects[0].teams[0].key, 'ENG');
+
+    // Cached hit within TTL
+    const second = await fetchLinearCatalog({
+      credentialsOptions: { filePath: credsPath, env: {} },
+      fetchImpl: mockFetch,
+      nowMs: 1_005_000
+    });
+    assert.equal(fetchCount, 1);
+    assert.equal(second.fetchedAt, first.fetchedAt);
+
+    // forceRefresh bypasses cache
+    await fetchLinearCatalog({
+      credentialsOptions: { filePath: credsPath, env: {} },
+      fetchImpl: mockFetch,
+      forceRefresh: true,
+      nowMs: 1_006_000
+    });
+    assert.equal(fetchCount, 2);
+
+    // Updating API key via setLinearApiKey invalidates catalog cache
+    setLinearApiKey('lin_api_catalog_1234', { filePath: credsPath, env: {} });
+    await fetchLinearCatalog({
+      credentialsOptions: { filePath: credsPath, env: {} },
+      fetchImpl: mockFetch,
+      nowMs: 1_007_000
+    });
+    assert.equal(fetchCount, 3);
+  } finally {
+    clearLinearCatalogCache();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fetchLinearCatalog (#172) - Failure Paths 1 & 2: invalid options/missing key and GraphQL/HTTP errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'solony-linear-catalog-err-'));
+  try {
+    clearLinearCatalogCache();
+    const credsPath = join(dir, 'credentials.json');
+
+    await assert.rejects(
+      () => fetchLinearCatalog(/** @type {any} */ ('bad')),
+      { name: 'TypeError', message: /CRITICAL: options/ }
+    );
+    await assert.rejects(
+      () => fetchLinearCatalog({ apiKey: '   ' }),
+      { name: 'TypeError', message: /CRITICAL: options\.apiKey/ }
+    );
+    await assert.rejects(
+      () => fetchLinearCatalog({ credentialsOptions: { filePath: credsPath, env: {} } }),
+      { name: 'Error', message: /CRITICAL: Linear API key is not configured/ }
+    );
+
+    // HTTP 401 failure
+    await assert.rejects(
+      () => fetchLinearCatalog({
+        apiKey: 'lin_api_invalid',
+        useCache: false,
+        fetchImpl: async () => ({ ok: false, status: 401 })
+      }),
+      { name: 'Error', message: /HTTP 401/ }
+    );
+
+    // GraphQL error payload
+    await assert.rejects(
+      () => fetchLinearCatalog({
+        apiKey: 'lin_api_invalid',
+        useCache: false,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ errors: [{ message: 'Authentication required' }] })
+        })
+      }),
+      { name: 'Error', message: /Authentication required/ }
+    );
+  } finally {
+    clearLinearCatalogCache();
     rmSync(dir, { recursive: true, force: true });
   }
 });

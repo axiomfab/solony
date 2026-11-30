@@ -8,6 +8,7 @@ import { getWorkspaceConfig } from './initializers.mjs';
 
 export const LINEAR_GRAPHQL_ENDPOINT = 'https://api.linear.app/graphql';
 export const LINEAR_MILESTONES_CACHE_TTL_MS = 5 * 60 * 1000;
+export const LINEAR_CATALOG_CACHE_TTL_MS = 2 * 60 * 1000;
 export const LINEAR_GRAPHQL_TIMEOUT_MS = 10_000;
 export const LINEAR_ISSUES_PAGE_SIZE = 100;
 export const LINEAR_MAX_ISSUE_PAGES = 20;
@@ -76,10 +77,39 @@ query SolonyLinearProjectIssues($projectId: String!, $after: String) {
 }
 `;
 
+const LINEAR_CATALOG_QUERY = `
+query SolonyLinearCatalog {
+  teams(first: 100) {
+    nodes {
+      id
+      key
+      name
+    }
+  }
+  projects(first: 100) {
+    nodes {
+      id
+      name
+      slugId
+      state
+      teams(first: 20) {
+        nodes {
+          id
+          key
+          name
+        }
+      }
+    }
+  }
+}
+`;
+
 /** @type {Map<string, { snapshot: object, projectKey: string, fetchedAtMs: number }>} */
 const milestonesMemoryCache = new Map();
 /** @type {Map<string, Promise<object|null>>} */
 const inflightRefreshes = new Map();
+/** @type {Map<string, { catalog: object, fetchedAtMs: number }>} */
+const catalogMemoryCache = new Map();
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -223,6 +253,8 @@ export function setLinearApiKey(apiKey, options = {}) {
   } catch {
     // Non-POSIX filesystems (e.g. Windows) may ignore POSIX chmod bits
   }
+
+  clearLinearCatalogCache();
 
   return getLinearCredentialStatus(options);
 }
@@ -675,6 +707,120 @@ export function clearLinearMilestonesCache(canonicalRoot = null) {
     throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string, null, or undefined.');
   }
   milestonesMemoryCache.delete(normalizePath(canonicalRoot.trim()));
+}
+
+/**
+ * Clears in-memory Linear teams/projects catalog cache.
+ */
+export function clearLinearCatalogCache() {
+  catalogMemoryCache.clear();
+}
+
+/**
+ * Fetches Linear teams and projects for Workspace Settings dropdowns, with short TTL caching.
+ *
+ * @param {{
+ *   apiKey?: string,
+ *   credentialsOptions?: object,
+ *   fetchImpl?: Function,
+ *   endpoint?: string,
+ *   timeoutMs?: number,
+ *   forceRefresh?: boolean,
+ *   useCache?: boolean,
+ *   ttlMs?: number,
+ *   nowMs?: number
+ * }} [options={}]
+ * @returns {Promise<{ teams: Array<{ id: string, key: string, name: string }>, projects: Array<{ id: string, name: string, slugId: string|null, state: string|null, teams: Array<{ id: string, key: string, name: string }> }>, fetchedAt: string }>}
+ */
+export async function fetchLinearCatalog(options = {}) {
+  if (options !== undefined && options !== null && !isPlainObject(options)) {
+    throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
+  }
+  const opts = options || {};
+
+  let apiKey = null;
+  if (opts.apiKey !== undefined) {
+    if (typeof opts.apiKey !== 'string' || !opts.apiKey.trim()) {
+      throw new TypeError('CRITICAL: options.apiKey must be a non-empty string when provided.');
+    }
+    apiKey = opts.apiKey.trim();
+  } else {
+    const resolved = getLinearApiKey(opts.credentialsOptions || {});
+    apiKey = resolved.apiKey;
+  }
+
+  if (!apiKey) {
+    throw new Error('CRITICAL: Linear API key is not configured.');
+  }
+
+  const endpoint = typeof opts.endpoint === 'string' && opts.endpoint.trim()
+    ? opts.endpoint.trim()
+    : LINEAR_GRAPHQL_ENDPOINT;
+  const ttlMs = typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs >= 0
+    ? opts.ttlMs
+    : LINEAR_CATALOG_CACHE_TTL_MS;
+  const nowMs = typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs)
+    ? opts.nowMs
+    : Date.now();
+  const useCache = opts.useCache !== false && opts.forceRefresh !== true;
+  const cacheKey = `${endpoint}::${apiKey}`;
+
+  if (useCache && catalogMemoryCache.has(cacheKey)) {
+    const cached = catalogMemoryCache.get(cacheKey);
+    if (cached && (nowMs - cached.fetchedAtMs) <= ttlMs) {
+      return cached.catalog;
+    }
+  }
+
+  const data = await executeLinearGraphQl(apiKey, LINEAR_CATALOG_QUERY, {}, {
+    fetchImpl: opts.fetchImpl,
+    endpoint,
+    timeoutMs: opts.timeoutMs
+  });
+
+  const rawTeams = Array.isArray(data?.teams?.nodes) ? data.teams.nodes : [];
+  const teams = rawTeams
+    .filter((t) => isPlainObject(t) && typeof t.key === 'string' && t.key.trim() && typeof t.name === 'string' && t.name.trim())
+    .map((t) => ({
+      id: typeof t.id === 'string' ? t.id.trim() : t.key.trim(),
+      key: t.key.trim(),
+      name: t.name.trim()
+    }))
+    .sort((a, b) => a.key.localeCompare(b.key) || a.name.localeCompare(b.name));
+
+  const rawProjects = Array.isArray(data?.projects?.nodes) ? data.projects.nodes : [];
+  const projects = rawProjects
+    .filter((p) => isPlainObject(p) && typeof p.name === 'string' && p.name.trim())
+    .map((p) => {
+      const pTeamsRaw = Array.isArray(p?.teams?.nodes) ? p.teams.nodes : [];
+      const pTeams = pTeamsRaw
+        .filter((t) => isPlainObject(t) && typeof t.key === 'string' && t.key.trim())
+        .map((t) => ({
+          id: typeof t.id === 'string' ? t.id.trim() : t.key.trim(),
+          key: t.key.trim(),
+          name: typeof t.name === 'string' && t.name.trim() ? t.name.trim() : t.key.trim()
+        }));
+      return {
+        id: typeof p.id === 'string' ? p.id.trim() : p.name.trim(),
+        name: p.name.trim(),
+        slugId: typeof p.slugId === 'string' && p.slugId.trim() ? p.slugId.trim() : null,
+        state: typeof p.state === 'string' && p.state.trim() ? p.state.trim() : null,
+        teams: pTeams
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  const catalog = {
+    teams,
+    projects,
+    fetchedAt: new Date(nowMs).toISOString()
+  };
+
+  if (opts.useCache !== false) {
+    catalogMemoryCache.set(cacheKey, { catalog, fetchedAtMs: nowMs });
+  }
+
+  return catalog;
 }
 
 /**
