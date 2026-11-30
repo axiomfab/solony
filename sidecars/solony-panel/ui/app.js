@@ -561,11 +561,31 @@
       return ws.issuesSummary.openCount;
     }
     const list = Array.isArray(ws?.issues) ? ws.issues : [];
-    const allNums = new Set(list.map((i) => Number(i?.number)).filter((n) => Number.isInteger(n) && n > 0));
+    const allKeys = new Set();
+    const allNums = new Set();
+    for (const i of list) {
+      if (!i || typeof i !== 'object') continue;
+      const rawRef = (typeof i.key === 'string' && i.key.trim())
+        ? i.key.trim()
+        : ((typeof i.identifier === 'string' && i.identifier.trim()) ? i.identifier.trim() : i.number);
+      const parsed = parseIssueAttrId(rawRef);
+      if (parsed) {
+        allKeys.add(parsed.key);
+        if (parsed.provider === 'github') allNums.add(parsed.number);
+      } else {
+        const n = Number(i.number);
+        if (Number.isInteger(n) && n > 0) allNums.add(n);
+      }
+    }
     return list.filter((i) => {
       if (!i || String(i.state || 'OPEN').toUpperCase() === 'CLOSED') return false;
+      const rawParentKey = typeof i.parentIssueKey === 'string' && i.parentIssueKey.trim() ? i.parentIssueKey.trim() : null;
+      const parentParsed = rawParentKey ? parseIssueAttrId(rawParentKey) : null;
+      const parentKey = parentParsed ? parentParsed.key : (rawParentKey ? rawParentKey.toUpperCase() : null);
       const pNum = Number(i.parentIssueNumber);
-      return !(Number.isInteger(pNum) && pNum > 0 && allNums.has(pNum));
+      const isChild = (parentKey && allKeys.has(parentKey))
+        || (Number.isInteger(pNum) && pNum > 0 && allNums.has(pNum));
+      return !isChild;
     }).length;
   }
 

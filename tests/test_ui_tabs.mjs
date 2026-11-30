@@ -8157,5 +8157,73 @@ test('Settings Integrations pure GitHub vs. Linear visibility, WIP/Milestone Sou
   assert.match(appJs, /Failed to sync \$\{trackerLabel\} issues:/);
 });
 
+test('renderWorkspaceTabPanel (#189) - Linear sub-issues with parentIssueKey do not duplicate as top-level rows', () => {
+  const childIssue = {
+    key: 'AXI-39',
+    number: 39,
+    title: 'Child Linear task',
+    state: 'OPEN',
+    labels: [],
+    parentIssueKey: 'AXI-37',
+    parentIssueNumber: null,
+    url: 'https://linear.app/acme/issue/AXI-39'
+  };
+  const lowercaseChildIssue = {
+    key: 'AXI-40',
+    number: 40,
+    title: 'Lowercase parent ref child',
+    state: 'OPEN',
+    labels: [],
+    parentIssueKey: 'axi-37',
+    parentIssueNumber: null,
+    url: 'https://linear.app/acme/issue/AXI-40'
+  };
+  const parentIssue = {
+    key: 'AXI-37',
+    number: 37,
+    title: 'Parent Linear epic',
+    state: 'OPEN',
+    labels: [],
+    url: 'https://linear.app/acme/issue/AXI-37',
+    subIssues: [childIssue, lowercaseChildIssue]
+  };
+  const orphanChildIssue = {
+    key: 'AXI-41',
+    number: 41,
+    title: 'Orphan Linear child',
+    state: 'OPEN',
+    labels: [],
+    parentIssueKey: 'AXI-999',
+    parentIssueNumber: null,
+    url: 'https://linear.app/acme/issue/AXI-41'
+  };
+
+  const html = renderWorkspaceTabPanel({
+    workspace: {
+      name: 'Solony',
+      issueTracker: 'linear',
+      linear: { team: 'AXI', project: 'Solony' },
+      issues: [parentIssue, childIssue, lowercaseChildIssue, orphanChildIssue]
+    },
+    linearCredentials: { hasLinearApiKey: true },
+    atomicProjects: [],
+    availableModels: []
+  }, {
+    activeTab: 'issues',
+    scratchExpanded: false,
+    issuesGroupBy: 'none',
+    expandedIssues: new Set(['AXI-37'])
+  });
+
+  // AXI-39 and AXI-40 appear only once (nested under AXI-37), never duplicated as top-level rows
+  assert.equal((html.match(/data-issue-row-key="AXI-39"/g) || []).length, 1);
+  assert.equal((html.match(/data-issue-row-key="AXI-40"/g) || []).length, 1);
+  // AXI-37 and orphan AXI-41 render as top-level rows
+  assert.equal((html.match(/data-issue-row-key="AXI-37"/g) || []).length, 1);
+  assert.equal((html.match(/data-issue-row-key="AXI-41"/g) || []).length, 1);
+  // Open count is (2) (AXI-37 + orphan AXI-41), not (4)
+  assert.match(html, /class="roadmap-section-title">Open \/ In Progress<\/span>\s*<span class="roadmap-section-count">\(2\)<\/span>/);
+});
+
 
 
