@@ -178,9 +178,12 @@ export function buildWorkspaceIssuesSummary(rawIssues, atomicProjects = [], scra
     const isClosed = String(iss.state || 'OPEN').toUpperCase() === 'CLOSED';
     if (isClosed) loadedClosedCount += 1;
     else loadedOpenCount += 1;
-    const parentKey = typeof iss.parentIssueKey === 'string' && iss.parentIssueKey.trim() ? iss.parentIssueKey.trim() : null;
+    const rawParentKey = typeof iss.parentIssueKey === 'string' && iss.parentIssueKey.trim() ? iss.parentIssueKey.trim() : null;
+    const parentKey = rawParentKey ? (parseIssueKey(rawParentKey)?.key || rawParentKey.toUpperCase()) : null;
     const parentNum = Number(iss.parentIssueNumber);
+    const fallbackParentKey = (Number.isInteger(parentNum) && parentNum > 0) ? `#${parentNum}` : null;
     const isChild = (parentKey && allKeysSet.has(parentKey))
+      || (fallbackParentKey && allKeysSet.has(fallbackParentKey))
       || (Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
     if (!isChild) {
       if (isClosed) topLevelClosedCount += 1;

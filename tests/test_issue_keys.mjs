@@ -33,6 +33,8 @@ import {
 import { evaluateAutoElevation } from '../src/core/session-manager.mjs';
 import { attachSessionIssues, detachSessionIssues } from '../src/core/session-mutations.mjs';
 import { collectIssueNumbersForClose } from '../src/core/solony-core.mjs';
+import { buildWorkspaceIssuesSummary } from '../src/core/portfolio-aggregator.mjs';
+import { paginateLinearIssues } from '../src/core/linear-issues.mjs';
 
 import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/chip-picker.js';
@@ -395,4 +397,55 @@ test('UI ChipPicker, ChipPopovers, Cards & Modals support both #123 and AXI-12 (
   assert.ok(recDetails);
   assert.equal(recDetails.issueId, 'AXI-12');
   assert.equal(recDetails.tag, 'carbon');
+});
+
+test('buildWorkspaceIssuesSummary & paginateLinearIssues (#189) - deduplicate Linear sub-issues by parentIssueKey', () => {
+  const parent = {
+    key: 'AXI-37',
+    number: 37,
+    title: 'Parent Epic',
+    state: 'OPEN',
+    subIssues: [
+      { key: 'AXI-39', number: 39, title: 'Child A', state: 'OPEN', parentIssueKey: 'AXI-37', parentIssueNumber: null }
+    ]
+  };
+  const childOpen = {
+    key: 'AXI-39',
+    number: 39,
+    title: 'Child A',
+    state: 'OPEN',
+    parentIssueKey: 'AXI-37',
+    parentIssueNumber: null
+  };
+  const childClosed = {
+    key: 'AXI-40',
+    number: 40,
+    title: 'Child B',
+    state: 'CLOSED',
+    parentIssueKey: 'axi-37',
+    parentIssueNumber: null
+  };
+  const orphanOpen = {
+    key: 'AXI-41',
+    number: 41,
+    title: 'Orphan Child',
+    state: 'OPEN',
+    parentIssueKey: 'AXI-999',
+    parentIssueNumber: null
+  };
+
+  const { issuesSummary } = buildWorkspaceIssuesSummary([parent, childOpen, childClosed, orphanOpen]);
+  assert.equal(issuesSummary.topLevelOpenCount, 2);
+  assert.equal(issuesSummary.topLevelClosedCount, 0);
+  assert.equal(issuesSummary.loadedOpenCount, 3);
+  assert.equal(issuesSummary.loadedClosedCount, 1);
+
+  const paged = paginateLinearIssues([parent, childOpen, childClosed, orphanOpen], { section: 'all', pageSize: 10 });
+  assert.equal(paged.openCount, 2);
+  assert.equal(paged.closedCount, 0);
+  assert.deepEqual(paged.items.map((i) => i.key), ['AXI-37', 'AXI-41']);
+
+  const orphanOnlyPaged = paginateLinearIssues([childOpen], { section: 'open', pageSize: 10 });
+  assert.equal(orphanOnlyPaged.openCount, 1);
+  assert.deepEqual(orphanOnlyPaged.items.map((i) => i.key), ['AXI-39']);
 });

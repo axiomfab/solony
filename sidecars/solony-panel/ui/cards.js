@@ -4165,6 +4165,7 @@
         outOpen.push({
           ...sub,
           parentIssueNumber: sub.parentIssueNumber || parentRef.number,
+          ...(sub.parentIssueKey || parentRef.key ? { parentIssueKey: sub.parentIssueKey || parentRef.key } : {}),
           promotedFromParent: parentRef
         });
       }
@@ -5894,11 +5895,27 @@
       const sourceIssues = Array.isArray(viewOpts.issuesList) ? viewOpts.issuesList : ws.issues;
       const rawIssues = Array.isArray(sourceIssues) ? sourceIssues.filter((i) => i && typeof i === 'object' && !Array.isArray(i)) : [];
       const rawAtomicsForIssues = Array.isArray(state.atomicProjects) ? state.atomicProjects : null;
-      const allNumbersSet = new Set(rawIssues.map((i) => Number(i.number)).filter((n) => Number.isInteger(n) && n > 0));
+      const allKeysSet = new Set();
+      const allNumbersSet = new Set();
+      for (const i of rawIssues) {
+        const idInfo = resolveIssueIdentityUi(i);
+        if (idInfo && idInfo.key) allKeysSet.add(idInfo.key);
+        const num = Number(i.number);
+        if (Number.isInteger(num) && num > 0 && (!idInfo || idInfo.provider === 'github')) {
+          allNumbersSet.add(num);
+        }
+      }
       const enrichedTopLevelIssues = rawIssues
         .filter((i) => {
+          const rawParentKey = typeof i.parentIssueKey === 'string' && i.parentIssueKey.trim()
+            ? (parseIssueRefCardsUi(i.parentIssueKey)?.key || i.parentIssueKey.trim().toUpperCase())
+            : null;
           const parentNum = Number(i.parentIssueNumber);
-          return !(Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
+          const fallbackParentKey = (Number.isInteger(parentNum) && parentNum > 0) ? `#${parentNum}` : null;
+          const isChild = (rawParentKey && allKeysSet.has(rawParentKey))
+            || (fallbackParentKey && allKeysSet.has(fallbackParentKey))
+            || (Number.isInteger(parentNum) && parentNum > 0 && allNumbersSet.has(parentNum));
+          return !isChild;
         })
         .map((i) => enrichIssueForUiIfNeeded(i, rawAtomicsForIssues));
       const topLevelIssues = (isSearchActive && viewOpts.issuesSearchServerApplied !== true)
