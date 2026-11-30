@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
-import { normalizePath } from './git-resolver.mjs';
+import { normalizePath, resolveRealPath } from './git-resolver.mjs';
 
 const WORKTREE_PATH_RE = /(?:^|\/)\.solony\/worktrees(?:\/|$)/i;
 const ANTIGRAVITY_WORKTREE_PATH_RE = /(?:^|\/)\.gemini\/antigravity\/worktrees(?:\/|$)/i;
@@ -225,7 +225,7 @@ export function discoverAntigravityWorkspaces(programRoot, options = {}) {
   }
   assertPlainObject(options, 'options');
 
-  const root = normalizePath(programRoot);
+  const root = resolveRealPath(programRoot);
   const storagePath = resolveAntigravityStoragePath(options);
   if (!storagePath || !existsSync(storagePath)) {
     return { workspaces: [] };
@@ -243,7 +243,7 @@ export function discoverAntigravityWorkspaces(programRoot, options = {}) {
     if (program && typeof program === 'object' && Array.isArray(program.workspaces)) {
       for (const entry of program.workspaces) {
         if (entry && typeof entry.path === 'string' && entry.path.trim()) {
-          excludedKeys.add(toCompareKey(normalizePath(entry.path)));
+          excludedKeys.add(toCompareKey(resolveRealPath(entry.path)));
         }
       }
     }
@@ -257,33 +257,34 @@ export function discoverAntigravityWorkspaces(programRoot, options = {}) {
     const localPath = parseWorkspaceUriToPath(uri);
     if (!localPath) continue;
 
-    const key = toCompareKey(localPath);
+    const canonicalPath = resolveRealPath(localPath);
+    const key = toCompareKey(canonicalPath);
     if (seenKeys.has(key) || excludedKeys.has(key)) continue;
     seenKeys.add(key);
 
-    if (isExcludedDiscoveryPath(localPath)) continue;
+    if (isExcludedDiscoveryPath(localPath) || isExcludedDiscoveryPath(canonicalPath)) continue;
 
-    if (!existsSync(localPath)) continue;
+    if (!existsSync(canonicalPath)) continue;
     let isDir = false;
     try {
-      isDir = statSync(localPath).isDirectory();
+      isDir = statSync(canonicalPath).isDirectory();
     } catch {
       isDir = false;
     }
     if (!isDir) continue;
-    if (isLinkedGitWorktree(localPath)) continue;
+    if (isLinkedGitWorktree(canonicalPath)) continue;
 
-    const wsConfigFile = join(localPath, '.solony', 'workspace.json');
+    const wsConfigFile = join(canonicalPath, '.solony', 'workspace.json');
     const hasSolonyConfig = existsSync(wsConfigFile);
     if (!hasSolonyConfig) continue;
 
     const wsConfig = readJsonSafe(wsConfigFile, null);
     const name = (wsConfig && typeof wsConfig.name === 'string' && wsConfig.name.trim())
       ? wsConfig.name.trim()
-      : (basename(localPath) || localPath);
+      : (basename(canonicalPath) || canonicalPath);
 
     discovered.push({
-      path: localPath,
+      path: canonicalPath,
       name,
       hasSolonyConfig
     });

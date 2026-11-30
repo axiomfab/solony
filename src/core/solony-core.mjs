@@ -6,6 +6,7 @@ export {
 
 export {
   normalizePath,
+  resolveRealPath,
   resolveCanonicalRoot,
   resolveCanonicalRootFast,
   readCurrentBranchFast,
