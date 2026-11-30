@@ -288,6 +288,11 @@ textarea {
   gap: 12px;
 }
 
+.issues-sections {
+  container-type: inline-size;
+  container-name: issues-pane;
+}
+
 .roadmap-section {
   display: flex;
   flex-direction: column;
@@ -3615,6 +3620,58 @@ a.chip-issue-link:hover {
   border: 1px solid var(--sol-border-subtle);
   color: var(--sol-text-secondary);
   flex-shrink: 0;
+}
+
+.issue-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.issue-label-overflow-medium,
+.issue-label-summary-narrow {
+  display: none;
+}
+
+.issue-label-summary-narrow {
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.issue-label-tag-icon {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+@container issues-pane (max-width: 620px) {
+  .issue-row .issue-label-chip.is-secondary,
+  .issue-subrow .issue-label-chip.is-secondary,
+  .issue-row .issue-label-overflow-wide,
+  .issue-subrow .issue-label-overflow-wide {
+    display: none;
+  }
+
+  .issue-row .issue-label-overflow-medium,
+  .issue-subrow .issue-label-overflow-medium {
+    display: inline-flex;
+  }
+}
+
+@container issues-pane (max-width: 439px) {
+  .issue-row .issue-label-chip,
+  .issue-subrow .issue-label-chip,
+  .issue-row .issue-label-overflow-medium,
+  .issue-subrow .issue-label-overflow-medium {
+    display: none;
+  }
+
+  .issue-row .issue-label-summary-narrow,
+  .issue-subrow .issue-label-summary-narrow {
+    display: inline-flex;
+  }
 }
 
 .issue-parent-pill {
