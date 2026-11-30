@@ -351,3 +351,35 @@ export {
   getWorkspaceLinearMilestones,
   enrichIssuesWithMilestones
 } from './linear-milestones.mjs';
+
+export {
+  LINEAR_ISSUES_CACHE_TTL_MS,
+  LINEAR_ISSUES_GRAPHQL_PAGE_SIZE,
+  LINEAR_ISSUES_MAX_PAGES,
+  LINEAR_ISSUE_KEY_RE,
+  LINEAR_PRIORITY_TO_SOLONY,
+  SOLONY_PRIORITY_TO_LINEAR,
+  LINEAR_PROJECT_ISSUES_FULL_QUERY,
+  LINEAR_TEAM_ISSUES_FULL_QUERY,
+  mapLinearPriorityToSolony,
+  mapSolonyPriorityToLinear,
+  mapLinearStateToSolony,
+  normalizeLinearIssue,
+  assembleLinearIssueHierarchy,
+  computeLinearIssuesVersion,
+  readCachedLinearIssues,
+  writeCachedLinearIssues,
+  isLinearIssuesCacheFresh,
+  clearLinearIssuesCache,
+  fetchLinearIssuesAsync,
+  refreshLinearIssuesInBackground,
+  getWorkspaceLinearIssues,
+  parseLinearSearchQuery,
+  filterLinearIssuesBySearchQuery,
+  paginateLinearIssues,
+  searchLinearIssuesAsync,
+  createLinearIssue,
+  updateLinearIssue,
+  closeLinearIssue,
+  reopenLinearIssue
+} from './linear-issues.mjs';
