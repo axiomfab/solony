@@ -2315,14 +2315,18 @@
   /**
    * Builds the HTML form for editing workspace metadata and optional Linear project binding.
    * @param {object} workspace
+   * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null }|null }} [options={}]
    * @returns {string}
    */
-  function buildWorkspaceSettingsForm(workspace) {
+  function buildWorkspaceSettingsForm(workspace, options = {}) {
     if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       throw new TypeError('CRITICAL: workspace must be a non-null plain object.');
     }
     if (typeof workspace.name !== 'string' || !workspace.name.trim()) {
       throw new TypeError('CRITICAL: workspace.name must be a non-empty string.');
+    }
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+      throw new TypeError('CRITICAL: options must be a plain object, null, or undefined.');
     }
 
     const linear = (workspace.linear && typeof workspace.linear === 'object' && !Array.isArray(workspace.linear))
@@ -2335,6 +2339,29 @@
     const defaultBranchStrategy = (typeof workspace.defaultBranchStrategy === 'string' && workspace.defaultBranchStrategy.trim() === 'current_branch')
       ? 'current_branch'
       : 'isolated_worktree';
+
+    const creds = (options && options.linearCredentials && typeof options.linearCredentials === 'object')
+      ? options.linearCredentials
+      : ((workspace.linearCredentials && typeof workspace.linearCredentials === 'object') ? workspace.linearCredentials : null);
+    const hasApiKey = Boolean(creds && creds.hasLinearApiKey);
+    const keySource = creds && (creds.source === 'config' || creds.source === 'env') ? creds.source : null;
+    const maskedKey = creds && typeof creds.maskedKey === 'string' && creds.maskedKey.trim() ? creds.maskedKey.trim() : null;
+    const keyStatusText = hasApiKey
+      ? (keySource === 'env'
+          ? `Configured via LINEAR_API_KEY env${maskedKey ? ` (${maskedKey})` : ''}`
+          : `Saved locally${maskedKey ? ` (${maskedKey})` : ''}`)
+      : 'Not configured';
+    const keyPlaceholder = hasApiKey
+      ? 'Enter a new Linear API key to replace the current key'
+      : 'Paste Linear Personal API Key (lin_api_...)';
+    const clearKeyRowHtml = keySource === 'config'
+      ? `
+          <label class="checkbox-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:var(--font-size-small);cursor:pointer">
+            <input type="checkbox" id="chk-ws-linear-api-key-clear" />
+            <span>Clear saved Linear API key</span>
+          </label>
+        `
+      : '';
 
     return `
       <div class="git-dropdown-error hidden" id="ws-settings-error" role="alert" style="margin-bottom:10px"></div>
@@ -2358,11 +2385,22 @@
       </div>
       <div class="modal-section" style="margin-top:12px">
         <div class="modal-section-header">
-          <span class="modal-section-title">Linear Project Binding (Optional)</span>
+          <span class="modal-section-title">Linear Integration (Optional)</span>
           <span class="badge badge-wip" title="Work in Progress">WIP</span>
         </div>
         <div class="modal-wip-note">
-          Work in progress: Linear integration is still evolving; binding currently stores workspace metadata and agent sync hints only.
+          Work in progress: Read-only Linear Project Milestone grouping is supported via the direct Linear API; inline editing is planned for a future release.
+        </div>
+        <div class="form-group" style="min-width:0;margin-bottom:8px">
+          <label for="inp-ws-linear-api-key" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span>Linear API Key</span>
+            <span id="ws-linear-api-key-status" style="font-size:var(--font-size-small);opacity:0.82">${escapeAttrHtml(keyStatusText)}</span>
+          </label>
+          <input id="inp-ws-linear-api-key" type="password" autocomplete="off" value="" placeholder="${escapeAttrHtml(keyPlaceholder)}" />
+          ${clearKeyRowHtml}
+          <div class="meta-row" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
+            Shared user-level credential stored outside Git in <code>~/.gemini/antigravity/plugin_data/solony/credentials.json</code> (never written to <code>.solony/workspace.json</code>).
+          </div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div class="form-group" style="min-width:0">
@@ -2394,7 +2432,7 @@
     if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
       throw new TypeError('CRITICAL: ctx must be a non-null plain object.');
     }
-    const { doc, workspace, apiCall, onCompleted } = ctx;
+    const { doc, workspace, apiCall, onCompleted, linearCredentials } = ctx;
     assertDocument(doc);
     if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       throw new TypeError('CRITICAL: ctx.workspace must be a non-null plain object.');
@@ -2403,10 +2441,12 @@
       throw new TypeError('CRITICAL: ctx.apiCall and ctx.onCompleted must be functions.');
     }
 
-    return openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace), async () => {
+    return openModal(doc, 'Workspace Settings', buildWorkspaceSettingsForm(workspace, { linearCredentials: linearCredentials || null }), async () => {
       const nameEl = doc.getElementById('inp-ws-name');
       const descEl = doc.getElementById('inp-ws-desc');
       const branchStrategyEl = doc.getElementById('inp-ws-branch-strategy');
+      const apiKeyEl = doc.getElementById('inp-ws-linear-api-key');
+      const clearApiKeyEl = doc.getElementById('chk-ws-linear-api-key-clear');
       const teamEl = doc.getElementById('inp-ws-linear-team');
       const projectEl = doc.getElementById('inp-ws-linear-project');
       const syncEl = doc.getElementById('inp-ws-linear-sync');
@@ -2417,6 +2457,8 @@
       const defaultBranchStrategy = (branchStrategyEl && typeof branchStrategyEl.value === 'string' && branchStrategyEl.value.trim() === 'current_branch')
         ? 'current_branch'
         : 'isolated_worktree';
+      const linearApiKey = apiKeyEl && typeof apiKeyEl.value === 'string' ? apiKeyEl.value.trim() : '';
+      const clearLinearApiKey = Boolean(clearApiKeyEl && clearApiKeyEl.checked);
       const team = teamEl && typeof teamEl.value === 'string' ? teamEl.value.trim() : '';
       const project = projectEl && typeof projectEl.value === 'string' ? projectEl.value.trim() : '';
       const githubSync = syncEl ? Boolean(syncEl.checked) : true;
@@ -2433,8 +2475,16 @@
         ? { team: team || null, project: project || null, githubSync }
         : null;
 
+      const payload = {
+        name,
+        description,
+        defaultBranchStrategy,
+        linear,
+        ...(clearLinearApiKey ? { clearLinearApiKey: true } : (linearApiKey ? { linearApiKey } : {}))
+      };
+
       try {
-        const nextState = await apiCall('/api/workspace-config', 'POST', { name, description, defaultBranchStrategy, linear });
+        const nextState = await apiCall('/api/workspace-config', 'POST', payload);
         closeModal(doc);
         onCompleted(nextState);
       } catch (err) {

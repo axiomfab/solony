@@ -7423,3 +7423,137 @@ test('Bundle UI Polish (#156, #157, #158, #159) - Happy Path: renames tab title 
   assert.match(workersHtml, /<h4 id="scratch-tray-title" class="section-title">Untracked \(1\)<\/h4>/);
   assert.doesNotMatch(workersHtml, /Scratch Tray/);
 });
+
+test('Linear Milestone grouping, milestone search token, sort drawer visibility & Settings API Key UI (#170)', async () => {
+  const {
+    VALID_ISSUES_GROUP_BY,
+    groupOpenIssuesByMode,
+    renderIssuesSortDrawer,
+    renderWorkspaceTabPanel,
+    filterIssuesForUi
+  } = globalThis.SolonyCards;
+  const { buildWorkspaceSettingsForm, promptWorkspaceSettings } = globalThis.SolonyModals;
+
+  assert.ok(VALID_ISSUES_GROUP_BY.has('milestone'));
+
+  // 1. groupOpenIssuesByMode(..., 'milestone') orders by sortOrder, targetDate tie-breaker, and places No Milestone last
+  const openEntries = [
+    { number: 30, title: 'No milestone issue', state: 'OPEN', milestone: null },
+    { number: 20, title: 'Later target', state: 'OPEN', milestone: { id: 'm-b', name: 'Beta', sortOrder: 2, targetDate: '2026-12-25' } },
+    { number: 10, title: 'First milestone', state: 'OPEN', milestone: { id: 'm-a', name: 'Alpha', sortOrder: 1, targetDate: '2026-12-30' } },
+    { number: 15, title: 'Earlier target same order', state: 'OPEN', milestone: { id: 'm-c', name: 'Gamma', sortOrder: 2, targetDate: '2026-12-05' } },
+    {
+      isBundleGroup: true,
+      bundle: 'auth',
+      title: 'Auth Bundle',
+      items: [
+        { number: 11, title: 'Auth A', state: 'OPEN', milestone: { id: 'm-a', name: 'Alpha', sortOrder: 1, targetDate: '2026-12-30' } }
+      ]
+    }
+  ];
+  const grouped = groupOpenIssuesByMode(openEntries, 'milestone');
+  assert.equal(grouped.hasGroups, true);
+  assert.deepEqual(grouped.groups.map((g) => g.title), ['Alpha', 'Gamma', 'Beta', 'No Milestone']);
+  assert.equal(grouped.groups[0].items.length, 2);
+  assert.equal(grouped.groups[0].targetDate, '2026-12-30');
+  assert.equal(grouped.groups[3].sectionKey, 'milestone-unassigned');
+
+  // 2. renderIssuesSortDrawer shows Milestone pill only when showMilestoneOption is true or groupBy === 'milestone'
+  const drawerWithoutLinear = renderIssuesSortDrawer({ isExpanded: true, groupBy: 'wave', orderBy: 'number', showMilestoneOption: false });
+  assert.doesNotMatch(drawerWithoutLinear, /data-issues-group-by="milestone"/);
+
+  const drawerWithLinear = renderIssuesSortDrawer({ isExpanded: true, groupBy: 'wave', orderBy: 'number', showMilestoneOption: true });
+  assert.match(drawerWithLinear, /data-issues-group-by="milestone"/);
+
+  // 3. renderWorkspaceTabPanel renders Milestone groups with count + targetDate and exposes Milestone pill when bound
+  const panelHtml = renderWorkspaceTabPanel(
+    {
+      workspace: {
+        workspaceId: 'solony',
+        name: 'Solony',
+        linear: { team: 'ENG', project: 'Solony', githubSync: true },
+        issues: openEntries.filter((e) => !e.isBundleGroup)
+      }
+    },
+    {
+      activeTab: 'issues',
+      scratchExpanded: false,
+      issuesGroupBy: 'milestone',
+      issuesOrderBy: 'number',
+      issuesSortDrawerExpanded: true
+    }
+  );
+  assert.match(panelHtml, /data-issues-group-by="milestone"[^>]*aria-pressed="true"/);
+  assert.match(panelHtml, /Alpha/);
+  assert.match(panelHtml, /2026-12-30/);
+  assert.match(panelHtml, /No Milestone/);
+
+  // 4. filterIssuesForUi supports milestone:<name>, milestone:"quoted", milestone:*, and no:milestone
+  const filterPool = [
+    { number: 1, title: 'One', state: 'OPEN', milestone: { id: 'm1', name: 'Q4 Launch', sortOrder: 1, targetDate: '2026-12-15' } },
+    { number: 2, title: 'Two', state: 'OPEN', milestone: { id: 'm2', name: 'Polish', sortOrder: 2, targetDate: null } },
+    { number: 3, title: 'Three', state: 'OPEN', milestone: null }
+  ];
+  assert.deepEqual(filterIssuesForUi(filterPool, 'milestone:"Q4 Launch"').map((i) => i.number), [1]);
+  assert.deepEqual(filterIssuesForUi(filterPool, 'milestone:polish').map((i) => i.number), [2]);
+  assert.deepEqual(filterIssuesForUi(filterPool, 'milestone:*').map((i) => i.number), [1, 2]);
+  assert.deepEqual(filterIssuesForUi(filterPool, 'no:milestone').map((i) => i.number), [3]);
+
+  // 5. Settings modal Linear API Key input, masked status, Clear checkbox, and payload submission
+  const settingsHtmlConfigured = buildWorkspaceSettingsForm(
+    { name: 'Solony', description: 'Board', linear: { team: 'ENG', project: 'Solony', githubSync: true } },
+    { linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' } }
+  );
+  assert.match(settingsHtmlConfigured, /id="inp-ws-linear-api-key"[^>]*type="password"/);
+  assert.match(settingsHtmlConfigured, /Saved locally \(lin_api_••••1234\)/);
+  assert.match(settingsHtmlConfigured, /id="chk-ws-linear-api-key-clear"/);
+
+  const settingsHtmlEnv = buildWorkspaceSettingsForm(
+    { name: 'Solony', description: 'Board' },
+    { linearCredentials: { hasLinearApiKey: true, source: 'env', maskedKey: 'lin_api_••••9999' } }
+  );
+  assert.match(settingsHtmlEnv, /Configured via LINEAR_API_KEY env/);
+  assert.doesNotMatch(settingsHtmlEnv, /id="chk-ws-linear-api-key-clear"/);
+
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { add() {}, remove() {} } },
+    'inp-ws-name': { value: 'Solony' },
+    'inp-ws-desc': { value: 'Board' },
+    'inp-ws-branch-strategy': { value: 'isolated_worktree' },
+    'inp-ws-linear-api-key': { value: 'lin_api_new_secret_5678' },
+    'chk-ws-linear-api-key-clear': { checked: false },
+    'inp-ws-linear-team': { value: 'ENG' },
+    'inp-ws-linear-project': { value: 'Solony' },
+    'inp-ws-linear-sync': { checked: true },
+    'ws-settings-error': { textContent: '', classList: { add() {}, remove() {} } }
+  };
+  const doc = { getElementById: (id) => elements[id] || null };
+  let lastPayload = null;
+  const confirmFn = promptWorkspaceSettings({
+    doc,
+    workspace: { name: 'Solony', description: 'Board' },
+    linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••1234' },
+    apiCall: async (_url, _method, body) => {
+      lastPayload = body;
+      return { mode: 'WORKSPACE', workspace: { name: 'Solony' } };
+    },
+    onCompleted: () => {}
+  });
+  await confirmFn();
+  assert.equal(lastPayload.linearApiKey, 'lin_api_new_secret_5678');
+  assert.equal(lastPayload.clearLinearApiKey, undefined);
+
+  elements['inp-ws-linear-api-key'].value = '';
+  elements['chk-ws-linear-api-key-clear'].checked = true;
+  await confirmFn();
+  assert.equal(lastPayload.clearLinearApiKey, true);
+  assert.equal(lastPayload.linearApiKey, undefined);
+
+  // Failure paths
+  assert.throws(
+    () => buildWorkspaceSettingsForm({ name: 'Solony' }, /** @type {any} */ ('bad')),
+    { name: 'TypeError', message: /CRITICAL: options/ }
+  );
+});

@@ -316,3 +316,28 @@ export {
   updateUiPrefs,
   resolveEffectiveUiPrefs
 } from './ui-prefs.mjs';
+
+export {
+  LINEAR_GRAPHQL_ENDPOINT,
+  LINEAR_MILESTONES_CACHE_TTL_MS,
+  LINEAR_GRAPHQL_TIMEOUT_MS,
+  LINEAR_ISSUES_PAGE_SIZE,
+  LINEAR_MAX_ISSUE_PAGES,
+  resolveCredentialsFilePath,
+  maskApiKey,
+  getLinearApiKey,
+  getLinearCredentialStatus,
+  setLinearApiKey,
+  parseGitHubIssueAttachmentUrl,
+  compareLinearMilestones,
+  buildMilestoneIssueMap,
+  executeLinearGraphQl,
+  fetchLinearProjectMilestonesAsync,
+  readCachedLinearMilestones,
+  writeCachedLinearMilestones,
+  isLinearMilestonesCacheFresh,
+  clearLinearMilestonesCache,
+  refreshLinearMilestonesInBackground,
+  getWorkspaceLinearMilestones,
+  enrichIssuesWithMilestones
+} from './linear-milestones.mjs';

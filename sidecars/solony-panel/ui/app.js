@@ -1055,6 +1055,7 @@
             activeModalAction = promptWorkspaceSettings({
               doc: document,
               workspace: currentState.workspace,
+              linearCredentials: currentState.linearCredentials || null,
               apiCall,
               onCompleted: onModalStateCompleted
             });

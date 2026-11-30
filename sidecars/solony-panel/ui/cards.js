@@ -558,7 +558,7 @@
   const VALID_ISSUES_SORT_MODES = new Set(['default', 'wave']);
   const DEFAULT_ISSUES_SORT_MODE = 'default';
   const ISSUES_GROUP_ORDER_STORAGE_KEY = 'solony.issuesGroupOrder';
-  const VALID_ISSUES_GROUP_BY = new Set(['wave', 'priority', 'created', 'none']);
+  const VALID_ISSUES_GROUP_BY = new Set(['wave', 'milestone', 'priority', 'created', 'none']);
   const VALID_ISSUES_ORDER_BY = new Set(['priority', 'newest', 'oldest', 'number']);
   const DEFAULT_ISSUES_GROUP_BY = 'wave';
   const DEFAULT_ISSUES_ORDER_BY = 'number';
@@ -897,6 +897,7 @@
 
   const ISSUE_GROUP_BY_OPTIONS = Object.freeze([
     Object.freeze({ value: 'wave', label: 'Wave' }),
+    Object.freeze({ value: 'milestone', label: 'Milestone' }),
     Object.freeze({ value: 'priority', label: 'Priority' }),
     Object.freeze({ value: 'created', label: 'Created' }),
     Object.freeze({ value: 'none', label: 'None' })
@@ -934,7 +935,9 @@
     }
 
     const isModified = isNonDefaultIssuesGroupOrder(groupBy, orderBy);
-    const groupPills = ISSUE_GROUP_BY_OPTIONS.map((opt) => {
+    const showMilestoneOption = Boolean(opts.showMilestoneOption) || groupBy === 'milestone';
+    const visibleGroupOptions = ISSUE_GROUP_BY_OPTIONS.filter((opt) => opt.value !== 'milestone' || showMilestoneOption);
+    const groupPills = visibleGroupOptions.map((opt) => {
       const isActive = opt.value === groupBy;
       return `<button type="button" class="issues-sort-pill${isActive ? ' is-active' : ''}" data-issues-group-by="${opt.value}" aria-pressed="${isActive ? 'true' : 'false'}">${escapeHtml(opt.label)}</button>`;
     }).join('');
@@ -1150,6 +1153,9 @@
     let maxWave = null;
     let minWave = null;
     const waveSet = new Set();
+    const milestoneSet = new Set();
+    let milestoneWildcard = false;
+    let noMilestone = false;
     const bundleSet = new Set();
     const modelSet = new Set();
     const labelSetReq = new Set();
@@ -1166,6 +1172,8 @@
       if (/^(?:is|state):closed$/i.test(tok)) { stateFilter = 'closed'; continue; }
       if (/^state:all$/i.test(tok)) { stateFilter = 'all'; continue; }
       if (/^has:wave$/i.test(tok)) { waveWildcard = true; continue; }
+      if (/^has:milestone$/i.test(tok)) { milestoneWildcard = true; continue; }
+      if (/^no:milestone$/i.test(tok)) { noMilestone = true; continue; }
       if (/^no:assignee$/i.test(tok)) { unassigned = true; continue; }
 
       const nm = tok.match(/^#([1-9]\d*)$/);
@@ -1204,6 +1212,13 @@
 
       const bm = tok.match(/^bundle:(.+)$/i);
       if (bm) { bm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((b) => bundleSet.add(b)); continue; }
+      const msm = tok.match(/^milestone:(.+)$/i);
+      if (msm) {
+        const val = unq(msm[1]);
+        if (val === '*') { milestoneWildcard = true; continue; }
+        val.split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((ms) => milestoneSet.add(ms));
+        continue;
+      }
       const mm = tok.match(/^model:(.+)$/i);
       if (mm) { mm[1].split(',').map((s) => unq(s).toLowerCase()).filter(Boolean).forEach((m) => modelSet.add(m)); continue; }
       const nlm = tok.match(/^-label:(.+)$/i);
@@ -1243,6 +1258,17 @@
       if (bundleSet.size > 0) {
         const b = resolveEffectiveIssueBundle(iss);
         if (!b || !bundleSet.has(b.toLowerCase())) return false;
+      }
+      if (milestoneWildcard || noMilestone || milestoneSet.size > 0) {
+        const msObj = iss.milestone && typeof iss.milestone === 'object' && !Array.isArray(iss.milestone) ? iss.milestone : null;
+        const msName = msObj && typeof msObj.name === 'string' ? msObj.name.trim().toLowerCase() : '';
+        const msId = msObj && typeof msObj.id === 'string' ? msObj.id.trim().toLowerCase() : '';
+        const hasMs = Boolean(msName);
+        if (milestoneWildcard && !hasMs) return false;
+        if (noMilestone && hasMs) return false;
+        if (milestoneSet.size > 0) {
+          if (!hasMs || !Array.from(milestoneSet).some((cand) => msName.includes(cand) || msId === cand)) return false;
+        }
       }
       if (modelSet.size > 0) {
         const m = resolveEffectiveIssueRecommendedModel(iss);
@@ -4319,6 +4345,81 @@
       const waveGrouping = groupOpenIssuesByWave(openEntries);
       return { hasGroups: waveGrouping.hasWaves, groups: waveGrouping.groups };
     }
+    if (normGroup === 'milestone') {
+      const compareMilestonesUi = (a, b) => {
+        const hasA = Boolean(a && typeof a.name === 'string' && a.name.trim());
+        const hasB = Boolean(b && typeof b.name === 'string' && b.name.trim());
+        if (hasA !== hasB) return hasA ? -1 : 1;
+        if (!hasA && !hasB) return 0;
+        const ordA = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.POSITIVE_INFINITY;
+        const ordB = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.POSITIVE_INFINITY;
+        if (ordA !== ordB) return ordA - ordB;
+        const dA = typeof a.targetDate === 'string' && a.targetDate.trim() ? a.targetDate.trim() : null;
+        const dB = typeof b.targetDate === 'string' && b.targetDate.trim() ? b.targetDate.trim() : null;
+        if (dA !== dB) {
+          if (dA && dB) return dA.localeCompare(dB);
+          return dA ? -1 : 1;
+        }
+        return a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' });
+      };
+      const resolveEntryMilestoneUi = (entry) => {
+        if (!entry || typeof entry !== 'object') return null;
+        if (entry.isBundleGroup === true && Array.isArray(entry.items) && entry.items.length > 0) {
+          const candidates = entry.items
+            .map((m) => (m && m.milestone && typeof m.milestone === 'object' && typeof m.milestone.name === 'string' && m.milestone.name.trim() ? m.milestone : null))
+            .filter(Boolean);
+          if (candidates.length === 0) return null;
+          candidates.sort(compareMilestonesUi);
+          return candidates[0];
+        }
+        if (entry.milestone && typeof entry.milestone === 'object' && !Array.isArray(entry.milestone) && typeof entry.milestone.name === 'string' && entry.milestone.name.trim()) {
+          return entry.milestone;
+        }
+        return null;
+      };
+      const buckets = new Map();
+      for (let i = 0; i < openEntries.length; i += 1) {
+        const entry = openEntries[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          throw new TypeError(`CRITICAL: openEntries[${i}] must be a non-null plain object.`);
+        }
+        const ms = resolveEntryMilestoneUi(entry);
+        const bucketKey = ms
+          ? (typeof ms.id === 'string' && ms.id.trim() ? ms.id.trim() : ms.name.trim().toLowerCase())
+          : '__unassigned__';
+        if (!buckets.has(bucketKey)) {
+          buckets.set(bucketKey, { milestone: ms, items: [] });
+        }
+        buckets.get(bucketKey).items.push(entry);
+      }
+      const sortedBuckets = Array.from(buckets.values()).sort((a, b) => compareMilestonesUi(a.milestone, b.milestone));
+      const slugifyMs = (val) => String(val || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'milestone';
+      const groups = sortedBuckets.map((b) => {
+        if (!b.milestone) {
+          return {
+            sectionKey: 'milestone-unassigned',
+            title: 'No Milestone',
+            targetDate: null,
+            showCount: true,
+            items: b.items
+          };
+        }
+        const slug = slugifyMs(b.milestone.id || b.milestone.name);
+        return {
+          sectionKey: `milestone-${slug}`,
+          title: b.milestone.name.trim(),
+          targetDate: typeof b.milestone.targetDate === 'string' && b.milestone.targetDate.trim() ? b.milestone.targetDate.trim() : null,
+          milestone: b.milestone,
+          showCount: true,
+          items: b.items
+        };
+      });
+      return { hasGroups: groups.length > 0, groups };
+    }
     if (normGroup === 'priority') {
       const buckets = new Map();
       for (const def of ISSUE_PRIORITY_GROUP_DEFS) {
@@ -5286,10 +5387,16 @@
     const safeKey = escapeHtml(group.sectionKey.trim());
     const listId = `issues-list-${safeKey}`;
     const rowsHtml = group.items.map((iss) => renderIssueListEntry(iss, opts)).join('');
+    const countHtml = group.showCount === true
+      ? `<span class="roadmap-subsection-count" style="font-size:var(--font-size-small);opacity:0.72;margin-left:6px">(${group.items.length})</span>`
+      : '';
+    const targetDateHtml = (typeof group.targetDate === 'string' && group.targetDate.trim())
+      ? `<span class="roadmap-subsection-meta" style="font-size:var(--font-size-small);opacity:0.72;margin-left:auto" title="Target date">${escapeHtml(group.targetDate.trim())}</span>`
+      : '';
     return `
       <div class="roadmap-subsection issues-subsection" data-issues-section="${safeKey}">
-        <div class="roadmap-subsection-header">
-          <span class="roadmap-subsection-title">${escapeHtml(group.title)}</span>
+        <div class="roadmap-subsection-header" style="${targetDateHtml ? 'display:flex;align-items:center;gap:4px' : ''}">
+          <span class="roadmap-subsection-title">${escapeHtml(group.title)}</span>${countHtml}${targetDateHtml}
         </div>
         <div id="${listId}" class="roadmap-list issues-list">${rowsHtml}</div>
       </div>
@@ -5689,6 +5796,12 @@
         emptyHint: closedEmptyHint
       });
 
+      const hasLinearMilestoneContext = Boolean(
+        (ws.linear && (ws.linear.project || ws.linear.team)) ||
+        (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0) ||
+        issuesGroupBy === 'milestone' ||
+        rawIssues.some((i) => i && i.milestone)
+      );
       const sortToggleBtnHtml = renderIssuesSortToggleButton({
         isExpanded: issuesSortDrawerExpanded,
         groupBy: issuesGroupBy,
@@ -5697,7 +5810,8 @@
       const sortDrawerHtml = renderIssuesSortDrawer({
         isExpanded: issuesSortDrawerExpanded,
         groupBy: issuesGroupBy,
-        orderBy: issuesOrderBy
+        orderBy: issuesOrderBy,
+        showMilestoneOption: hasLinearMilestoneContext
       });
 
       return `
