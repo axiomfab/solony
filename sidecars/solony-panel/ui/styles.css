@@ -1605,7 +1605,7 @@ textarea {
   width: 24px;
   height: 100%;
   padding: 0;
-  color: var(--sol-accent);
+  color: var(--sol-status-success);
   flex-shrink: 0;
 }
 
