@@ -884,7 +884,7 @@ app.api('/api/github-issues', async (data) => {
 
   if (!wantsPagination) {
     if (wantsRefresh) {
-      const snap = await tracker.refreshInBackground(canonicalRoot).catch(() => null);
+      const snap = await tracker.refreshInBackground(canonicalRoot);
       return Array.isArray(snap?.issues) ? snap.issues : [];
     }
     const snap = tracker.getIssues(canonicalRoot);
@@ -948,9 +948,11 @@ app.api('/api/issue-state', async (data) => {
   const tracker = resolveWorkspaceTracker(canonicalRoot);
   const normState = data.state.trim().toUpperCase();
   if (normState === 'CLOSED') {
+    // Always pass `stateReason` (null = tracker default) so providers use their state-transition API
+    // (GitHub: setGitHubIssueStateAsync; Linear: completed/canceled workflow state).
     await tracker.closeIssue(canonicalRoot, data.issueNumber, {
       async: true,
-      ...(rawStateReason !== undefined ? { stateReason: rawStateReason } : {})
+      stateReason: rawStateReason !== undefined ? rawStateReason : null
     });
   } else if (normState === 'OPEN') {
     await tracker.reopenIssue(canonicalRoot, data.issueNumber, { async: true });

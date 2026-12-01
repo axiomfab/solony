@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssue, parseIssueKey } from './github-issues.mjs';
-import { getIssueTracker, hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
+import { findTrackerForKey, getIssueTracker, hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
 import { compareIssueKeys, extractIssueKeyReferences } from './issue-keys.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
@@ -143,46 +143,62 @@ export function collectIssueKeysForClose(root, data, existingSession = null) {
     throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
   }
 
+  const activeTracker = resolveArchiveTrackerProvider(root, data);
+  // Union of the global GitHub/Linear parser and the active provider's own key grammar, so
+  // custom trackers (e.g. Buganizer `b/123`) participate without changing built-in semantics.
+  const parseKey = (raw) => {
+    const builtIn = parseCanonicalIssueKey(raw);
+    if (builtIn !== null) return builtIn;
+    if (!activeTracker || (typeof raw !== 'string' && typeof raw !== 'number')) return null;
+    return activeTracker.parseKey(raw)?.key || null;
+  };
+  const extractKeys = (text) => {
+    const refs = new Set(extractIssueKeyReferences(text));
+    if (activeTracker) {
+      for (const k of activeTracker.extractKeys(text)) refs.add(k);
+    }
+    return [...refs];
+  };
+
   const issueKeys = new Set();
   if (Array.isArray(data.issueKeys)) {
     for (const k of data.issueKeys) {
-      const parsed = parseCanonicalIssueKey(k);
+      const parsed = parseKey(k);
       if (parsed !== null) issueKeys.add(parsed);
     }
   }
   if (Array.isArray(data.issueNumbers)) {
     for (const n of data.issueNumbers) {
-      const parsed = parseCanonicalIssueKey(n);
+      const parsed = parseKey(n);
       if (parsed !== null) issueKeys.add(parsed);
     }
   }
   if (data.issueKey !== undefined && data.issueKey !== null) {
-    const parsed = parseCanonicalIssueKey(data.issueKey);
+    const parsed = parseKey(data.issueKey);
     if (parsed !== null) issueKeys.add(parsed);
   }
   if (data.issueNumber !== undefined && data.issueNumber !== null) {
-    const parsed = parseCanonicalIssueKey(data.issueNumber);
+    const parsed = parseKey(data.issueNumber);
     if (parsed !== null) issueKeys.add(parsed);
   }
   if (issueKeys.size === 0) {
     if (Array.isArray(existingSession?.issues)) {
       for (const entry of existingSession.issues) {
-        const direct = parseCanonicalIssueKey(entry);
+        const direct = parseKey(entry);
         if (direct !== null) {
           issueKeys.add(direct);
         } else if (typeof entry === 'string') {
-          for (const ref of extractIssueKeyReferences(entry)) {
+          for (const ref of extractKeys(entry)) {
             issueKeys.add(ref);
           }
         }
       }
     }
     const textSources = `${existingSession?.issue || ''} ${existingSession?.title || ''} ${existingSession?.annotationTitle || ''}`;
-    for (const ref of extractIssueKeyReferences(textSources)) {
+    for (const ref of extractKeys(textSources)) {
       issueKeys.add(ref);
     }
   }
-  const activeTracker = resolveArchiveTrackerProvider(root, data);
   return filterIssueKeysByTracker([...issueKeys], activeTracker).sort(compareIssueKeys);
 }
 
@@ -233,11 +249,11 @@ export function buildArchiveWrapUpPlan(data, existingSession = null, options = {
   const issueTag = previewKeys.length > 0 ? previewKeys.join(', ') : '';
   const providersInKeys = new Set(
     previewKeys
-      .map((k) => parseIssueKey(k)?.provider)
-      .filter((p) => typeof p === 'string' && hasIssueTracker(p))
+      .map((k) => findTrackerForKey(k)?.tracker?.displayName)
+      .filter((name) => typeof name === 'string' && name)
   );
   const trackerPrefix = providersInKeys.size === 1
-    ? `${getIssueTracker([...providersInKeys][0]).displayName} `
+    ? `${[...providersInKeys][0]} `
     : '';
 
   const steps = [];
@@ -634,11 +650,9 @@ function runCloseIssueStep(root, data, existingSession, closeIssueFn, closeLinea
     ? data.issueComment.trim()
     : '';
   for (const key of issueKeys) {
-    const parsed = parseIssueKey(key);
-    if (!parsed) continue;
-    const tracker = hasIssueTracker(parsed.provider)
-      ? getIssueTracker(parsed.provider)
-      : resolveWorkspaceTracker(root, { issueTracker: data.issueTracker });
+    const match = findTrackerForKey(key);
+    if (!match) continue;
+    const { tracker, parsed } = match;
     if (tracker.id !== 'github') {
       if (typeof closeLinearIssueFn !== 'function') {
         const err = new Error(`CRITICAL: Synchronous archive pipeline cannot close ${tracker.displayName} issue ${parsed.key}; use executeArchiveWrapUpPipelineAsync.`);

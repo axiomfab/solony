@@ -636,7 +636,8 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const effectiveMilestoneSource = tracker.id;
   const milestoneEnrichedIssues = rawIssues;
   const trackerMilestones = Array.isArray(trackerSnapshot?.milestones) ? trackerSnapshot.milestones : [];
-  const linearMilestonesMeta = (trackerSnapshot && trackerSnapshot.project !== undefined)
+  // Project-scoped milestone metadata (Linear) is only surfaced once a real snapshot exists.
+  const linearMilestonesMeta = (trackerSnapshot && trackerSnapshot.project !== undefined && trackerSnapshot.hasSnapshot === true)
     ? {
         project: trackerSnapshot.project || null,
         milestones: trackerMilestones,

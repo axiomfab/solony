@@ -410,6 +410,7 @@ export {
   unregisterIssueTracker,
   hasIssueTracker,
   getIssueTracker,
+  findTrackerForKey,
   listIssueTrackers,
   resolveWorkspaceTracker,
   githubTrackerProvider,

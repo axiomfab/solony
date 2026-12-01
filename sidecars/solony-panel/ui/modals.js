@@ -1300,6 +1300,8 @@
       issueCatalog,
       issues: initialIssues,
       issueTracker: ctx.issueTracker,
+      trackerDisplayName: ctx.trackerDisplayName,
+      trackerKeyPlaceholder: ctx.trackerKeyPlaceholder,
       bundle: cleanPreselectedBundle,
       branchStrategy: initialBranchStrategy,
       currentBranch: workspaceCurrentBranch,

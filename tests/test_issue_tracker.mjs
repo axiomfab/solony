@@ -8,9 +8,12 @@ import {
   ISSUE_TRACKER_CAPABILITY_KEYS,
   LINEAR_TRACKER_CAPABILITIES,
   REQUIRED_TRACKER_METHODS,
+  buildArchiveWrapUpPlan,
   clearGitHubIssuesCache,
   clearLinearIssuesCache,
+  collectIssueKeysForClose,
   extractGitHubMilestonesFromIssues,
+  findTrackerForKey,
   getIssueTracker,
   getWorkspaceBoardState,
   githubTrackerProvider,
@@ -592,4 +595,51 @@ test('Zero issueTracker === linear caller branching across core, MCP, and sideca
       `${relPath} must not branch on issueTracker === 'linear'`
     );
   }
+});
+
+test('findTrackerForKey & custom-tracker archive key collection (#196) - Happy Path & Failure Paths', () => {
+  const buganizer = createMockBuganizerProvider();
+  registerIssueTracker('buganizer', buganizer);
+  const dir = makeTempWorkspace({ issueTracker: 'github' });
+  try {
+    // Happy Path: registry lookup resolves each canonical key to its provider
+    assert.equal(findTrackerForKey('#42').tracker.id, 'github');
+    assert.equal(findTrackerForKey('AXI-24').tracker.id, 'linear');
+    assert.equal(findTrackerForKey('b/123456789').tracker.id, 'buganizer');
+    assert.equal(findTrackerForKey('b/123456789', buganizer).parsed.key, 'b/123456789');
+    assert.equal(findTrackerForKey('not a key'), null);
+
+    // Archive wrap-up collects custom-tracker keys from session metadata and labels the step by displayName
+    const wsPath = join(dir, '.solony', 'workspace.json');
+    const ws = JSON.parse(readFileSync(wsPath, 'utf8'));
+    ws.issueTracker = 'buganizer';
+    writeFileSync(wsPath, JSON.stringify(ws, null, 2), 'utf8');
+    const session = { issues: ['b/123456789'], title: '[b/123456789] Fix shader crash (see #42, AXI-24)' };
+    assert.deepEqual(collectIssueKeysForClose(dir, { conversationId: 'c1' }, session), ['b/123456789']);
+    const plan = buildArchiveWrapUpPlan({ conversationId: 'c1', closeIssue: true }, session, { root: dir });
+    assert.match(plan.find((s) => s.id === 'close_issue').activeLabel, /Closing Buganizer issue b\/123456789/);
+
+    // Paginated single-section results keep the pagination contract (no synthesized open/closed arrays)
+    const pagedSingle = normalizeTrackerIssuesResult({ section: 'open', items: [{ key: 'b/1' }] }, 'buganizer');
+    assert.equal(pagedSingle.open, undefined);
+    assert.equal(pagedSingle.closed, undefined);
+    assert.equal(pagedSingle.items.length, 1);
+
+    // Failure Paths 1 & 2
+    assert.throws(() => findTrackerForKey(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
+    assert.throws(() => findTrackerForKey('#1', /** @type {any} */ ({ id: 'x' })), { name: 'TypeError', message: /CRITICAL:/ });
+  } finally {
+    unregisterIssueTracker('buganizer');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Launch modal & /api/issue-state wiring carry tracker metadata and stateReason (#196)', () => {
+  const appSrc = readFileSync(resolve('sidecars/solony-panel/ui/app.js'), 'utf8');
+  const modalsSrc = readFileSync(resolve('sidecars/solony-panel/ui/modals.js'), 'utf8');
+  const serverSrc = readFileSync(resolve('sidecars/solony-panel/server.mjs'), 'utf8');
+  assert.equal((appSrc.match(/trackerDisplayName: launchOpts\.trackerDisplayName/g) || []).length, 3);
+  assert.equal((appSrc.match(/trackerKeyPlaceholder: launchOpts\.trackerKeyPlaceholder/g) || []).length, 3);
+  assert.match(modalsSrc, /trackerDisplayName: ctx\.trackerDisplayName/);
+  assert.match(serverSrc, /stateReason: rawStateReason !== undefined \? rawStateReason : null/);
 });

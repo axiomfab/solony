@@ -10,6 +10,7 @@ import {
   enrichPaginatedLinearIssues,
   getWorkspaceLinearIssues,
   paginateLinearIssues,
+  readCachedLinearIssues,
   refreshLinearIssuesInBackground,
   reopenLinearIssue,
   searchLinearIssuesAsync,
@@ -137,8 +138,6 @@ function unifyLinearPagedResult(enriched, milestones) {
     milestones,
     meta: enriched.meta || null,
     version: enriched.version || computeIssuesVersion(sectionItems, enriched.meta || null),
-    open: enriched.section === 'open' ? sectionItems : [],
-    closed: enriched.section === 'closed' ? sectionItems : [],
     issues: sectionItems,
     items: sectionItems
   };
@@ -241,6 +240,15 @@ export const linearTrackerProvider = Object.freeze({
       throw new TypeError('CRITICAL: opts must be a plain object when provided.');
     }
     const options = opts || {};
+    if (options.cacheOnly === true) {
+      let cachedSnap = null;
+      try {
+        cachedSnap = readCachedLinearIssues(root);
+      } catch {
+        cachedSnap = null;
+      }
+      return buildUnifiedLinearSnapshot(cachedSnap, { cold: !cachedSnap, needsAsyncRefresh: false, hasSnapshot: Boolean(cachedSnap) });
+    }
     const linear = resolveLinearBinding(root, options);
     const linearOpts = buildLinearApiOptions(root, options);
     let snap = null;
@@ -252,7 +260,7 @@ export const linearTrackerProvider = Object.freeze({
     const hasBinding = Boolean(linear && (linear.team || linear.project));
     const cold = !snap && hasBinding;
     const needsAsyncRefresh = Boolean(options.forceRefresh === true || cold);
-    return buildUnifiedLinearSnapshot(snap, { cold, needsAsyncRefresh });
+    return buildUnifiedLinearSnapshot(snap, { cold, needsAsyncRefresh, hasSnapshot: Boolean(snap) });
   },
 
   /**
@@ -265,7 +273,7 @@ export const linearTrackerProvider = Object.freeze({
     }
     const linearOpts = buildLinearApiOptions(root, opts || {});
     const snap = await refreshLinearIssuesInBackground(root, linearOpts);
-    return buildUnifiedLinearSnapshot(snap, { cold: false, needsAsyncRefresh: false });
+    return buildUnifiedLinearSnapshot(snap, { cold: false, needsAsyncRefresh: false, hasSnapshot: Boolean(snap) });
   },
 
   /**

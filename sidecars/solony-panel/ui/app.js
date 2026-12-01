@@ -1015,12 +1015,20 @@
           return res;
         }
       : wsCtx.scopedApiCall;
-    const issueTracker = (typeof targetWs?.issueTracker === 'string' && targetWs.issueTracker.trim().toLowerCase() === 'linear')
-      ? 'linear'
+    const issueTracker = (typeof targetWs?.issueTracker === 'string' && targetWs.issueTracker.trim())
+      ? targetWs.issueTracker.trim().toLowerCase()
       : 'github';
+    const trackerDisplayName = (typeof targetWs?.trackerDisplayName === 'string' && targetWs.trackerDisplayName.trim())
+      ? targetWs.trackerDisplayName.trim()
+      : null;
+    const trackerKeyPlaceholder = (typeof targetWs?.trackerKeyPlaceholder === 'string' && targetWs.trackerKeyPlaceholder.trim())
+      ? targetWs.trackerKeyPlaceholder.trim()
+      : null;
     return {
       issues,
       issueTracker,
+      trackerDisplayName,
+      trackerKeyPlaceholder,
       defaultBranchStrategy: launchTarget.defaultBranchStrategy || 'isolated_worktree',
       currentBranch: launchTarget.currentBranch || null,
       loadIssues,
@@ -1910,6 +1918,8 @@
           doc: document,
           issues: launchOpts.issues,
           issueTracker: launchOpts.issueTracker,
+          trackerDisplayName: launchOpts.trackerDisplayName,
+          trackerKeyPlaceholder: launchOpts.trackerKeyPlaceholder,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,
@@ -2717,6 +2727,8 @@
           doc: document,
           issues: launchOpts.issues,
           issueTracker: launchOpts.issueTracker,
+          trackerDisplayName: launchOpts.trackerDisplayName,
+          trackerKeyPlaceholder: launchOpts.trackerKeyPlaceholder,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,
@@ -2947,6 +2959,8 @@
           doc: document,
           issues: launchOpts.issues,
           issueTracker: launchOpts.issueTracker,
+          trackerDisplayName: launchOpts.trackerDisplayName,
+          trackerKeyPlaceholder: launchOpts.trackerKeyPlaceholder,
           defaultBranchStrategy: launchOpts.defaultBranchStrategy,
           currentBranch: launchOpts.currentBranch,
           loadIssues: launchOpts.loadIssues,

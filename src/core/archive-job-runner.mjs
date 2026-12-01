@@ -5,8 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
 import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
-import { parseIssueKey } from './github-issues.mjs';
-import { getIssueTracker, hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
+import { findTrackerForKey } from './issue-tracker.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
@@ -319,15 +318,13 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, deps, ti
   const issueKeys = collectIssueKeysForClose(root, cleanData, existingSession);
   const comment = cleanData.issueComment || '';
   for (const key of issueKeys) {
-    const parsed = parseIssueKey(key);
-    if (!parsed) continue;
-    const tracker = hasIssueTracker(parsed.provider)
-      ? getIssueTracker(parsed.provider)
-      : resolveWorkspaceTracker(root, { issueTracker: cleanData.issueTracker });
+    const match = findTrackerForKey(key);
+    if (!match) continue;
+    const { tracker, parsed } = match;
     const closeErrorCode = `${tracker.id.toUpperCase()}_ISSUE_CLOSE_FAILED`;
     let res;
     try {
-      if (tracker.id !== 'github' && deps.closeLinearIssueFn) {
+      if (tracker.id === 'linear' && deps.closeLinearIssueFn) {
         res = await deps.closeLinearIssueFn(root, { issueKey: parsed.key, comment }, { timeoutMs });
       } else if (tracker.id === 'github' && deps.closeIssueFn) {
         res = await deps.closeIssueFn(root, { issueNumber: parsed.number, comment, timeoutMs });

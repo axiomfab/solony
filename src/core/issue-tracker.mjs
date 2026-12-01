@@ -107,12 +107,19 @@ export function normalizeTrackerIssuesResult(result, providerId) {
   const version = (typeof result.version === 'string' && result.version.trim())
     ? result.version.trim()
     : computeIssuesVersion(issues, meta);
-  const open = (result.open !== undefined && result.open !== null && typeof result.open === 'object')
-    ? result.open
-    : issues.filter((i) => String(i?.state || 'OPEN').toUpperCase() !== 'CLOSED');
-  const closed = (result.closed !== undefined && result.closed !== null && typeof result.closed === 'object')
-    ? result.closed
-    : issues.filter((i) => String(i?.state || 'OPEN').toUpperCase() === 'CLOSED');
+  // Snapshots (no `section`) expose `open`/`closed` as issue arrays. Paginated results keep the
+  // existing pagination contract: `section: 'all'` → `{ items, page, hasMore, ... }` objects,
+  // single sections → no `open`/`closed` keys (clients read `items`).
+  const isPaged = typeof result.section === 'string' && result.section.trim();
+  const sectionShape = {};
+  if (!isPaged) {
+    sectionShape.open = Array.isArray(result.open)
+      ? result.open
+      : issues.filter((i) => String(i?.state || 'OPEN').toUpperCase() !== 'CLOSED');
+    sectionShape.closed = Array.isArray(result.closed)
+      ? result.closed
+      : issues.filter((i) => String(i?.state || 'OPEN').toUpperCase() === 'CLOSED');
+  }
 
   return {
     ...result,
@@ -121,8 +128,7 @@ export function normalizeTrackerIssuesResult(result, providerId) {
     milestones,
     meta,
     version,
-    open,
-    closed,
+    ...sectionShape,
     items
   };
 }
@@ -187,6 +193,30 @@ export function getIssueTracker(id) {
     throw new Error(`CRITICAL: Issue tracker provider '${id}' is not registered. Available: ${available || '(none)'}.`);
   }
   return provider;
+}
+
+/**
+ * Finds the registered `IssueTrackerProvider` whose `parseKey` recognizes `rawKey`, trying
+ * `preferred` first (e.g. the workspace's active tracker) and then every registered provider.
+ * Returns `null` when no provider recognizes the key.
+ *
+ * @param {string|number} rawKey
+ * @param {object|null} [preferred=null]
+ * @returns {{ tracker: object, parsed: { provider: string, key: string, number: number, prefix: string|null } }|null}
+ */
+export function findTrackerForKey(rawKey, preferred = null) {
+  if (typeof rawKey !== 'string' && typeof rawKey !== 'number') {
+    throw new TypeError('CRITICAL: rawKey must be a string or number.');
+  }
+  if (preferred !== null && preferred !== undefined && (typeof preferred !== 'object' || typeof preferred.parseKey !== 'function')) {
+    throw new TypeError('CRITICAL: preferred must be an IssueTrackerProvider or null.');
+  }
+  const candidates = preferred ? [preferred, ...Array.from(trackerRegistry.values()).filter((p) => p !== preferred)] : Array.from(trackerRegistry.values());
+  for (const tracker of candidates) {
+    const parsed = tracker.parseKey(rawKey);
+    if (parsed) return { tracker, parsed };
+  }
+  return null;
 }
 
 /**

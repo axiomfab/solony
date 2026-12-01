@@ -751,11 +751,8 @@ function buildUnifiedGitHubSnapshot(issues, meta, version, extras = {}) {
 }
 
 function enrichUnifiedGitHubPagedResult(paged, atomicProjects, viewId, milestones) {
-  const enrichList = (items) => (
-    Array.isArray(atomicProjects) && atomicProjects.length > 0
-      ? enrichIssuesWithSessions(items, atomicProjects)
-      : items
-  );
+  const projects = Array.isArray(atomicProjects) ? atomicProjects : [];
+  const enrichList = (items) => enrichIssuesWithSessions(Array.isArray(items) ? items : [], projects);
 
   if (paged.section === 'all') {
     const openItems = enrichList(paged.open.items);
@@ -783,8 +780,6 @@ function enrichUnifiedGitHubPagedResult(paged, atomicProjects, viewId, milestone
     milestones,
     meta: paged.meta || null,
     version: paged.version || computeIssuesVersion(sectionItems, paged.meta || null),
-    open: paged.section === 'open' ? sectionItems : [],
-    closed: paged.section === 'closed' ? sectionItems : [],
     issues: sectionItems,
     items: sectionItems
   };
@@ -994,8 +989,9 @@ export const githubTrackerProvider = Object.freeze({
       throw new TypeError('CRITICAL: opts must be a plain object when provided.');
     }
     const options = opts || {};
-    let remoteInfo = options.remoteInfo || null;
-    if (!remoteInfo) {
+    // Callers that already resolved the remote (even to `null`) pass it to avoid a second lookup.
+    let remoteInfo = Object.prototype.hasOwnProperty.call(options, 'remoteInfo') ? (options.remoteInfo || null) : undefined;
+    if (remoteInfo === undefined) {
       try {
         remoteInfo = getRepoRemoteInfo(root);
       } catch {
@@ -1053,6 +1049,8 @@ export const githubTrackerProvider = Object.freeze({
     }
     const options = opts || {};
     if (options.async === true) {
+      // UI state transitions pass `stateReason` (possibly null) → GitHub state API (optional state_reason).
+      // Archive wrap-up omits it and passes `comment`/`timeoutMs` → closeGitHubIssueAsync.
       if (options.stateReason !== undefined) {
         return setGitHubIssueStateAsync(root, {
           issueNumber: key,
