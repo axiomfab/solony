@@ -1707,7 +1707,9 @@
         } catch (err) {
           const isLinear = typeof currentState?.workspace?.issueTracker === 'string' &&
             currentState.workspace.issueTracker.trim().toLowerCase() === 'linear';
-          const trackerLabel = isLinear ? 'Linear' : 'GitHub';
+          const trackerLabel = (typeof currentState?.workspace?.trackerDisplayName === 'string' && currentState.workspace.trackerDisplayName.trim())
+            ? currentState.workspace.trackerDisplayName.trim()
+            : (isLinear ? 'Linear' : 'GitHub');
           console.error(`Failed to refresh ${trackerLabel} issues:`, err);
           if (window.SolonyPrimitives && typeof window.SolonyPrimitives.showErrorToast === 'function') {
             window.SolonyPrimitives.showErrorToast(document, {

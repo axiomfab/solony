@@ -1480,7 +1480,7 @@ test('Inline Priority Picker (#126) - Happy Path: Linear tooltips, muted P? unse
   const appSrc = readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
   assert.match(serverSrc, /app\.api\('\/api\/issue-update'/);
-  assert.match(serverSrc, /updateWorkspaceIssue\(canonicalRoot,\s*patch\)/);
+  assert.match(serverSrc, /tracker\.updateIssue\(canonicalRoot,\s*data\.issueNumber/);
   assert.match(appSrc, /apiCall\('\/api\/issue-update',\s*'POST',\s*\{\s*issueNumber,\s*priority\s*\}\)/);
   assert.match(css, /\.issue-priority-badge\.is-unset\s*\{/);
   assert.match(css, /\.issue-inline-picker-menu\s*\{/);

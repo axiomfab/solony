@@ -1007,10 +1007,17 @@
       : `<div class="git-dropdown-error hidden" id="launch-worker-error" role="alert" style="margin-bottom:10px"></div>`;
 
     const isLinearTracker = typeof params.issueTracker === 'string' && params.issueTracker.trim().toLowerCase() === 'linear';
-    const issuesSectionLabel = isLinearTracker ? 'Linear Issues' : 'GitHub Issues / Bugs';
-    const issuePickerPlaceholder = isLinearTracker
-      ? 'Search AXI-12, title, or type key…'
-      : 'Search #issue, title, or type #123…';
+    const trackerDisplayName = typeof params.trackerDisplayName === 'string' && params.trackerDisplayName.trim()
+      ? params.trackerDisplayName.trim()
+      : (isLinearTracker ? 'Linear' : 'GitHub');
+    const issuesSectionLabel = trackerDisplayName === 'GitHub'
+      ? 'GitHub Issues / Bugs'
+      : `${escapeAttrHtml(trackerDisplayName)} Issues`;
+    const issuePickerPlaceholder = typeof params.trackerKeyPlaceholder === 'string' && params.trackerKeyPlaceholder.trim()
+      ? params.trackerKeyPlaceholder.trim()
+      : (isLinearTracker
+          ? 'Search AXI-12, title, or type key…'
+          : 'Search #issue, title, or type #123…');
 
     const issuePickerHtml = chipPicker.renderChipPickerHtml({
       kind: 'issues',
@@ -3372,7 +3379,10 @@
     const queryVal = typeof defaults.query === 'string' ? defaults.query.trim() : '';
     const nameVal = typeof defaults.name === 'string' ? defaults.name.trim() : '';
     const isLinearTracker = typeof defaults.issueTracker === 'string' && defaults.issueTracker.trim().toLowerCase() === 'linear';
-    const searchProviderLabel = isLinearTracker ? 'Linear Search' : 'GitHub Search';
+    const trackerDisplayName = typeof defaults.trackerDisplayName === 'string' && defaults.trackerDisplayName.trim()
+      ? defaults.trackerDisplayName.trim()
+      : (isLinearTracker ? 'Linear' : 'GitHub');
+    const searchProviderLabel = `${escapeAttrHtml(trackerDisplayName)} Search`;
 
     return `
       <div class="git-dropdown-error hidden" id="save-issue-view-error" role="alert" style="margin-bottom:10px"></div>
@@ -3414,7 +3424,8 @@
       buildSaveIssueViewForm({
         query: typeof initialQuery === 'string' ? initialQuery : '',
         name: typeof initialName === 'string' ? initialName : '',
-        issueTracker: workspace.issueTracker
+        issueTracker: workspace.issueTracker,
+        trackerDisplayName: workspace.trackerDisplayName
       }),
       async () => {
         const nameEl = doc.getElementById('inp-issue-view-name');

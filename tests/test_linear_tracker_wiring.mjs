@@ -511,15 +511,17 @@ test('enrichPaginatedLinearIssues & /api/github-issues Linear section=all regres
     assert.equal(enrichedOpen.items.length, 1);
     assert.equal(enrichedOpen.items[0].linkedCount, 1);
 
-    // 4. Server wiring check: server.mjs routes Linear search & pagination through enrichPaginatedLinearIssues
+    // 4. Server & provider wiring check (#196): server.mjs delegates via resolveWorkspaceTracker with zero tracker branching,
+    //    and linear-tracker.mjs routes Linear search & pagination through enrichPaginatedLinearIssues
     const serverSrc = readFileSync(resolve('sidecars/solony-panel/server.mjs'), 'utf8');
-    const linearBranchMatch = serverSrc.match(/if \(issueTracker === 'linear'\) \{([\s\S]*?)\n  \}\r?\n\r?\n  if \(!wantsPagination\)/);
-    assert.ok(linearBranchMatch, 'Expected issueTracker === linear branch in server.mjs');
-    const linearBranchSrc = linearBranchMatch[1];
-    assert.match(linearBranchSrc, /enrichPaginatedLinearIssues\(searched,\s*atomicProjects/);
-    assert.match(linearBranchSrc, /enrichPaginatedLinearIssues\(paged,\s*atomicProjects/);
-    assert.doesNotMatch(linearBranchSrc, /enrichIssuesWithSessions\(searched\.issues/);
-    assert.doesNotMatch(linearBranchSrc, /enrichIssuesWithSessions\(paged\.issues/);
+    assert.doesNotMatch(serverSrc, /issueTracker\s*===\s*'linear'/, 'server.mjs must have zero issueTracker === linear branches');
+    assert.match(serverSrc, /resolveWorkspaceTracker\(canonicalRoot\)/);
+    assert.match(serverSrc, /tracker\.searchAndPaginate\(canonicalRoot/);
+    const linearTrackerSrc = readFileSync(resolve('src/core/trackers/linear-tracker.mjs'), 'utf8');
+    assert.match(linearTrackerSrc, /enrichPaginatedLinearIssues\(searched,\s*atomicProjects/);
+    assert.match(linearTrackerSrc, /enrichPaginatedLinearIssues\(paged,\s*atomicProjects/);
+    assert.doesNotMatch(linearTrackerSrc, /enrichIssuesWithSessions\(searched\.issues/);
+    assert.doesNotMatch(linearTrackerSrc, /enrichIssuesWithSessions\(paged\.issues/);
 
     // 5. Failure Paths
     assert.throws(() => enrichPaginatedLinearIssues(/** @type {any} */ (null)), {

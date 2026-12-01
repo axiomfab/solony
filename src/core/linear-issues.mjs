@@ -23,7 +23,7 @@ import {
   validateIssueBundle,
   validateIssueModelTag,
   validateIssueWave
-} from './issue-mutations.mjs';
+} from './issue-validation.mjs';
 import {
   compareLinearMilestones,
   executeLinearGraphQl,

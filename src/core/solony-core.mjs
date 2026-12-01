@@ -400,3 +400,27 @@ export {
   closeLinearIssue,
   reopenLinearIssue
 } from './linear-issues.mjs';
+
+export {
+  ISSUE_TRACKER_CAPABILITY_KEYS,
+  REQUIRED_TRACKER_METHODS,
+  validateIssueTrackerProvider,
+  normalizeTrackerIssuesResult,
+  registerIssueTracker,
+  unregisterIssueTracker,
+  hasIssueTracker,
+  getIssueTracker,
+  listIssueTrackers,
+  resolveWorkspaceTracker,
+  githubTrackerProvider,
+  linearTrackerProvider
+} from './issue-tracker.mjs';
+
+export {
+  GITHUB_TRACKER_CAPABILITIES,
+  extractGitHubMilestonesFromIssues
+} from './trackers/github-tracker.mjs';
+
+export {
+  LINEAR_TRACKER_CAPABILITIES
+} from './trackers/linear-tracker.mjs';

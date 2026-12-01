@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
 import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
 import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
-import { closeGitHubIssueAsync, parseIssueKey } from './github-issues.mjs';
-import { closeLinearIssue } from './linear-issues.mjs';
+import { parseIssueKey } from './github-issues.mjs';
+import { getIssueTracker, hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
   MERGE_CONFLICT_RESOLVING_MESSAGE,
@@ -321,34 +321,35 @@ async function runCloseIssueStepAsync(root, cleanData, existingSession, deps, ti
   for (const key of issueKeys) {
     const parsed = parseIssueKey(key);
     if (!parsed) continue;
-    if (parsed.provider === 'linear') {
-      try {
-        if (deps.closeLinearIssueFn) {
-          await deps.closeLinearIssueFn(root, { issueKey: parsed.key, comment }, { timeoutMs });
-        } else {
-          await closeLinearIssue(root, { issueKey: parsed.key, comment }, { timeoutMs });
-        }
-      } catch (err) {
-        if (err && typeof err === 'object' && Object.isExtensible(err) && !err.code) {
-          err.code = 'LINEAR_ISSUE_CLOSE_FAILED';
-        }
-        throw err;
-      }
-      continue;
-    }
-    const res = deps.closeIssueFn
-      ? await deps.closeIssueFn(root, { issueNumber: parsed.number, comment, timeoutMs })
-      : await closeGitHubIssueAsync(root, {
-          issueNumber: parsed.number,
+    const tracker = hasIssueTracker(parsed.provider)
+      ? getIssueTracker(parsed.provider)
+      : resolveWorkspaceTracker(root, { issueTracker: cleanData.issueTracker });
+    const closeErrorCode = `${tracker.id.toUpperCase()}_ISSUE_CLOSE_FAILED`;
+    let res;
+    try {
+      if (tracker.id !== 'github' && deps.closeLinearIssueFn) {
+        res = await deps.closeLinearIssueFn(root, { issueKey: parsed.key, comment }, { timeoutMs });
+      } else if (tracker.id === 'github' && deps.closeIssueFn) {
+        res = await deps.closeIssueFn(root, { issueNumber: parsed.number, comment, timeoutMs });
+      } else {
+        res = await tracker.closeIssue(root, parsed.key, {
+          async: true,
           comment,
           timeoutMs,
           ...(deps.execAsyncFn ? { execAsyncFn: deps.execAsyncFn } : {}),
           ...(deps.execFn ? { execFn: deps.execFn } : {})
         });
+      }
+    } catch (err) {
+      if (err && typeof err === 'object' && Object.isExtensible(err) && !err.code) {
+        err.code = closeErrorCode;
+      }
+      throw err;
+    }
     if (res && typeof res === 'object' && res.ghClosed === false) {
       const detail = typeof res.error === 'string' && res.error.trim() ? `: ${res.error.trim()}` : '';
-      const closeErr = new Error(`CRITICAL: Failed to close GitHub issue #${parsed.number}${detail}`);
-      closeErr.code = 'GITHUB_ISSUE_CLOSE_FAILED';
+      const closeErr = new Error(`CRITICAL: Failed to close ${tracker.displayName} issue ${parsed.key}${detail}`);
+      closeErr.code = closeErrorCode;
       throw closeErr;
     }
   }
