@@ -178,6 +178,17 @@ test('normalizeLinearIssue (#180) - Happy Path & Failure Paths', () => {
   assert.equal(closedNorm.priority, null);
   assert.equal(closedNorm.type, 'bug');
 
+  // Native Linear priority: 0 (No priority) must NOT be overridden by stale P0-P4 labels (#197)
+  const clearedWithStaleLabel = normalizeLinearIssue(makeRawLinearIssue({
+    id: 'iss-uuid-26',
+    identifier: 'AXI-26',
+    number: 26,
+    priority: 0,
+    labels: { nodes: [{ id: 'lbl-p2', name: 'P2', color: '#999' }] }
+  }));
+  assert.equal(clearedWithStaleLabel.linearPriority, 0);
+  assert.equal(clearedWithStaleLabel.priority, null);
+
   // Failure paths
   assert.throws(() => normalizeLinearIssue(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => normalizeLinearIssue({ id: 'iss-1', title: 'Missing key' }), { name: 'TypeError', message: /CRITICAL:/ });

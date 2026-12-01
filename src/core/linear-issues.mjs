@@ -568,17 +568,21 @@ function normalizeLinearIssueAtDepth(rawIssue, depth) {
   // Priority normalization: native Linear priority (0-4) takes precedence over directive labels
   let linearPriority = 0;
   let priority = null;
+  let hasExplicitNativePriority = false;
   if (typeof rawIssue.linearPriority === 'number' && Number.isInteger(rawIssue.linearPriority) && rawIssue.linearPriority >= 0 && rawIssue.linearPriority <= 4) {
     linearPriority = rawIssue.linearPriority;
     priority = mapLinearPriorityToSolony(linearPriority);
+    hasExplicitNativePriority = true;
   } else if (typeof rawIssue.priority === 'number') {
     linearPriority = rawIssue.priority;
     priority = mapLinearPriorityToSolony(rawIssue.priority);
+    hasExplicitNativePriority = true;
   } else if (typeof rawIssue.priority === 'string' && rawIssue.priority.trim()) {
     linearPriority = mapSolonyPriorityToLinear(rawIssue.priority);
     priority = mapLinearPriorityToSolony(linearPriority);
+    hasExplicitNativePriority = true;
   }
-  if (!priority && parsedLabels.priority) {
+  if (!hasExplicitNativePriority && !priority && parsedLabels.priority) {
     priority = parsedLabels.priority;
   }
 
