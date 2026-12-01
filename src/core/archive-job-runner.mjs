@@ -381,7 +381,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
 
   const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
-  const plan = buildArchiveWrapUpPlan(cleanData, existingSession);
+  const plan = buildArchiveWrapUpPlan(cleanData, existingSession, { root });
   const { stepsToRun, seededCompletedSteps } = resolvePlanSlice(
     plan,
     deps.resumeFromStepId,
@@ -989,7 +989,7 @@ export function startArchiveWrapUpJob(canonicalRoot, data, deps = {}) {
 
   const sessionFile = join(root, '.solony', 'sessions', `${convId}.json`);
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
-  const plan = buildArchiveWrapUpPlan(cleanData, existingSession);
+  const plan = buildArchiveWrapUpPlan(cleanData, existingSession, { root });
   const { stepsToRun, seededCompletedSteps } = resolvePlanSlice(
     plan,
     deps.resumeFromStepId,

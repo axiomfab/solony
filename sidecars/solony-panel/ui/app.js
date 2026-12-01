@@ -2529,9 +2529,11 @@
       if (!sess || !sess.conversationId) return;
       const convId = sess.conversationId;
       const wsCtx = resolveCardWorkspaceContext(triggerEl);
+      const issueTracker = wsCtx?.workspace?.issueTracker || currentState?.workspace?.issueTracker || null;
       activeModalAction = promptArchiveSession({
         doc: document,
         sess,
+        issueTracker,
         apiCall: wsCtx.scopedApiCall,
         onArchiveStart: (archivingConvId, initialProgress) => {
           activeModalAction = null;

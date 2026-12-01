@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
 import { closeGitHubIssue, parseIssueKey } from './github-issues.mjs';
+import { readPersistedIssueTracker } from './initializers.mjs';
 import { compareIssueKeys, extractIssueKeyReferences } from './issue-keys.mjs';
 import { invalidateSessionGitStateCache, primeSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
@@ -99,9 +100,32 @@ function parseCanonicalIssueKey(raw) {
   return parsed ? parsed.key : null;
 }
 
+function resolveArchiveIssueTracker(root, data) {
+  if (data && typeof data === 'object' && !Array.isArray(data) && typeof data.issueTracker === 'string' && data.issueTracker.trim()) {
+    return readPersistedIssueTracker(data.issueTracker);
+  }
+  if (typeof root === 'string' && root.trim()) {
+    const wsFile = join(normalizePath(root), '.solony', 'workspace.json');
+    if (existsSync(wsFile)) {
+      const ws = readJsonSafe(wsFile, null);
+      if (ws && typeof ws === 'object' && !Array.isArray(ws) && typeof ws.issueTracker === 'string' && ws.issueTracker.trim()) {
+        return readPersistedIssueTracker(ws.issueTracker);
+      }
+    }
+  }
+  return null;
+}
+
+function filterIssueKeysByTracker(keys, tracker) {
+  if (!tracker) return keys;
+  return keys.filter((k) => parseIssueKey(k)?.provider === tracker);
+}
+
 /**
  * Collects unique, naturally sorted canonical issue keys (`#123`, `AXI-37`) to close
  * from wrap-up request options and session metadata.
+ * When `data.issueTracker` or `.solony/workspace.json` specifies `'linear'` or `'github'`,
+ * filters out keys belonging to the other tracker so stray `#N` or `ABC-12` tokens are ignored.
  * @param {string|null|undefined} root
  * @param {object} data
  * @param {object|null} [existingSession=null]
@@ -157,7 +181,8 @@ export function collectIssueKeysForClose(root, data, existingSession = null) {
       issueKeys.add(ref);
     }
   }
-  return [...issueKeys].sort(compareIssueKeys);
+  const activeTracker = resolveArchiveIssueTracker(root, data);
+  return filterIssueKeysByTracker([...issueKeys], activeTracker).sort(compareIssueKeys);
 }
 
 /**
@@ -191,15 +216,19 @@ function stripCriticalPrefix(rawMessage) {
  * @param {object|null} [existingSession=null]
  * @returns {Array<{ id: string, index: number, total: number, activeLabel: string, doneLabel: string }>}
  */
-export function buildArchiveWrapUpPlan(data, existingSession = null) {
+export function buildArchiveWrapUpPlan(data, existingSession = null, options = {}) {
   if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.conversationId !== 'string' || !data.conversationId.trim()) {
     throw new TypeError('CRITICAL: data must be a non-null plain object with a non-empty conversationId.');
   }
   if (existingSession !== undefined && existingSession !== null && (typeof existingSession !== 'object' || Array.isArray(existingSession))) {
     throw new TypeError('CRITICAL: existingSession must be a plain object, null, or undefined.');
   }
+  if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
 
-  const previewKeys = collectIssueKeysForClose(null, data, existingSession);
+  const root = typeof options?.root === 'string' && options.root.trim() ? options.root.trim() : null;
+  const previewKeys = collectIssueKeysForClose(root, data, existingSession);
   const issueTag = previewKeys.length > 0 ? previewKeys.join(', ') : '';
   const hasLinear = previewKeys.some((k) => parseIssueKey(k)?.provider === 'linear');
   const hasGitHub = previewKeys.some((k) => parseIssueKey(k)?.provider === 'github');
@@ -415,6 +444,10 @@ export function sanitizeArchiveWrapUpOptions(data) {
     }
   }
 
+  const issueTracker = typeof data.issueTracker === 'string' && data.issueTracker.trim()
+    ? readPersistedIssueTracker(data.issueTracker)
+    : undefined;
+
   return {
     conversationId: data.conversationId.trim(),
     commitChanges: Boolean(data.commitChanges),
@@ -425,7 +458,8 @@ export function sanitizeArchiveWrapUpOptions(data) {
     closeIssue: Boolean(data.closeIssue),
     issueNumbers: issueNumbers.sort((a, b) => a - b),
     issueKeys: issueKeys.sort(compareIssueKeys),
-    issueComment: typeof data.issueComment === 'string' ? data.issueComment.trim() : ''
+    issueComment: typeof data.issueComment === 'string' ? data.issueComment.trim() : '',
+    ...(issueTracker ? { issueTracker } : {})
   };
 }
 
@@ -667,7 +701,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   const existingSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, null) : null;
   const shouldPersistProgress = () => existsSync(sessionFile) || existsSync(join(root, '.solony', 'sessions'));
 
-  const plan = buildArchiveWrapUpPlan(data, existingSession);
+  const plan = buildArchiveWrapUpPlan(data, existingSession, { root });
   const planById = new Map(plan.map((s) => [s.id, s]));
   const totalSteps = (typeof data.totalSteps === 'number' && Number.isFinite(data.totalSteps) && data.totalSteps > 0)
     ? Math.floor(data.totalSteps)
