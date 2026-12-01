@@ -8779,6 +8779,68 @@ test('Linear bundle launchTitle & Archive Wrap-Up tracker scoping (#195) - Happy
   assert.equal(capturedPayload.issueTracker, 'linear');
 });
 
+test('resolveEffectiveIssuePriority & renderIssueRow (#197) - Happy Path & Failure Paths: Linear native priority takes precedence over stale P0-P4 labels', () => {
+  const { resolveEffectiveIssuePriority, renderIssueRow } = globalThis.SolonyCards;
+
+  // 1. Linear issue with native priority P1 and stale P2/P3 labels resolves and renders P1
+  const linearUpdated = {
+    key: 'AXI-23',
+    identifier: 'AXI-23',
+    number: 23,
+    title: 'Linear native priority precedence',
+    state: 'OPEN',
+    source: 'linear',
+    linearPriority: 2,
+    priority: 'P1',
+    labels: ['P2', 'P3', 'bug']
+  };
+  assert.equal(resolveEffectiveIssuePriority(linearUpdated), 'P1');
+  const updatedHtml = renderIssueRow(linearUpdated, { trackerDisplayName: 'Linear' });
+  assert.match(updatedHtml, /data-issue-priority="P1"/);
+  assert.doesNotMatch(updatedHtml, /data-issue-priority="P[23]"/);
+
+  // 2. Linear issue identified via provider: 'linear' without linearPriority numeric field
+  assert.equal(resolveEffectiveIssuePriority({
+    provider: 'linear',
+    priority: 'P0',
+    labels: ['P2']
+  }), 'P0');
+
+  // 3. Cleared Linear native priority (linearPriority: 0, priority: null) renders P? despite stale P2 label
+  const linearCleared = {
+    key: 'AXI-26',
+    identifier: 'AXI-26',
+    number: 26,
+    title: 'Linear cleared priority',
+    state: 'OPEN',
+    source: 'linear',
+    linearPriority: 0,
+    priority: null,
+    labels: ['P2']
+  };
+  assert.equal(resolveEffectiveIssuePriority(linearCleared), null);
+  const clearedHtml = renderIssueRow(linearCleared, { trackerDisplayName: 'Linear' });
+  assert.match(clearedHtml, />P\?</);
+  assert.doesNotMatch(clearedHtml, /data-issue-priority="P2"/);
+
+  // 4. linearPriority === 0 overrides even a stale priority string + label
+  assert.equal(resolveEffectiveIssuePriority({
+    source: 'linear',
+    linearPriority: 0,
+    priority: 'P2',
+    labels: ['P3']
+  }), null);
+
+  // 5. GitHub issues: explicit priority first, falling back to labels
+  assert.equal(resolveEffectiveIssuePriority({ number: 42, priority: 'P1', labels: ['P2'] }), 'P1');
+  assert.equal(resolveEffectiveIssuePriority({ number: 43, labels: ['P3'] }), 'P3');
+
+  // 6. Failure / edge paths
+  assert.equal(resolveEffectiveIssuePriority(null), null);
+  assert.equal(resolveEffectiveIssuePriority(/** @type {any} */ ([])), null);
+  assert.equal(resolveEffectiveIssuePriority({ priority: 'INVALID', labels: [] }), null);
+});
+
 
 
 

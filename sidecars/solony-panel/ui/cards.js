@@ -3716,17 +3716,38 @@
   }
 
   /**
-   * Resolves the effective `P0`–`P4` priority label on a GitHub issue.
+   * Resolves the effective `P0`–`P4` priority label on an issue.
+   * For native-priority issues (e.g. Linear), native `issue.priority` / `linearPriority`
+   * takes precedence over legacy `P0`–`P4` directive labels in `issue.labels` (and
+   * `linearPriority === 0` or explicit `priority: null` clears priority to `null`).
    * @param {object|null|undefined} issue
    * @returns {'P0'|'P1'|'P2'|'P3'|'P4'|null}
    */
   function resolveEffectiveIssuePriority(issue) {
     if (!issue || typeof issue !== 'object' || Array.isArray(issue)) return null;
-    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).priority;
-    if (fromLabels) return fromLabels;
+    const isNativePriority = issue.provider === 'linear'
+      || issue.source === 'linear'
+      || typeof issue.linearPriority === 'number'
+      || resolveIssueIdentityUi(issue)?.provider === 'linear';
+
+    if (isNativePriority) {
+      if (typeof issue.linearPriority === 'number' && issue.linearPriority === 0) {
+        return null;
+      }
+      if (typeof issue.priority === 'string' && ISSUE_LABEL_PRIORITY_RE.test(issue.priority.trim())) {
+        return issue.priority.trim().toUpperCase();
+      }
+      if (issue.priority === null || typeof issue.linearPriority === 'number') {
+        return null;
+      }
+      return extractIssueLabelDirectivesUi(issue.labels).priority;
+    }
+
     if (typeof issue.priority === 'string' && ISSUE_LABEL_PRIORITY_RE.test(issue.priority.trim())) {
       return issue.priority.trim().toUpperCase();
     }
+    const fromLabels = extractIssueLabelDirectivesUi(issue.labels).priority;
+    if (fromLabels) return fromLabels;
     return null;
   }
 
