@@ -1263,6 +1263,7 @@ textarea {
   justify-content: center;
   width: 26px;
   height: 26px;
+  box-sizing: border-box;
   border-radius: var(--sol-radius-md);
   border: 1px solid transparent;
   background: transparent;
@@ -1565,7 +1566,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  width: 62px;
+  width: 60px;
   height: 26px;
   box-sizing: border-box;
   padding: 0;

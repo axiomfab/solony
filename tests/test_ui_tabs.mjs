@@ -6304,13 +6304,56 @@ test('renderIssueRow & styles.css (#135) - Happy Path & Failure Paths: aligns AI
   const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
   assert.match(css, /\.roadmap-model-icon\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;/);
   assert.match(css, /\.issue-model-picker-btn\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;[\s\S]*?padding:\s*0;/);
-  assert.match(css, /\.active-worker-btn\s*\{[\s\S]*?justify-content:\s*space-between;[\s\S]*?width:\s*62px;[\s\S]*?height:\s*26px;[\s\S]*?padding:\s*0;/);
+  assert.match(css, /\.active-worker-btn\s*\{[\s\S]*?justify-content:\s*space-between;[\s\S]*?width:\s*60px;[\s\S]*?height:\s*26px;[\s\S]*?padding:\s*0;/);
   assert.match(css, /\.active-worker-sparkle\s*\{[\s\S]*?width:\s*24px;[\s\S]*?padding:\s*0;/);
   assert.match(css, /\.active-worker-ring\s*\{[\s\S]*?width:\s*24px;[\s\S]*?padding:\s*0;/);
 
   // Failure paths
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(Number.NaN, []), /CRITICAL:/);
   assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, 'not-an-array'), /CRITICAL:/);
+});
+
+test('renderIssueRow & styles.css (#198) - Happy Path & Failure Paths: aligns active worker sparkle and progress ring pixel-for-pixel with idle model spark and + button', () => {
+  const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../sidecars/solony-panel/ui');
+  const css = fs.readFileSync(path.join(uiDir, 'styles.css'), 'utf8');
+
+  // Idle row geometry: 26px model-picker + 8px gap + 26px icon-btn = 60px total, centers at 13px and 47px
+  assert.match(css, /\.roadmap-right\s*\{[\s\S]*?gap:\s*8px;/);
+  assert.match(css, /\.issue-model-picker-btn\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;[\s\S]*?box-sizing:\s*border-box;[\s\S]*?padding:\s*0;[\s\S]*?border:\s*1px solid transparent;/);
+  assert.match(css, /\.icon-btn\s*\{[\s\S]*?width:\s*26px;[\s\S]*?height:\s*26px;[\s\S]*?box-sizing:\s*border-box;[\s\S]*?border:\s*1px solid transparent;[\s\S]*?padding:\s*0;/);
+
+  // Active worker geometry: 60px border-box (58px content + 1px border each side) with 24px sparkle + 24px ring
+  // Sparkle center = 1px + 12px = 13px; Ring center = 60px - 1px - 12px = 47px
+  assert.match(css, /\.active-worker-btn\s*\{[\s\S]*?justify-content:\s*space-between;[\s\S]*?width:\s*60px;[\s\S]*?height:\s*26px;[\s\S]*?box-sizing:\s*border-box;[\s\S]*?padding:\s*0;[\s\S]*?border:\s*1px solid transparent;/);
+  assert.match(css, /\.active-worker-sparkle\s*\{[\s\S]*?width:\s*24px;[\s\S]*?height:\s*100%;[\s\S]*?padding:\s*0;/);
+  assert.match(css, /\.active-worker-ring\s*\{[\s\S]*?width:\s*24px;[\s\S]*?height:\s*100%;[\s\S]*?padding:\s*0;/);
+
+  // Both working and 100% completed active rows render the exact same .active-worker-btn > (.active-worker-sparkle + .active-worker-ring) structure
+  const workingHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 198,
+    title: 'Working row',
+    state: 'OPEN',
+    labels: ['bug', 'model:hydrogen'],
+    isWorking: true,
+    progress: { percent: 50 },
+    activeAtomicProjects: [{ conversationId: 'conv-198-w', title: 'Worker 198', isWorking: true }]
+  });
+  assert.match(workingHtml, /class="active-worker-btn is-working"[^>]*>[\s\S]*?class="active-worker-sparkle is-working"[\s\S]*?class="active-worker-ring"/);
+
+  const completedHtml = globalThis.SolonyCards.renderIssueRow({
+    number: 199,
+    title: 'Completed row',
+    state: 'OPEN',
+    labels: ['bug', 'model:hydrogen'],
+    isWorking: false,
+    progress: { percent: 100, status: 'COMPLETED' },
+    activeAtomicProjects: [{ conversationId: 'conv-199-c', title: 'Worker 199', isWorking: false, status: 'COMPLETED', progress: { percent: 100, status: 'COMPLETED' } }]
+  });
+  assert.match(completedHtml, /class="active-worker-btn is-completed"[^>]*>[\s\S]*?class="active-worker-sparkle is-completed"[\s\S]*?class="active-worker-ring"/);
+
+  // Failure paths
+  assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, [], 'invalid-opts'), /CRITICAL:/);
+  assert.throws(() => globalThis.SolonyCards.renderActiveWorkerButton(50, [], { availableModels: 'invalid' }), /CRITICAL:/);
 });
 
 test('renderIssueRow, renderIssueBundleRow & styles.css (#136) - Happy Path & Failure Paths: removes left spacer on standalone issues and delineates bundle children with indent + slate hairline', () => {
