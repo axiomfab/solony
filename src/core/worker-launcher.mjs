@@ -22,6 +22,7 @@ import {
   normalizeSessionIssues,
   parseIssueKey
 } from './github-issues.mjs';
+import { resolveWorkspaceTracker } from './issue-tracker.mjs';
 
 export {
   DEFAULT_AGY_MODELS,
@@ -219,14 +220,14 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
   let inferredBundle = null;
   const bundledIssueSummaries = [];
   if (resolvedIssues.length > 0) {
-    const wsCfg = readJsonSafe(join(root, '.solony', 'workspace.json'), null);
-    const isLinearTracker = typeof wsCfg?.issueTracker === 'string' && wsCfg.issueTracker.trim().toLowerCase() === 'linear';
-    const linearSnapFile = join(root, '.solony', 'linear-issues.json');
-    const ghIssuesFile = join(root, '.solony', 'issues.json');
-    const linearSnap = isLinearTracker && existsSync(linearSnapFile) ? readJsonSafe(linearSnapFile, null) : null;
-    const localIssues = isLinearTracker
-      ? (Array.isArray(linearSnap?.issues) ? linearSnap.issues : null)
-      : (existsSync(ghIssuesFile) ? readJsonSafe(ghIssuesFile, null) : null);
+    let localIssues = null;
+    try {
+      const tracker = resolveWorkspaceTracker(root);
+      const snap = tracker.getIssues(root, { cacheOnly: true });
+      localIssues = Array.isArray(snap?.issues) && snap.issues.length > 0 ? snap.issues : null;
+    } catch {
+      localIssues = null;
+    }
     if (Array.isArray(localIssues)) {
       const byKey = new Map();
       const indexIssue = (raw) => {

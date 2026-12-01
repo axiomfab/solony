@@ -5996,6 +5996,15 @@
         ? viewOpts.issuesPagination
         : null;
       const isLinearTracker = typeof ws.issueTracker === 'string' && ws.issueTracker.trim().toLowerCase() === 'linear';
+      const trackerDisplayName = (typeof ws.trackerDisplayName === 'string' && ws.trackerDisplayName.trim())
+        ? ws.trackerDisplayName.trim()
+        : (isLinearTracker ? 'Linear' : 'GitHub');
+      const trackerCapabilities = (ws.trackerCapabilities && typeof ws.trackerCapabilities === 'object' && !Array.isArray(ws.trackerCapabilities))
+        ? ws.trackerCapabilities
+        : null;
+      const trackerStatus = (ws.trackerStatus && typeof ws.trackerStatus === 'object' && !Array.isArray(ws.trackerStatus))
+        ? ws.trackerStatus
+        : null;
       const linearCreds = (viewOpts.linearCredentials && typeof viewOpts.linearCredentials === 'object' && !Array.isArray(viewOpts.linearCredentials))
         ? viewOpts.linearCredentials
         : ((state.linearCredentials && typeof state.linearCredentials === 'object' && !Array.isArray(state.linearCredentials))
@@ -6010,11 +6019,15 @@
       const linearHintText = linearTarget ? `Linear · ${linearTarget}` : 'Linear · Unbound';
       const repoWebUrl = typeof ws.repoWebUrl === 'string' && ws.repoWebUrl.trim() ? ws.repoWebUrl.trim().replace(/\/+$/, '') : '';
       const repoSlugMatch = repoWebUrl.match(/github\.com\/([^/]+\/[^/]+)$/i);
-      const repoHintHtml = isLinearTracker
-        ? `<span class="section-hint issue-linear-label" title="Linear Issue Tracker">${escapeHtml(linearHintText)}</span>`
-        : (repoWebUrl
-            ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
-            : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`);
+      const repoHintHtml = trackerStatus
+        ? (trackerStatus.subtitleUrl
+            ? `<a class="section-hint issue-repo-link" href="${escapeHtml(trackerStatus.subtitleUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(trackerStatus.hintTitle || `Open ${trackerStatus.subtitleUrl} in browser`)}">${escapeHtml(trackerStatus.subtitle || trackerStatus.subtitleUrl)}</a>`
+            : `<span class="section-hint${trackerStatus.provider === 'linear' ? ' issue-linear-label' : ''}" title="${escapeHtml(trackerStatus.hintTitle || `${trackerDisplayName} Issue Tracker`)}">${escapeHtml(trackerStatus.subtitle || trackerDisplayName)}</span>`)
+        : (isLinearTracker
+            ? `<span class="section-hint issue-linear-label" title="Linear Issue Tracker">${escapeHtml(linearHintText)}</span>`
+            : (repoWebUrl
+                ? `<a class="section-hint issue-repo-link" href="${escapeHtml(`${repoWebUrl}/issues`)}" target="_blank" rel="noopener noreferrer" title="Open ${escapeHtml(`${repoWebUrl}/issues`)} in browser">${escapeHtml(repoSlugMatch ? repoSlugMatch[1] : repoWebUrl)}</a>`
+                : `<span class="section-hint" title="Local GitHub issues snapshot (.solony/issues.json)">.solony/issues.json</span>`));
 
       const rawOpenIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() !== 'CLOSED');
       const closedIssues = orderedIssues.filter((i) => String(i.state || 'OPEN').toUpperCase() === 'CLOSED');
@@ -6150,13 +6163,16 @@
         }
         return Array.isArray(iss.subIssues) && iss.subIssues.some(issueHasMilestone);
       };
+      const supportsMilestones = trackerCapabilities ? Boolean(trackerCapabilities.milestones) : true;
       const hasMilestoneContext = Boolean(
-        (isLinearTracker && (
-          (ws.linear && (ws.linear.project || ws.linear.team)) ||
-          (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0)
-        )) ||
-        issuesGroupBy === 'milestone' ||
-        rawIssues.some(issueHasMilestone)
+        supportsMilestones && (
+          (isLinearTracker && (
+            (ws.linear && (ws.linear.project || ws.linear.team)) ||
+            (ws.linearMilestones && Array.isArray(ws.linearMilestones.milestones) && ws.linearMilestones.milestones.length > 0)
+          )) ||
+          issuesGroupBy === 'milestone' ||
+          rawIssues.some(issueHasMilestone)
+        )
       );
       const sortToggleBtnHtml = renderIssuesSortToggleButton({
         isExpanded: issuesSortDrawerExpanded,
@@ -6182,7 +6198,7 @@
                 ${activeFilterChipHtml}
                 <button type="button" class="btn btn-ghost issues-filter-toggle-btn${issuesFiltersExpanded ? ' is-expanded' : ''}${hasCollapsedActiveFilter ? ' has-active-filter' : ''}" id="btn-toggle-issues-filters" aria-expanded="${issuesFiltersExpanded ? 'true' : 'false'}" aria-label="Toggle search and saved views (/)" title="Search &amp; Saved Views (/)">${SEARCH_SVG}${hasCollapsedActiveFilter ? '<span class="issues-filter-active-dot" aria-hidden="true"></span>' : ''}</button>
                 ${sortToggleBtnHtml}
-                <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="${isLinearTracker ? 'Refresh Linear issues and labels' : 'Refresh GitHub issues and labels'}">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
+                <button type="button" class="btn btn-ghost" id="btn-refresh-issues" ${isRefreshingIssues ? 'disabled' : ''} title="Refresh ${escapeHtml(trackerDisplayName)} issues and labels">${isRefreshingIssues ? '↻ Syncing…' : '↻ Refresh'}</button>
               </div>
             </div>
             <div class="issues-toolbar-stack${issuesFiltersExpanded ? '' : ' is-collapsed'}"${issuesFiltersExpanded ? '' : ' hidden aria-hidden="true"'}>

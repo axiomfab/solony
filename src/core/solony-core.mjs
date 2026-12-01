@@ -63,6 +63,7 @@ export {
   resolveEffectiveMilestoneSource,
   DEFAULT_ISSUE_TRACKER,
   VALID_ISSUE_TRACKERS,
+  listValidIssueTrackerIds,
   normalizeIssueTracker,
   readPersistedIssueTracker,
   initWorkspace,
@@ -340,34 +341,21 @@ export {
 
 export {
   LINEAR_GRAPHQL_ENDPOINT,
-  LINEAR_MILESTONES_CACHE_TTL_MS,
   LINEAR_CATALOG_CACHE_TTL_MS,
   LINEAR_GRAPHQL_TIMEOUT_MS,
-  LINEAR_ISSUES_PAGE_SIZE,
-  LINEAR_MAX_ISSUE_PAGES,
   resolveCredentialsFilePath,
   maskApiKey,
   getLinearApiKey,
   getLinearCredentialStatus,
   setLinearApiKey,
-  parseGitHubIssueAttachmentUrl,
   compareLinearMilestones,
-  buildMilestoneIssueMap,
   executeLinearGraphQl,
   LINEAR_VERIFY_VIEWER_QUERY,
   LINEAR_VERIFY_WRITE_PROBE_MUTATION,
   verifyLinearApiKeyAsync,
   fetchLinearCatalog,
-  fetchLinearProjectMilestonesAsync,
-  readCachedLinearMilestones,
-  writeCachedLinearMilestones,
-  isLinearMilestonesCacheFresh,
-  clearLinearCatalogCache,
-  clearLinearMilestonesCache,
-  refreshLinearMilestonesInBackground,
-  getWorkspaceLinearMilestones,
-  enrichIssuesWithMilestones
-} from './linear-milestones.mjs';
+  clearLinearCatalogCache
+} from './linear-client.mjs';
 
 export {
   LINEAR_ISSUES_CACHE_TTL_MS,
@@ -400,3 +388,28 @@ export {
   closeLinearIssue,
   reopenLinearIssue
 } from './linear-issues.mjs';
+
+export {
+  ISSUE_TRACKER_CAPABILITY_KEYS,
+  REQUIRED_TRACKER_METHODS,
+  validateIssueTrackerProvider,
+  normalizeTrackerIssuesResult,
+  registerIssueTracker,
+  unregisterIssueTracker,
+  hasIssueTracker,
+  getIssueTracker,
+  findTrackerForKey,
+  listIssueTrackers,
+  resolveWorkspaceTracker,
+  githubTrackerProvider,
+  linearTrackerProvider
+} from './issue-tracker.mjs';
+
+export {
+  GITHUB_TRACKER_CAPABILITIES,
+  extractGitHubMilestonesFromIssues
+} from './trackers/github-tracker.mjs';
+
+export {
+  LINEAR_TRACKER_CAPABILITIES
+} from './trackers/linear-tracker.mjs';

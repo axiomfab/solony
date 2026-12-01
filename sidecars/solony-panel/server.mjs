@@ -21,9 +21,8 @@ import {
   GIT_UI_ACTIONS,
   initProgram,
   initWorkspace,
-  getWorkspaceConfig,
-  readPersistedIssueTracker,
   resolveWorkspaceIssueViews,
+  resolveWorkspaceTracker,
   updateWorkspaceConfig,
   invalidateSessionGitStateCache,
   mergeSessionWithAutoConflictResolutionAsync,
@@ -38,18 +37,8 @@ import {
   watchConflictResolutionForResume,
   updateSessionInline,
   setSessionAlertSilence,
-  fetchGitHubIssues,
-  fetchMoreGitHubIssuesAsync,
-  getGitHubIssuesMeta,
-  getGitHubIssuesVersion,
   VALID_ISSUE_GROUP_BY,
   VALID_ISSUE_ORDER_BY,
-  paginateGitHubIssues,
-  searchGitHubIssuesAsync,
-  enrichIssuesWithSessions,
-  refreshGitHubIssuesInBackground,
-  setGitHubIssueStateAsync,
-  updateWorkspaceIssue,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunchAsync,
@@ -67,20 +56,10 @@ import {
   readUiPrefs,
   updateUiPrefs,
   clearLinearCatalogCache,
-  clearLinearIssuesCache,
-  clearLinearMilestonesCache,
-  closeLinearIssue,
-  enrichPaginatedLinearIssues,
   fetchLinearCatalog,
   getLinearApiKey,
   getLinearCredentialStatus,
-  getWorkspaceLinearIssues,
-  paginateLinearIssues,
-  refreshLinearIssuesInBackground,
-  reopenLinearIssue,
-  searchLinearIssuesAsync,
   setLinearApiKey,
-  updateLinearIssue,
   verifyLinearApiKeyAsync
 } from '../../src/core/solony-core.mjs';
 
@@ -437,13 +416,10 @@ app.api('/api/workspace-config', (data) => {
     clearLinearCatalogCache();
   }
   if (data.linear !== undefined || data.milestoneSource !== undefined || data.issueTracker !== undefined || credentialChanged) {
-    clearLinearMilestonesCache(canonicalRoot);
-    clearLinearIssuesCache(canonicalRoot);
     try {
-      const updatedCfg = getWorkspaceConfig(canonicalRoot)?.workspace;
-      if (readPersistedIssueTracker(updatedCfg?.issueTracker) === 'linear') {
-        refreshLinearIssuesInBackground(canonicalRoot).catch(() => {});
-      }
+      const tracker = resolveWorkspaceTracker(canonicalRoot);
+      if (typeof tracker.clearCache === 'function') tracker.clearCache(canonicalRoot);
+      tracker.refreshInBackground(canonicalRoot).catch(() => {});
     } catch { /* ignore */ }
   }
 
@@ -504,12 +480,9 @@ app.api('/api/linear-verify-key', async (data) => {
       try {
         const wsPath = resolveTargetWorkspace(data);
         const { canonicalRoot } = detectWorkspaceMode(wsPath);
-        clearLinearMilestonesCache(canonicalRoot);
-        clearLinearIssuesCache(canonicalRoot);
-        const updatedCfg = getWorkspaceConfig(canonicalRoot)?.workspace;
-        if (readPersistedIssueTracker(updatedCfg?.issueTracker) === 'linear') {
-          refreshLinearIssuesInBackground(canonicalRoot).catch(() => {});
-        }
+        const tracker = resolveWorkspaceTracker(canonicalRoot);
+        if (typeof tracker.clearCache === 'function') tracker.clearCache(canonicalRoot);
+        tracker.refreshInBackground(canonicalRoot).catch(() => {});
       } catch {
         // Workspace path may not be initialized yet when configuring plugin-wide credentials.
       }
@@ -907,96 +880,15 @@ app.api('/api/github-issues', async (data) => {
     ))
   );
 
-  let wsCfg = null;
-  let issueTracker = 'github';
-  try {
-    wsCfg = getWorkspaceConfig(canonicalRoot)?.workspace || null;
-    issueTracker = readPersistedIssueTracker(wsCfg?.issueTracker);
-  } catch {
-    issueTracker = 'github';
-  }
-
-  if (issueTracker === 'linear') {
-    if (!wantsPagination) {
-      if (wantsRefresh) {
-        const snap = await refreshLinearIssuesInBackground(canonicalRoot, { linear: wsCfg?.linear || null }).catch(() => null);
-        return Array.isArray(snap?.issues) ? snap.issues : [];
-      }
-      const snap = getWorkspaceLinearIssues(canonicalRoot, { linear: wsCfg?.linear || null });
-      return Array.isArray(snap?.issues) ? snap.issues : [];
-    }
-
-    const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
-    const section = sectionRaw === 'completed' ? 'closed' : sectionRaw;
-    const page = parseOptionalPositiveIntParam(data?.page);
-    const openPage = parseOptionalPositiveIntParam(data?.openPage);
-    const closedPage = parseOptionalPositiveIntParam(data?.closedPage);
-    const pageSize = parseOptionalPositiveIntParam(data?.pageSize !== undefined ? data?.pageSize : data?.limit);
-    const cursor = (typeof data?.cursor === 'string' && data.cursor.trim()) ? data.cursor.trim() : undefined;
-    const upToPage = Boolean(data && (data.upToPage === '1' || data.upToPage === 'true' || data.upToPage === true));
-    const sort = data?.sort === 'wave' ? 'wave' : 'default';
-    const rawGroupBy = typeof data?.groupBy === 'string' && data.groupBy.trim() ? data.groupBy.trim().toLowerCase() : undefined;
-    const groupBy = rawGroupBy && VALID_ISSUE_GROUP_BY.includes(rawGroupBy) ? rawGroupBy : undefined;
-    const rawOrderBy = typeof data?.orderBy === 'string' && data.orderBy.trim() ? data.orderBy.trim().toLowerCase() : undefined;
-    const orderBy = rawOrderBy && VALID_ISSUE_ORDER_BY.includes(rawOrderBy) ? rawOrderBy : undefined;
-
-    let atomicProjects = [];
-    try {
-      const board = getWorkspaceBoardState(canonicalRoot, { hydration: 'background', issuesMode: 'summary' });
-      atomicProjects = Array.isArray(board.atomicProjects) ? board.atomicProjects : [];
-    } catch {
-      // Workspace may not be initialized yet
-    }
-
-    if (wantsSearch) {
-      const searched = await searchLinearIssuesAsync(canonicalRoot, {
-        query: effectiveQuery,
-        section,
-        ...(page !== undefined ? { page } : {}),
-        ...(openPage !== undefined ? { openPage } : {}),
-        ...(closedPage !== undefined ? { closedPage } : {}),
-        ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
-        ...(cursor !== undefined ? { cursor } : {}),
-        upToPage,
-        sort,
-        ...(groupBy !== undefined ? { groupBy } : {}),
-        ...(orderBy !== undefined ? { orderBy } : {}),
-        forceRefresh: wantsRefresh
-      });
-      return enrichPaginatedLinearIssues(searched, atomicProjects, { viewId });
-    }
-
-    let snap = null;
-    if (wantsRefresh) {
-      snap = await refreshLinearIssuesInBackground(canonicalRoot, { linear: wsCfg?.linear || null }).catch(() => null);
-    }
-    if (!snap) {
-      snap = getWorkspaceLinearIssues(canonicalRoot, { linear: wsCfg?.linear || null });
-    }
-    const rawIssues = Array.isArray(snap?.issues) ? snap.issues : [];
-    const paged = paginateLinearIssues(rawIssues, {
-      section,
-      ...(page !== undefined ? { page } : {}),
-      ...(openPage !== undefined ? { openPage } : {}),
-      ...(closedPage !== undefined ? { closedPage } : {}),
-      ...(pageSize !== undefined ? { pageSize } : {}),
-      ...(cursor !== undefined ? { cursor } : {}),
-      upToPage,
-      sort,
-      ...(groupBy !== undefined ? { groupBy } : {}),
-      ...(orderBy !== undefined ? { orderBy } : {}),
-      meta: snap?.meta || null,
-      version: snap?.version || null
-    });
-
-    return enrichPaginatedLinearIssues(paged, atomicProjects, { viewId });
-  }
+  const tracker = resolveWorkspaceTracker(canonicalRoot);
 
   if (!wantsPagination) {
     if (wantsRefresh) {
-      return await refreshGitHubIssuesInBackground(canonicalRoot);
+      const snap = await tracker.refreshInBackground(canonicalRoot);
+      return Array.isArray(snap?.issues) ? snap.issues : [];
     }
-    return fetchGitHubIssues(canonicalRoot);
+    const snap = tracker.getIssues(canonicalRoot);
+    return Array.isArray(snap?.issues) ? snap.issues : [];
   }
 
   const sectionRaw = typeof data?.section === 'string' && data.section.trim() ? data.section.trim().toLowerCase() : 'all';
@@ -1021,74 +913,8 @@ app.api('/api/github-issues', async (data) => {
     // Workspace may not be initialized yet
   }
 
-  if (wantsSearch) {
-    const searched = await searchGitHubIssuesAsync(canonicalRoot, {
-      query: effectiveQuery,
-      section,
-      ...(page !== undefined ? { page } : {}),
-      ...(openPage !== undefined ? { openPage } : {}),
-      ...(closedPage !== undefined ? { closedPage } : {}),
-      ...(pageSize !== undefined ? { pageSize: Math.min(pageSize, 100) } : {}),
-      ...(cursor !== undefined ? { cursor } : {}),
-      upToPage,
-      sort,
-      ...(groupBy !== undefined ? { groupBy } : {}),
-      ...(orderBy !== undefined ? { orderBy } : {}),
-      forceRefresh: wantsRefresh
-    });
-
-    const enrichList = (items) => enrichIssuesWithSessions(items, atomicProjects);
-
-    if (searched.section === 'all') {
-      return {
-        ...searched,
-        ...(viewId ? { view: viewId } : {}),
-        open: {
-          ...searched.open,
-          items: enrichList(searched.open.items)
-        },
-        closed: {
-          ...searched.closed,
-          items: enrichList(searched.closed.items)
-        },
-        issues: enrichList(searched.issues)
-      };
-    }
-    return {
-      ...searched,
-      ...(viewId ? { view: viewId } : {}),
-      items: enrichList(searched.items)
-    };
-  }
-
-  if (wantsRefresh) {
-    await refreshGitHubIssuesInBackground(canonicalRoot);
-  }
-
-  let rawIssues = fetchGitHubIssues(canonicalRoot, { nonBlocking: false });
-  let meta = getGitHubIssuesMeta(canonicalRoot);
-  let version = getGitHubIssuesVersion(canonicalRoot);
-
-  // If the user paginates beyond the currently cached window and GitHub has more remote pages, fetch on demand.
-  if ((section === 'open' || section === 'closed') && meta) {
-    const effectivePageSize = pageSize || 50;
-    const requestedEnd = cursor && /^o:(\d+)$/.test(cursor)
-      ? (Number.parseInt(cursor.slice(2), 10) + effectivePageSize)
-      : ((page || 1) * effectivePageSize);
-    const loadedCount = section === 'open' ? meta.loadedOpenCount : meta.loadedClosedCount;
-    const isTruncated = section === 'open' ? meta.openTruncated : meta.closedTruncated;
-    if (isTruncated && requestedEnd > loadedCount) {
-      const more = await fetchMoreGitHubIssuesAsync(canonicalRoot, {
-        section,
-        ...(orderBy !== undefined ? { orderBy } : {})
-      });
-      rawIssues = more.issues;
-      meta = more.meta;
-      version = more.version;
-    }
-  }
-
-  const paged = paginateGitHubIssues(rawIssues, {
+  return tracker.searchAndPaginate(canonicalRoot, {
+    query: effectiveQuery,
     section,
     ...(page !== undefined ? { page } : {}),
     ...(openPage !== undefined ? { openPage } : {}),
@@ -1099,34 +925,13 @@ app.api('/api/github-issues', async (data) => {
     sort,
     ...(groupBy !== undefined ? { groupBy } : {}),
     ...(orderBy !== undefined ? { orderBy } : {}),
-    meta,
-    version
+    forceRefresh: wantsRefresh,
+    atomicProjects,
+    viewId
   });
-
-  if (paged.section === 'all') {
-    return {
-      ...paged,
-      ...(viewId ? { view: viewId } : {}),
-      open: {
-        ...paged.open,
-        items: enrichIssuesWithSessions(paged.open.items, atomicProjects)
-      },
-      closed: {
-        ...paged.closed,
-        items: enrichIssuesWithSessions(paged.closed.items, atomicProjects)
-      },
-      issues: enrichIssuesWithSessions(paged.issues, atomicProjects)
-    };
-  }
-
-  return {
-    ...paged,
-    ...(viewId ? { view: viewId } : {}),
-    items: enrichIssuesWithSessions(paged.items, atomicProjects)
-  };
 }, 'GET');
 
-// R23 (#53) & #128: Worker-card & Issues-tab status transitions — close (Done/Canceled) / reopen GitHub issues.
+// R23 (#53) & #128: Worker-card & Issues-tab status transitions — close (Done/Canceled) / reopen issues.
 app.api('/api/issue-state', async (data) => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new TypeError('CRITICAL: request body must be a JSON object.');
@@ -1140,31 +945,19 @@ app.api('/api/issue-state', async (data) => {
   const rawStateReason = data.stateReason !== undefined ? data.stateReason : data.state_reason;
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  let issueTracker = 'github';
-  try {
-    issueTracker = readPersistedIssueTracker(getWorkspaceConfig(canonicalRoot)?.workspace?.issueTracker);
-  } catch {
-    issueTracker = 'github';
-  }
-  if (issueTracker === 'linear') {
-    const issueKey = String(data.issueNumber).trim();
-    const normState = data.state.trim().toUpperCase();
-    if (normState === 'CLOSED') {
-      const reason = typeof rawStateReason === 'string' && rawStateReason.trim().toUpperCase() === 'NOT_PLANNED'
-        ? 'NOT_PLANNED'
-        : 'COMPLETED';
-      await closeLinearIssue(canonicalRoot, { issueKey, stateReason: reason });
-    } else if (normState === 'OPEN') {
-      await reopenLinearIssue(canonicalRoot, { issueKey });
-    } else {
-      throw new TypeError('CRITICAL: state must be "OPEN" or "CLOSED".');
-    }
-  } else {
-    await setGitHubIssueStateAsync(canonicalRoot, {
-      issueNumber: data.issueNumber,
-      state: data.state,
-      ...(rawStateReason !== undefined ? { stateReason: rawStateReason } : {})
+  const tracker = resolveWorkspaceTracker(canonicalRoot);
+  const normState = data.state.trim().toUpperCase();
+  if (normState === 'CLOSED') {
+    // Always pass `stateReason` (null = tracker default) so providers use their state-transition API
+    // (GitHub: setGitHubIssueStateAsync; Linear: completed/canceled workflow state).
+    await tracker.closeIssue(canonicalRoot, data.issueNumber, {
+      async: true,
+      stateReason: rawStateReason !== undefined ? rawStateReason : null
     });
+  } else if (normState === 'OPEN') {
+    await tracker.reopenIssue(canonicalRoot, data.issueNumber, { async: true });
+  } else {
+    throw new TypeError('CRITICAL: state must be "OPEN" or "CLOSED".');
   }
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
@@ -1179,38 +972,17 @@ app.api('/api/issue-update', async (data) => {
   }
   const wsPath = resolveTargetWorkspace(data);
   const { canonicalRoot } = detectWorkspaceMode(wsPath);
-  let issueTracker = 'github';
-  try {
-    issueTracker = readPersistedIssueTracker(getWorkspaceConfig(canonicalRoot)?.workspace?.issueTracker);
-  } catch {
-    issueTracker = 'github';
-  }
-  if (issueTracker === 'linear') {
-    await updateLinearIssue(canonicalRoot, {
-      issueKey: String(data.issueNumber).trim(),
-      ...(data.title !== undefined ? { title: data.title } : {}),
-      ...(data.body !== undefined ? { description: data.body } : {}),
-      ...(data.modelTag !== undefined ? { modelTag: data.modelTag } : {}),
-      ...(data.wave !== undefined ? { wave: data.wave } : {}),
-      ...(data.bundle !== undefined ? { bundle: data.bundle } : {}),
-      ...(data.priority !== undefined ? { priority: data.priority } : {}),
-      ...(data.addLabels !== undefined ? { addLabels: data.addLabels } : {}),
-      ...(data.removeLabels !== undefined ? { removeLabels: data.removeLabels } : {})
-    });
-  } else {
-    const patch = {
-      issueNumber: data.issueNumber,
-      ...(data.title !== undefined ? { title: data.title } : {}),
-      ...(data.body !== undefined ? { body: data.body } : {}),
-      ...(data.modelTag !== undefined ? { modelTag: data.modelTag } : {}),
-      ...(data.wave !== undefined ? { wave: data.wave } : {}),
-      ...(data.bundle !== undefined ? { bundle: data.bundle } : {}),
-      ...(data.priority !== undefined ? { priority: data.priority } : {}),
-      ...(data.addLabels !== undefined ? { addLabels: data.addLabels } : {}),
-      ...(data.removeLabels !== undefined ? { removeLabels: data.removeLabels } : {})
-    };
-    updateWorkspaceIssue(canonicalRoot, patch);
-  }
+  const tracker = resolveWorkspaceTracker(canonicalRoot);
+  await tracker.updateIssue(canonicalRoot, data.issueNumber, {
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.body !== undefined ? { body: data.body } : {}),
+    ...(data.modelTag !== undefined ? { modelTag: data.modelTag } : {}),
+    ...(data.wave !== undefined ? { wave: data.wave } : {}),
+    ...(data.bundle !== undefined ? { bundle: data.bundle } : {}),
+    ...(data.priority !== undefined ? { priority: data.priority } : {}),
+    ...(data.addLabels !== undefined ? { addLabels: data.addLabels } : {}),
+    ...(data.removeLabels !== undefined ? { removeLabels: data.removeLabels } : {})
+  });
   return getWorkspaceBoardState(canonicalRoot);
 }, 'POST');
 

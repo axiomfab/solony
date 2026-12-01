@@ -2070,14 +2070,27 @@ function categorizeIssueAtDepth(issue, depth) {
     throw new TypeError('CRITICAL: issue must be a non-array object.');
   }
 
+  const declaredProvider = (typeof issue.provider === 'string' && issue.provider.trim())
+    ? issue.provider.trim().toLowerCase()
+    : null;
+  const isCustomProvider = Boolean(declaredProvider && declaredProvider !== 'github' && declaredProvider !== 'linear');
+
   let parsedKey = null;
   if (typeof issue.key === 'string' && issue.key.trim()) {
     parsedKey = parseIssueKey(issue.key);
+    if (!parsedKey && isCustomProvider && !/[\r\n\s]/.test(issue.key.trim())) {
+      const num = Number.isInteger(issue.number) && issue.number > 0 ? issue.number : 0;
+      parsedKey = { provider: declaredProvider, key: issue.key.trim(), number: num, prefix: null };
+    }
     if (!parsedKey) {
       throw new TypeError(`CRITICAL: issue.key '${issue.key}' is not a valid issue key.`);
     }
   } else if (typeof issue.identifier === 'string' && issue.identifier.trim()) {
     parsedKey = parseIssueKey(issue.identifier);
+    if (!parsedKey && isCustomProvider && !/[\r\n\s]/.test(issue.identifier.trim())) {
+      const num = Number.isInteger(issue.number) && issue.number > 0 ? issue.number : 0;
+      parsedKey = { provider: declaredProvider, key: issue.identifier.trim(), number: num, prefix: null };
+    }
     if (!parsedKey) {
       throw new TypeError(`CRITICAL: issue.identifier '${issue.identifier}' is not a valid issue key.`);
     }
