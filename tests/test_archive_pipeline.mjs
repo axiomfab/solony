@@ -2036,7 +2036,12 @@ test('collectIssueKeysForClose, buildArchiveWrapUpPlan & executeArchiveWrapUpPip
   // 3. executeArchiveWrapUpPipelineAsync closes Linear issue via closeLinearIssueFn
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-linear-archive-'));
   try {
-    initWorkspace(tmpDir, { workspaceId: 'linear-archive-test', name: 'Linear Archive Test', description: 'Linear archive test' });
+    initWorkspace(tmpDir, {
+      workspaceId: 'linear-archive-test',
+      name: 'Linear Archive Test',
+      description: 'Linear archive test',
+      issueTracker: 'linear'
+    });
     const convLin = 'conv-linear-close-194';
     elevateSession(tmpDir, convLin, {
       title: 'Reduce formality in Section 3',
@@ -2111,5 +2116,133 @@ test('collectIssueKeysForClose, buildArchiveWrapUpPlan & executeArchiveWrapUpPip
   } finally {
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('collectIssueKeysForClose, buildArchiveWrapUpPlan & executeArchiveWrapUpPipelineAsync (#195) - scopes close keys by workspace issueTracker and ignores stray #N or ABC-N tokens', async () => {
+  // 1. Explicit issueTracker on data scopes collectIssueKeysForClose & buildArchiveWrapUpPlan
+  assert.deepEqual(
+    collectIssueKeysForClose(
+      null,
+      { issueTracker: 'linear', issueKeys: ['#24', '#25', 'AXI-24', 'AXI-25'], issueNumbers: [24, 25] },
+      { issues: ['AXI-24', 'AXI-25'], title: '[AXI-24][AXI-25] Bundle Introduction (#24, #25)' }
+    ),
+    ['AXI-24', 'AXI-25']
+  );
+  assert.deepEqual(
+    collectIssueKeysForClose(
+      null,
+      { issueTracker: 'github' },
+      { issues: ['#12'], title: '[#12] Fix ABC-99 edge case' }
+    ),
+    ['#12']
+  );
+
+  // Failure path: invalid options to buildArchiveWrapUpPlan throws TypeError
+  assert.throws(() => buildArchiveWrapUpPlan({ conversationId: 'c1' }, null, /** @type {any} */ ('invalid')), {
+    name: 'TypeError',
+    message: /CRITICAL: options must be a plain object when provided\./
+  });
+
+  // 2. Real Linear workspace ignores stray (#24, #25) in title & request payload and never calls closeIssueFn
+  const tmpLinear = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-195-linear-'));
+  const tmpGh = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-195-gh-'));
+  try {
+    initWorkspace(tmpLinear, {
+      workspaceId: 'linear-195-test',
+      name: 'Linear 195 Test',
+      description: 'Linear 195',
+      issueTracker: 'linear'
+    });
+    const convLin = 'conv-195-linear';
+    elevateSession(tmpLinear, convLin, {
+      title: 'Bundle Introduction (#24, #25)',
+      annotationTitle: '[AXI-24][AXI-25] Bundle Introduction (#24, #25)',
+      issues: ['AXI-24', 'AXI-25']
+    });
+
+    assert.deepEqual(
+      collectIssueKeysForClose(tmpLinear, {}, {
+        title: 'Bundle Introduction (#24, #25)',
+        annotationTitle: '[AXI-24][AXI-25] Bundle Introduction (#24, #25)',
+        issues: ['AXI-24', 'AXI-25']
+      }),
+      ['AXI-24', 'AXI-25']
+    );
+
+    const linearPlan = buildArchiveWrapUpPlan(
+      { conversationId: convLin, closeIssue: true, issueKeys: ['#24', '#25', 'AXI-24', 'AXI-25'], issueNumbers: [24, 25] },
+      null,
+      { root: tmpLinear }
+    );
+    assert.equal(linearPlan[0].activeLabel, 'Closing Linear issues AXI-24, AXI-25…');
+    assert.equal(linearPlan[0].doneLabel, 'Closed AXI-24, AXI-25');
+
+    const closedLinearCalls = [];
+    const closedGhCalls = [];
+    await executeArchiveWrapUpPipelineAsync(
+      tmpLinear,
+      {
+        conversationId: convLin,
+        closeIssue: true,
+        issueKeys: ['#24', '#25', 'AXI-24', 'AXI-25'],
+        issueNumbers: [24, 25],
+        issueComment: 'Bundle done'
+      },
+      {
+        closeLinearIssueFn: async (_root, params) => {
+          closedLinearCalls.push(params.issueKey);
+          return { issue: { key: params.issueKey, state: 'CLOSED' } };
+        },
+        closeIssueFn: async (_root, params) => {
+          closedGhCalls.push(params.issueNumber);
+          return { number: params.issueNumber, state: 'CLOSED', ghClosed: true };
+        },
+        archiveFn: async () => ({ status: 'ARCHIVED' })
+      }
+    );
+    assert.deepEqual(closedLinearCalls, ['AXI-24', 'AXI-25']);
+    assert.deepEqual(closedGhCalls, []);
+
+    // 3. Real GitHub workspace ignores stray ABC-99 in title & request payload and never calls closeLinearIssueFn
+    initWorkspace(tmpGh, {
+      workspaceId: 'gh-195-test',
+      name: 'GitHub 195 Test',
+      description: 'GitHub 195',
+      issueTracker: 'github'
+    });
+    const convGh = 'conv-195-gh';
+    elevateSession(tmpGh, convGh, {
+      title: '[#12] Fix ABC-99 edge case',
+      issues: ['#12']
+    });
+    const ghLinearCalls = [];
+    const ghCloseCalls = [];
+    await executeArchiveWrapUpPipelineAsync(
+      tmpGh,
+      {
+        conversationId: convGh,
+        closeIssue: true,
+        issueKeys: ['#12', 'ABC-99'],
+        issueNumbers: [12]
+      },
+      {
+        closeLinearIssueFn: async (_root, params) => {
+          ghLinearCalls.push(params.issueKey);
+          return { issue: { key: params.issueKey, state: 'CLOSED' } };
+        },
+        closeIssueFn: async (_root, params) => {
+          ghCloseCalls.push(params.issueNumber);
+          return { number: params.issueNumber, state: 'CLOSED', ghClosed: true };
+        },
+        archiveFn: async () => ({ status: 'ARCHIVED' })
+      }
+    );
+    assert.deepEqual(ghCloseCalls, [12]);
+    assert.deepEqual(ghLinearCalls, []);
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpLinear, { recursive: true, force: true });
+    fs.rmSync(tmpGh, { recursive: true, force: true });
   }
 });

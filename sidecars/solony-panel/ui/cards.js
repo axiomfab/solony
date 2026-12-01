@@ -1290,7 +1290,9 @@
         if (!Array.from(numSet).some((n) => Number(iss.number) === n || numHay.includes(String(n)))) return false;
       }
       if (terms.length > 0) {
-        const hay = `#${iss.number} ${iss.title || ''} ${Array.from(lowerLabels).join(' ')}`.toLowerCase();
+        const idInfo = resolveIssueIdentityUi(iss);
+        const keyPart = idInfo && idInfo.key ? `${idInfo.key} ` : '';
+        const hay = `${keyPart}#${iss.number} ${iss.title || ''} ${Array.from(lowerLabels).join(' ')}`.toLowerCase();
         if (!terms.every((t) => hay.includes(t))) return false;
       }
       return true;
@@ -4046,14 +4048,23 @@
 
   function formatBundleLaunchTitle(bundleSlug, openMembers) {
     const humanName = formatBundleDisplayTitle(bundleSlug);
-    const ordered = [...openMembers].sort((a, b) => (Number(a?.number) || 0) - (Number(b?.number) || 0));
+    const ordered = [...openMembers].sort((a, b) => {
+      const idA = resolveIssueIdentityUi(a);
+      const idB = resolveIssueIdentityUi(b);
+      if (idA && idB) {
+        if (idA.provider !== idB.provider) return idA.provider === 'github' ? -1 : 1;
+        if (idA.provider === 'linear' && idA.prefix !== idB.prefix) return idA.prefix < idB.prefix ? -1 : 1;
+        if (idA.number !== idB.number) return idA.number - idB.number;
+      }
+      return (Number(a?.number) || 0) - (Number(b?.number) || 0);
+    });
     const firstRaw = ordered[0] && typeof ordered[0].title === 'string'
       ? extractInlineBundleTagUi(ordered[0].title).cleanText
       : '';
     if (ordered.length === 1 && firstRaw) {
       return firstRaw;
     }
-    const refs = ordered.map((m) => `#${m.number}`).join(', ');
+    const refs = ordered.map((m) => resolveIssueIdentityUi(m)?.key || `#${m.number}`).join(', ');
     return `Bundle ${humanName} (${refs})`;
   }
 

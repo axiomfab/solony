@@ -8661,6 +8661,124 @@ test('Linear API Key 2-State UX (#193) - Happy Path & Failure Paths', async () =
   assert.equal(updatedCreds.maskedKey, 'lin_api_••••new1');
 });
 
+test('Linear bundle launchTitle & Archive Wrap-Up tracker scoping (#195) - Happy Path & Failure Paths', async () => {
+  const { groupOpenIssuesIntoBundles } = globalThis.SolonyCards;
+  const {
+    resolveArchiveWrapUpDefaults,
+    buildArchiveSessionForm,
+    buildClientArchiveWrapUpPlan,
+    promptArchiveSession
+  } = globalThis.SolonyModals;
+
+  // 1. groupOpenIssuesIntoBundles formats Linear bundle launchTitle with AXI-24, AXI-25 instead of #24, #25
+  const linearBundleIssues = [
+    {
+      key: 'AXI-25',
+      identifier: 'AXI-25',
+      provider: 'linear',
+      number: 25,
+      title: 'Intro Part 2',
+      state: 'OPEN',
+      labels: [{ name: 'bundle:introduction' }],
+      bundle: 'introduction'
+    },
+    {
+      key: 'AXI-24',
+      identifier: 'AXI-24',
+      provider: 'linear',
+      number: 24,
+      title: 'Intro Part 1',
+      state: 'OPEN',
+      labels: [{ name: 'bundle:introduction' }],
+      bundle: 'introduction'
+    }
+  ];
+  const bundleGroups = groupOpenIssuesIntoBundles(linearBundleIssues);
+  assert.equal(bundleGroups.length, 1);
+  assert.equal(bundleGroups[0].launchTitle, 'Bundle Introduction (AXI-24, AXI-25)');
+
+  // 2. resolveArchiveWrapUpDefaults scopes by issueTracker: 'linear' and ignores stray (#24, #25)
+  const leakyLinearSess = {
+    conversationId: 'conv-195-ui-linear',
+    tier: 'ATOMIC',
+    title: 'Bundle Introduction (#24, #25)',
+    annotationTitle: '[AXI-24][AXI-25] Bundle Introduction (#24, #25)',
+    issues: ['AXI-24', 'AXI-25'],
+    progress: { percent: 100 },
+    git: { branch: 'feat/intro', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  const linearDefaults = resolveArchiveWrapUpDefaults(leakyLinearSess, { issueTracker: 'linear' });
+  assert.deepEqual(linearDefaults.issueKeys, ['AXI-24', 'AXI-25']);
+  assert.deepEqual(linearDefaults.issueNumbers, []);
+
+  // 3. resolveArchiveWrapUpDefaults scopes by issueTracker: 'github' and ignores stray ABC-99
+  const leakyGhSess = {
+    conversationId: 'conv-195-ui-gh',
+    tier: 'ATOMIC',
+    title: '[#12] Fix ABC-99 edge case',
+    issues: ['#12'],
+    progress: { percent: 100 },
+    git: { branch: 'feat/fix-12', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  };
+  const ghDefaults = resolveArchiveWrapUpDefaults(leakyGhSess, { issueTracker: 'github' });
+  assert.deepEqual(ghDefaults.issueKeys, ['#12']);
+  assert.deepEqual(ghDefaults.issueNumbers, [12]);
+
+  // Failure path: invalid options object throws TypeError
+  assert.throws(
+    () => resolveArchiveWrapUpDefaults(leakyLinearSess, /** @type {any} */ ('invalid')),
+    { name: 'TypeError', message: /CRITICAL: options must be a plain object/ }
+  );
+
+  // 4. buildArchiveSessionForm & buildClientArchiveWrapUpPlan filter out stray #24 when issueTracker is 'linear'
+  const formHtml = buildArchiveSessionForm({
+    sessionTitle: leakyLinearSess.annotationTitle,
+    issueKeys: ['#24', '#25', 'AXI-24', 'AXI-25'],
+    issueNumbers: [24, 25],
+    issueTracker: 'linear',
+    defaultCloseIssue: true
+  });
+  assert.match(formHtml, /id="inp-arch-close-issue" value="AXI-24,AXI-25" checked/);
+  assert.match(formHtml, /Close linked Linear Issues <strong>AXI-24, AXI-25<\/strong>/);
+
+  const clientPlan = buildClientArchiveWrapUpPlan({
+    conversationId: 'conv-195-ui-linear',
+    closeIssue: true,
+    issueKeys: ['#24', '#25', 'AXI-24', 'AXI-25'],
+    issueNumbers: [24, 25],
+    issueTracker: 'linear'
+  });
+  assert.equal(clientPlan[0].activeLabel, 'Closing Linear issues AXI-24, AXI-25…');
+
+  // 5. promptArchiveSession forwards issueTracker: 'linear' and submits only ['AXI-24', 'AXI-25']
+  const elements = {
+    'modal-title': { textContent: '' },
+    'modal-body': { innerHTML: '' },
+    'modal-overlay': { classList: { remove: () => {}, add: () => {} } },
+    'inp-arch-push': { checked: true },
+    'inp-arch-close-issue': { checked: true },
+    'inp-arch-issue-comment': { value: 'Bundle completed.' }
+  };
+  let capturedPayload = null;
+  const confirmAction = promptArchiveSession({
+    doc: {
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null
+    },
+    sess: leakyLinearSess,
+    issueTracker: 'linear',
+    apiCall: async (_url, _method, body) => {
+      capturedPayload = body;
+      return { workspaces: [] };
+    },
+    onCompleted: () => {}
+  });
+  await confirmAction();
+  assert.deepEqual(capturedPayload.issueKeys, ['AXI-24', 'AXI-25']);
+  assert.deepEqual(capturedPayload.issueNumbers, []);
+  assert.equal(capturedPayload.issueTracker, 'linear');
+});
+
 
 
 

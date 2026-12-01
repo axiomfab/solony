@@ -1720,11 +1720,21 @@
    * unchecked when discarding early (`progress === 0%`, 0 commits ahead, or scratch session).
    * @param {object} sess
    */
-  function resolveArchiveWrapUpDefaults(sess) {
+  function resolveModalActiveIssueTracker(rawTracker) {
+    if (typeof rawTracker !== 'string') return null;
+    const normalized = rawTracker.trim().toLowerCase();
+    return (normalized === 'linear' || normalized === 'github') ? normalized : null;
+  }
+
+  function resolveArchiveWrapUpDefaults(sess, options = {}) {
     if (!sess || typeof sess !== 'object' || Array.isArray(sess)) {
       throw new TypeError('CRITICAL: sess must be a non-null plain object.');
     }
+    if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+      throw new TypeError('CRITICAL: options must be a plain object when provided.');
+    }
 
+    const activeTracker = resolveModalActiveIssueTracker(options?.issueTracker ?? sess.issueTracker);
     const isScratch = sess.tier === 'SCRATCH' || sess.tier === 'SCRATCH_LOCKED';
     const pct = Number(sess.progress?.percent) || 0;
     const isMerged = Boolean(sess.git?.isMerged);
@@ -1733,7 +1743,9 @@
 
     const issueTokenMap = new Map();
     const addToken = (tok) => {
-      if (tok && tok.key && !issueTokenMap.has(tok.key)) {
+      if (!tok || !tok.key) return;
+      if (activeTracker && tok.provider !== activeTracker) return;
+      if (!issueTokenMap.has(tok.key)) {
         issueTokenMap.set(tok.key, tok);
       }
     };
@@ -1865,18 +1877,21 @@
       : Boolean(isLinkedWorktree && pruneEnabled);
     const pushChecked = params.defaultPushRemote !== undefined ? Boolean(params.defaultPushRemote) : true;
 
+    const activeTracker = resolveModalActiveIssueTracker(params.issueTracker);
     const issueTokenMap = new Map();
     if (Array.isArray(params.issueKeys)) {
       for (const raw of params.issueKeys) {
         const parsed = typeof raw === 'number'
           ? (Number.isInteger(raw) && raw > 0 ? { provider: 'github', key: `#${raw}`, number: raw, prefix: null } : null)
           : parseModalIssueToken(raw);
-        if (parsed && !issueTokenMap.has(parsed.key)) issueTokenMap.set(parsed.key, parsed);
+        if (parsed && (!activeTracker || parsed.provider === activeTracker) && !issueTokenMap.has(parsed.key)) {
+          issueTokenMap.set(parsed.key, parsed);
+        }
       }
     }
     if (Array.isArray(params.issueNumbers)) {
       for (const n of params.issueNumbers) {
-        if (Number.isInteger(n) && n > 0) {
+        if (Number.isInteger(n) && n > 0 && (!activeTracker || activeTracker === 'github')) {
           const key = `#${n}`;
           if (!issueTokenMap.has(key)) issueTokenMap.set(key, { provider: 'github', key, number: n, prefix: null });
         }
@@ -1989,19 +2004,22 @@
       throw new TypeError('CRITICAL: payload.conversationId must be a non-empty string.');
     }
 
+    const activeTracker = resolveModalActiveIssueTracker(payload.issueTracker);
     const issueTokenMap = new Map();
     if (Array.isArray(payload.issueKeys)) {
       for (const raw of payload.issueKeys) {
         const parsed = typeof raw === 'number'
           ? (Number.isInteger(raw) && raw > 0 ? { provider: 'github', key: `#${raw}`, number: raw, prefix: null } : null)
           : parseModalIssueToken(raw);
-        if (parsed && !issueTokenMap.has(parsed.key)) issueTokenMap.set(parsed.key, parsed);
+        if (parsed && (!activeTracker || parsed.provider === activeTracker) && !issueTokenMap.has(parsed.key)) {
+          issueTokenMap.set(parsed.key, parsed);
+        }
       }
     }
     if (Array.isArray(payload.issueNumbers)) {
       for (const raw of payload.issueNumbers) {
         const n = Number(raw);
-        if (Number.isInteger(n) && n > 0) {
+        if (Number.isInteger(n) && n > 0 && (!activeTracker || activeTracker === 'github')) {
           const key = `#${n}`;
           if (!issueTokenMap.has(key)) issueTokenMap.set(key, { provider: 'github', key, number: n, prefix: null });
         }
@@ -2134,8 +2152,9 @@
     }
 
     const convId = sess.conversationId.trim();
+    const activeTracker = resolveModalActiveIssueTracker(ctx.issueTracker ?? sess.issueTracker);
     const sessionTitle = sess.title || sess.annotationTitle || sess.summary || `Session ${convId.slice(0, 8)}`;
-    const defaults = resolveArchiveWrapUpDefaults(sess);
+    const defaults = resolveArchiveWrapUpDefaults(sess, { issueTracker: activeTracker });
     const retryErrorMessage = (sess.archiveWrapUp && sess.archiveWrapUp.active !== true && typeof sess.archiveWrapUp.error === 'string' && sess.archiveWrapUp.error.trim())
       ? ((typeof sess.archiveWrapUp.message === 'string' && sess.archiveWrapUp.message.trim()) ? sess.archiveWrapUp.message.trim() : sess.archiveWrapUp.error.trim())
       : '';
@@ -2154,6 +2173,7 @@
       defaultPushRemote: defaults.defaultPushRemote,
       issueNumbers: defaults.issueNumbers,
       issueKeys: defaults.issueKeys,
+      ...(activeTracker ? { issueTracker: activeTracker } : {}),
       defaultCloseIssue: defaults.defaultCloseIssue,
       ...(defaults.defaultComment ? { defaultComment: defaults.defaultComment } : {}),
       ...(retryErrorMessage ? { errorMessage: retryErrorMessage } : {})
@@ -2190,6 +2210,7 @@
         closeIssue,
         issueNumbers: defaults.issueNumbers,
         issueKeys: defaults.issueKeys,
+        ...(activeTracker ? { issueTracker: activeTracker } : {}),
         issueComment
       };
 
