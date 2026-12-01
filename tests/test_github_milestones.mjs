@@ -17,9 +17,6 @@ import {
   parseGitHubSearchIssuesResponse,
   categorizeIssue,
   clearGitHubIssuesCache,
-  clearLinearMilestonesCache,
-  writeCachedLinearMilestones,
-  enrichIssuesWithMilestones,
   initWorkspace,
   getWorkspaceConfig,
   updateWorkspaceConfig,
@@ -244,28 +241,16 @@ test('portfolio-aggregator milestoneSource precedence: auto / linear / github (#
     ];
     writeFileSync(join(dir, '.solony', 'issues.json'), JSON.stringify(seededIssues, null, 2));
 
-    // Seed cached Linear milestones snapshot mapping only #101
-    writeCachedLinearMilestones(dir, {
+    // Legacy hybrid snapshot left behind by older versions must be ignored (stitching retired in #196)
+    writeFileSync(join(dir, '.solony', 'linear-milestones.json'), JSON.stringify({
       fetchedAt: new Date().toISOString(),
       project: { id: 'proj-1', name: 'Solony' },
-      milestones: [
-        { id: 'lin-m1', name: 'Linear Alpha', sortOrder: 1, targetDate: '2026-12-01' }
-      ],
-      issueMap: {
-        '101': {
-          milestoneId: 'lin-m1',
-          milestoneName: 'Linear Alpha',
-          sortOrder: 1,
-          targetDate: '2026-12-01',
-          linearIdentifier: 'ENG-101',
-          linearUrl: 'https://linear.app/acme/issue/ENG-101'
-        }
-      }
-    });
+      milestones: [{ id: 'lin-m1', name: 'Linear Alpha', sortOrder: 1, targetDate: '2026-12-01' }],
+      issueMap: { '101': { milestoneId: 'lin-m1', milestoneName: 'Linear Alpha', sortOrder: 1, targetDate: '2026-12-01' } }
+    }));
 
     // 1. GitHub tracker with NO Linear binding -> uses native GitHub milestones
     clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
     const stateGitHubNoLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
     assert.equal(stateGitHubNoLinear.workspace.milestoneSource, 'auto');
     assert.equal(stateGitHubNoLinear.workspace.effectiveMilestoneSource, 'github');
@@ -278,7 +263,6 @@ test('portfolio-aggregator milestoneSource precedence: auto / linear / github (#
     // 2. GitHub tracker WITH Linear binding & legacy milestoneSource='linear' -> still uses native GitHub milestones (no hybrid stitching, #190)
     updateWorkspaceConfig(dir, { linear: { team: 'ENG', project: 'Solony', githubSync: true }, milestoneSource: 'linear' });
     clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
     const stateGitHubWithLinear = getWorkspaceBoardState(dir, { hydration: 'sync' });
     assert.equal(stateGitHubWithLinear.workspace.milestoneSource, 'linear');
     assert.equal(stateGitHubWithLinear.workspace.effectiveMilestoneSource, 'github');
@@ -298,15 +282,8 @@ test('portfolio-aggregator milestoneSource precedence: auto / linear / github (#
     const mcpRead = executeToolCall('solony_get_workspace_config', { workspacePath: dir });
     assert.equal(mcpRead.workspace.milestoneSource, 'github');
     assert.equal(getWorkspaceConfig(dir).workspace.milestoneSource, 'github');
-
-    // 4. enrichIssuesWithMilestones stripGitHubMilestones option validation
-    assert.throws(() => enrichIssuesWithMilestones([], null, 'invalid'), {
-      name: 'TypeError',
-      message: /CRITICAL: options/
-    });
   } finally {
     clearGitHubIssuesCache(dir);
-    clearLinearMilestonesCache(dir);
     rmSync(dir, { recursive: true, force: true });
   }
 });

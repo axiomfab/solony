@@ -21,13 +21,18 @@ import {
   initWorkspace,
   linearTrackerProvider,
   listIssueTrackers,
+  listValidIssueTrackerIds,
+  normalizeIssueTracker,
   normalizeTrackerIssuesResult,
+  readPersistedIssueTracker,
   registerIssueTracker,
   resolveWorkspaceTracker,
   unregisterIssueTracker,
+  updateWorkspaceConfig,
   validateIssueTrackerProvider,
   writeCachedLinearIssues
 } from '../src/core/solony-core.mjs';
+import { executeToolCall } from '../src/mcp/solony-mcp-server.mjs';
 import '../sidecars/solony-panel/ui/chip-picker.js';
 import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
@@ -642,4 +647,76 @@ test('Launch modal & /api/issue-state wiring carry tracker metadata and stateRea
   assert.equal((appSrc.match(/trackerKeyPlaceholder: launchOpts\.trackerKeyPlaceholder/g) || []).length, 3);
   assert.match(modalsSrc, /trackerDisplayName: ctx\.trackerDisplayName/);
   assert.match(serverSrc, /stateReason: rawStateReason !== undefined \? rawStateReason : null/);
+});
+
+test('Registry-aware issueTracker config: normalizeIssueTracker, listValidIssueTrackerIds, MCP & Settings UI (#196) - Happy Path & Failure Paths', async () => {
+  const dir = makeTempWorkspace({ issueTracker: 'github' });
+  try {
+    // Failure Path 1: unregistered custom tracker is rejected with the list of valid ids
+    assert.deepEqual(listValidIssueTrackerIds(), ['github', 'linear']);
+    assert.throws(() => normalizeIssueTracker('buganizer'), { name: 'TypeError', message: /CRITICAL: issueTracker must be one of: "github", "linear"\./ });
+    assert.throws(() => updateWorkspaceConfig(dir, { issueTracker: 'buganizer' }), { name: 'TypeError', message: /CRITICAL: issueTracker/ });
+    // Failure Path 2: non-string / empty values are rejected
+    assert.throws(() => normalizeIssueTracker(/** @type {any} */ (7)), { name: 'TypeError', message: /CRITICAL: issueTracker/ });
+    assert.throws(() => normalizeIssueTracker('   '), { name: 'TypeError', message: /CRITICAL: issueTracker/ });
+
+    // Happy Path: once registered, the custom tracker is a valid setting everywhere
+    registerIssueTracker('buganizer', createMockBuganizerProvider());
+    assert.deepEqual(listValidIssueTrackerIds(), ['buganizer', 'github', 'linear']);
+    assert.equal(normalizeIssueTracker(' Buganizer '), 'buganizer');
+    assert.equal(updateWorkspaceConfig(dir, { issueTracker: 'buganizer' }).workspace.issueTracker, 'buganizer');
+    const mcpRead = executeToolCall('solony_get_workspace_config', { workspacePath: dir });
+    assert.equal(mcpRead.workspace.issueTracker, 'buganizer');
+    const mcpUpdated = executeToolCall('solony_update_workspace_config', { workspacePath: dir, issueTracker: 'github' });
+    assert.equal(mcpUpdated.workspace.issueTracker, 'github');
+    executeToolCall('solony_update_workspace_config', { workspacePath: dir, issueTracker: 'buganizer' });
+
+    const board = getWorkspaceBoardState(dir, { hydration: 'background' });
+    assert.equal(board.workspace.issueTracker, 'buganizer');
+    assert.equal(board.workspace.trackerDisplayName, 'Buganizer');
+    assert.ok(board.workspace.availableIssueTrackers.some((t) => t.id === 'buganizer' && t.displayName === 'Buganizer'));
+
+    // Settings modal lists registered trackers, shows the plugin-managed section, and submits the custom id
+    const { buildWorkspaceSettingsForm, promptWorkspaceSettings, resolveIssueTrackerOptions } = globalThis.SolonyModals;
+    assert.deepEqual(resolveIssueTrackerOptions(null).map((t) => t.id), ['github', 'linear']);
+    assert.deepEqual(resolveIssueTrackerOptions([{ id: 'buganizer', displayName: 'Buganizer' }, { id: 'Bad Id!' }]).map((t) => t.id), ['github', 'linear', 'buganizer']);
+    const formHtml = buildWorkspaceSettingsForm(board.workspace, { activeTab: 'integrations' });
+    assert.match(formHtml, /<option value="buganizer" selected>Buganizer<\/option>/);
+    assert.match(formHtml, /id="ws-custom-tracker-section" class="modal-section"/);
+    assert.match(formHtml, /id="ws-github-integration-section" class="modal-section hidden"/);
+    assert.match(formHtml, /id="ws-linear-integration-section" class="hidden"/);
+
+    let submitted = null;
+    const elements = {
+      'inp-ws-name': { value: 'Contract Test' },
+      'inp-ws-desc': { value: '' },
+      'inp-ws-branch-strategy': { value: 'isolated_worktree' },
+      'inp-ws-issue-tracker': { value: 'buganizer', onchange: null },
+      'ws-settings-error': { textContent: '', classList: { remove() {}, add() {} } },
+      'modal-overlay': { classList: { remove() {}, add() {} }, style: {} },
+      'modal-title': { textContent: '' },
+      'modal-body': { innerHTML: '' },
+      'modal-confirm': { onclick: null, textContent: '' },
+      'modal-cancel': { onclick: null }
+    };
+    const mockDoc = { getElementById: (id) => elements[id] || null, querySelectorAll: () => [] };
+    const action = promptWorkspaceSettings({
+      doc: mockDoc,
+      workspace: board.workspace,
+      apiCall: async (_url, _method, body) => { submitted = body; return { workspace: body }; },
+      onCompleted: () => {}
+    });
+    await action();
+    assert.equal(submitted.issueTracker, 'buganizer');
+
+    // After unregistering, persisted custom value degrades gracefully to the default tracker
+    unregisterIssueTracker('buganizer');
+    assert.equal(readPersistedIssueTracker('buganizer'), 'github');
+    writeFileSync(join(dir, '.solony', 'issues.json'), '[]', 'utf8');
+    assert.equal(getWorkspaceBoardState(dir, { hydration: 'sync' }).workspace.issueTracker, 'github');
+  } finally {
+    if (hasIssueTracker('buganizer')) unregisterIssueTracker('buganizer');
+    clearGitHubIssuesCache();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });

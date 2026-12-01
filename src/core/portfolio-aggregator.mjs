@@ -27,7 +27,7 @@ import {
   getRepoRemoteInfo,
   parseIssueKey
 } from './github-issues.mjs';
-import { hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
+import { listIssueTrackers, resolveWorkspaceTracker } from './issue-tracker.mjs';
 import { buildCustomOrderMap, sortSessionsStably } from './card-ordering.mjs';
 import { getWorkspaceArchiveWrapUpJobs, recoverOrphanedArchiveWrapUpJobs } from './archive-job-runner.mjs';
 import { formatModelDisplayLabel, labelToModelId } from './worker-launcher.mjs';
@@ -476,12 +476,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
   const { roadmap: _legacyRoadmap, roadmapFile: _legacyRoadmapFile, ...cleanWorkspace } = workspace;
   cleanWorkspace.defaultBranchStrategy = readPersistedDefaultBranchStrategy(cleanWorkspace.defaultBranchStrategy);
   cleanWorkspace.milestoneSource = readPersistedMilestoneSource(cleanWorkspace.milestoneSource);
-  const rawPersistedTracker = typeof cleanWorkspace.issueTracker === 'string' && cleanWorkspace.issueTracker.trim()
-    ? cleanWorkspace.issueTracker.trim().toLowerCase()
-    : null;
-  cleanWorkspace.issueTracker = (rawPersistedTracker && hasIssueTracker(rawPersistedTracker))
-    ? rawPersistedTracker
-    : readPersistedIssueTracker(cleanWorkspace.issueTracker);
+  cleanWorkspace.issueTracker = readPersistedIssueTracker(cleanWorkspace.issueTracker);
   const normalizedIssueViews = readPersistedIssueViews(cleanWorkspace.issueViews);
   if (normalizedIssueViews.length > 0) {
     cleanWorkspace.issueViews = normalizedIssueViews;
@@ -678,6 +673,7 @@ export function getWorkspaceBoardState(canonicalRoot, options = {}) {
       trackerCapabilities: { ...tracker.capabilities },
       trackerStatus,
       trackerKeyPlaceholder: typeof tracker.keyPlaceholder === 'string' ? tracker.keyPlaceholder : 'Search issue key or title…',
+      availableIssueTrackers: listIssueTrackers().map(({ id, displayName }) => ({ id, displayName })),
       effectiveMilestoneSource,
       ...workspaceIssuesPayload,
       ...(linearMilestonesMeta ? { linearMilestones: linearMilestonesMeta } : {}),

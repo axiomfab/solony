@@ -28,7 +28,7 @@ import {
   compareLinearMilestones,
   executeLinearGraphQl,
   getLinearApiKey
-} from './linear-milestones.mjs';
+} from './linear-client.mjs';
 
 export const LINEAR_ISSUES_CACHE_TTL_MS = 60_000;
 export const LINEAR_ISSUES_GRAPHQL_PAGE_SIZE = 50;

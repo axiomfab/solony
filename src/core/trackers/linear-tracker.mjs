@@ -18,13 +18,12 @@ import {
 } from '../linear-issues.mjs';
 import {
   clearLinearCatalogCache,
-  clearLinearMilestonesCache,
   fetchLinearCatalog,
   getLinearApiKey,
   getLinearCredentialStatus,
   setLinearApiKey,
   verifyLinearApiKeyAsync
-} from '../linear-milestones.mjs';
+} from '../linear-client.mjs';
 
 export {
   clearLinearCatalogCache,
@@ -378,13 +377,10 @@ export const linearTrackerProvider = Object.freeze({
 
   clearCache(canonicalRoot) {
     if (canonicalRoot !== undefined && canonicalRoot !== null) {
-      const root = assertValidRoot(canonicalRoot);
-      clearLinearIssuesCache(root);
-      clearLinearMilestonesCache(root);
+      clearLinearIssuesCache(assertValidRoot(canonicalRoot));
       return;
     }
     clearLinearIssuesCache();
-    clearLinearMilestonesCache();
   },
 
   createIssue(canonicalRoot, input, opts = {}) {

@@ -2783,6 +2783,31 @@
    * @param {{ linearCredentials?: { hasLinearApiKey?: boolean, source?: 'config'|'env'|null, maskedKey?: string|null, verification?: object }|null, linearCatalog?: object|null, linearCatalogLoading?: boolean, activeTab?: 'workspace'|'integrations' }} [options={}]
    * @returns {string}
    */
+  /**
+   * Normalizes `/api/state` `workspace.availableIssueTrackers` into `{ id, displayName }` select options,
+   * always including the built-in GitHub (first) and Linear trackers.
+   * @param {unknown} rawTrackers
+   * @returns {Array<{ id: string, displayName: string }>}
+   */
+  function resolveIssueTrackerOptions(rawTrackers) {
+    const builtIns = [
+      { id: 'github', displayName: 'GitHub' },
+      { id: 'linear', displayName: 'Linear' }
+    ];
+    const byId = new Map(builtIns.map((t) => [t.id, t]));
+    if (Array.isArray(rawTrackers)) {
+      for (const t of rawTrackers) {
+        if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !/^[a-z][a-z0-9_-]*$/.test(t.id.trim().toLowerCase())) continue;
+        const id = t.id.trim().toLowerCase();
+        const displayName = typeof t.displayName === 'string' && t.displayName.trim() ? t.displayName.trim() : id;
+        byId.set(id, { id, displayName });
+      }
+    }
+    const github = byId.get('github');
+    byId.delete('github');
+    return [github, ...byId.values()];
+  }
+
   function buildWorkspaceSettingsForm(workspace, options = {}) {
     if (!workspace || typeof workspace !== 'object' || Array.isArray(workspace)) {
       throw new TypeError('CRITICAL: workspace must be a non-null plain object.');
@@ -2809,11 +2834,18 @@
     const defaultBranchStrategy = (typeof workspace.defaultBranchStrategy === 'string' && workspace.defaultBranchStrategy.trim() === 'current_branch')
       ? 'current_branch'
       : 'isolated_worktree';
+    const trackerOptions = resolveIssueTrackerOptions(workspace.availableIssueTrackers);
     const rawIssueTracker = typeof workspace.issueTracker === 'string'
       ? workspace.issueTracker.trim().toLowerCase()
       : 'github';
-    const issueTracker = rawIssueTracker === 'linear' ? 'linear' : 'github';
+    const issueTracker = trackerOptions.some((t) => t.id === rawIssueTracker) ? rawIssueTracker : 'github';
     const isLinearTracker = issueTracker === 'linear';
+    const isGitHubTracker = issueTracker === 'github';
+    const activeTrackerOption = trackerOptions.find((t) => t.id === issueTracker) || trackerOptions[0];
+    const trackerOptionsHtml = trackerOptions.map((t) => {
+      const label = t.id === 'github' ? 'GitHub Issues (Default)' : t.displayName;
+      return `<option value="${escapeAttrHtml(t.id)}"${t.id === issueTracker ? ' selected' : ''}>${escapeAttrHtml(label)}</option>`;
+    }).join('\n              ');
 
     const repoWebUrl = typeof workspace.repoWebUrl === 'string' && workspace.repoWebUrl.trim()
       ? workspace.repoWebUrl.trim().replace(/\/+$/, '')
@@ -2872,15 +2904,19 @@
           <div class="form-group" style="min-width:0;margin-bottom:4px">
             <label for="inp-ws-issue-tracker">Active Issue Tracker</label>
             <select id="inp-ws-issue-tracker">
-              <option value="github"${issueTracker === 'github' ? ' selected' : ''}>GitHub Issues (Default)</option>
-              <option value="linear"${issueTracker === 'linear' ? ' selected' : ''}>Linear</option>
+              ${trackerOptionsHtml}
             </select>
             <div class="meta-row modal-helper-text" style="margin-top:4px;font-size:var(--font-size-small);opacity:0.78">
-              Selects whether the Issues tab, milestones, worker launch, and MCP issue tools use GitHub Issues or Linear.
+              Selects which tracker the Issues tab, milestones, worker launch, and MCP issue tools use.
             </div>
           </div>
         </div>
-        <div id="ws-github-integration-section" class="modal-section${isLinearTracker ? ' hidden' : ''}"${isLinearTracker ? ' hidden' : ''} style="margin-top:12px">
+        <div id="ws-custom-tracker-section" class="modal-section${(isGitHubTracker || isLinearTracker) ? ' hidden' : ''}"${(isGitHubTracker || isLinearTracker) ? ' hidden' : ''} style="margin-top:12px">
+          <div class="meta-row modal-helper-text" id="ws-custom-tracker-status" style="font-size:var(--font-size-normal)">
+            ${escapeAttrHtml(activeTrackerOption.displayName)} is provided by a registered tracker plugin; its connection settings are managed by that plugin.
+          </div>
+        </div>
+        <div id="ws-github-integration-section" class="modal-section${isGitHubTracker ? '' : ' hidden'}"${isGitHubTracker ? '' : ' hidden'} style="margin-top:12px">
           <div class="modal-section-header">
             <span class="modal-section-title">GitHub Repository</span>
           </div>
@@ -3031,7 +3067,8 @@
       const rawIssueTracker = issueTrackerEl && typeof issueTrackerEl.value === 'string'
         ? issueTrackerEl.value.trim().toLowerCase()
         : 'github';
-      const issueTracker = rawIssueTracker === 'linear' ? 'linear' : 'github';
+      const allowedTrackerIds = resolveIssueTrackerOptions(workspace.availableIssueTrackers).map((t) => t.id);
+      const issueTracker = allowedTrackerIds.includes(rawIssueTracker) ? rawIssueTracker : 'github';
 
       if (!name) {
         setWorkspaceSettingsTab(doc, 'workspace');
@@ -3082,7 +3119,9 @@
     const issueTrackerEl = doc.getElementById('inp-ws-issue-tracker');
     if (issueTrackerEl) {
       issueTrackerEl.onchange = () => {
-        const isLin = typeof issueTrackerEl.value === 'string' && issueTrackerEl.value.trim().toLowerCase() === 'linear';
+        const selected = typeof issueTrackerEl.value === 'string' ? issueTrackerEl.value.trim().toLowerCase() : 'github';
+        const isLin = selected === 'linear';
+        const isGh = selected === 'github';
         const toggleHidden = (id, hide) => {
           const el = doc.getElementById(id);
           if (!el) return;
@@ -3098,8 +3137,9 @@
             else el.removeAttribute('hidden');
           }
         };
-        toggleHidden('ws-github-integration-section', isLin);
+        toggleHidden('ws-github-integration-section', !isGh);
         toggleHidden('ws-linear-integration-section', !isLin);
+        toggleHidden('ws-custom-tracker-section', isGh || isLin);
       };
     }
 
@@ -3513,6 +3553,7 @@
     buildLinearCredentialsSectionHtml,
     buildWorkspaceSettingsLinearFields,
     buildWorkspaceSettingsForm,
+    resolveIssueTrackerOptions,
     setWorkspaceSettingsTab,
     buildSaveIssueViewForm,
     promptEditSession,

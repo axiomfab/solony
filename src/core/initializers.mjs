@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { ensureGitExclude, normalizePath, resolveCanonicalRootFast } from './git-resolver.mjs';
+import { hasIssueTracker, listIssueTrackers } from './tracker-registry.mjs';
 
 export const ISSUE_VIEW_ID_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
 const MAX_ISSUE_VIEW_NAME_LEN = 60;
@@ -267,32 +268,50 @@ export const DEFAULT_MILESTONE_SOURCE = 'auto';
 export const VALID_MILESTONE_SOURCES = new Set(['auto', 'linear', 'github']);
 
 export const DEFAULT_ISSUE_TRACKER = 'github';
+/** Built-in trackers that are always valid, even before `issue-tracker.mjs` populates the registry. */
 export const VALID_ISSUE_TRACKERS = new Set(['github', 'linear']);
 
 /**
+ * Lists every currently valid `issueTracker` id: built-ins plus any provider registered via
+ * `registerIssueTracker` (e.g. a custom Buganizer/Jira provider).
+ * @returns {string[]}
+ */
+export function listValidIssueTrackerIds() {
+  const ids = new Set(VALID_ISSUE_TRACKERS);
+  for (const tracker of listIssueTrackers()) ids.add(tracker.id);
+  return Array.from(ids).sort();
+}
+
+function buildInvalidIssueTrackerMessage() {
+  return `CRITICAL: issueTracker must be one of: ${listValidIssueTrackerIds().map((id) => `"${id}"`).join(', ')}.`;
+}
+
+/**
  * Validates and normalizes a workspace `issueTracker` setting.
- * Accepts `'github'`, `'linear'`, or `null`/`undefined` (defaults to `'github'`).
+ * Accepts built-in (`'github'`, `'linear'`) or registered provider ids, or `null`/`undefined`
+ * (defaults to `'github'`).
  * @param {unknown} tracker
- * @returns {'github'|'linear'}
+ * @returns {string}
  */
 export function normalizeIssueTracker(tracker) {
   if (tracker === undefined || tracker === null) {
     return DEFAULT_ISSUE_TRACKER;
   }
   if (typeof tracker !== 'string') {
-    throw new TypeError('CRITICAL: issueTracker must be "github" or "linear".');
+    throw new TypeError(buildInvalidIssueTrackerMessage());
   }
   const normalized = tracker.trim().toLowerCase();
-  if (!VALID_ISSUE_TRACKERS.has(normalized)) {
-    throw new TypeError('CRITICAL: issueTracker must be "github" or "linear".');
+  if (!normalized || (!VALID_ISSUE_TRACKERS.has(normalized) && !hasIssueTracker(normalized))) {
+    throw new TypeError(buildInvalidIssueTrackerMessage());
   }
-  return /** @type {'github'|'linear'} */ (normalized);
+  return normalized;
 }
 
 /**
  * Safely reads `issueTracker` from a persisted workspace object without throwing on legacy/malformed data.
+ * Unknown (e.g. unregistered custom) trackers fall back to `'github'`.
  * @param {unknown} rawTracker
- * @returns {'github'|'linear'}
+ * @returns {string}
  */
 export function readPersistedIssueTracker(rawTracker) {
   try {

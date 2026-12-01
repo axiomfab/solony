@@ -39,7 +39,7 @@ const ISSUES_PROPERTY = Object.freeze({
 export const TOOLS = Object.freeze([
   {
     name: 'solony_get_workspace_config',
-    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, issueTracker "github"|"linear", optional Linear binding { team, project, githubSync }, and optional custom issueViews).',
+    description: 'Read Solony workspace configuration from .solony/workspace.json (workspaceId, name, description, enabled, issueTracker ("github", "linear", or a registered provider id), optional Linear binding { team, project, githubSync }, and optional custom issueViews).',
     inputSchema: {
       type: 'object',
       properties: { ...WORKSPACE_PROPERTY },
@@ -49,7 +49,7 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'solony_update_workspace_config',
-    description: 'Update Solony workspace metadata (name, description, enabled), issueTracker ("github"|"linear"), optional Linear project binding ({ team, project, githubSync }, or null to unbind), and/or custom Saved Views (issueViews, or null to clear) in .solony/workspace.json.',
+    description: 'Update Solony workspace metadata (name, description, enabled), issueTracker ("github", "linear", or a registered provider id), optional Linear project binding ({ team, project, githubSync }, or null to unbind), and/or custom Saved Views (issueViews, or null to clear) in .solony/workspace.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -64,8 +64,7 @@ export const TOOLS = Object.freeze([
         },
         issueTracker: {
           type: ['string', 'null'],
-          enum: ['github', 'linear', null],
-          description: 'Active issue tracker backend for this workspace ("github" or "linear", or null to reset to "github").'
+          description: 'Active issue tracker backend for this workspace: "github", "linear", or any registered IssueTrackerProvider id (null resets to "github"). Unknown ids are rejected.'
         },
         milestoneSource: {
           type: ['string', 'null'],
