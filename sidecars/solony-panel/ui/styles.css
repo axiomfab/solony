@@ -723,6 +723,7 @@ textarea {
 }
 
 .project-card {
+  box-sizing: border-box;
   border: 1px solid var(--sol-border-card);
   border-left: 3px solid var(--sol-border-strong);
   border-radius: var(--sol-radius-lg);
@@ -890,6 +891,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .card-header-left {
@@ -1086,6 +1088,9 @@ textarea {
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+  height: calc(2 * 1.45em);
+  min-height: calc(2 * 1.45em);
+  flex-shrink: 0;
 }
 
 .card-narrative.is-stalled {
@@ -1219,7 +1224,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 2px;
+  margin-top: auto;
+  flex-shrink: 0;
 }
 
 .card-meta-left {

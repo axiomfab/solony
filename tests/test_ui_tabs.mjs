@@ -8884,6 +8884,61 @@ test('resolveEffectiveIssuePriority & renderIssueRow (#197) - Happy Path & Failu
   assert.equal(resolveEffectiveIssuePriority({ priority: 'INVALID', labels: [] }), null);
 });
 
+test('UI (#199) Expanded Worker Cards Fixed Uniform Height: CSS & rendering regression checks', () => {
+  const css = fs.readFileSync(path.resolve('sidecars/solony-panel/ui/styles.css'), 'utf8');
+
+  // 1. .project-card has box-sizing: border-box and .card-header / .card-footer do not shrink
+  assert.match(css, /\.project-card\s*\{[^}]*box-sizing:\s*border-box;/s);
+  assert.match(css, /\.card-header\s*\{[^}]*flex-shrink:\s*0;/s);
+  assert.match(css, /\.card-footer\.meta-row\s*\{[^}]*margin-top:\s*auto;[^}]*flex-shrink:\s*0;/s);
+
+  // 2. .card-narrative locks a fixed 2-line height matching line-height: 1.45 & -webkit-line-clamp: 2
+  assert.match(
+    css,
+    /\.card-narrative\s*\{[^}]*line-height:\s*1\.45;[^}]*-webkit-line-clamp:\s*2;[^}]*overflow:\s*hidden;[^}]*height:\s*calc\(2 \* 1\.45em\);[^}]*min-height:\s*calc\(2 \* 1\.45em\);[^}]*flex-shrink:\s*0;/s
+  );
+
+  // 3. Minimized cards still hide .card-narrative and .card-footer
+  assert.match(css, /\.project-card\.is-minimized\s+\.card-narrative[\s\S]*?\.project-card\.is-minimized\s+\.card-footer\s*\{\s*display:\s*none;/);
+
+  // 4. Expanded atomic card with empty narrative renders the .card-narrative.is-empty slot
+  const emptyNarrativeHtml = renderSessionCard({
+    conversationId: 'conv-199-empty',
+    title: 'Fresh Worker',
+    progress: { percent: 0 },
+    git: { branch: 'feat/issue-199', uncommittedFiles: 0 }
+  }, false, {});
+  assert.match(emptyNarrativeHtml, /<div class="card-narrative is-empty" aria-hidden="true"><\/div>/);
+  assert.doesNotMatch(emptyNarrativeHtml, /is-minimized/);
+
+  // 5. Expanded scratch card also renders the .card-narrative.is-empty slot
+  const scratchHtml = renderSessionCard({
+    conversationId: 'conv-199-scratch',
+    title: 'Scratch Session'
+  }, true, {});
+  assert.match(scratchHtml, /<div class="card-narrative is-empty" aria-hidden="true"><\/div>/);
+
+  // 6. Expanded card with narrative preserves full tooltip title for truncated text
+  const fullNarrative = 'Implementing fixed uniform 2-line narrative height across all expanded worker cards to prevent masonry vertical jumping.';
+  const populatedHtml = renderSessionCard({
+    conversationId: 'conv-199-full',
+    title: 'Active Worker',
+    progress: { percent: 50, status: 'IN_PROGRESS', reason: fullNarrative },
+    git: { branch: 'feat/issue-199', uncommittedFiles: 1 }
+  }, false, {});
+  assert.match(populatedHtml, new RegExp(`<div class="card-narrative" title="${fullNarrative.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">`));
+  assert.doesNotMatch(populatedHtml, /card-narrative is-empty/);
+
+  // 7. Minimized card retains is-minimized class
+  const minimizedHtml = renderSessionCard({
+    conversationId: 'conv-199-min',
+    title: 'Minimized Worker',
+    progress: { percent: 100, reason: 'Done.' }
+  }, false, { minimizedCardIds: new Set(['conv-199-min']) });
+  assert.match(minimizedHtml, /class="project-card session-card[^"]*is-minimized/);
+});
+
+
 
 
 
