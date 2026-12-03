@@ -3594,7 +3594,9 @@
             </div>
           </div>
         </div>
-        ${narrativeHtml ? `<div class="card-narrative${narrativeCls}"${isArchivingNarrative ? ` data-progress-tone="${escapeHtml(progressTone)}"` : ''} title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>` : ''}
+        ${narrativeHtml
+          ? `<div class="card-narrative${narrativeCls}"${isArchivingNarrative ? ` data-progress-tone="${escapeHtml(progressTone)}"` : ''} title="${escapeHtml(narrativeTooltip || narrativeText)}">${narrativeHtml}</div>`
+          : '<div class="card-narrative is-empty" aria-hidden="true"></div>'}
         ${archiveErrorActionsHtml}
         <div class="meta-row card-footer">
           <span class="card-meta-left">${relTime ? `${escapeHtml(relTime)} • ` : ''}<code>#${escapeHtml(s.conversationId.slice(0, 8))}</code></span>
