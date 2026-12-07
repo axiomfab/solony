@@ -5535,9 +5535,9 @@
   }
 
   /**
-   * Renders an always-expanded Issue Bundle container row (`bundle:<slug>`) with member issue links,
-   * rollup progress, recommended AI model icon, and a `+` button to launch a single worker
-   * addressing all open issues in the bundle together.
+   * Renders a collapsible Issue Bundle container row (`bundle:<slug>`) with bundle title,
+   * slug pill, completed/total count, recommended AI model icon, and a `+` button to launch
+   * a single worker addressing all open issues in the bundle together.
    *
    * @param {object} bundleGroup
    * @param {object} [opts={}]
@@ -5615,15 +5615,6 @@
     });
     const bundleTooltip = `Issue bundle:${slug} (${openMembers.length} open) — ${memberSummaryLines.join(' • ')}`;
 
-    const memberLinksHtml = openMembers.slice(0, 6).map((m) => {
-      const id = resolveIssueIdentityUi(m);
-      return renderSessionIssueLink(id ? id.key : `#${m.number}`, {
-        repoWebUrl: opts.repoWebUrl || null,
-        issues: allMembers
-      });
-    }).join('');
-    const overflowCount = openMembers.length > 6 ? `<span class="inline-pill issue-label-pill">+${openMembers.length - 6}</span>` : '';
-
     const countMetaHtml = `<span class="roadmap-meta" title="Completed issues in bundle:${escapeHtml(slug)}">${completedCount}/${totalCount}</span>`;
     const modelIconHtml = renderRecommendedModelIcon(bundleGroup.recommendedModel || null, availableModels, {
       showDefault: true,
@@ -5656,7 +5647,6 @@
             <button type="button" class="icon-btn issue-bundle-toggle-btn" data-toggle-issue-bundle="${escapeHtml(slug)}" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="${sublistId}" aria-label="${escapeHtml(toggleAriaLabel)}" title="${escapeHtml(toggleTitle)}">${BUNDLE_LAYERS_SVG}</button>
             <span class="roadmap-title" title="${escapeHtml(bundleTooltip)}">${escapeHtml(displayTitle)}</span>
             <span class="inline-pill issue-bundle-pill" title="${escapeHtml(bundleTooltip)}">${escapeHtml(slug)}</span>
-            ${memberLinksHtml}${overflowCount}
           </div>
           <div class="roadmap-right">
             ${countMetaHtml}

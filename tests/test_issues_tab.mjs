@@ -1911,3 +1911,75 @@ test('Closed issues descending closedAt sort & 5-bucket recency grouping (#161) 
   assert.throws(() => resolveClosedIssueRecencyBucket(todayLate, Number.NaN), { name: 'TypeError', message: /CRITICAL:/ });
   assert.throws(() => groupClosedIssuesByRecency([], { nowMs: /** @type {any} */ ('bad') }), { name: 'TypeError', message: /CRITICAL:/ });
 });
+
+test('renderIssueBundleRow (#200) - omits redundant member issue tags and overflow pills from bundle headers while preserving slug pill, count, tooltip, and sublist', () => {
+  const openMembers = Array.from({ length: 8 }, (_, idx) => ({
+    number: 201 + idx,
+    title: `Bundled item ${idx + 1}`,
+    state: 'OPEN',
+    type: 'bug',
+    labels: ['bug', 'bundle:header-cleanup', 'P2']
+  }));
+
+  const html = renderIssueBundleRow(
+    {
+      bundle: 'header-cleanup',
+      title: 'Header Cleanup',
+      items: openMembers,
+      allItems: [
+        ...openMembers,
+        { number: 200, title: 'Closed member', state: 'CLOSED', type: 'bug', labels: ['bug', 'bundle:header-cleanup'] }
+      ],
+      completedCount: 1,
+      totalCount: 9
+    },
+    {
+      repoWebUrl: 'https://github.com/axiomfab/solony',
+      availableModels: DEFAULT_AGY_MODELS
+    }
+  );
+
+  const sublistIdx = html.indexOf('class="roadmap-sublist issue-bundle-sublist"');
+  assert.ok(sublistIdx > 0, 'Expected bundle sublist');
+  const headerHtml = html.slice(0, sublistIdx);
+  const sublistHtml = html.slice(sublistIdx);
+
+  // Header keeps toggle button, title, bundle slug pill, completed/total count, and launch action
+  assert.match(headerHtml, /class="roadmap-title"[^>]*>Header Cleanup<\/span>/);
+  assert.match(headerHtml, /class="inline-pill issue-bundle-pill"[^>]*>header-cleanup<\/span>/);
+  assert.match(headerHtml, /class="roadmap-meta"[^>]*>1\/9<\/span>/);
+  assert.match(headerHtml, /data-new-sess-bundle="header-cleanup"[^>]*data-bundle-issues="201,202,203,204,205,206,207,208"/);
+
+  // Header must NOT render redundant issue link pills or +N overflow tags that overlap with the count
+  assert.doesNotMatch(headerHtml, /inline-pill-link/);
+  assert.doesNotMatch(headerHtml, /issue-label-pill/);
+  assert.doesNotMatch(headerHtml, />\s*#201\s*</);
+  assert.doesNotMatch(headerHtml, />\s*\+2\s*</);
+
+  // Member rows still render inside the sublist with their issue numbers
+  assert.match(sublistHtml, /data-issue-row-number="201"/);
+  assert.match(sublistHtml, /data-issue-row-number="208"/);
+
+  // Linear issue keys also do not render as redundant pills in the bundle header
+  const linearBundleHtml = renderIssueBundleRow({
+    bundle: 'linear-bundle',
+    title: 'Linear Bundle',
+    items: [
+      { key: 'AXI-10', number: 10, title: 'Linear task A', state: 'OPEN' },
+      { key: 'AXI-11', number: 11, title: 'Linear task B', state: 'OPEN' }
+    ]
+  });
+  const linearHeader = linearBundleHtml.slice(0, linearBundleHtml.indexOf('class="roadmap-sublist issue-bundle-sublist"'));
+  assert.doesNotMatch(linearHeader, /inline-pill-link/);
+  assert.doesNotMatch(linearHeader, />\s*AXI-10\s*</);
+  assert.match(linearHeader, /data-bundle-issues="AXI-10,AXI-11"/);
+  assert.match(linearHeader, /class="roadmap-meta"[^>]*>0\/2<\/span>/);
+
+  // CSS guards .issue-bundle-row .roadmap-left from overflowing into .roadmap-right
+  const css = readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.issue-bundle-row\s+\.roadmap-left\s*\{[^}]*overflow:\s*hidden;/s);
+
+  // Failure paths remain enforced
+  assert.throws(() => renderIssueBundleRow(/** @type {any} */ (null)), { name: 'TypeError', message: /CRITICAL:/ });
+  assert.throws(() => renderIssueBundleRow({ bundle: 'header-cleanup', items: [] }), { name: 'TypeError', message: /CRITICAL:/ });
+});
