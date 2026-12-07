@@ -3916,6 +3916,10 @@ button.issue-worker-badge.is-working:hover {
   background: transparent;
 }
 
+.issue-bundle-row .roadmap-left {
+  overflow: hidden;
+}
+
 .issue-bundle-row:hover {
   background: var(--sol-bg-row-hover);
 }
