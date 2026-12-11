@@ -1,6 +1,8 @@
-# Solony (`v0.2.0`)
+# Solony (`v1.0.0`)
 
 **Solony** is a local-first, worktree-safe Program, Workspace, and Fluid Project management plugin and sidecar for Antigravity (`agy`).
+
+![Solony Sidecar Demo](docs/assets/solony-demo.gif)
 
 ## Architecture Highlights
 - **Artifact Plane vs. Process Plane**: Separates enduring **Workspaces** (`.solony/workspace.json`) from bounded **Atomic Projects** (`ATOMIC`).
