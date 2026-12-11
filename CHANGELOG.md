@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/axiomfab/solony/compare/solony-v1.0.0...solony-v1.0.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* rename Portfolio HQ and Program Portfolio UI strings to Multi-Workspace Overview ([#201](https://github.com/axiomfab/solony/issues/201)) ([959831d](https://github.com/axiomfab/solony/commit/959831df447a327d9adf8d4bf618c2cdca862dd6))
+
 ## [1.0.0](https://github.com/axiomfab/solony/compare/solony-v0.2.0...solony-v1.0.0) (2026-12-11)
 
 
