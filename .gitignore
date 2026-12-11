@@ -1,5 +1,19 @@
 node_modules/
-.solony/sessions/
 *.log
 .DS_Store
 Thumbs.db
+
+# Solony runtime state (machine-local, never commit)
+.solony/sessions/
+.solony/worktrees/
+.solony/issues.json
+.solony/board-order.json
+
+# Secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+id_rsa*
+credentials.json
