@@ -23,9 +23,23 @@
 - **GitHub Issues**: [GitHub CLI (`gh`)](https://cli.github.com/) authenticated via `gh auth login`
 - **Linear** *(optional)*: A Linear personal API key, configured inside Solony under **Settings → Integrations**
 
-### Install as a Global Plugin
+### Quick Install (Ask Antigravity)
 
-Clone Solony into Antigravity's global plugins directory (`~/.gemini/config/plugins/solony`) and install its UI dependency:
+Paste this prompt into any Antigravity chat:
+
+```text
+Install the Solony plugin from https://github.com/axiomfab/solony into my global Antigravity plugins directory (~/.gemini/config/plugins/solony), run npm ci inside it, and give me the link to enable it.
+```
+
+Then:
+1. Click the **Solony** link Antigravity provides (or open **Customizations → Plugins**) and enable **Solony**.
+2. Open the **Solony** sidecar panel from the top-right sidecar bar.
+3. Click **Initialize Workspace** in any Git repository (or add repositories to **Multi-Workspace Overview**).
+
+To update later, ask Antigravity: *"Update my installed Solony plugin in `~/.gemini/config/plugins/solony` (`git pull` and `npm ci`)."*
+
+<details>
+<summary>Manual CLI install & update</summary>
 
 **macOS / Linux:**
 ```bash
@@ -39,16 +53,13 @@ git clone https://github.com/axiomfab/solony.git "$HOME\.gemini\config\plugins\s
 cd "$HOME\.gemini\config\plugins\solony"; npm ci
 ```
 
-Then in Antigravity:
-1. Open **Customizations → Plugins** and ensure **Solony** is enabled.
-2. Open the **Solony** sidecar panel from the top-right sidecar bar.
-3. Click **Initialize Workspace** in any Git repository (or add repositories to **Multi-Workspace Overview**).
-
-### Updating
+**Update:**
 ```bash
 git -C ~/.gemini/config/plugins/solony pull
 npm --prefix ~/.gemini/config/plugins/solony ci
 ```
+
+</details>
 
 ## Architecture Highlights
 - **Artifact Plane vs. Process Plane**: Separates enduring **Workspaces** (`.solony/workspace.json`) from bounded **Atomic Projects** (`ATOMIC`).
