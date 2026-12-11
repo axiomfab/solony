@@ -1,7 +1,7 @@
 {
   "name": "solony",
   "displayName": "Solony",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Local-first, worktree-safe Program, Workspace, and Fluid Project management sidecar and lifecycle tracker for Antigravity.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
