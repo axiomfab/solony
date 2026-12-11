@@ -6317,7 +6317,7 @@
       <div class="overflow-menu-wrap${isWsOverflowOpen ? ' is-open' : ''}" data-overflow-wrap="ws:${escapeHtml(wsId)}">
         <button type="button" class="icon-btn overflow-btn${isWsOverflowOpen ? ' active' : ''}" data-overflow-toggle="ws:${escapeHtml(wsId)}" aria-label="Workspace actions"${isWsOverflowOpen ? '' : ' title="Workspace actions"'}>⋯</button>
         <div class="overflow-menu-dropdown${isWsOverflowOpen ? '' : ' hidden'}" data-overflow-menu="ws:${escapeHtml(wsId)}" role="menu">
-          <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-program-remove-ws="${escapeHtml(wsId)}"><span>Remove workspace from Program HQ</span></button>
+          <button type="button" class="overflow-menu-item is-danger" role="menuitem" data-program-remove-ws="${escapeHtml(wsId)}"><span>Remove workspace from Multi-Workspace Overview</span></button>
         </div>
       </div>
     `;
@@ -6447,7 +6447,7 @@
       : 'No workspaces enrolled';
 
     return `
-      <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Program HQ Portfolio">
+      <div id="program-portfolio-panel" class="tab-panel" role="region" aria-label="Multi-Workspace Overview">
         <div id="program-workspaces-list" class="program-workspaces-list" data-empty-hint="${escapeHtml(emptyHint)}">${sectionsHtml}</div>
       </div>
     `;

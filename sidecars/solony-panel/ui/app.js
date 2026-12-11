@@ -1088,7 +1088,7 @@
         const c = Array.isArray(w.board.atomicProjects) ? w.board.atomicProjects.length : 0;
         return c === 0;
       }).length;
-      if (headerTitle) headerTitle.textContent = 'Program Portfolio';
+      if (headerTitle) headerTitle.textContent = 'Multi-Workspace Overview';
 
       if (topActions) {
         topActions.innerHTML = `
@@ -1187,7 +1187,7 @@
           <div class="meta-row">Root: ${escapeHtml(currentState.canonicalRoot)}</div>
           <div style="display:flex;gap:8px;margin-top:8px">
             <button type="button" class="btn btn-primary" id="btn-init-ws">Activate Workspace</button>
-            <button type="button" class="btn" id="btn-init-prog">Initialize Program HQ</button>
+            <button type="button" class="btn" id="btn-init-prog">Initialize Multi-Workspace Overview</button>
           </div>
         </div>
       `;
@@ -1196,7 +1196,7 @@
         render();
       };
       document.getElementById('btn-init-prog').onclick = async () => {
-        currentState = await apiCall('/api/init-program', 'POST', { name: `${currentState.suggestedName} Portfolio`, objective: 'Cross-workspace program portfolio' });
+        currentState = await apiCall('/api/init-program', 'POST', { name: `${currentState.suggestedName} Overview`, objective: 'Multi-workspace overview' });
         render();
       };
       return;

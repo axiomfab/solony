@@ -245,7 +245,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       phase: 'workspaces',
       step: 2,
       totalSteps,
-      label: wsCount > 0 ? `Loading Program Portfolio (${wsCount} workspaces)…` : 'Loading Program Portfolio…'
+      label: wsCount > 0 ? `Loading Multi-Workspace Overview (${wsCount} workspaces)…` : 'Loading Multi-Workspace Overview…'
     });
     resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
     await yieldEventLoop();
@@ -259,7 +259,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
           phase: stage.phase || 'workspaces',
           step: Math.min(totalSteps - 1, 1 + wsIdx),
           totalSteps,
-          label: stage.label || 'Loading portfolio workspaces…',
+          label: stage.label || 'Loading workspaces…',
           detail: stage.detail || '',
           workspaceIndex: stage.workspaceIndex,
           workspaceTotal: stage.workspaceTotal,
@@ -281,7 +281,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       issues: Boolean(portfolio.hydrationDetails?.issues),
       models: Boolean(modelCatalog.hydrating)
     };
-    loadingTracker.complete(wsPath, { label: 'Program Portfolio ready', totalSteps });
+    loadingTracker.complete(wsPath, { label: 'Multi-Workspace Overview ready', totalSteps });
     return {
       ...portfolio,
       availableModels: modelCatalog.models,
