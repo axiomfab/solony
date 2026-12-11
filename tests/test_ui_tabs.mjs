@@ -1277,7 +1277,8 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /Portfolio UI Polish/);
   assert.match(panelHtml, /data-session-id="sess-r1-worker"/);
   assert.match(panelHtml, /data-overflow-toggle="ws:solony-core"/);
-  assert.match(panelHtml, /data-program-remove-ws="solony-core"[^>]*><span>Remove workspace from Program HQ<\/span>/);
+  assert.match(panelHtml, /aria-label="Multi-Workspace Overview"/);
+  assert.match(panelHtml, /data-program-remove-ws="solony-core"[^>]*><span>Remove workspace from Multi-Workspace Overview<\/span>/);
   assert.match(panelHtml, /class="program-ws-section is-idle is-collapsed"[^>]*data-program-ws-section="idle-repo"/);
   assert.doesNotMatch(panelHtml, /✓ 1\/1 milestones/);
   assert.match(panelHtml, /class="program-ws-count is-idle" data-program-ws-counts="idle-repo" title="No active workers">Idle<\/span>/);
@@ -8936,6 +8937,24 @@ test('UI (#199) Expanded Worker Cards Fixed Uniform Height: CSS & rendering regr
     progress: { percent: 100, reason: 'Done.' }
   }, false, { minimizedCardIds: new Set(['conv-199-min']) });
   assert.match(minimizedHtml, /class="project-card session-card[^"]*is-minimized/);
+});
+
+test('UI (#201) Multi-Workspace Overview terminology replaces Portfolio HQ and Program Portfolio in UI strings', () => {
+  const appJs = fs.readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  const serverMjs = fs.readFileSync(new URL('../sidecars/solony-panel/server.mjs', import.meta.url), 'utf8');
+  const cardsJs = fs.readFileSync(new URL('../sidecars/solony-panel/ui/cards.js', import.meta.url), 'utf8');
+
+  assert.match(appJs, /headerTitle\.textContent\s*=\s*'Multi-Workspace Overview'/);
+  assert.match(appJs, /id="btn-init-prog">Initialize Multi-Workspace Overview<\/button>/);
+  assert.doesNotMatch(appJs, /'Program Portfolio'|Initialize Program HQ/);
+
+  assert.match(serverMjs, /Loading Multi-Workspace Overview/);
+  assert.match(serverMjs, /label:\s*'Multi-Workspace Overview ready'/);
+  assert.doesNotMatch(serverMjs, /Loading Program Portfolio|Program Portfolio ready/);
+
+  assert.match(cardsJs, /aria-label="Multi-Workspace Overview"/);
+  assert.match(cardsJs, /<span>Remove workspace from Multi-Workspace Overview<\/span>/);
+  assert.doesNotMatch(cardsJs, /aria-label="Program HQ Portfolio"|Remove workspace from Program HQ/);
 });
 
 
