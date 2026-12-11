@@ -487,7 +487,7 @@ test('buildConflictResolutionPrompt - Happy Path: builds actionable merge resolu
   const prompt = buildConflictResolutionPrompt(
     {
       conversationId: 'conv-r1-15',
-      worktreePath: 'C:/Users/lukas/Desktop/solony/.solony/worktrees/r1-portfolio',
+      worktreePath: 'C:/Users/dev/Desktop/solony/.solony/worktrees/r1-portfolio',
       git: { branch: 'feat/r1-implement-portfolio-prototy' }
     },
     '{"error":"CRITICAL: Merge of \'feat/r1-implement-portfolio-prototy\' into \'main\' failed and was aborted: CONFLICT (content): Merge conflict in sidecars/solony-panel/ui/app.js"}'

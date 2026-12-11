@@ -342,7 +342,7 @@ export const linearTrackerProvider = Object.freeze({
   },
 
   /**
-   * Returns Linear setup/auth readiness and workspace subtitle (`Linear · AXI / mdo-paper` or `Linear · Unbound`).
+   * Returns Linear setup/auth readiness and workspace subtitle (`Linear · ENG / solony` or `Linear · Unbound`).
    */
   getStatus(canonicalRoot, opts = {}) {
     const root = assertValidRoot(canonicalRoot);

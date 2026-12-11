@@ -348,7 +348,7 @@ test('Shared IssueTrackerProvider Contract Compliance Suite: GitHub, Linear & mo
   registerIssueTracker('buganizer', buganizer);
 
   const ghDir = makeTempWorkspace({ issueTracker: 'github' });
-  const linDir = makeTempWorkspace({ issueTracker: 'linear', linear: { team: 'AXI', project: 'mdo-paper' } });
+  const linDir = makeTempWorkspace({ issueTracker: 'linear', linear: { team: 'AXI', project: 'example-project' } });
   const bugDir = makeTempWorkspace({ issueTracker: 'github' });
   // Persist custom tracker id directly in workspace.json for pluggable 3rd-party test
   const bugWsPath = join(bugDir, '.solony', 'workspace.json');
@@ -384,9 +384,9 @@ test('Shared IssueTrackerProvider Contract Compliance Suite: GitHub, Linear & mo
     clearLinearIssuesCache(linDir);
     writeCachedLinearIssues(linDir, {
       schemaVersion: 1,
-      bindingKey: 'axi::mdo-paper',
+      bindingKey: 'axi::example-project',
       scope: 'project',
-      project: { id: 'proj-1', name: 'mdo-paper' },
+      project: { id: 'proj-1', name: 'example-project' },
       team: { id: 'team-1', key: 'AXI', name: 'Axiom' },
       milestones: [{ id: 'lin-ms-1', name: 'M1 Launch', sortOrder: 1 }],
       workflowStates: [{ id: 'st-1', name: 'Todo', type: 'unstarted' }],

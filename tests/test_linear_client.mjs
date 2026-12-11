@@ -247,7 +247,7 @@ test('fetchLinearCatalog (#172) - Happy Path: queries teams & projects, caches b
 });
 
 test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invalid 401) & Failure Paths', async () => {
-  const sampleKey = 'lin_api_test_secret_nuSj';
+  const sampleKey = 'lin_api_test_secret_7890';
 
   // Happy Path 1: Read + Write access (Entity not found / INPUT_ERROR on nil UUID write probe)
   let callIndex = 0;
@@ -288,7 +288,7 @@ test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invali
     viewerEmail: 'martin@axiomfab.io',
     organizationName: 'Axiomfab',
     organizationUrlKey: 'axiomfab',
-    maskedKey: 'lin_api_••••nuSj',
+    maskedKey: 'lin_api_••••7890',
     errorCode: null,
     error: null
   });
@@ -401,7 +401,7 @@ test('fetchLinearCatalog (#172) - Failure Paths 1 & 2: invalid options/missing k
 });
 
 test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invalid 401) & Failure Paths', async () => {
-  const sampleKey = 'lin_api_test_secret_nuSj';
+  const sampleKey = 'lin_api_test_secret_7890';
 
   // Happy Path 1: Read + Write access (Entity not found / INPUT_ERROR on nil UUID write probe)
   let callIndex = 0;
@@ -442,7 +442,7 @@ test('verifyLinearApiKeyAsync (#193) - Happy Path (Read+Write, Read-only, Invali
     viewerEmail: 'martin@axiomfab.io',
     organizationName: 'Axiomfab',
     organizationUrlKey: 'axiomfab',
-    maskedKey: 'lin_api_••••nuSj',
+    maskedKey: 'lin_api_••••7890',
     errorCode: null,
     error: null
   });

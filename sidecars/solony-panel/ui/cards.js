@@ -1790,7 +1790,7 @@
   }
 
   /**
-   * Shortens and normalizes local filesystem paths (`~/Desktop/solony` or `.../Projects/thetunemachine_agy`)
+   * Shortens and normalizes local filesystem paths (`~/Desktop/solony` or `.../Projects/example_app`)
    * while returning the full normalized canonical path for tooltips.
    * @param {string} rawPath
    * @param {{ maxSegments?: number }} [options={}]

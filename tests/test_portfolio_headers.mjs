@@ -57,11 +57,11 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: renders quiet unbo
   const activeHtml = renderProgramWorkspaceSection({
     workspaceId: 'ws-music',
     name: 'Music Studio',
-    path: 'C:/Users/lukas/Documents/Projects/music-studio',
+    path: 'C:/Users/dev/Documents/Projects/music-studio',
     priority: 'P0',
     reachable: true,
     board: {
-      canonicalRoot: 'C:/Users/lukas/Documents/Projects/music-studio',
+      canonicalRoot: 'C:/Users/dev/Documents/Projects/music-studio',
       workspace: {
         workspaceId: 'ws-music',
         name: 'Music Studio',
@@ -100,7 +100,7 @@ test('renderProgramWorkspaceSection (R14 / #38) - Happy Path: renders quiet unbo
     headerSlice,
     /<span class="program-ws-count" data-program-ws-counts="ws-music" title="2 active workers">2 workers<\/span>/
   );
-  assert.match(headerSlice, /class="program-ws-path" title="C:\/Users\/lukas\/Documents\/Projects\/music-studio"><code>\.\.\.\/Projects\/music-studio<\/code>/);
+  assert.match(headerSlice, /class="program-ws-path" title="C:\/Users\/dev\/Documents\/Projects\/music-studio"><code>\.\.\.\/Projects\/music-studio<\/code>/);
 
   // Child cards inside the grid still receive workspace issue metadata
   const gridSlice = activeHtml.slice(headerEnd);

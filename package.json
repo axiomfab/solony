@@ -2,6 +2,7 @@
   "name": "solony",
   "version": "0.2.0",
   "type": "module",
+  "license": "MIT",
   "description": "Solony v0.2 - Decentralized Program, Workspace & Fluid Project Management for Antigravity",
   "scripts": {
     "test": "node --test tests/*.mjs"

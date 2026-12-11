@@ -902,7 +902,7 @@ test('R16 (#42) stripLauncherMetadataTags & cleanPromptText - Happy Path: strips
   const rawLaunchedPrompt = [
     'Start an Atomic Project addressing Roadmap Milestone [R16] Strip Launcher Metadata Brackets from Worker Card Narratives.',
     '[Execution Model Preference: gemini-4-carbon-medium]',
-    '[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/r16-strip-launcher-metadata-brackets on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]'
+    '[Worktree Isolation: C:/Users/dev/Desktop/solony/.solony/worktrees/r16-strip-launcher-metadata-brackets on branch feat/r16 — commit your changes to feat/r16; leave merging into main to the user via the Solony UI]'
   ].join('\n');
 
   assert.equal(

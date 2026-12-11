@@ -67,11 +67,11 @@ test('resolveAntigravityStoragePath - Failure Path 1 & 2: invalid options, stora
 });
 
 test('parseWorkspaceUriToPath - Happy Path: parses file:// URIs, .code-workspace files, and ignores non-file URIs', () => {
-  const encodedWin = parseWorkspaceUriToPath('file:///c%3A/Users/lukas/Projects/ai_radio');
-  assert.equal(encodedWin.toLowerCase(), 'c:/users/lukas/projects/ai_radio');
+  const encodedWin = parseWorkspaceUriToPath('file:///c%3A/Users/dev/Projects/sample_app');
+  assert.equal(encodedWin.toLowerCase(), 'c:/users/dev/projects/sample_app');
 
-  const wsFile = parseWorkspaceUriToPath('file:///c%3A/Users/lukas/Projects/ai_radio/ai_radio.code-workspace');
-  assert.equal(wsFile.toLowerCase(), 'c:/users/lukas/projects/ai_radio');
+  const wsFile = parseWorkspaceUriToPath('file:///c%3A/Users/dev/Projects/sample_app/sample_app.code-workspace');
+  assert.equal(wsFile.toLowerCase(), 'c:/users/dev/projects/sample_app');
 
   assert.equal(parseWorkspaceUriToPath('vscode-remote://ssh-remote+host/home/user/app'), null);
   assert.equal(parseWorkspaceUriToPath('file://[invalid-uri'), null);
@@ -111,9 +111,9 @@ test('extractStorageWorkspaceUris & isExcludedDiscoveryPath - Happy Path & Failu
   });
   assert.equal(uris.length, 9);
   assert.equal(isExcludedDiscoveryPath('C:/repo/.solony/worktrees/issue-123'), true);
-  assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/.gemini/antigravity/worktrees/wt-1'), true);
-  assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/.gemini/antigravity/playground/nomad-newton'), true);
-  assert.equal(isExcludedDiscoveryPath('C:/Users/lukas/Projects/ai_radio'), false);
+  assert.equal(isExcludedDiscoveryPath('C:/Users/dev/.gemini/antigravity/worktrees/wt-1'), true);
+  assert.equal(isExcludedDiscoveryPath('C:/Users/dev/.gemini/antigravity/playground/nomad-newton'), true);
+  assert.equal(isExcludedDiscoveryPath('C:/Users/dev/Projects/sample_app'), false);
 
   assert.throws(() => extractStorageWorkspaceUris(null), {
     name: 'TypeError',
@@ -144,12 +144,12 @@ test('isLinkedGitWorktree - Happy Path & Failure Paths: detects .git worktree fi
 
     fs.writeFileSync(
       path.join(bareWt, '.git'),
-      'gitdir: C:/Users/lukas/Projects/thetunemachine_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
+      'gitdir: C:/Users/dev/Projects/example_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
       'utf8'
     );
     fs.writeFileSync(
       path.join(stdWt, '.git'),
-      'gitdir: C:\\Users\\lukas\\Projects\\repo\\.git\\worktrees\\feat-1\r\n',
+      'gitdir: C:\\Users\\dev\\Projects\\repo\\.git\\worktrees\\feat-1\r\n',
       'utf8'
     );
     fs.writeFileSync(path.join(submoduleDir, '.git'), 'gitdir: ../../.git/modules/sub\n', 'utf8');
@@ -184,7 +184,7 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers only initialized non
     const solonyCodeWsDir = path.join(tmpDir, 'gamma-codews');
     const solonyMalformedGitWs = path.join(tmpDir, 'delta-malformed-git');
     const plainWs = path.join(tmpDir, 'beta-plain');
-    const bareLinkedWt = path.join(tmpDir, 'thetunemachine_pipeline', 'issue-43-publish-pipeline');
+    const bareLinkedWt = path.join(tmpDir, 'example_pipeline', 'issue-43-publish-pipeline');
     const stdLinkedWt = path.join(tmpDir, 'other-repo-wt');
     const worktreeWs = path.join(tmpDir, 'some-repo', '.solony', 'worktrees', 'issue-99');
     const agyWorktreeWs = path.join(tmpDir, '.gemini', 'antigravity', 'worktrees', 'agy-wt');
@@ -218,12 +218,12 @@ test('discoverAntigravityWorkspaces - Happy Path: discovers only initialized non
 
     fs.writeFileSync(
       path.join(bareLinkedWt, '.git'),
-      'gitdir: C:/Users/lukas/Projects/thetunemachine_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
+      'gitdir: C:/Users/dev/Projects/example_pipeline/.bare/worktrees/issue-43-publish-pipeline\n',
       'utf8'
     );
     fs.writeFileSync(
       path.join(stdLinkedWt, '.git'),
-      'gitdir: C:/Users/lukas/Projects/other/.git/worktrees/feat-x\n',
+      'gitdir: C:/Users/dev/Projects/other/.git/worktrees/feat-x\n',
       'utf8'
     );
     fs.writeFileSync(path.join(solonyMalformedGitWs, '.git'), 'not-a-valid-gitdir', 'utf8');

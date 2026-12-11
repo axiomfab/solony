@@ -68,13 +68,13 @@ Solony is an Antigravity (`agy`) plugin consisting of five layers running an **I
 ## 3. Syncing to the Installed Global Plugin (MANDATORY)
 
 Antigravity serves the live Solony sidecar and hooks from the **installed global plugin directory**:
-`C:\Users\lukas\.gemini\config\plugins\solony` (or `~/.gemini/config/plugins/solony`).
+`~/.gemini/config/plugins/solony` (e.g. `Join-Path $HOME ".gemini\config\plugins\solony"` on Windows).
 
-Whenever you finish and merge changes into `main` in `c:\Users\lukas\Desktop\solony`, you **MUST** sync `src/`, `hooks/`, `sidecars/`, and `skills/` to the installed plugin directory so the live UI reflects your changes immediately:
+Whenever you finish and merge changes into `main`, you **MUST** sync `src/`, `hooks/`, `sidecars/`, and `skills/` to the installed plugin directory so the live UI reflects your changes immediately:
 
 ```powershell
-$repo = "c:\Users\lukas\Desktop\solony"
-$plugin = "C:\Users\lukas\.gemini\config\plugins\solony"
+$repo = (Get-Location).Path
+$plugin = Join-Path $HOME ".gemini\config\plugins\solony"
 foreach ($d in @("src", "hooks", "sidecars", "skills")) {
   Get-ChildItem -Path (Join-Path $repo $d) -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($repo.Length + 1)

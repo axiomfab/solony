@@ -1171,13 +1171,13 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.equal(formatWorkspaceWorkerBadge(3), '3 workers');
   assert.equal(formatWorkspaceWorkerBadge(2), '2 workers');
 
-  assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Desktop\\solony'), {
+  assert.deepEqual(formatDisplayPath('C:\\Users\\dev\\Desktop\\solony'), {
     display: '~/Desktop/solony',
-    full: 'C:/Users/lukas/Desktop/solony'
+    full: 'C:/Users/dev/Desktop/solony'
   });
-  assert.deepEqual(formatDisplayPath('C:\\Users\\lukas\\Documents\\Projects\\thetunemachine_agy'), {
-    display: '.../Projects/thetunemachine_agy',
-    full: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy'
+  assert.deepEqual(formatDisplayPath('C:\\Users\\dev\\Documents\\Projects\\example_app'), {
+    display: '.../Projects/example_app',
+    full: 'C:/Users/dev/Documents/Projects/example_app'
   });
 
   const now = Date.now();
@@ -1197,11 +1197,11 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
       {
         workspaceId: 'solony-core',
         name: 'Solony Core',
-        path: 'C:\\Users\\lukas\\Desktop\\solony',
+        path: 'C:\\Users\\dev\\Desktop\\solony',
         priority: 'P0',
         reachable: true,
         board: {
-          canonicalRoot: 'C:/Users/lukas/Desktop/solony',
+          canonicalRoot: 'C:/Users/dev/Desktop/solony',
           workspace: {
             workspaceId: 'solony-core',
             name: 'Solony Core',
@@ -1236,11 +1236,11 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
       {
         workspaceId: 'idle-repo',
         name: 'Idle Repo',
-        path: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy',
+        path: 'C:/Users/dev/Documents/Projects/example_app',
         priority: 'P1',
         reachable: true,
         board: {
-          canonicalRoot: 'C:/Users/lukas/Documents/Projects/thetunemachine_agy',
+          canonicalRoot: 'C:/Users/dev/Documents/Projects/example_app',
           workspace: {
             workspaceId: 'idle-repo',
             name: 'Idle Repo',
@@ -1269,7 +1269,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /data-program-ws-drag-handle="missing-repo"/);
   assert.match(panelHtml, /Solony Core/);
   assert.doesNotMatch(panelHtml, /<span class="badge">P[012]<\/span>/);
-  assert.match(panelHtml, /title="C:\/Users\/lukas\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
+  assert.match(panelHtml, /title="C:\/Users\/dev\/Desktop\/solony"><code>~\/Desktop\/solony<\/code>/);
   assert.match(panelHtml, /class="program-ws-count" data-program-ws-counts="solony-core" title="2 active workers">2 workers<\/span>/);
   assert.doesNotMatch(panelHtml, /data-program-ws-milestone/);
   assert.doesNotMatch(panelHtml, /\b\d+\s+atomic\b/i);
@@ -1281,7 +1281,7 @@ test('Program HQ Portfolio Ergonomics (R1 / #15 & R2 / #17) - Happy Path: render
   assert.match(panelHtml, /class="program-ws-section is-idle is-collapsed"[^>]*data-program-ws-section="idle-repo"/);
   assert.doesNotMatch(panelHtml, /✓ 1\/1 milestones/);
   assert.match(panelHtml, /class="program-ws-count is-idle" data-program-ws-counts="idle-repo" title="No active workers">Idle<\/span>/);
-  assert.match(panelHtml, /title="C:\/Users\/lukas\/Documents\/Projects\/thetunemachine_agy"><code>\.\.\.\/Projects\/thetunemachine_agy<\/code>/);
+  assert.match(panelHtml, /title="C:\/Users\/dev\/Documents\/Projects\/example_app"><code>\.\.\.\/Projects\/example_app<\/code>/);
   assert.doesNotMatch(panelHtml, /No active workers in/);
   assert.match(panelHtml, /data-program-ws-section="missing-repo"/);
   assert.match(panelHtml, /⚠️ Unreachable/);
@@ -2581,7 +2581,7 @@ test('Streamlined Narrative Prompt & Verbosity Reduction (#27 / R5) - Happy Path
     title: '[#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction',
     lastPrompt: `Start an Atomic Project addressing GitHub Issue [#27] Explore Workspace & Workers Board UI Ergonomics & Verbosity Reduction.
 [Execution Model Preference: gemini-3.8-flash-medium]
-[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/issue-27-explore-workspace-workers-b on branch feat/issue-27-explore-workspace-workers-b — commit your changes to feat/issue-27-explore-workspace-workers-b; leave merging into main to the user via the Solony UI]`
+[Worktree Isolation: C:/Users/dev/Desktop/solony/.solony/worktrees/issue-27-explore-workspace-workers-b on branch feat/issue-27-explore-workspace-workers-b — commit your changes to feat/issue-27-explore-workspace-workers-b; leave merging into main to the user via the Solony UI]`
   };
 
   // Redundant launcher prompt matching title must be suppressed to empty string
@@ -3856,7 +3856,7 @@ test('R16 (#42) Strip Launcher Metadata Brackets from Worker Card Narratives - H
     lastEvent: 'Launched',
     lastPrompt: `/plan Start an Atomic Project addressing GitHub Issue [#42] Strip Launcher Metadata Brackets from Worker Card Narratives.
 [Execution Model Preference: gemini-4-carbon-medium]
-[Worktree Isolation: C:/Users/lukas/Desktop/solony/.solony/worktrees/issue-42 on branch feat/issue-42 — commit your changes to feat/issue-42; leave merging into main to the user via the Solony UI]
+[Worktree Isolation: C:/Users/dev/Desktop/solony/.solony/worktrees/issue-42 on branch feat/issue-42 — commit your changes to feat/issue-42; leave merging into main to the user via the Solony UI]
 
 Additional Instructions:
 Audit both cleanPromptText and resolveSessionNarrative against mid-tag truncation.`
@@ -8565,11 +8565,11 @@ test('Linear API Key 2-State UX (#193) - Happy Path & Failure Paths', async () =
   const state1Html = buildLinearCredentialsSectionHtml({
     hasLinearApiKey: true,
     source: 'config',
-    maskedKey: 'lin_api_••••nuSj',
+    maskedKey: 'lin_api_••••7890',
     verification: { organizationName: 'Axiomfab', viewerName: 'Martin Luka', canRead: true, canWrite: true }
   });
   assert.match(state1Html, /class="linear-cred-dot"/);
-  assert.match(state1Html, /<code class="linear-cred-masked">lin_api_••••nuSj<\/code>/);
+  assert.match(state1Html, /<code class="linear-cred-masked">lin_api_••••7890<\/code>/);
   assert.match(state1Html, /Axiomfab \(Martin Luka\)/);
   assert.match(state1Html, /id="btn-ws-linear-key-test"/);
   assert.match(state1Html, /id="btn-ws-linear-key-reset"/);
@@ -8577,7 +8577,7 @@ test('Linear API Key 2-State UX (#193) - Happy Path & Failure Paths', async () =
   assert.doesNotMatch(state1Html, /type="checkbox"/);
 
   const state2ReplaceHtml = buildLinearCredentialsSectionHtml(
-    { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••nuSj' },
+    { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••7890' },
     { mode: 'input', feedback: { tone: 'error', text: '✕ Invalid or revoked Linear API key (HTTP 401)' } }
   );
   assert.match(state2ReplaceHtml, /id="inp-ws-linear-api-key"[^>]*type="password"/);
@@ -8644,7 +8644,7 @@ test('Linear API Key 2-State UX (#193) - Happy Path & Failure Paths', async () =
   promptWorkspaceSettings({
     doc: mockDoc,
     workspace: { name: 'Solony', description: 'Board' },
-    linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••nuSj' },
+    linearCredentials: { hasLinearApiKey: true, source: 'config', maskedKey: 'lin_api_••••7890' },
     loadLinearCatalog: async (opts) => {
       if (opts && opts.forceRefresh) catalogReloaded = true;
       return { configured: true, teams: [{ id: 't1', key: 'ENG', name: 'Engineering' }], projects: [] };

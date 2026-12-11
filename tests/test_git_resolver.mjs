@@ -31,9 +31,9 @@ import {
 import { clearSessionGitStateCache } from '../src/core/portfolio-aggregator.mjs';
 
 test('normalizePath - Happy Path: normalizes Windows and POSIX paths', () => {
-  assert.equal(normalizePath('C:\\Users\\lukas\\Desktop\\solony'), 'C:/Users/lukas/Desktop/solony');
-  assert.equal(normalizePath('C:\\Users\\lukas\\Desktop\\..\\solony\\'), 'C:/Users/lukas/solony');
-  assert.equal(normalizePath('C:/Users/lukas/Desktop/solony/'), 'C:/Users/lukas/Desktop/solony');
+  assert.equal(normalizePath('C:\\Users\\dev\\Desktop\\solony'), 'C:/Users/dev/Desktop/solony');
+  assert.equal(normalizePath('C:\\Users\\dev\\Desktop\\..\\solony\\'), 'C:/Users/dev/solony');
+  assert.equal(normalizePath('C:/Users/dev/Desktop/solony/'), 'C:/Users/dev/Desktop/solony');
   if (process.platform !== 'win32') {
     assert.equal(normalizePath('/home/runner/work/solony/'), '/home/runner/work/solony');
   }
