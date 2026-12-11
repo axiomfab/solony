@@ -4,6 +4,51 @@
 
 ![Solony Sidecar Demo](docs/assets/solony-demo.gif)
 
+## Features
+- **Native GitHub Issues & Milestones**: Sync open/closed GitHub issues, sub-issues, milestones, priorities (`P0`–`P4`), execution waves (`wave:*`), and bundles (`bundle:*`) directly in the sidecar.
+- **Native Linear Issues & Milestones**: Switch any workspace to Linear in **Settings → Integrations** (with a locally stored plugin-wide API key) to work with native team issues, priorities, and project milestones.
+- **Inline AI Model Selection**: Click any issue's model sparkle to assign a model (`model:*`) inline — preselected automatically when launching a worker.
+- **Bundled Issue Launches & Isolated Git Worktrees**: Launch a single worker for an issue or an entire `bundle:*` group inside an isolated `.solony/worktrees/<slug>` checkout so parallel sessions never conflict.
+- **Parallel Workers Board & Live Progress**: Monitor concurrent workers with real-time progress bars, status summaries, waiting-for-user alerts, and live Git branch/dirty/ahead indicators.
+- **One-Click Archive & Git Wrap-Up**: Commit worktree changes, merge into the base branch, prune the worktree, push to origin, and close all linked GitHub or Linear issues in one step.
+- **Multi-Workspace Portfolio HQ**: Oversee active workers and idle repositories across all your local GitHub and Linear workspaces from a single sidecar view.
+- **Built-in MCP Server & Lifecycle Hooks**: Provides `solony_*` MCP tools for agent-driven issue triage and progress reporting alongside automatic session lifecycle hooks.
+
+## Installing in Antigravity (`agy`)
+
+### Prerequisites
+- [Antigravity (`agy`)](https://antigravity.google/)
+- Node.js 18+ and Git
+- **GitHub Issues**: [GitHub CLI (`gh`)](https://cli.github.com/) authenticated via `gh auth login`
+- **Linear** *(optional)*: A Linear personal API key, configured inside Solony under **Settings → Integrations**
+
+### Install as a Global Plugin
+
+Clone Solony into Antigravity's global plugins directory (`~/.gemini/config/plugins/solony`) and install its UI dependency:
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/axiomfab/solony.git ~/.gemini/config/plugins/solony
+cd ~/.gemini/config/plugins/solony && npm ci
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/axiomfab/solony.git "$HOME\.gemini\config\plugins\solony"
+cd "$HOME\.gemini\config\plugins\solony"; npm ci
+```
+
+Then in Antigravity:
+1. Open **Customizations → Plugins** and ensure **Solony** is enabled.
+2. Open the **Solony** sidecar panel from the top-right sidecar bar.
+3. Click **Initialize Workspace** in any Git repository (or add repositories to **Program Portfolio**).
+
+### Updating
+```bash
+git -C ~/.gemini/config/plugins/solony pull
+npm --prefix ~/.gemini/config/plugins/solony ci
+```
+
 ## Architecture Highlights
 - **Artifact Plane vs. Process Plane**: Separates enduring **Workspaces** (`.solony/workspace.json`) from bounded **Atomic Projects** (`ATOMIC`).
 - **2-Tier Fluid Granularity**:
