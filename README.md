@@ -5,10 +5,11 @@
 ![Solony Sidecar Demo](docs/assets/solony-demo.gif)
 
 ## Features
-- **Native GitHub Issues & Milestones**: Sync open/closed GitHub issues, sub-issues, milestones, priorities (`P0`–`P4`), execution waves (`wave:*`), and bundles (`bundle:*`) directly in the sidecar.
-- **Native Linear Issues & Milestones**: Switch any workspace to Linear in **Settings → Integrations** (with a locally stored plugin-wide API key) to work with native team issues, priorities, and project milestones.
+- **Native GitHub Issues & Milestones**: Sync open/closed GitHub issues, sub-issues, milestones, and priorities (`P0`–`P3`) directly in the sidecar.
+- **Native Linear Issues & Milestones**: Switch any workspace to Linear in **Settings → Integrations** (with a locally stored plugin-wide API key) to work with native team issues, priorities (`P0`–`P3`), and project milestones.
+- **Execution Waves (`wave:*`) & Issue Bundles (`bundle:*`)**: Sequence conflict-free parallel work into ordered execution waves (`wave:1`, `wave:2`, …) and group closely related issues into named bundles (`bundle:<slug>`) so they can be launched and completed together by a single worker.
 - **Inline AI Model Selection**: Click any issue's model sparkle to assign a model (`model:*`) inline — preselected automatically when launching a worker.
-- **Bundled Issue Launches & Isolated Git Worktrees**: Launch a single worker for an issue or an entire `bundle:*` group inside an isolated `.solony/worktrees/<slug>` checkout so parallel sessions never conflict.
+- **Isolated Git Worktrees**: Launch workers for individual issues or entire bundles inside isolated `.solony/worktrees/<slug>` checkouts so parallel sessions never conflict on branches or files.
 - **Parallel Workers Board & Live Progress**: Monitor concurrent workers with real-time progress bars, status summaries, waiting-for-user alerts, and live Git branch/dirty/ahead indicators.
 - **One-Click Archive & Git Wrap-Up**: Commit worktree changes, merge into the base branch, prune the worktree, push to origin, and close all linked GitHub or Linear issues in one step.
 - **Multi-Workspace Portfolio HQ**: Oversee active workers and idle repositories across all your local GitHub and Linear workspaces from a single sidecar view.
