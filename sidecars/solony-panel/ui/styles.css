@@ -4243,39 +4243,6 @@ button.issue-worker-badge.is-working:hover {
   display: block;
 }
 
-/* Contrast-safe mid-tone gradient border & glyph strokes on light canvas */
-:root[data-theme="light"] .sol-logo-stop-start {
-  stop-color: #0d9488;
-}
-
-:root[data-theme="light"] .sol-logo-stop-end {
-  stop-color: #e11d48;
-}
-
-:root[data-theme="light"] .sol-logo-s {
-  stroke: #0d9488;
-}
-
-:root[data-theme="light"] .sol-logo-dot-top {
-  fill: #0f766e;
-}
-
-:root[data-theme="light"] .sol-logo-l {
-  stroke: #14b8a6;
-}
-
-:root[data-theme="light"] .sol-logo-n {
-  stroke: #f43f5e;
-}
-
-:root[data-theme="light"] .sol-logo-y {
-  stroke: #e11d48;
-}
-
-:root[data-theme="light"] .sol-logo-dot-bot {
-  fill: #e11d48;
-}
-
 .startup-loading-bar {
   position: relative;
   width: 240px;

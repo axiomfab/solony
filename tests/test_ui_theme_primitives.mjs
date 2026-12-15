@@ -505,11 +505,11 @@ test('Approved Phase 2 UI Refinements (#152): zero legacy dark hexes, no striket
   assert.match(stylesCss, /\.issue-priority-badge\.is-p2\s*\{[^}]*color:\s*var\(--sol-status-warning\);/s);
   assert.match(stylesCss, /\.issue-priority-badge\.is-p3\s*\{[^}]*color:\s*var\(--sol-text-secondary\);/s);
 
-  // 4. Top-left .brand-logo removed; 48px startup SLNY logo keeps rounded-rect border unfilled (fill="none")
+  // 4. Top-left .brand-logo removed; 48px startup SLNY logo uses unified AxiomFab red/gray badge (#203)
   assert.doesNotMatch(indexHtml, /class="brand-logo"/);
-  assert.match(indexHtml, /<rect class="sol-logo-border-rect"[^>]*rx="28"[^>]*fill="none"[^>]*stroke="url\(#solonyLoadBorderGrad\)"/);
+  assert.match(indexHtml, /<rect class="sol-logo-border-rect"[^>]*rx="28"[^>]*fill="url\(#solonyLoadBg\)"[^>]*stroke="url\(#solonyLoadRim\)"/);
   const startupHtml = globalThis.SolonyCards.renderStartupLoadingView({ phase: 'connecting' });
-  assert.match(startupHtml, /<rect class="sol-logo-border-rect"[^>]*rx="28"[^>]*fill="none"[^>]*stroke="url\(#solonyLoadBorderGrad\)"/);
+  assert.match(startupHtml, /<rect class="sol-logo-border-rect"[^>]*rx="28"[^>]*fill="url\(#solonyLoadBg\)"[^>]*stroke="url\(#solonyLoadRim\)"/);
 
   // 5. Archiving worker colors 100% + loading bar blue (--sol-accent); error narrative files inherit red
   assert.match(stylesCss, /\.project-card\.is-archiving:not\(\.is-stalled\)\s+\.card-inline-progress\s+\.card-progress-pct[\s\S]*?color:\s*var\(--sol-accent\);/);
