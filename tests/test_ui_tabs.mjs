@@ -930,7 +930,8 @@ test('Collapse Scratch Tray by default (R14 / #13) - Happy Path: defaults scratc
   });
   assert.match(collapsedHtml, /<h4 id="scratch-tray-title" class="section-title">Untracked \(2\)<\/h4>/);
   assert.match(collapsedHtml, /<button class="btn btn-ghost" id="btn-toggle-scratch">Show<\/button>/);
-  assert.doesNotMatch(collapsedHtml, /id="scratch-tray-grid"/);
+  assert.match(collapsedHtml, /id="scratch-tray-grid" class="card-grid is-collapsed" data-collapsed="true"/);
+  assert.match(collapsedHtml, /data-drop-hint="Drop here to untrack"/);
   assert.doesNotMatch(collapsedHtml, /Hidden scratch session/);
 
   const nextExpanded = persistScratchExpanded(mockStorage, true);
@@ -8955,6 +8956,137 @@ test('UI (#201) Multi-Workspace Overview terminology replaces Portfolio HQ and P
   assert.match(cardsJs, /aria-label="Multi-Workspace Overview"/);
   assert.match(cardsJs, /<span>Remove workspace from Multi-Workspace Overview<\/span>/);
   assert.doesNotMatch(cardsJs, /aria-label="Program HQ Portfolio"|Remove workspace from Program HQ/);
+});
+
+test('UI (#204) Untracked dropzone is always present when collapsed or empty, reveals on drag, and demotes without clobbering board-order', async () => {
+  // 1. Collapsed & empty Untracked (0) still renders #scratch-tray-grid with is-collapsed and drop hint
+  const emptyCollapsedHtml = renderWorkspaceTabPanel({
+    workspace: { name: 'Solony', roadmap: [] },
+    atomicProjects: [
+      { conversationId: 'active-204', title: 'Active Worker', git: { branch: 'feat/204', uncommittedFiles: 0 } }
+    ],
+    scratchSessions: []
+  }, { activeTab: 'workers', scratchExpanded: false });
+  assert.match(emptyCollapsedHtml, /<h4 id="scratch-tray-title" class="section-title">Untracked \(0\)<\/h4>/);
+  assert.match(emptyCollapsedHtml, /id="scratch-tray-grid" class="card-grid is-collapsed" data-collapsed="true"/);
+  assert.match(emptyCollapsedHtml, /data-drop-hint="Drop here to untrack"/);
+
+  // 2. Dragging an active worker toggles is-worker-dragging on #tab-panel-workers and demotes on drop onto collapsed #scratch-tray-grid
+  const createdMap = new Map();
+  const fakeSortable = {
+    create: (el, opts) => {
+      const inst = { el, opts, destroy: () => {} };
+      createdMap.set(el.id, inst);
+      return inst;
+    }
+  };
+  const panelClasses = new Set();
+  const workersPanelEl = {
+    id: 'tab-panel-workers',
+    classList: {
+      add: (c) => panelClasses.add(c),
+      remove: (c) => panelClasses.delete(c),
+      contains: (c) => panelClasses.has(c)
+    }
+  };
+  const activeGridEl = {
+    id: 'active-board-grid',
+    children: [{ getAttribute: (name) => (name === 'data-session-id' ? 'active-204' : null) }]
+  };
+  const scratchGridEl = {
+    id: 'scratch-tray-grid',
+    children: [{ getAttribute: (name) => (name === 'data-session-id' ? 'active-204' : null) }],
+    getAttribute: (name) => (name === 'data-collapsed' ? 'true' : null),
+    classList: { contains: (c) => c === 'is-collapsed' }
+  };
+  const fakeDoc = {
+    getElementById: (id) => {
+      if (id === 'tab-panel-workers') return workersPanelEl;
+      if (id === 'active-board-grid') return activeGridEl;
+      if (id === 'scratch-tray-grid') return scratchGridEl;
+      return null;
+    }
+  };
+
+  const apiCalls = [];
+  let dragState = false;
+  let lastState = null;
+  const instances = initWorkspaceDragAndDrop({
+    doc: fakeDoc,
+    Sortable: fakeSortable,
+    state: { atomicProjects: [], scratchSessions: [] },
+    apiCall: async (path, method, body) => {
+      apiCalls.push({ path, method, body });
+      return { ok: true, path };
+    },
+    onStateChange: (next) => { lastState = next; },
+    onDragStateChange: (dragging) => { dragState = dragging; }
+  });
+  assert.equal(instances.length, 2);
+
+  const activeSortable = createdMap.get('active-board-grid');
+  const scratchSortable = createdMap.get('scratch-tray-grid');
+  assert.ok(activeSortable);
+  assert.ok(scratchSortable);
+
+  activeSortable.opts.onStart();
+  assert.equal(dragState, true);
+  assert.equal(panelClasses.has('is-worker-dragging'), true);
+
+  await scratchSortable.opts.onAdd({
+    item: { getAttribute: (attr) => (attr === 'data-session-id' ? 'active-204' : null) }
+  });
+  assert.equal(panelClasses.has('is-worker-dragging'), false);
+  assert.equal(apiCalls.some((c) => c.path === '/api/demote' && c.body.conversationId === 'active-204'), true);
+  assert.equal(apiCalls.some((c) => c.path === '/api/reorder-cards'), false);
+  assert.deepEqual(lastState, { ok: true, path: '/api/demote' });
+
+  activeSortable.opts.onEnd();
+  assert.equal(dragState, false);
+  assert.equal(panelClasses.has('is-worker-dragging'), false);
+
+  // 3. Reconciler respects collapsed #scratch-tray-grid (updates title count without injecting hidden cards)
+  const rDoc = {
+    createElement: (tag) => makeNode(tag),
+    getElementById: (id) => {
+      if (id === 'active-board-grid') return rActiveGrid;
+      if (id === 'scratch-tray-title') return rScratchTitle;
+      if (id === 'scratch-tray-grid') return rScratchGrid;
+      return null;
+    }
+  };
+  const makeNode = (tag, attrs = {}) => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      ownerDocument: rDoc,
+      attributes: { ...attrs },
+      children: [],
+      textContent: '',
+      innerHTML: '',
+      classList: { contains: (c) => String(node.attributes.class || '').split(/\s+/).includes(c) },
+      getAttribute: (k) => (k in node.attributes ? node.attributes[k] : null),
+      setAttribute: (k, v) => { node.attributes[k] = String(v); },
+      appendChild: (c) => { node.children.push(c); return c; },
+      remove: () => {}
+    };
+    return node;
+  };
+  const rActiveGrid = makeNode('div', { id: 'active-board-grid' });
+  const rScratchTitle = makeNode('h4', { id: 'scratch-tray-title' });
+  const rScratchGrid = makeNode('div', { id: 'scratch-tray-grid', class: 'card-grid is-collapsed', 'data-collapsed': 'true' });
+  const reconciled = globalThis.SolonyReconciler.reconcileWorkersBoard(rDoc, {
+    atomicProjects: [],
+    scratchSessions: [{ conversationId: 'scr-1', summary: 'Hidden scratch' }]
+  }, { renderSessionCard });
+  assert.equal(reconciled, true);
+  assert.equal(rScratchTitle.textContent, 'Untracked (1)');
+  assert.equal(rScratchGrid.children.length, 0);
+
+  // 4. CSS hides collapsed grid by default and reveals dropzone during drag
+  const stylesCss = fs.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(stylesCss, /#scratch-tray-grid\.is-collapsed\s*\{[\s\S]*display:\s*none;/);
+  assert.match(stylesCss, /#tab-panel-workers\.is-worker-dragging\s+#scratch-tray-grid\.is-collapsed\s*\{[\s\S]*display:\s*flex;/);
+  assert.match(stylesCss, /#tab-panel-workers\.is-worker-dragging\s+#scratch-tray-grid\.is-collapsed:empty::after\s*\{[\s\S]*content:\s*attr\(data-drop-hint\)/);
 });
 
 

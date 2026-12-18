@@ -3311,6 +3311,47 @@ a.inline-pill-link.is-closed,
   z-index: var(--sol-z-modal) !important;
 }
 
+#scratch-tray-grid.is-collapsed {
+  display: none;
+}
+
+#tab-panel-workers.is-worker-dragging #scratch-tray-grid.is-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 72px;
+  padding: 8px;
+  border: 1.5px dashed var(--sol-accent);
+  background: rgba(99, 102, 241, 0.08);
+}
+
+#tab-panel-workers.is-worker-dragging #scratch-tray-grid.is-collapsed:empty::after {
+  content: attr(data-drop-hint);
+  display: block;
+  width: 100%;
+  color: var(--sol-accent);
+  font-size: var(--font-size-small);
+  font-weight: 500;
+  padding: 18px 12px;
+  text-align: center;
+}
+
+#tab-panel-workers.is-worker-dragging #scratch-tray-grid:not(.is-collapsed):empty {
+  border-color: var(--sol-accent);
+  background: rgba(99, 102, 241, 0.08);
+}
+
+#tab-panel-workers.is-worker-dragging #scratch-tray-grid:not(.is-collapsed):empty::after {
+  content: attr(data-drop-hint);
+  color: var(--sol-accent);
+  font-weight: 500;
+}
+
+#tab-panel-workers.is-worker-dragging #scratch-tray-grid:not(.is-collapsed):not(:empty) {
+  outline: 1.5px dashed var(--sol-accent);
+  outline-offset: 4px;
+}
+
 /* ==========================================================================
    Program HQ Multi-Workspace Portfolio View
    ========================================================================== */
