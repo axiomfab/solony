@@ -226,12 +226,20 @@
 
     const scratchGrid = doc.getElementById('scratch-tray-grid');
     if (scratchGrid) {
-      reconcileCardGrid(
-        scratchGrid,
-        scratchList,
-        (s) => renderers.renderSessionCard(s, true, effectiveCardOpts),
-        (s) => s.conversationId
-      );
+      const isCollapsed = (typeof scratchGrid.getAttribute === 'function' && scratchGrid.getAttribute('data-collapsed') === 'true')
+        || Boolean(scratchGrid.classList && typeof scratchGrid.classList.contains === 'function' && scratchGrid.classList.contains('is-collapsed'));
+      if (isCollapsed) {
+        if (scratchGrid.children && scratchGrid.children.length > 0) {
+          scratchGrid.innerHTML = '';
+        }
+      } else {
+        reconcileCardGrid(
+          scratchGrid,
+          scratchList,
+          (s) => renderers.renderSessionCard(s, true, effectiveCardOpts),
+          (s) => s.conversationId
+        );
+      }
     }
 
     return true;

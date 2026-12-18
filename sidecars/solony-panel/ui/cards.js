@@ -6278,12 +6278,12 @@
           </div>
           <div id="active-board-grid" class="card-grid" data-empty-hint="No active workers">${activeHtml}</div>
         </div>
-        <div>
+        <div class="scratch-tray-section${scratchExpanded ? ' is-expanded' : ' is-collapsed'}">
           <div class="section-header">
             <h4 id="scratch-tray-title" class="section-title">Untracked (${scratchList.length})</h4>
             <button class="btn btn-ghost" id="btn-toggle-scratch">${scratchExpanded ? 'Hide' : 'Show'}</button>
           </div>
-          ${scratchExpanded ? `<div id="scratch-tray-grid" class="card-grid" data-empty-hint="No scratch sessions">${scratchHtml}</div>` : ''}
+          <div id="scratch-tray-grid" class="card-grid${scratchExpanded ? '' : ' is-collapsed'}" data-collapsed="${scratchExpanded ? 'false' : 'true'}" data-empty-hint="No scratch sessions" data-drop-hint="Drop here to untrack">${scratchExpanded ? scratchHtml : ''}</div>
         </div>
       </div>
     `;

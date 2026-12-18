@@ -44,6 +44,14 @@
       return [];
     }
 
+    const setWorkerDraggingClass = (dragging) => {
+      const panel = doc.getElementById('tab-panel-workers');
+      if (panel && panel.classList) {
+        if (dragging) panel.classList.add('is-worker-dragging');
+        else panel.classList.remove('is-worker-dragging');
+      }
+    };
+
     const created = [];
     const commonSortableOpts = {
       group: 'solony-projects',
@@ -56,7 +64,10 @@
       ghostClass: 'sortable-ghost',
       chosenClass: 'sortable-chosen',
       onStart: () => { onDragStateChange(true); },
-      onEnd: () => { onDragStateChange(false); }
+      onEnd: () => {
+        setWorkerDraggingClass(false);
+        onDragStateChange(false);
+      }
     };
 
     const activeGrid = doc.getElementById('active-board-grid');
@@ -66,7 +77,12 @@
       created.push(Sortable.create(activeGrid, {
         ...commonSortableOpts,
         draggable: '.session-card',
+        onStart: () => {
+          setWorkerDraggingClass(true);
+          onDragStateChange(true);
+        },
         onAdd: async (evt) => {
+          setWorkerDraggingClass(false);
           const sessionId = evt.item.getAttribute('data-session-id');
           if (!sessionId) return;
           let nextState = await apiCall('/api/elevate', 'POST', { conversationId: sessionId });
@@ -97,14 +113,19 @@
         ...commonSortableOpts,
         draggable: '.session-card',
         onAdd: async (evt) => {
+          setWorkerDraggingClass(false);
           const sessionId = evt.item.getAttribute('data-session-id');
           if (!sessionId) return;
           let nextState = await apiCall('/api/demote', 'POST', { conversationId: sessionId });
-          const orderedIds = Array.from(scratchGrid.children)
-            .map((el) => el.getAttribute('data-session-id'))
-            .filter(Boolean);
-          if (orderedIds.length > 0) {
-            nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
+          const isCollapsed = (typeof scratchGrid.getAttribute === 'function' && scratchGrid.getAttribute('data-collapsed') === 'true')
+            || Boolean(scratchGrid.classList && typeof scratchGrid.classList.contains === 'function' && scratchGrid.classList.contains('is-collapsed'));
+          if (!isCollapsed) {
+            const orderedIds = Array.from(scratchGrid.children)
+              .map((el) => el.getAttribute('data-session-id'))
+              .filter(Boolean);
+            if (orderedIds.length > 0) {
+              nextState = await apiCall('/api/reorder-cards', 'POST', { targetTier: 'SCRATCH', orderedIds });
+            }
           }
           if (typeof onManualReorder === 'function') onManualReorder();
           onStateChange(nextState);
