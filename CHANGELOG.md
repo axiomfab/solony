@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.0](https://github.com/axiomfab/solony/compare/solony-v1.0.0...solony-v1.1.0) (2026-12-19)
+
+
+### Features
+
+* **logo:** update plugin logo to unified AxiomFab red/gray SVG badge ([#203](https://github.com/axiomfab/solony/issues/203)) ([02e0388](https://github.com/axiomfab/solony/commit/02e03889a9a71085ca8b5af3a3aa71b11157bf76))
+* sync model catalog dynamically from Antigravity and add inline effort picker ([#205](https://github.com/axiomfab/solony/issues/205), [#206](https://github.com/axiomfab/solony/issues/206)) ([350c7bd](https://github.com/axiomfab/solony/commit/350c7bd67216d5645dd853e1ce0dd2f00ab1ae6a))
+
+
+### Bug Fixes
+
+* guard current_branch workers from chaining and return to base branch on archive ([#208](https://github.com/axiomfab/solony/issues/208)) ([af0dbbe](https://github.com/axiomfab/solony/commit/af0dbbe685c1bc5d22431ddef28594c6d95347f1))
+* **logo:** update startup loading SVG to unified AxiomFab badge ([87cae30](https://github.com/axiomfab/solony/commit/87cae309ccac0e9767e4c351e0fcd6b7b5cefa2c))
+* rename Portfolio HQ and Program Portfolio UI strings to Multi-Workspace Overview ([#201](https://github.com/axiomfab/solony/issues/201)) ([959831d](https://github.com/axiomfab/solony/commit/959831df447a327d9adf8d4bf618c2cdca862dd6))
+* **ui:** allow dragging active worker cards into Untracked when collapsed or empty ([#204](https://github.com/axiomfab/solony/issues/204)) ([a595ca0](https://github.com/axiomfab/solony/commit/a595ca0311754b11ba73a4c2a819324b78da126d))
+* unify model complexity ranking and fix neon vs helium ordering ([#210](https://github.com/axiomfab/solony/issues/210)) ([fb81480](https://github.com/axiomfab/solony/commit/fb81480c2a4aba57b3d5824b8b71d174312c0063))
+
 ## [1.0.0](https://github.com/axiomfab/solony/compare/solony-v0.2.0...solony-v1.0.0) (2026-12-11)
 
 
