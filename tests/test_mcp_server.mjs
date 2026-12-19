@@ -103,6 +103,31 @@ test('TOOLS - exposes the 13 Solony tools without roadmap or destructive Git too
   }
 });
 
+test('Model-selection guidance (#207) - SKILL.md, tool-schemas.mjs, and solony-hook.mjs are model-agnostic and cover effort tiers & Orchestrator', () => {
+  const repoRoot = path.resolve(path.dirname(SERVER_PATH), '..', '..');
+  const skillText = fs.readFileSync(path.join(repoRoot, 'skills', 'solony-manager', 'SKILL.md'), 'utf8');
+  const hookText = fs.readFileSync(path.join(repoRoot, 'hooks', 'solony-hook.mjs'), 'utf8');
+  const schemaText = fs.readFileSync(path.join(repoRoot, 'src', 'mcp', 'tool-schemas.mjs'), 'utf8');
+
+  const hardcodedModelRe = /\b(hydrogen|neon|carbon|helium|argon|opus|sonnet|flash)\b/i;
+  assert.doesNotMatch(skillText, hardcodedModelRe);
+  assert.doesNotMatch(hookText, hardcodedModelRe);
+  assert.doesNotMatch(schemaText, hardcodedModelRe);
+
+  assert.match(skillText, /solony_get_available_models/);
+  assert.match(skillText, /Orchestrator/i);
+  assert.match(skillText, /low.*medium.*high.*xhigh.*max/is);
+
+  for (const toolName of ['solony_create_issue', 'solony_update_issue']) {
+    const tool = TOOLS.find((t) => t.name === toolName);
+    assert.ok(tool, `Missing tool ${toolName}`);
+    const desc = tool.inputSchema.properties.modelTag.description;
+    assert.match(desc, /solony_get_available_models/);
+    assert.match(desc, /Orchestrator/i);
+    assert.match(desc, /low\|medium\|high\|xhigh\|max/);
+  }
+});
+
 // executeToolCall: solony_get_session
 test('executeToolCall solony_get_session - Happy Path: returns summarized session', () => {
   const ws = makeWorkspace();

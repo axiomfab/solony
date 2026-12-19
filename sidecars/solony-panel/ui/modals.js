@@ -572,28 +572,13 @@
     return resolveAgainst(legacyEntries);
   }
 
-  function rankModalModelComplexity(modelTagOrId) {
-    if (typeof modelTagOrId !== 'string' || !modelTagOrId.trim()) return 0;
-    const clean = modelTagOrId.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
-    if (!clean || clean === 'default') return 0;
-    let effortBonus = 2;
-    const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
-    if (effortMatch) {
-      const eff = effortMatch[1];
-      effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
+  function requireModelRanking() {
+    const fromWindow = typeof window !== 'undefined' && window ? window.SolonyModelRanking : undefined;
+    const api = fromWindow || root.SolonyModelRanking;
+    if (!api || typeof api.rankModelComplexity !== 'function') {
+      throw new Error('CRITICAL: SolonyModelRanking is not loaded; include /ui/model-ranking.js (src/core/model-ranking.js) before ui/modals.js.');
     }
-    let familyRank = 25;
-    if (clean.includes('orchestrator')) familyRank = 75;
-    else if (clean.includes('opus')) familyRank = 65;
-    else if (clean.includes('carbon')) familyRank = 60;
-    else if (clean.includes('argon')) familyRank = 50;
-    else if (clean.includes('sonnet')) familyRank = 45;
-    else if (clean.includes('helium')) familyRank = 40;
-    else if (clean.includes('neon')) familyRank = 35;
-    else if (clean.includes('gpt-oss')) familyRank = 30;
-    else if (clean.includes('hydrogen')) familyRank = 20;
-    else if (clean.includes('flash')) familyRank = 10;
-    return familyRank + effortBonus;
+    return api;
   }
 
   /**
@@ -654,7 +639,7 @@
       if (!recTag || !MODEL_TAG_SYNTAX_RE.test(recTag.toLowerCase())) continue;
       const resolved = resolveModelIdForTag(recTag, effectiveModels);
       if (resolved) {
-        const rank = rankModalModelComplexity(resolved);
+        const rank = requireModelRanking().rankModelComplexity(resolved, effectiveModels);
         if (rank > bestRank) {
           bestRank = rank;
           const matchedModel = effectiveModels.find((m) => m && m.id === resolved);
