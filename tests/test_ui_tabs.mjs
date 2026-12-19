@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import '../src/core/model-ranking.js';
 import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/chip-picker.js';
+import '../sidecars/solony-panel/ui/model-picker.js';
 import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/masonry.js';
 import '../sidecars/solony-panel/ui/reconciler.js';
@@ -3281,7 +3282,7 @@ test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/w
   assert.match(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code title="\.solony\/worktrees\/worker-title">feat\/worker-title<\/code>/);
   assert.doesNotMatch(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code>\.solony\/worktrees\/worker-title<\/code>/);
   assert.match(html, /id="launch-worker-error"/);
-  assert.match(html, /<option value="gemini-pro-orchestrator-neon">Orchestrator \(Neon\)<\/option>/);
+  assert.match(html, /data-model-id="gemini-pro-orchestrator-neon"[^>]*data-model-label="Orchestrator \(Neon\)"/);
 
   const withErrHtml = buildLaunchWorkerForm({
     title: 'Worker Title',
@@ -5272,7 +5273,8 @@ test('R46 (#84) Launch Worker Session issue-preselected AI model badge, highligh
     activeModelId: 'gemini-4-argon-medium'
   });
   assert.match(taggedHtml, /id="lw-model-badge" class="lw-model-badge is-preselected" title="Preselected from #83 label model:hydrogen">⊙ From #83<\/span>/);
-  assert.match(taggedHtml, /<select id="inp-lw-model" class="is-model-preselected">/);
+  assert.match(taggedHtml, /id="inp-lw-model"[^>]*class="is-model-preselected"/);
+  assert.match(taggedHtml, /id="btn-lw-model-trigger" class="sol-model-combobox-trigger is-model-preselected"/);
 
   const untaggedHtml = buildLaunchWorkerForm({
     title: 'Untagged',
@@ -5282,7 +5284,8 @@ test('R46 (#84) Launch Worker Session issue-preselected AI model badge, highligh
     activeModelId: 'gemini-4-argon-medium'
   });
   assert.match(untaggedHtml, /id="lw-model-badge" class="lw-model-badge hidden"/);
-  assert.doesNotMatch(untaggedHtml, /<select id="inp-lw-model" class="is-model-preselected">/);
+  assert.doesNotMatch(untaggedHtml, /id="inp-lw-model"[^>]*class="is-model-preselected"/);
+  assert.doesNotMatch(untaggedHtml, /id="btn-lw-model-trigger" class="sol-model-combobox-trigger is-model-preselected"/);
 
   // 3. promptLaunchWorkerSession interactive lifecycle: preselected -> manual override -> click reset -> remove chip
   const makeClassList = (initial = []) => {
@@ -9118,10 +9121,215 @@ test('Dynamic Model Catalog & Inline Effort Picker UI Wiring (#205, #206) - Happ
     { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' }
   ];
   const html = globalThis.SolonyCards.renderIssueModelPicker(206, 'helium-high', models, { isOpen: true });
-  assert.match(html, /class="issue-model-family-row is-selected"/);
-  assert.match(html, /class="issue-model-tier-pill is-selected"[^>]*data-issue-model-set="206" data-model-tag="helium-high"/);
+  assert.match(html, /class="issue-model-family-row is-selected\b/);
+  assert.match(html, /class="issue-model-tier-pill is-selected\b[^"]*"[^>]*data-issue-model-set="206" data-model-tag="helium-high"/);
   assert.match(html, /data-issue-model-set="206" data-model-tag="orchestrator-neon"/);
   assert.match(html, /Recommended model: Gemini Helium \(High\) — click to change/);
+});
+
+test('Unified Model & Thinking-Level Selector (#209) - Happy Path: groups models & Orchestrator variants cleanly across Issues tab and Launch Worker modal with interactive combobox', () => {
+  const picker = globalThis.SolonyModelPicker;
+  assert.ok(picker && typeof picker.buildUnifiedModelGroups === 'function');
+
+  const sampleModels = [
+    { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', badge: 'New' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)', badge: 'New' },
+    { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)', badge: 'New' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)', badge: 'New' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+    { id: 'gemini-4-carbon-low', label: 'Gemini Carbon (Low)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', badge: 'New' },
+    { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', badge: 'New' }
+  ];
+
+  // 1. Groups standard models in strict Low -> Med -> High -> XHigh order & groups Orchestrator variants without raw slugs
+  const groups = picker.buildUnifiedModelGroups(sampleModels, 'orchestrator-neon');
+  const neon = groups.find((g) => g.tag === 'neon');
+  const orch = groups.find((g) => g.tag === 'orchestrator');
+  assert.ok(neon);
+  assert.equal(neon.badge, 'New');
+  assert.deepEqual(neon.tiers.map((t) => t.effort), ['low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(neon.tiers.map((t) => t.shortLabel), ['Low', 'Med', 'High', 'XHigh']);
+
+  assert.ok(orch);
+  assert.equal(orch.isVariantGroup, true);
+  assert.equal(orch.label, 'Orchestrator');
+  assert.equal(orch.isSelected, true);
+  assert.deepEqual(orch.tiers.map((t) => t.shortLabel), ['Neon', 'Carbon']);
+  assert.equal(orch.tiers.find((t) => t.tag === 'orchestrator-neon')?.isSelected, true);
+  assert.equal(orch.tiers.find((t) => t.tag === 'orchestrator')?.isSelected, false);
+
+  // 2. Issues tab picker renders grouped Orchestrator pills without raw monospace slug tags
+  const issueMenuHtml = globalThis.SolonyCards.renderIssueModelPicker(209, 'orchestrator-neon', sampleModels, { isOpen: true });
+  assert.match(issueMenuHtml, /class="issue-inline-picker-menu issue-model-menu sol-model-menu"/);
+  assert.match(issueMenuHtml, /data-issue-model-set="209" data-model-tag="orchestrator-neon"[^>]*>Neon<\/button>/);
+  assert.match(issueMenuHtml, /data-issue-model-set="209" data-model-tag="orchestrator"[^>]*>Carbon<\/button>/);
+  assert.doesNotMatch(issueMenuHtml, /class="issue-picker-option-tag"/);
+
+  // 3. Launch Worker modal renders the unified combobox + shared grouped menu (no native <select id="inp-lw-model">)
+  const formHtml = buildLaunchWorkerForm({
+    title: 'Unify model selector',
+    issues: ['#209'],
+    issueCatalog: [{ number: 209, title: 'Unify selector', state: 'OPEN', recommendedModel: 'neon-high', labels: ['model:neon-high'] }],
+    availableModels: sampleModels,
+    activeModelId: 'gemini-4-neon-medium'
+  });
+  assert.doesNotMatch(formHtml, /<select id="inp-lw-model"/);
+  assert.match(formHtml, /<input type="hidden" id="inp-lw-model" value="gemini-4-neon-high" class="is-model-preselected"/);
+  assert.match(formHtml, /id="btn-lw-model-trigger" class="sol-model-combobox-trigger is-model-preselected"/);
+  assert.match(formHtml, /id="lw-model-trigger-label">Gemini Neon \(High\)<\/span>/);
+  assert.match(formHtml, /data-modal-model-select="lw-model" data-model-id="gemini-pro-orchestrator-neon"[^>]*>Neon<\/button>/);
+  assert.match(formHtml, /data-modal-model-select="lw-model" data-model-id="gemini-pro-orchestrator"[^>]*>Carbon<\/button>/);
+
+  // 4. mountModalModelPicker interactive lifecycle: open, click pill, close, Escape, setValue, setPreselected, destroy
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c)
+    };
+  };
+  let menuButtons = [];
+  const docListeners = new Map();
+  let triggerFocused = false;
+  const wrapEl = { classList: makeClassList(), contains: () => false };
+  const inputEl = { value: 'gemini-4-neon-high', classList: makeClassList(['is-model-preselected']) };
+  const labelEl = { textContent: 'Gemini Neon (High)' };
+  const triggerAttrs = { 'aria-expanded': 'false', title: 'Gemini Neon (High)' };
+  const triggerEl = {
+    classList: makeClassList(['sol-model-combobox-trigger', 'is-model-preselected']),
+    setAttribute: (k, v) => { triggerAttrs[k] = String(v); },
+    getAttribute: (k) => triggerAttrs[k] ?? null,
+    focus: () => { triggerFocused = true; }
+  };
+  const menuEl = {
+    classList: makeClassList(['hidden']),
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(val) {
+      this._html = String(val || '');
+      menuButtons = [];
+      for (const m of this._html.matchAll(/<button[^>]*data-modal-model-select="([^"]+)"[^>]*data-model-id="([^"]+)"[^>]*>/g)) {
+        const modelId = m[2];
+        menuButtons.push({
+          getAttribute: (attr) => (attr === 'data-model-id' ? modelId : (attr === 'data-modal-model-select' ? m[1] : null)),
+          onclick: null,
+          focus: () => {}
+        });
+      }
+    },
+    querySelectorAll: (sel) => (sel.includes('data-modal-model-select') || sel.includes('menuitemradio') ? menuButtons : []),
+    querySelector: () => menuButtons[0] || null
+  };
+  const mockDoc = {
+    activeElement: null,
+    getElementById: (id) => ({
+      'lw-model-wrap': wrapEl,
+      'inp-lw-model': inputEl,
+      'btn-lw-model-trigger': triggerEl,
+      'lw-model-trigger-label': labelEl,
+      'lw-model-menu': menuEl
+    })[id] || null,
+    addEventListener: (ev, fn) => docListeners.set(ev, fn),
+    removeEventListener: (ev) => docListeners.delete(ev)
+  };
+
+  const changes = [];
+  const ctrl = picker.mountModalModelPicker(mockDoc, {
+    pickerId: 'lw-model',
+    inputId: 'inp-lw-model',
+    availableModels: sampleModels,
+    onChange: (nextId) => changes.push(nextId)
+  });
+
+  assert.equal(ctrl.isOpen(), false);
+  triggerEl.onclick({ stopPropagation: () => {} });
+  assert.equal(ctrl.isOpen(), true);
+  assert.equal(triggerAttrs['aria-expanded'], 'true');
+  assert.equal(menuEl.classList.contains('hidden'), false);
+
+  // Select Orchestrator (Neon) pill -> updates input, trigger label, fires onChange, closes menu
+  const orchNeonBtn = menuButtons.find((b) => b.getAttribute('data-model-id') === 'gemini-pro-orchestrator-neon');
+  assert.ok(orchNeonBtn);
+  orchNeonBtn.onclick({ stopPropagation: () => {} });
+  assert.equal(inputEl.value, 'gemini-pro-orchestrator-neon');
+  assert.equal(labelEl.textContent, 'Orchestrator (Neon)');
+  assert.deepEqual(changes, ['gemini-pro-orchestrator-neon']);
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(triggerFocused, true);
+
+  // Reopen and press Escape -> closes menu and stops propagation so parent modal stays open
+  ctrl.open();
+  assert.equal(ctrl.isOpen(), true);
+  let escapeStopped = false;
+  menuEl.onkeydown({ key: 'Escape', preventDefault: () => {}, stopPropagation: () => { escapeStopped = true; } });
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(escapeStopped, true);
+
+  // setPreselected syncs both hidden input and visible combobox trigger
+  ctrl.setPreselected(false);
+  assert.equal(inputEl.classList.contains('is-model-preselected'), false);
+  assert.equal(triggerEl.classList.contains('is-model-preselected'), false);
+
+  ctrl.destroy();
+  assert.equal(docListeners.has('click'), false);
+
+  // 5. Static wiring checks: index.html, server.mjs, and themed scrollbar in styles.css
+  const indexHtml = fs.readFileSync(new URL('../sidecars/solony-panel/ui/index.html', import.meta.url), 'utf8');
+  const serverMjs = fs.readFileSync(new URL('../sidecars/solony-panel/server.mjs', import.meta.url), 'utf8');
+  const stylesCss = fs.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.ok(indexHtml.indexOf('/ui/model-picker.js') > -1);
+  assert.ok(indexHtml.indexOf('/ui/model-picker.js') < indexHtml.indexOf('/ui/cards.js'));
+  assert.ok(indexHtml.indexOf('/ui/model-picker.js') < indexHtml.indexOf('/ui/modals.js'));
+  assert.match(serverMjs, /app\.page\('\/ui\/model-picker\.js'/);
+  assert.match(stylesCss, /\.issue-inline-picker-menu::-webkit-scrollbar/);
+  assert.match(stylesCss, /\.sol-model-combobox-trigger\s*\{/);
+});
+
+test('Unified Model & Thinking-Level Selector (#209) - Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix', () => {
+  const picker = globalThis.SolonyModelPicker;
+
+  // buildUnifiedModelGroups
+  assert.throws(() => picker.buildUnifiedModelGroups(/** @type {any} */ ('bad')), {
+    name: 'TypeError',
+    message: /CRITICAL: availableModels must be an Array when provided\./
+  });
+  assert.throws(() => picker.buildUnifiedModelGroups([], /** @type {any} */ (123)), {
+    name: 'TypeError',
+    message: /CRITICAL: currentSelection must be a string, null, or undefined\./
+  });
+
+  // renderUnifiedModelMenuHtml
+  assert.throws(() => picker.renderUnifiedModelMenuHtml(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: groups must be an Array\./
+  });
+  assert.throws(() => picker.renderUnifiedModelMenuHtml([], /** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+
+  // renderModalModelComboboxHtml
+  assert.throws(() => picker.renderModalModelComboboxHtml(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: opts must be a non-null plain object\./
+  });
+  assert.throws(() => picker.renderModalModelComboboxHtml({ availableModels: /** @type {any} */ ('bad') }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.availableModels must be an Array when provided\./
+  });
+
+  // mountModalModelPicker
+  assert.throws(() => picker.mountModalModelPicker(/** @type {any} */ (null)), {
+    name: 'TypeError',
+    message: /CRITICAL: doc must be a valid document object with getElementById\./
+  });
+  assert.throws(() => picker.mountModalModelPicker({ getElementById: () => null }, { onChange: /** @type {any} */ ('nope') }), {
+    name: 'TypeError',
+    message: /CRITICAL: opts\.onChange must be a function when provided\./
+  });
 });
 
 

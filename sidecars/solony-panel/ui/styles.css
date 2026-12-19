@@ -2604,11 +2604,13 @@ a.inline-pill-link.is-closed,
   color: var(--sol-accent);
 }
 
-.form-group select.is-model-preselected {
+.form-group select.is-model-preselected,
+.sol-model-combobox-trigger.is-model-preselected {
   border-color: var(--sol-accent-border);
 }
 
-.form-group select.is-model-preselected:focus {
+.form-group select.is-model-preselected:focus,
+.sol-model-combobox-trigger.is-model-preselected:focus-visible {
   border-color: var(--sol-accent);
   box-shadow: var(--sol-focus-ring);
 }
@@ -2786,7 +2788,8 @@ a.inline-pill-link.is-closed,
 .modal-card.is-launching .form-group input,
 .modal-card.is-launching .form-group select,
 .modal-card.is-launching .form-group textarea,
-.modal-card.is-launching .solony-chip-picker {
+.modal-card.is-launching .solony-chip-picker,
+.modal-card.is-launching .sol-model-combobox-trigger {
   opacity: 0.7;
   pointer-events: none;
 }
@@ -4107,14 +4110,131 @@ button.issue-worker-badge.is-working:hover {
   background: var(--sol-bg-card);
   border: 1px solid var(--sol-border-card);
   box-shadow: var(--sol-shadow-popover);
+  scrollbar-width: thin;
+  scrollbar-color: var(--sol-border-strong) transparent;
 }
 
-.issue-model-menu {
+.issue-inline-picker-menu::-webkit-scrollbar,
+.sol-model-menu::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.issue-inline-picker-menu::-webkit-scrollbar-track,
+.sol-model-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.issue-inline-picker-menu::-webkit-scrollbar-thumb,
+.sol-model-menu::-webkit-scrollbar-thumb {
+  background: var(--sol-border-strong);
+  border-radius: var(--sol-radius-pill);
+}
+
+.issue-inline-picker-menu::-webkit-scrollbar-thumb:hover,
+.sol-model-menu::-webkit-scrollbar-thumb:hover {
+  background: var(--sol-text-muted);
+}
+
+.issue-model-menu,
+.sol-model-menu {
   left: auto;
   right: 0;
   min-width: 248px;
-  max-width: min(290px, calc(100vw - 16px));
+  max-width: min(296px, calc(100vw - 16px));
   max-height: 320px;
+}
+
+.sol-model-combobox {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.sol-model-combobox-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: var(--sol-radius-md);
+  border: 1px solid var(--sol-border);
+  background: var(--sol-bg-input);
+  color: var(--sol-text-primary);
+  font-size: var(--font-size-normal);
+  font-family: inherit;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.sol-model-combobox-trigger:hover {
+  border-color: var(--sol-border-strong);
+}
+
+.sol-model-combobox-trigger:focus-visible,
+.sol-model-combobox.is-open .sol-model-combobox-trigger {
+  outline: none;
+  border-color: var(--sol-accent);
+  box-shadow: var(--sol-focus-ring);
+}
+
+.sol-model-combobox-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sol-model-combobox-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sol-text-muted);
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.sol-model-combobox.is-open .sol-model-combobox-chevron {
+  transform: rotate(180deg);
+}
+
+.sol-modal-model-menu {
+  left: 0;
+  right: auto;
+  width: max(100%, 260px);
+  max-width: min(312px, calc(100vw - 32px));
+  max-height: 292px;
+}
+
+.sol-modal-model-menu.opens-left {
+  left: auto;
+  right: 0;
+}
+
+.sol-model-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: var(--sol-radius-pill);
+  border: 1px solid var(--sol-border-card);
+  background: var(--sol-bg-muted);
+  color: var(--sol-text-muted);
+  font-size: var(--font-size-small);
+  font-weight: 500;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.sol-model-badge.is-legacy {
+  color: var(--sol-status-warning);
+  border-color: color-mix(in srgb, var(--sol-status-warning) 34%, transparent);
+  background: color-mix(in srgb, var(--sol-status-warning) 10%, transparent);
 }
 
 .issue-model-family-row {
