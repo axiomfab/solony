@@ -242,6 +242,7 @@ export {
   extractIssueReferences,
   normalizeSessionIssues,
   rankIssueModelComplexity,
+  rankModelComplexity,
   parseIssueWorkerLabels,
   parseGitHubIssuesGraphQlPage,
   parseGitHubIssuesPayload,
