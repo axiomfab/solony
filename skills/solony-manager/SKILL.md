@@ -57,7 +57,12 @@ Every **Atomic Project** session MUST report progress to the Solony board via `s
 ### Issue Creation, Priority (`P0`–`P4`), Model Labeling, Waves & Bundling Rules
 
 Whenever you file or update a GitHub issue in a Solony workspace, you **MUST** attach and maintain a single `model:<tag>` label indicating the best-fit execution model and a `P0`–`P4` priority label, and use `wave:<INTEGER>` / `bundle:<slug>` labels when sequencing or grouping work:
-1. **New Issues (`solony_create_issue`):** Assess task complexity/scope against `solony_get_available_models` (e.g. `hydrogen` for scoped single-surface fixes, `neon` for mid-tier multi-file logic/UI work, `carbon` for complex architecture/concurrency/pipelines) and pass `modelTag`. `solony_create_issue` validates the tag and auto-creates the `model:<tag>` label in GitHub if it does not exist yet.
+1. **New Issues (`solony_create_issue`):** Query `solony_get_available_models` to inspect the live catalog (`models` and `canonicalTags`) and select a `modelTag` (base tag, effort-qualified tag like `<model>-<effort>`, or exact model id) matching task complexity and delegation scope:
+   - **Lightweight / fast model (`low`/`medium` effort):** scoped single-surface fixes, copy/CSS tweaks.
+   - **Mid-tier model (`medium`/`high` effort):** multi-file features, UI + backend wiring.
+   - **Top-tier model (`high`/`xhigh`/`max` effort):** complex architecture, concurrency, tricky debugging.
+   - **Orchestrator model:** large epics, multi-surface bundles, or cross-cutting refactors that benefit from subagent delegation.
+   `solony_create_issue` validates the tag and auto-creates the `model:<tag>` label in the active tracker if it does not exist yet.
 2. **Priority Labeling (`P0`–`P4`, Default `P2`):** When filing a new issue or bug, **default to `priority: "P2"`** unless good judgment identifies it as higher or lower severity:
    - **`P0` (Critical / Blocker)** or **`P1` (High):** Security vulnerabilities, data loss/corruption, crashes/outages, or regressions breaking core UX.
    - **`P2` (Medium — Default):** Standard bugs, features, and improvements.
