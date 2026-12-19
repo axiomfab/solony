@@ -234,6 +234,37 @@ function stripCriticalPrefix(rawMessage) {
     .trim();
 }
 
+const BASE_BRANCH_NAMES = new Set(['main', 'master']);
+
+/**
+ * Returns true when a session is already back on a base branch (`main`/`master`/configured `baseBranch`)
+ * with no active linked worktree directory remaining on disk — used to make `merge` and `prune`
+ * wrap-up steps idempotent on Retry / post-conflict auto-resume after a prior attempt already merged.
+ *
+ * @param {object|null|undefined} sessionData
+ * @returns {boolean}
+ */
+export function isSessionAlreadyMergedOnBaseBranch(sessionData) {
+  if (sessionData === null || sessionData === undefined) return false;
+  if (typeof sessionData !== 'object' || Array.isArray(sessionData)) {
+    throw new TypeError('CRITICAL: sessionData must be a plain object, null, or undefined.');
+  }
+  const branch = typeof sessionData.git?.branch === 'string' ? sessionData.git.branch.trim() : '';
+  if (!branch) return false;
+  const configuredBase = typeof sessionData.baseBranch === 'string' ? sessionData.baseBranch.trim() : '';
+  const onBaseBranch = BASE_BRANCH_NAMES.has(branch) || (Boolean(configuredBase) && branch === configuredBase);
+  if (!onBaseBranch) return false;
+
+  const hasCleanedMeta = Boolean(
+    (typeof sessionData.cleanedBranch === 'string' && sessionData.cleanedBranch.trim())
+    || (typeof sessionData.cleanedWorktreePath === 'string' && sessionData.cleanedWorktreePath.trim())
+  );
+  if (hasCleanedMeta || sessionData.isLinkedWorktree === false) return true;
+
+  const wtPath = typeof sessionData.worktreePath === 'string' ? sessionData.worktreePath.trim() : '';
+  return !wtPath || !existsSync(wtPath);
+}
+
 /**
  * Builds the ordered list of active archive & wrap-up pipeline steps based on selected flags.
  * Always ends with `archive` as the final step.
@@ -830,7 +861,15 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   if (shouldRun('merge', data.mergeWorktree)) {
     const meta = stepMetaFor('merge', 'Merging branch into main…', 'Merged into main');
     runTrackedStep(meta, () => {
-      mergeFn(root, convId);
+      try {
+        mergeFn(root, convId);
+      } catch (err) {
+        const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(String(err?.message || ''));
+        const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+        if (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession)) {
+          throw err;
+        }
+      }
       invalidateSessionGitStateCache({ workspaceRoot: root });
     });
     if (onlyStep === 'merge') return { ok: true, step: 'merge', completedSteps: [...completedSteps] };
@@ -855,7 +894,17 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   if (shouldRun('prune', data.pruneWorktree)) {
     const meta = stepMetaFor('prune', 'Pruning worktree & feature branch…', 'Pruned worktree');
     runTrackedStep(meta, () => {
-      cleanupFn(root, convId, { deleteBranch: true });
+      try {
+        cleanupFn(root, convId, { deleteBranch: true });
+      } catch (err) {
+        const isNotMerged = /is not merged/i.test(String(err?.message || ''));
+        const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+        const wtPath = typeof latestSession?.worktreePath === 'string' ? latestSession.worktreePath.trim() : '';
+        const alreadyPrunedOnBase = isSessionAlreadyMergedOnBaseBranch(latestSession) && (!wtPath || !existsSync(wtPath));
+        if (!isNotMerged || !alreadyPrunedOnBase) {
+          throw err;
+        }
+      }
       invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
     });
     if (onlyStep === 'prune') return { ok: true, step: 'prune', completedSteps: [...completedSteps] };

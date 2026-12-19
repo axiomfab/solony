@@ -145,6 +145,7 @@ export {
   collectIssueKeysForClose,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
+  isSessionAlreadyMergedOnBaseBranch,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
   refreshSessionGitAfterCommitAsync,

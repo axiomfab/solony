@@ -24,6 +24,7 @@ import {
   ARCHIVE_WRAP_UP_STEP_IDS,
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,
+  isSessionAlreadyMergedOnBaseBranch,
   collectIssueKeysForClose,
   collectIssueNumbersForClose,
   createSubprocessTimeoutError,
@@ -477,7 +478,15 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
         if (stepMeta.id === 'commit') {
           await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
-          await mergeFn(root, convId);
+          try {
+            await mergeFn(root, convId);
+          } catch (err) {
+            const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(String(err?.message || ''));
+            const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+            if (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession)) {
+              throw err;
+            }
+          }
           invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'checkout_base') {
           const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
@@ -487,7 +496,17 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
           await returnToBaseFn(root, { baseBranch: baseBranchTarget });
           invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'prune') {
-          await cleanupFn(root, convId, { deleteBranch: true });
+          try {
+            await cleanupFn(root, convId, { deleteBranch: true });
+          } catch (err) {
+            const isNotMerged = /is not merged/i.test(String(err?.message || ''));
+            const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+            const wtPath = typeof latestSession?.worktreePath === 'string' ? latestSession.worktreePath.trim() : '';
+            const alreadyPrunedOnBase = isSessionAlreadyMergedOnBaseBranch(latestSession) && (!wtPath || !existsSync(wtPath));
+            if (!isNotMerged || !alreadyPrunedOnBase) {
+              throw err;
+            }
+          }
           invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
         } else if (stepMeta.id === 'push') {
           await runPushStepAsync(root, execRunner, stepExecOpts);

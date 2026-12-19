@@ -17,6 +17,7 @@ import {
   collectIssueKeysForClose,
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
+  isSessionAlreadyMergedOnBaseBranch,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
   executeArchiveWrapUpPipeline,
@@ -2247,5 +2248,102 @@ test('collectIssueKeysForClose, buildArchiveWrapUpPlan & executeArchiveWrapUpPip
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpLinear, { recursive: true, force: true });
     fs.rmSync(tmpGh, { recursive: true, force: true });
+  }
+});
+
+test('isSessionAlreadyMergedOnBaseBranch & idempotent retry after merge/prune - Happy Path & Failure Paths', async () => {
+  // 1. Happy Path: helper detects base branch with missing worktree or cleaned metadata
+  assert.equal(isSessionAlreadyMergedOnBaseBranch(null), false);
+  assert.equal(isSessionAlreadyMergedOnBaseBranch({ git: { branch: 'feat/issue-209' }, isLinkedWorktree: true }), false);
+  assert.equal(
+    isSessionAlreadyMergedOnBaseBranch({
+      git: { branch: 'main' },
+      isLinkedWorktree: true,
+      worktreePath: path.join(os.tmpdir(), 'definitely-missing-solony-worktree-209')
+    }),
+    true
+  );
+  assert.equal(
+    isSessionAlreadyMergedOnBaseBranch({
+      git: { branch: 'main' },
+      isLinkedWorktree: false,
+      cleanedBranch: 'feat/issue-209'
+    }),
+    true
+  );
+
+  // 2. Failure Paths 1 & 2: strict input validation throws TypeError with CRITICAL prefix
+  assert.throws(() => isSessionAlreadyMergedOnBaseBranch(/** @type {any} */ ('main')), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a plain object, null, or undefined\./
+  });
+  assert.throws(() => isSessionAlreadyMergedOnBaseBranch(/** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a plain object, null, or undefined\./
+  });
+
+  // 3. Async wrap-up retry succeeds when session is already merged onto main with pruned worktree
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-idempotent-retry-'));
+  clearArchiveWrapUpJobs();
+  try {
+    initWorkspace(tmpDir, { workspaceId: 'retry-test', name: 'Retry Test', description: 'Retry test workspace', issueTracker: 'github' });
+    const convId = 'conv-retry-main';
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        conversationId: convId,
+        tier: 'ATOMIC',
+        title: '[#209] Already merged on main',
+        issues: ['#209'],
+        isLinkedWorktree: true,
+        worktreePath: path.join(tmpDir, '.solony', 'worktrees', 'pruned-wt'),
+        git: { branch: 'main', uncommittedFiles: 0, aheadCount: 1, unpushedCommits: 1, isMerged: false }
+      }, null, 2),
+      'utf8'
+    );
+
+    const calls = [];
+    const res = await executeArchiveWrapUpPipelineAsync(
+      tmpDir,
+      {
+        conversationId: convId,
+        mergeWorktree: true,
+        pruneWorktree: true,
+        pushRemote: true,
+        closeIssue: true,
+        issueNumbers: [209]
+      },
+      {
+        mergeFn: async () => {
+          calls.push('merge');
+          const err = new Error(`CRITICAL: Cannot merge session '${convId}' because 'main' is not a feature branch.`);
+          err.code = 'NOT_FEATURE_BRANCH';
+          throw err;
+        },
+        cleanupFn: async () => {
+          calls.push('prune');
+          throw new Error(`CRITICAL: Cannot clean up worktree for session '${convId}' because branch 'main' is not merged.`);
+        },
+        execAsyncFn: async (_cmd, args) => {
+          if (Array.isArray(args) && args.includes('push')) calls.push('push');
+          return { stdout: '', stderr: '' };
+        },
+        closeIssueFn: async (_root, params) => {
+          calls.push(`close:${params.issueNumber}`);
+          return { number: params.issueNumber, state: 'CLOSED', ghClosed: true };
+        },
+        archiveFn: async () => {
+          calls.push('archive');
+          return { status: 'ARCHIVED' };
+        }
+      }
+    );
+
+    assert.equal(res.status, 'ARCHIVED');
+    assert.deepEqual(calls, ['merge', 'prune', 'push', 'close:209', 'archive']);
+  } finally {
+    clearArchiveWrapUpJobs();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
