@@ -4,6 +4,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
 import { normalizePath, ensureGitExclude } from './git-resolver.mjs';
+import './model-ranking.js';
 import {
   GITHUB_ISSUE_KEY_RE,
   LINEAR_ISSUE_KEY_RE,
@@ -1924,40 +1925,19 @@ export function extractInlineBundleTag(rawText) {
 }
 
 /**
- * Computes a numeric complexity rank for a `model:<tag>` shorthand or full model ID so bundled
- * issues automatically preselect the highest-capability model recommended across their members.
+ * Computes a numeric complexity rank for a `model:<tag>` shorthand, full model ID, or display label
+ * so bundled issues automatically preselect the highest-capability model recommended across members.
+ * Delegates to the shared `SolonyModelRanking.rankModelComplexity` helper in `src/core/model-ranking.js`.
+ *
  * @param {string|null|undefined} modelTag
+ * @param {Array<{ id?: string, label?: string, badge?: string }>|null|undefined} [availableModels]
  * @returns {number}
  */
-export function rankIssueModelComplexity(modelTag) {
-  if (modelTag === null || modelTag === undefined) return 0;
-  if (typeof modelTag !== 'string') {
-    throw new TypeError('CRITICAL: modelTag must be a string, null, or undefined.');
-  }
-  const clean = modelTag.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
-  if (!clean || clean === 'default') return 0;
-
-  let effortBonus = 2; // default medium
-  const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
-  if (effortMatch) {
-    const eff = effortMatch[1];
-    effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
-  }
-
-  let familyRank = 25;
-  if (clean.includes('orchestrator')) familyRank = 75;
-  else if (clean.includes('opus')) familyRank = 65;
-  else if (clean.includes('carbon')) familyRank = 60;
-  else if (clean.includes('argon')) familyRank = 50;
-  else if (clean.includes('sonnet')) familyRank = 45;
-  else if (clean.includes('helium')) familyRank = 40;
-  else if (clean.includes('neon')) familyRank = 35;
-  else if (clean.includes('gpt-oss')) familyRank = 30;
-  else if (clean.includes('hydrogen')) familyRank = 20;
-  else if (clean.includes('flash')) familyRank = 10;
-
-  return familyRank + effortBonus;
+export function rankIssueModelComplexity(modelTag, availableModels) {
+  return globalThis.SolonyModelRanking.rankModelComplexity(modelTag, availableModels);
 }
+
+export const rankModelComplexity = rankIssueModelComplexity;
 
 /**
  * Parses structured worker configuration labels (`model:<tag>`, `wave:<N>`, `mode:<mode>`, `bundle:<slug>`, `P0`–`P4`)
@@ -2565,12 +2545,17 @@ export function sortIssuesByWave(issues) {
  * with effective wave (earliest wave across open members) and highest-complexity recommended model.
  *
  * @param {Array<object>} issues
+ * @param {{ availableModels?: Array<{ id?: string, label?: string, badge?: string }> }} [options={}]
  * @returns {Array<{ bundle: string, wave: string|null, recommendedModel: string|null, executionMode: string|null, openIssueNumbers: number[], closedIssueNumbers: number[], issueNumbers: number[], total: number, completed: number }>}
  */
-export function summarizeIssueBundles(issues) {
+export function summarizeIssueBundles(issues, options = {}) {
   if (!Array.isArray(issues)) {
     throw new TypeError('CRITICAL: issues must be an Array.');
   }
+  if (options !== undefined && options !== null && (typeof options !== 'object' || Array.isArray(options))) {
+    throw new TypeError('CRITICAL: options must be a plain object when provided.');
+  }
+  const availableModels = options && options.availableModels !== undefined ? options.availableModels : undefined;
   const buckets = new Map();
   for (let i = 0; i < issues.length; i += 1) {
     const raw = issues[i];
@@ -2610,7 +2595,7 @@ export function summarizeIssueBundles(issues) {
     let bestModelRank = 0;
     for (const m of activePool) {
       if (typeof m.recommendedModel === 'string' && m.recommendedModel.trim()) {
-        const rank = rankIssueModelComplexity(m.recommendedModel);
+        const rank = rankIssueModelComplexity(m.recommendedModel, availableModels);
         if (rank > bestModelRank) {
           bestModelRank = rank;
           bestModel = m.recommendedModel.trim().toLowerCase();

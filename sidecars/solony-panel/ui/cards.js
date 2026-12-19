@@ -4179,28 +4179,13 @@
     return null;
   }
 
-  function rankModelComplexityUi(modelTag) {
-    if (typeof modelTag !== 'string' || !modelTag.trim()) return 0;
-    const clean = modelTag.trim().toLowerCase().replace(/^model:\s*/i, '').replace(/_/g, '-');
-    if (!clean || clean === 'default') return 0;
-    let effortBonus = 2;
-    const effortMatch = clean.match(/-(low|medium|high|xhigh|max)$/);
-    if (effortMatch) {
-      const eff = effortMatch[1];
-      effortBonus = eff === 'low' ? 1 : (eff === 'medium' ? 2 : (eff === 'high' ? 3 : (eff === 'xhigh' ? 4 : 5)));
+  function requireModelRanking() {
+    const fromWindow = typeof window !== 'undefined' && window ? window.SolonyModelRanking : undefined;
+    const api = fromWindow || globalThis.SolonyModelRanking;
+    if (!api || typeof api.rankModelComplexity !== 'function') {
+      throw new Error('CRITICAL: SolonyModelRanking is not loaded; include /ui/model-ranking.js (src/core/model-ranking.js) before ui/cards.js.');
     }
-    let familyRank = 25;
-    if (clean.includes('orchestrator')) familyRank = 75;
-    else if (clean.includes('opus')) familyRank = 65;
-    else if (clean.includes('carbon')) familyRank = 60;
-    else if (clean.includes('argon')) familyRank = 50;
-    else if (clean.includes('sonnet')) familyRank = 45;
-    else if (clean.includes('helium')) familyRank = 40;
-    else if (clean.includes('neon')) familyRank = 35;
-    else if (clean.includes('gpt-oss')) familyRank = 30;
-    else if (clean.includes('hydrogen')) familyRank = 20;
-    else if (clean.includes('flash')) familyRank = 10;
-    return familyRank + effortBonus;
+    return api;
   }
 
   function formatBundleDisplayTitle(bundleSlug) {
@@ -4360,15 +4345,20 @@
    *
    * @param {Array<object>} openIssues
    * @param {Array<object>} [allIssues=openIssues]
+   * @param {{ availableModels?: Array<{ id?: string, label?: string, badge?: string }> }} [opts={}]
    * @returns {Array<object>}
    */
-  function groupOpenIssuesIntoBundles(openIssues, allIssues = openIssues) {
+  function groupOpenIssuesIntoBundles(openIssues, allIssues = openIssues, opts = {}) {
     if (!Array.isArray(openIssues)) {
       throw new TypeError('CRITICAL: openIssues must be an Array.');
     }
     if (!Array.isArray(allIssues)) {
       throw new TypeError('CRITICAL: allIssues must be an Array when provided.');
     }
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('CRITICAL: opts must be a plain object when provided.');
+    }
+    const availableModels = opts && opts.availableModels !== undefined ? opts.availableModels : undefined;
     const openByBundle = new Map();
     for (let i = 0; i < openIssues.length; i += 1) {
       const iss = openIssues[i];
@@ -4420,7 +4410,7 @@
         }
         const recModel = resolveEffectiveIssueRecommendedModel(m);
         if (recModel) {
-          const rank = rankModelComplexityUi(recModel);
+          const rank = requireModelRanking().rankModelComplexity(recModel, availableModels);
           if (rank > bestModelRank) {
             bestModelRank = rank;
             bestModel = recModel;
@@ -6223,7 +6213,7 @@
       const wavePromotion = issuesGroupBy === 'wave'
         ? promoteActionableSubIssuesForWave(rawOpenIssues, topLevelIssues)
         : { openIssues: rawOpenIssues, allIssues: topLevelIssues };
-      const bundledOpenEntries = groupOpenIssuesIntoBundles(wavePromotion.openIssues, wavePromotion.allIssues);
+      const bundledOpenEntries = groupOpenIssuesIntoBundles(wavePromotion.openIssues, wavePromotion.allIssues, { availableModels });
       const orderedOpenEntries = hasExplicitOrderBy
         ? sortIssueEntriesByOrder(bundledOpenEntries, issuesOrderBy)
         : (issuesSortMode === 'wave' ? sortIssuesByWave(bundledOpenEntries) : bundledOpenEntries);
