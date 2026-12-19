@@ -1930,13 +1930,15 @@
       : computedCommitMessage;
     const uncommittedFiles = Math.max(0, Math.trunc(Number(sess.git?.uncommittedFiles) || 0));
     const aheadCount = Math.max(0, Math.trunc(Number(sess.git?.aheadCount) || 0));
-    const isLinkedWorktree = Boolean(sess.isLinkedWorktree && !worktreeCleaned);
+    const worktreeMissing = Boolean(sess.git?.worktreeMissing);
     const branch = typeof sess.git?.branch === 'string' && sess.git.branch.trim()
       ? sess.git.branch.trim()
       : 'main';
     const baseBranch = (typeof sess.baseBranch === 'string' && sess.baseBranch.trim())
       ? sess.baseBranch.trim()
       : 'main';
+    const isOnBaseBranch = !isNonBaseFeatureBranch(branch) || branch === baseBranch;
+    const isLinkedWorktree = Boolean(sess.isLinkedWorktree && !worktreeCleaned && !worktreeMissing && !isOnBaseBranch);
     const isInPlaceFeatureBranch = Boolean(
       !isLinkedWorktree &&
       !worktreeCleaned &&

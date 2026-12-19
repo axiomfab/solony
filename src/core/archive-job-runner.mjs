@@ -25,6 +25,7 @@ import {
   DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS,
   buildArchiveWrapUpPlan,
   isSessionAlreadyMergedOnBaseBranch,
+  resolveLeftoverFeatureBranch,
   collectIssueKeysForClose,
   collectIssueNumbersForClose,
   createSubprocessTimeoutError,
@@ -481,9 +482,11 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
           try {
             await mergeFn(root, convId);
           } catch (err) {
-            const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(String(err?.message || ''));
+            const msg = String(err?.message || '');
+            const isAlreadyMerged = err?.code === 'ALREADY_MERGED' || /is already merged/i.test(msg);
+            const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(msg);
             const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-            if (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession)) {
+            if (!isAlreadyMerged && (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession))) {
               throw err;
             }
           }
@@ -505,6 +508,13 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
             const alreadyPrunedOnBase = isSessionAlreadyMergedOnBaseBranch(latestSession) && (!wtPath || !existsSync(wtPath));
             if (!isNotMerged || !alreadyPrunedOnBase) {
               throw err;
+            }
+            const leftoverBranch = resolveLeftoverFeatureBranch(latestSession);
+            if (existsSync(join(root, '.git'))) {
+              try { await execRunner('git', ['-C', root, 'worktree', 'prune'], stepExecOpts); } catch { /* non-fatal */ }
+              if (leftoverBranch) {
+                try { await execRunner('git', ['-C', root, 'branch', '-d', leftoverBranch], stepExecOpts); } catch { /* non-fatal */ }
+              }
             }
           }
           invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });

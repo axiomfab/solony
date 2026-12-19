@@ -343,14 +343,22 @@ export function* sessionGitStateSteps(sess) {
     };
   }
 
+  const hasWorktreePath = typeof sess.worktreePath === 'string' && sess.worktreePath.trim().length > 0;
+  const missingLinkedWorktree = Boolean(sess.isLinkedWorktree && (!hasWorktreePath || !existsSync(sess.worktreePath)));
+
   if (!root || !existsSync(join(root, '.git'))) {
+    const storedOnBase = DEFAULT_BASE_BRANCHES.has(storedGit.branch || '');
+    const cleanedBranch = resolveCleanedBranch(sess, storedGit);
     return {
       branch: storedGit.branch || 'main',
       uncommittedFiles: storedGit.uncommittedFiles || 0,
       dirtyFiles: Array.isArray(storedGit.dirtyFiles) ? storedGit.dirtyFiles : [],
       lastCommit: storedGit.lastCommit || '',
       aheadCount: storedGit.aheadCount || 0,
-      isMerged: Boolean(storedGit.isMerged)
+      isMerged: Boolean(storedGit.isMerged || (missingLinkedWorktree && storedOnBase)),
+      ...(missingLinkedWorktree ? { worktreeMissing: true } : {}),
+      ...(missingLinkedWorktree && storedOnBase ? { worktreeCleaned: true } : {}),
+      ...(missingLinkedWorktree && storedOnBase && cleanedBranch ? { cleanedBranch } : {})
     };
   }
 
@@ -364,14 +372,36 @@ export function* sessionGitStateSteps(sess) {
   const baseRef = (yield* findBaseBranchSteps(root)) || 'HEAD';
   const shaMatch = String(storedGit.lastCommit || '').match(/^([0-9a-f]{7,40})\b/i);
   const targetRef = shaMatch ? shaMatch[1] : storedGit.branch;
+  const storedOnBase = DEFAULT_BASE_BRANCHES.has(storedGit.branch || '');
   let mergedInRoot = Boolean(storedGit.isMerged);
-  if (targetRef && !DEFAULT_BASE_BRANCHES.has(storedGit.branch || '')) {
+  if (targetRef && !storedOnBase) {
     try {
       yield { args: ['-C', root, 'merge-base', '--is-ancestor', targetRef, baseRef] };
       mergedInRoot = true;
     } catch {
       // not an ancestor
     }
+  }
+
+  if (missingLinkedWorktree && (storedOnBase || mergedInRoot)) {
+    const liveRootGit = yield* gitMetadataSteps(root);
+    const activeBase = (liveRootGit.branch && liveRootGit.branch !== 'HEAD')
+      ? liveRootGit.branch
+      : (baseRef !== 'HEAD' ? baseRef : 'main');
+    const cleanedBranch = !storedOnBase
+      ? storedGit.branch
+      : resolveCleanedBranch(sess, storedGit);
+    return {
+      ...liveRootGit,
+      branch: activeBase,
+      lastCommit: liveRootGit.lastCommit || storedGit.lastCommit || '',
+      isMerged: true,
+      hasMergeConflict: false,
+      conflictFiles: [],
+      worktreeCleaned: true,
+      worktreeMissing: true,
+      ...(cleanedBranch ? { cleanedBranch } : {})
+    };
   }
 
   return {
@@ -382,7 +412,8 @@ export function* sessionGitStateSteps(sess) {
     aheadCount: mergedInRoot ? 0 : (storedGit.aheadCount || 0),
     isMerged: mergedInRoot,
     hasMergeConflict: mergedInRoot ? false : Boolean(storedGit.hasMergeConflict),
-    conflictFiles: mergedInRoot ? [] : (Array.isArray(storedGit.conflictFiles) ? storedGit.conflictFiles : [])
+    conflictFiles: mergedInRoot ? [] : (Array.isArray(storedGit.conflictFiles) ? storedGit.conflictFiles : []),
+    ...(missingLinkedWorktree ? { worktreeMissing: true } : {})
   };
 }
 

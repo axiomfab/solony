@@ -235,11 +235,14 @@ function stripCriticalPrefix(rawMessage) {
 }
 
 const BASE_BRANCH_NAMES = new Set(['main', 'master']);
+const WORKTREE_DIR_RE = /[\\/]\.solony[\\/]worktrees[\\/]/i;
+const WORKTREE_SLUG_RE = /[\\/]\.solony[\\/]worktrees[\\/]([^\\/]+)[\\/]?$/i;
 
 /**
  * Returns true when a session is already back on a base branch (`main`/`master`/configured `baseBranch`)
- * with no active linked worktree directory remaining on disk — used to make `merge` and `prune`
- * wrap-up steps idempotent on Retry / post-conflict auto-resume after a prior attempt already merged.
+ * after its linked worktree or feature branch was merged/pruned — used to make `merge` and `prune`
+ * wrap-up steps idempotent on Retry / post-conflict auto-resume while still rejecting direct merges
+ * of canonical base-branch sessions that never had a feature branch.
  *
  * @param {object|null|undefined} sessionData
  * @returns {boolean}
@@ -256,13 +259,50 @@ export function isSessionAlreadyMergedOnBaseBranch(sessionData) {
   if (!onBaseBranch) return false;
 
   const hasCleanedMeta = Boolean(
-    (typeof sessionData.cleanedBranch === 'string' && sessionData.cleanedBranch.trim())
+    sessionData.git?.worktreeCleaned === true
+    || sessionData.git?.worktreeMissing === true
+    || sessionData.git?.isMerged === true
+    || (typeof sessionData.cleanedBranch === 'string' && sessionData.cleanedBranch.trim())
+    || (typeof sessionData.git?.cleanedBranch === 'string' && sessionData.git.cleanedBranch.trim())
     || (typeof sessionData.cleanedWorktreePath === 'string' && sessionData.cleanedWorktreePath.trim())
   );
-  if (hasCleanedMeta || sessionData.isLinkedWorktree === false) return true;
+  if (hasCleanedMeta) return true;
 
   const wtPath = typeof sessionData.worktreePath === 'string' ? sessionData.worktreePath.trim() : '';
-  return !wtPath || !existsSync(wtPath);
+  if (sessionData.isLinkedWorktree === true) {
+    return !wtPath || !existsSync(wtPath);
+  }
+  if (wtPath && WORKTREE_DIR_RE.test(wtPath)) {
+    return !existsSync(wtPath);
+  }
+  return false;
+}
+
+/**
+ * Resolves a leftover local feature branch name from session cleanup metadata or a `.solony/worktrees/<slug>` path
+ * so idempotent post-prune wrap-up retries can safely delete merged local branches via `git branch -d`.
+ *
+ * @param {object|null|undefined} sessionData
+ * @returns {string|null}
+ */
+export function resolveLeftoverFeatureBranch(sessionData) {
+  if (sessionData === null || sessionData === undefined) return null;
+  if (typeof sessionData !== 'object' || Array.isArray(sessionData)) {
+    throw new TypeError('CRITICAL: sessionData must be a plain object, null, or undefined.');
+  }
+  for (const raw of [sessionData.cleanedBranch, sessionData.git?.cleanedBranch]) {
+    if (typeof raw === 'string' && raw.trim() && !BASE_BRANCH_NAMES.has(raw.trim())) {
+      return raw.trim();
+    }
+  }
+  for (const rawWt of [sessionData.worktreePath, sessionData.cleanedWorktreePath]) {
+    if (typeof rawWt !== 'string' || !rawWt.trim()) continue;
+    const match = rawWt.trim().match(WORKTREE_SLUG_RE);
+    if (match && match[1]) {
+      return `feat/${match[1]}`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -864,9 +904,11 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       try {
         mergeFn(root, convId);
       } catch (err) {
-        const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(String(err?.message || ''));
+        const msg = String(err?.message || '');
+        const isAlreadyMerged = err?.code === 'ALREADY_MERGED' || /is already merged/i.test(msg);
+        const isNotFeature = err?.code === 'NOT_FEATURE_BRANCH' || /is not a feature branch/i.test(msg);
         const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
-        if (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession)) {
+        if (!isAlreadyMerged && (!isNotFeature || !isSessionAlreadyMergedOnBaseBranch(latestSession))) {
           throw err;
         }
       }
@@ -903,6 +945,14 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
         const alreadyPrunedOnBase = isSessionAlreadyMergedOnBaseBranch(latestSession) && (!wtPath || !existsSync(wtPath));
         if (!isNotMerged || !alreadyPrunedOnBase) {
           throw err;
+        }
+        const leftoverBranch = resolveLeftoverFeatureBranch(latestSession);
+        if (existsSync(join(root, '.git'))) {
+          const execOpts = buildGitSyncExecOptions(timeoutMs);
+          try { exec('git', ['-C', root, 'worktree', 'prune'], execOpts); } catch { /* non-fatal */ }
+          if (leftoverBranch) {
+            try { exec('git', ['-C', root, 'branch', '-d', leftoverBranch], execOpts); } catch { /* non-fatal */ }
+          }
         }
       }
       invalidateSessionGitStateCache({ conversationId: convId, workspaceRoot: root });
