@@ -33,7 +33,9 @@ export {
   mergeSessionBranch,
   mergeSessionBranchAsync,
   cleanupSessionWorktree,
-  cleanupSessionWorktreeAsync
+  cleanupSessionWorktreeAsync,
+  returnCheckoutToBaseBranch,
+  returnCheckoutToBaseBranchAsync
 } from './git-resolver.mjs';
 
 export {
@@ -295,6 +297,7 @@ export {
   getAvailableModelsCatalogAsync,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
+  buildCurrentBranchLaunchWarning,
   prepareWorkerLaunch,
   prepareWorkerLaunchAsync,
   extractAgentApiErrorMessage,

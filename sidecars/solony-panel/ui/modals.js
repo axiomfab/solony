@@ -909,6 +909,44 @@
     };
   }
 
+  const DEFAULT_BASE_BRANCH_NAMES = new Set(['main', 'master', 'dev', 'HEAD']);
+
+  /**
+   * Returns `true` when `branchName` is a non-empty feature branch name (i.e. not `main`,
+   * `master`, `dev`, or `HEAD`).
+   *
+   * @param {string|null|undefined} branchName
+   * @returns {boolean}
+   */
+  function isNonBaseFeatureBranch(branchName) {
+    if (branchName !== undefined && branchName !== null && typeof branchName !== 'string') {
+      throw new TypeError('CRITICAL: branchName must be a string, null, or undefined.');
+    }
+    const clean = typeof branchName === 'string' ? branchName.trim() : '';
+    return Boolean(clean && !DEFAULT_BASE_BRANCH_NAMES.has(clean));
+  }
+
+  /**
+   * Renders an inline warning banner when launching a `current_branch` worker while the
+   * workspace checkout `HEAD` is on a non-base feature branch (preventing silent branch chaining).
+   *
+   * @param {{ branchStrategy?: string, currentBranch?: string|null, escapeHtml?: Function }} params
+   * @returns {string}
+   */
+  function buildCurrentBranchWarningHtml(params) {
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      throw new TypeError('CRITICAL: params must be a non-null object.');
+    }
+    const strategy = typeof params.branchStrategy === 'string' && params.branchStrategy.trim()
+      ? params.branchStrategy.trim()
+      : 'isolated_worktree';
+    if (strategy !== 'current_branch') return '';
+    if (!isNonBaseFeatureBranch(params.currentBranch)) return '';
+    const esc = typeof params.escapeHtml === 'function' ? params.escapeHtml : escapeAttrHtml;
+    const cleanBranch = params.currentBranch.trim();
+    return `<div class="archive-warning-banner lw-branch-warning" role="alert">⚠️ Checkout <code>HEAD</code> is currently on feature branch <code>${esc(cleanBranch)}</code> (not <code>main</code>/<code>master</code>). Launching a Current Branch worker here will chain commits onto <code>${esc(cleanBranch)}</code> — switch to <strong>Dedicated Worktree</strong> or return the repo to <code>main</code> first.</div>`;
+  }
+
   /**
    * Renders the monospace preview line directly beneath the Branch & Worktree Strategy select.
    *
@@ -1008,6 +1046,10 @@
       worktreeSlug,
       customBranch: typeof params.customBranch === 'string' ? params.customBranch : ''
     });
+    const branchWarningHtml = buildCurrentBranchWarningHtml({
+      branchStrategy,
+      currentBranch
+    });
 
     const effectiveModels = (Array.isArray(params.availableModels) && params.availableModels.length > 0)
       ? params.availableModels
@@ -1079,6 +1121,7 @@
             <option id="opt-lw-custom-branch" value="custom_branch"${branchStrategy === 'custom_branch' ? ' selected' : ''}>${escapeAttrHtml(branchLabels.customLabel)}</option>
           </select>
           <div class="lw-branch-preview" id="lw-branch-preview">${branchPreviewHtml}</div>
+          <div id="lw-branch-warning">${branchWarningHtml}</div>
         </div>
         <div class="form-group" id="grp-lw-custom-branch" style="display:${branchStrategy === 'custom_branch' ? 'flex' : 'none'};margin-top:8px;margin-bottom:0">
           <label for="inp-lw-custom-branch">Custom Branch Name</label>
@@ -1712,6 +1755,15 @@
           escapeHtml: escFn
         });
       }
+      const warningEl = doc.getElementById('lw-branch-warning');
+      if (warningEl) {
+        const strategy = stratSelect ? stratSelect.value : 'isolated_worktree';
+        warningEl.innerHTML = buildCurrentBranchWarningHtml({
+          branchStrategy: strategy,
+          currentBranch: workspaceCurrentBranch,
+          escapeHtml: escFn
+        });
+      }
     }
 
     if (stratSelect) {
@@ -1829,14 +1881,29 @@
     const branch = typeof sess.git?.branch === 'string' && sess.git.branch.trim()
       ? sess.git.branch.trim()
       : 'main';
+    const baseBranch = (typeof sess.baseBranch === 'string' && sess.baseBranch.trim())
+      ? sess.baseBranch.trim()
+      : 'main';
+    const isInPlaceFeatureBranch = Boolean(
+      !isLinkedWorktree &&
+      !worktreeCleaned &&
+      isNonBaseFeatureBranch(branch) &&
+      branch !== baseBranch
+    );
+    const canMergeBranch = isLinkedWorktree || isInPlaceFeatureBranch;
     const hasGitWork = uncommittedFiles > 0 || aheadCount > 0 || isMerged || worktreeCleaned;
     const defaultCommitChanges = uncommittedFiles > 0
       ? (savedOpts && typeof savedOpts.commitChanges === 'boolean' ? savedOpts.commitChanges : true)
       : false;
     const defaultMergeWorktree = (isLinkedWorktree && !isMerged)
       ? (savedOpts && typeof savedOpts.mergeWorktree === 'boolean' ? savedOpts.mergeWorktree : true)
+      : ((isInPlaceFeatureBranch && !isMerged)
+          ? (savedOpts && typeof savedOpts.mergeWorktree === 'boolean' ? savedOpts.mergeWorktree : Boolean(isWorkCompleted || aheadCount > 0 || uncommittedFiles > 0))
+          : false);
+    const defaultReturnToBaseBranch = isInPlaceFeatureBranch
+      ? (savedOpts && typeof savedOpts.returnToBaseBranch === 'boolean' ? savedOpts.returnToBaseBranch : true)
       : false;
-    const defaultPruneWorktree = (isLinkedWorktree && (isMerged || defaultMergeWorktree))
+    const defaultPruneWorktree = (canMergeBranch && (isMerged || defaultMergeWorktree))
       ? (savedOpts && typeof savedOpts.pruneWorktree === 'boolean' ? savedOpts.pruneWorktree : true)
       : false;
     const computedPushRemote = Boolean(!isScratch && (isWorkCompleted || hasGitWork || defaultMergeWorktree));
@@ -1855,13 +1922,16 @@
       isWorkCompleted,
       uncommittedFiles,
       isLinkedWorktree,
+      isInPlaceFeatureBranch,
       isMerged,
       worktreeCleaned,
       branch,
+      baseBranch,
       aheadCount,
       defaultCommitChanges,
       defaultCommitMessage,
       defaultMergeWorktree,
+      defaultReturnToBaseBranch,
       defaultPruneWorktree,
       defaultPushRemote,
       issueNumbers,
@@ -1896,6 +1966,13 @@
     const isLinkedWorktree = Boolean(params.isLinkedWorktree);
     const isMerged = Boolean(params.isMerged);
     const branch = typeof params.branch === 'string' && params.branch.trim() ? params.branch.trim() : '';
+    const baseBranch = (typeof params.baseBranch === 'string' && params.baseBranch.trim())
+      ? params.baseBranch.trim()
+      : 'main';
+    const isInPlaceFeatureBranch = params.isInPlaceFeatureBranch !== undefined
+      ? Boolean(params.isInPlaceFeatureBranch)
+      : Boolean(!isLinkedWorktree && !params.worktreeCleaned && isNonBaseFeatureBranch(branch) && branch !== baseBranch);
+    const canMergeBranch = isLinkedWorktree || isInPlaceFeatureBranch;
     const commitChecked = params.defaultCommitChanges !== undefined ? Boolean(params.defaultCommitChanges) : uncommittedFiles > 0;
     const cleanTitle = params.sessionTitle.trim().replace(/^(?:\[[^\]]+\]\s*)+/, '').trim() || params.sessionTitle.trim();
     const defaultCommitMessage = typeof params.defaultCommitMessage === 'string' && params.defaultCommitMessage.trim()
@@ -1903,11 +1980,14 @@
       : `feat: wrap up ${cleanTitle}`;
     const mergeChecked = params.defaultMergeWorktree !== undefined
       ? Boolean(params.defaultMergeWorktree && !isMerged)
-      : Boolean(isLinkedWorktree && !isMerged);
+      : Boolean(canMergeBranch && !isMerged);
+    const returnToBaseChecked = params.defaultReturnToBaseBranch !== undefined
+      ? Boolean(params.defaultReturnToBaseBranch)
+      : Boolean(isInPlaceFeatureBranch);
     const pruneEnabled = isMerged || mergeChecked;
     const pruneChecked = params.defaultPruneWorktree !== undefined
       ? Boolean(params.defaultPruneWorktree && pruneEnabled)
-      : Boolean(isLinkedWorktree && pruneEnabled);
+      : Boolean(canMergeBranch && pruneEnabled);
     const pushChecked = params.defaultPushRemote !== undefined ? Boolean(params.defaultPushRemote) : true;
 
     const activeTracker = resolveModalActiveIssueTracker(params.issueTracker);
@@ -1958,26 +2038,34 @@
          </div>`
       : '';
 
-    const branchCode = branch && branch !== 'main' ? ` (<code>${esc(branch)}</code>)` : '';
-    const worktreeOptionsHtml = isLinkedWorktree
+    const branchCode = branch && branch !== baseBranch ? ` (<code>${esc(branch)}</code>)` : '';
+    const mergeLabelNoun = isLinkedWorktree ? 'worktree branch' : 'feature branch';
+    const pruneLabelText = isLinkedWorktree ? 'Prune worktree &amp; delete branch' : 'Delete feature branch after merge';
+    const returnToBaseOptionHtml = isInPlaceFeatureBranch
+      ? `<label class="archive-option-row">
+           <input type="checkbox" id="inp-arch-return-base"${returnToBaseChecked ? ' checked' : ''} />
+           <span>Return checkout to <code>${esc(baseBranch)}</code> (when clean)</span>
+         </label>`
+      : '';
+    const worktreeOptionsHtml = canMergeBranch
       ? `${isMerged
           ? `<label class="archive-option-row" style="opacity:0.75;cursor:default">
                <input type="checkbox" id="inp-arch-merge" disabled />
-               <span>✓ Already merged into <code>main</code>${branchCode}</span>
+               <span>✓ Already merged into <code>${esc(baseBranch)}</code>${branchCode}</span>
              </label>`
           : `<label class="archive-option-row">
                <input type="checkbox" id="inp-arch-merge"${mergeChecked ? ' checked' : ''} />
-               <span>Merge worktree branch${branchCode} into <code>main</code></span>
-             </label>`}
+               <span>Merge ${mergeLabelNoun}${branchCode} into <code>${esc(baseBranch)}</code></span>
+             </label>`}${returnToBaseOptionHtml}
          <label class="archive-option-row">
            <input type="checkbox" id="inp-arch-prune"${pruneChecked ? ' checked' : ''}${pruneEnabled ? '' : ' disabled'} />
-           <span>Prune worktree &amp; delete branch</span>
+           <span>${pruneLabelText}</span>
          </label>`
       : '';
 
     const pushOptionHtml = `<label class="archive-option-row">
       <input type="checkbox" id="inp-arch-push"${pushChecked ? ' checked' : ''} />
-      <span>Push <code>main</code> to <code>origin</code></span>
+      <span>Push <code>${esc(baseBranch)}</code> to <code>origin</code></span>
     </label>`;
 
     const gitLifecycleHtml = `<div class="modal-section section-git">
@@ -2067,18 +2155,24 @@
       ? 'Linear '
       : (hasGitHub && !hasLinear ? 'GitHub ' : '');
 
+    const baseBranchLabel = (typeof payload.baseBranch === 'string' && payload.baseBranch.trim())
+      ? payload.baseBranch.trim()
+      : 'main';
     const steps = [];
     if (payload.commitChanges) {
       steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
     }
     if (payload.mergeWorktree) {
-      steps.push({ id: 'merge', activeLabel: 'Merging branch into main…', doneLabel: 'Merged into main' });
+      steps.push({ id: 'merge', activeLabel: `Merging branch into ${baseBranchLabel}…`, doneLabel: `Merged into ${baseBranchLabel}` });
+    }
+    if (payload.returnToBaseBranch) {
+      steps.push({ id: 'checkout_base', activeLabel: `Returning checkout to ${baseBranchLabel}…`, doneLabel: `Returned checkout to ${baseBranchLabel}` });
     }
     if (payload.pruneWorktree) {
       steps.push({ id: 'prune', activeLabel: 'Pruning worktree & feature branch…', doneLabel: 'Pruned worktree' });
     }
     if (payload.pushRemote) {
-      steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
+      steps.push({ id: 'push', activeLabel: `Pushing ${baseBranchLabel} to origin…`, doneLabel: `Pushed ${baseBranchLabel}` });
     }
     if (payload.closeIssue) {
       const noun = issueKeys.length > 1 ? 'issues' : 'issue';
@@ -2196,12 +2290,15 @@
       isWorking: Boolean(sess.isWorking),
       uncommittedFiles: defaults.uncommittedFiles,
       isLinkedWorktree: defaults.isLinkedWorktree,
+      isInPlaceFeatureBranch: defaults.isInPlaceFeatureBranch,
       isMerged: defaults.isMerged,
       worktreeCleaned: defaults.worktreeCleaned,
       branch: defaults.branch,
+      baseBranch: defaults.baseBranch,
       defaultCommitChanges: defaults.defaultCommitChanges,
       defaultCommitMessage: defaults.defaultCommitMessage,
       defaultMergeWorktree: defaults.defaultMergeWorktree,
+      defaultReturnToBaseBranch: defaults.defaultReturnToBaseBranch,
       defaultPruneWorktree: defaults.defaultPruneWorktree,
       defaultPushRemote: defaults.defaultPushRemote,
       issueNumbers: defaults.issueNumbers,
@@ -2216,6 +2313,7 @@
       const commitEl = doc.getElementById('inp-arch-commit');
       const commitMsgEl = doc.getElementById('inp-arch-commit-msg');
       const mergeEl = doc.getElementById('inp-arch-merge');
+      const returnBaseEl = doc.getElementById('inp-arch-return-base');
       const pruneEl = doc.getElementById('inp-arch-prune');
       const pushEl = doc.getElementById('inp-arch-push');
       const closeEl = doc.getElementById('inp-arch-close-issue');
@@ -2226,6 +2324,7 @@
         ? commitMsgEl.value.trim()
         : defaults.defaultCommitMessage;
       const mergeWorktree = Boolean(mergeEl && !mergeEl.disabled && mergeEl.checked);
+      const returnToBaseBranch = Boolean(returnBaseEl && !returnBaseEl.disabled && returnBaseEl.checked);
       const pruneWorktree = Boolean(pruneEl && !pruneEl.disabled && pruneEl.checked);
       const pushRemote = Boolean(pushEl && pushEl.checked);
       const closeIssue = Boolean(closeEl && closeEl.checked);
@@ -2238,6 +2337,7 @@
         commitChanges,
         commitMessage,
         mergeWorktree,
+        ...(returnToBaseBranch ? { returnToBaseBranch: true } : {}),
         pruneWorktree,
         pushRemote,
         closeIssue,
@@ -3563,6 +3663,8 @@
     buildModelOptionsHtml,
     computeIsolatedWorktreeSlug,
     formatBranchStrategyOptionLabels,
+    isNonBaseFeatureBranch,
+    buildCurrentBranchWarningHtml,
     buildBranchStrategyPreviewHtml,
     resolveWorkspaceLaunchTarget,
     buildLaunchWorkerForm,

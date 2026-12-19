@@ -284,6 +284,14 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
         ? prep.launchConfig.model.trim()
         : '');
   const modelLabel = rawModel ? formatModelDisplayLabel(rawModel) : '';
+  const recordedBaseBranch = (typeof prep.worktree?.baseBranch === 'string' && prep.worktree.baseBranch.trim())
+    ? prep.worktree.baseBranch.trim()
+    : ((typeof prep.launchConfig?.baseBranch === 'string' && prep.launchConfig.baseBranch.trim())
+        ? prep.launchConfig.baseBranch.trim()
+        : '');
+  const recordedBranchStrategy = (typeof prep.launchConfig?.branchStrategy === 'string' && prep.launchConfig.branchStrategy.trim())
+    ? prep.launchConfig.branchStrategy.trim()
+    : '';
   return {
     conversationId: newConvId,
     tier: 'ATOMIC',
@@ -300,6 +308,8 @@ function buildPreseededSessionRecord(newConvId, resolvedTitle, message, root, wt
     workspaceRoot: root,
     worktreePath: wtPath,
     isLinkedWorktree: Boolean(prep.worktree?.isLinkedWorktree),
+    ...(recordedBranchStrategy ? { branchStrategy: recordedBranchStrategy } : {}),
+    ...(recordedBaseBranch ? { baseBranch: recordedBaseBranch } : {}),
     git,
     isWorking: true,
     lastEvent: 'Launched',

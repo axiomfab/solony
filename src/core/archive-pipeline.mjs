@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from './fs-atomic.mjs';
-import { cleanupSessionWorktree, getGitMetadata, getGitMetadataAsync, mergeSessionBranch, normalizePath } from './git-resolver.mjs';
+import {
+  cleanupSessionWorktree,
+  getGitMetadata,
+  getGitMetadataAsync,
+  mergeSessionBranch,
+  normalizePath,
+  returnCheckoutToBaseBranch
+} from './git-resolver.mjs';
 import { closeGitHubIssue, parseIssueKey } from './github-issues.mjs';
 import { findTrackerForKey, getIssueTracker, hasIssueTracker, resolveWorkspaceTracker } from './issue-tracker.mjs';
 import { compareIssueKeys, extractIssueKeyReferences } from './issue-keys.mjs';
@@ -18,6 +25,7 @@ export const DEFAULT_ARCHIVE_SUBPROCESS_TIMEOUT_MS = 30_000;
 export const ARCHIVE_WRAP_UP_STEP_IDS = Object.freeze([
   'commit',
   'merge',
+  'checkout_base',
   'prune',
   'push',
   'close_issue',
@@ -256,18 +264,25 @@ export function buildArchiveWrapUpPlan(data, existingSession = null, options = {
     ? `${[...providersInKeys][0]} `
     : '';
 
+  const baseBranchLabel = (typeof existingSession?.baseBranch === 'string' && existingSession.baseBranch.trim())
+    ? existingSession.baseBranch.trim()
+    : 'main';
+
   const steps = [];
   if (data.commitChanges) {
     steps.push({ id: 'commit', activeLabel: 'Committing uncommitted changes…', doneLabel: 'Committed changes' });
   }
   if (data.mergeWorktree) {
-    steps.push({ id: 'merge', activeLabel: 'Merging branch into main…', doneLabel: 'Merged into main' });
+    steps.push({ id: 'merge', activeLabel: `Merging branch into ${baseBranchLabel}…`, doneLabel: `Merged into ${baseBranchLabel}` });
+  }
+  if (data.returnToBaseBranch) {
+    steps.push({ id: 'checkout_base', activeLabel: `Returning checkout to ${baseBranchLabel}…`, doneLabel: `Returned checkout to ${baseBranchLabel}` });
   }
   if (data.pruneWorktree) {
     steps.push({ id: 'prune', activeLabel: 'Pruning worktree & feature branch…', doneLabel: 'Pruned worktree' });
   }
   if (data.pushRemote) {
-    steps.push({ id: 'push', activeLabel: 'Pushing main to origin…', doneLabel: 'Pushed main' });
+    steps.push({ id: 'push', activeLabel: `Pushing ${baseBranchLabel} to origin…`, doneLabel: `Pushed ${baseBranchLabel}` });
   }
   if (data.closeIssue) {
     const noun = previewKeys.length > 1 ? 'issues' : 'issue';
@@ -387,6 +402,7 @@ export function writeSessionArchiveProgress(canonicalRoot, conversationId, archi
 const OPTIONAL_BOOL_KEYS = [
   'commitChanges',
   'mergeWorktree',
+  'returnToBaseBranch',
   'pruneWorktree',
   'pushRemote',
   'closeIssue'
@@ -476,6 +492,7 @@ export function sanitizeArchiveWrapUpOptions(data) {
     commitChanges: Boolean(data.commitChanges),
     commitMessage: typeof data.commitMessage === 'string' ? data.commitMessage.trim() : '',
     mergeWorktree: Boolean(data.mergeWorktree),
+    returnToBaseBranch: Boolean(data.returnToBaseBranch),
     pruneWorktree: Boolean(data.pruneWorktree),
     pushRemote: Boolean(data.pushRemote),
     closeIssue: Boolean(data.closeIssue),
@@ -715,6 +732,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
   const convId = data.conversationId.trim();
   const exec = deps.execFn || execFileSync;
   const mergeFn = deps.mergeFn || mergeSessionBranch;
+  const returnToBaseFn = deps.returnToBaseFn || returnCheckoutToBaseBranch;
   const cleanupFn = deps.cleanupFn || cleanupSessionWorktree;
   const closeIssueFn = deps.closeIssueFn || closeGitHubIssue;
   const closeLinearIssueFn = typeof deps.closeLinearIssueFn === 'function' ? deps.closeLinearIssueFn : null;
@@ -808,7 +826,7 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
     if (onlyStep === 'commit') return { ok: true, step: 'commit', completedSteps: [...completedSteps] };
   }
 
-  // Step 2: Merge worktree branch into main
+  // Step 2: Merge worktree/feature branch into base branch
   if (shouldRun('merge', data.mergeWorktree)) {
     const meta = stepMetaFor('merge', 'Merging branch into main…', 'Merged into main');
     runTrackedStep(meta, () => {
@@ -816,6 +834,21 @@ export function executeArchiveWrapUpPipeline(canonicalRoot, data, deps = {}) {
       invalidateSessionGitStateCache({ workspaceRoot: root });
     });
     if (onlyStep === 'merge') return { ok: true, step: 'merge', completedSteps: [...completedSteps] };
+  }
+
+  // Step 2b: Return canonical checkout to base branch (when clean)
+  if (shouldRun('checkout_base', data.returnToBaseBranch)) {
+    const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+    const baseBranchTarget = (typeof latestSession?.baseBranch === 'string' && latestSession.baseBranch.trim())
+      ? latestSession.baseBranch.trim()
+      : null;
+    const baseBranchLabel = baseBranchTarget || 'main';
+    const meta = stepMetaFor('checkout_base', `Returning checkout to ${baseBranchLabel}…`, `Returned checkout to ${baseBranchLabel}`);
+    runTrackedStep(meta, () => {
+      returnToBaseFn(root, { baseBranch: baseBranchTarget });
+      invalidateSessionGitStateCache({ workspaceRoot: root });
+    });
+    if (onlyStep === 'checkout_base') return { ok: true, step: 'checkout_base', completedSteps: [...completedSteps] };
   }
 
   // Step 3: Prune worktree & delete branch

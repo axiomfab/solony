@@ -4,7 +4,12 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsonSafe } from './fs-atomic.mjs';
 import { dispatchMergeConflictResolutionAsync } from './agentapi-runner.mjs';
-import { cleanupSessionWorktreeAsync, mergeSessionBranchAsync, normalizePath } from './git-resolver.mjs';
+import {
+  cleanupSessionWorktreeAsync,
+  mergeSessionBranchAsync,
+  normalizePath,
+  returnCheckoutToBaseBranchAsync
+} from './git-resolver.mjs';
 import { findTrackerForKey } from './issue-tracker.mjs';
 import { invalidateSessionGitStateCache } from './portfolio-aggregator.mjs';
 import {
@@ -48,6 +53,7 @@ const OPTIONAL_DEP_FUNCTIONS = [
   'execAsyncFn',
   'execFn',
   'mergeFn',
+  'returnToBaseFn',
   'cleanupFn',
   'closeIssueFn',
   'closeLinearIssueFn',
@@ -372,6 +378,7 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
   const ownerPid = deps.ownerPid !== undefined ? deps.ownerPid : process.pid;
   const execRunner = resolveExecRunner(deps);
   const mergeFn = deps.mergeFn || mergeSessionBranchAsync;
+  const returnToBaseFn = deps.returnToBaseFn || returnCheckoutToBaseBranchAsync;
   const cleanupFn = deps.cleanupFn || cleanupSessionWorktreeAsync;
   const archiveFn = deps.archiveFn || archiveSession;
   const yieldFn = deps.yieldFn || defaultYieldTurn;
@@ -471,6 +478,13 @@ export async function executeArchiveWrapUpPipelineAsync(canonicalRoot, data, dep
           await runCommitStepAsync(root, convId, cleanData, execRunner, stepExecOpts, hasCustomExec);
         } else if (stepMeta.id === 'merge') {
           await mergeFn(root, convId);
+          invalidateSessionGitStateCache({ workspaceRoot: root });
+        } else if (stepMeta.id === 'checkout_base') {
+          const latestSession = existsSync(sessionFile) ? readJsonSafe(sessionFile, existingSession) : existingSession;
+          const baseBranchTarget = (typeof latestSession?.baseBranch === 'string' && latestSession.baseBranch.trim())
+            ? latestSession.baseBranch.trim()
+            : null;
+          await returnToBaseFn(root, { baseBranch: baseBranchTarget });
           invalidateSessionGitStateCache({ workspaceRoot: root });
         } else if (stepMeta.id === 'prune') {
           await cleanupFn(root, convId, { deleteBranch: true });

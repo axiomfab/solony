@@ -53,6 +53,7 @@ test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of
   assert.deepEqual(ARCHIVE_WRAP_UP_STEP_IDS, [
     'commit',
     'merge',
+    'checkout_base',
     'prune',
     'push',
     'close_issue',
@@ -73,7 +74,7 @@ test('buildArchiveWrapUpPlan (#40, #80) - Happy Path: builds indexed sequence of
   );
 
   assert.equal(plan.length, 6);
-  assert.deepEqual(plan.map((s) => s.id), ARCHIVE_WRAP_UP_STEP_IDS);
+  assert.deepEqual(plan.map((s) => s.id), ['commit', 'merge', 'prune', 'push', 'close_issue', 'archive']);
   assert.equal(plan[0].index, 1);
   assert.equal(plan[0].total, 6);
   assert.match(plan[4].activeLabel, /#40, #41/);
@@ -244,7 +245,7 @@ test('executeArchiveWrapUpPipeline (#40) - Happy Path: runs all 6 steps in order
       'close_issue:40',
       'archive'
     ]);
-    assert.deepEqual(events.map((e) => e.step), ARCHIVE_WRAP_UP_STEP_IDS);
+    assert.deepEqual(events.map((e) => e.step), ['commit', 'merge', 'prune', 'push', 'close_issue', 'archive']);
     assert.match(events[0].msg, /^1\/6 - Committing uncommitted changes…$/);
     assert.match(events[1].msg, /^2\/6 - Merging branch into main…$/);
     assert.match(events[5].msg, /^6\/6 - Archiving worker session…$/);
@@ -420,6 +421,7 @@ test('collectIssueNumbersForClose & sanitizeArchiveWrapUpOptions (R21 / #51) - H
     commitChanges: true,
     commitMessage: ' feat: async wrap-up ',
     mergeWorktree: true,
+    returnToBaseBranch: false,
     pruneWorktree: false,
     pushRemote: true,
     closeIssue: true,
@@ -431,6 +433,7 @@ test('collectIssueNumbersForClose & sanitizeArchiveWrapUpOptions (R21 / #51) - H
     commitChanges: true,
     commitMessage: 'feat: async wrap-up',
     mergeWorktree: true,
+    returnToBaseBranch: false,
     pruneWorktree: false,
     pushRemote: true,
     closeIssue: true,
