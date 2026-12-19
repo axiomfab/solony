@@ -292,7 +292,7 @@ test('promptLaunchWorkerSession & buildLaunchWorkerForm - Happy Path & Failure P
     doc: doc2,
     issues,
     availableModels: DEFAULT_AGY_MODELS,
-    activeModelId: 'gemini-4-argon-medium',
+    activeModelId: 'gemini-4-neon-medium',
     preselectedTitle: '',
     escapeHtml: (s) => String(s || ''),
     apiCall: async () => ({ formattedTitle: 'T', prompt: 'P' }),
@@ -300,29 +300,29 @@ test('promptLaunchWorkerSession & buildLaunchWorkerForm - Happy Path & Failure P
     onCompleted: () => {}
   });
   const modelSelect = doc2.getElementById('inp-lw-model');
-  assert.equal(modelSelect.value, 'gemini-4-argon-medium');
+  assert.equal(modelSelect.value, 'gemini-4-neon-medium');
 
   // Select #79 (`model:hydrogen-high`) -> switches to `gemini-4-hydrogen-high`
   confirmDynamic.pickers.issues.addValue('#79');
   assert.equal(modelSelect.value, 'gemini-4-hydrogen-high');
   assert.equal(modelSelect.classList.contains('is-model-preselected'), true);
 
-  // Remove #79 -> resets back to `activeModelId` (`gemini-4-argon-medium`)
+  // Remove #79 -> resets back to `activeModelId` (`gemini-4-neon-medium`)
   confirmDynamic.pickers.issues.removeValue('#79');
-  assert.equal(modelSelect.value, 'gemini-4-argon-medium');
+  assert.equal(modelSelect.value, 'gemini-4-neon-medium');
   assert.equal(modelSelect.classList.contains('is-model-preselected'), false);
 
-  // Select untagged #80, then add tagged #781 (`flash-high`) -> selects `gemini-3.8-flash-high`
+  // Select untagged #80, then add tagged #781 (`flash-high`) -> stays on `gemini-4-neon-medium` for untagged then resolves #781
   confirmDynamic.pickers.issues.addValue('#80');
-  assert.equal(modelSelect.value, 'gemini-4-argon-medium');
+  assert.equal(modelSelect.value, 'gemini-4-neon-medium');
   confirmDynamic.pickers.issues.addValue('#781');
   assert.equal(modelSelect.value, 'gemini-3.8-flash-high');
 
-  // User manually selects `claude-opus-5-5-max` -> changing issues no longer overrides user choice
-  modelSelect.value = 'claude-opus-5-5-max';
+  // User manually selects `claude-opus-5-5-high` -> changing issues no longer overrides user choice
+  modelSelect.value = 'claude-opus-5-5-high';
   modelSelect.onchange();
   confirmDynamic.pickers.issues.setSelected(['#78']);
-  assert.equal(modelSelect.value, 'claude-opus-5-5-max');
+  assert.equal(modelSelect.value, 'claude-opus-5-5-high');
 
   // 3. buildLaunchWorkerForm direct call preselects recommendedModel with `.is-model-preselected`
   const formHtml = buildLaunchWorkerForm({

@@ -1,6 +1,11 @@
 import { normalizePath } from './git-resolver.mjs';
 import { resolveSessionGitState, resolveSessionGitStateAsync } from './git-status-reader.mjs';
-import { DEFAULT_ACTIVE_MODEL_ID, DEFAULT_AGY_MODELS, discoverAvailableModels } from './worker-launcher.mjs';
+import {
+  DEFAULT_ACTIVE_MODEL_ID,
+  DEFAULT_AGY_MODELS,
+  MODEL_CATALOG_TTL_MS,
+  discoverAvailableModelsAsync
+} from './worker-launcher.mjs';
 
 /**
  * Background hydration for the sidecar `/api/state` endpoint (R33 / #66).
@@ -16,7 +21,7 @@ import { DEFAULT_ACTIVE_MODEL_ID, DEFAULT_AGY_MODELS, discoverAvailableModels } 
 const DEFAULT_CONCURRENCY = 4;
 const SESSION_GIT_CACHE_TTL_ACTIVE_MS = 3500;
 const SESSION_GIT_CACHE_TTL_IDLE_MS = 30_000;
-const MODEL_CATALOG_SNAPSHOT_TTL_MS = 30_000;
+const MODEL_CATALOG_SNAPSHOT_TTL_MS = MODEL_CATALOG_TTL_MS;
 const MAX_RECORDED_FAILURES = 50;
 const MAX_INVALIDATION_LOG = 128;
 
@@ -642,10 +647,31 @@ function copyCatalog(catalog) {
 }
 
 /**
+ * Updates the in-memory model catalog snapshot served by {@link getModelCatalogForState}
+ * (e.g. after `/api/models` or startup discovery completes).
+ * @param {{ models: Array<object>, activeModelId: string, source?: string }} catalog
+ * @param {number} [nowMs=Date.now()]
+ * @returns {{ models: Array<object>, activeModelId: string, source?: string }}
+ */
+export function setModelCatalogSnapshot(catalog, nowMs = Date.now()) {
+  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog) || !Array.isArray(catalog.models) || typeof catalog.activeModelId !== 'string') {
+    throw new TypeError('CRITICAL: catalog must be an object with models Array and activeModelId string.');
+  }
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
+    throw new TypeError('CRITICAL: nowMs must be a finite number when provided.');
+  }
+  const copied = copyCatalog(catalog);
+  modelCatalogSnapshot = { at: nowMs, value: copied };
+  return copyCatalog(copied);
+}
+
+/**
  * Returns the model catalog for `/api/state` without blocking: the last discovered catalog
- * (refreshed in the background once older than 30s) or, on cold start, the curated
+ * (refreshed on cold start, or on demand via `/api/models`) or, on cold start, the curated
  * `DEFAULT_AGY_MODELS` list with `hydrating: true` while discovery runs in the background.
- * @param {{ discoverFn?: () => { models: Array<object>, activeModelId: string }, nowMs?: number }} [options={}]
+ * When `options.allowStaleOnPoll === true`, an existing snapshot is returned directly without
+ * triggering re-discovery on the 3-second polling tick.
+ * @param {{ discoverFn?: () => ({ models: Array<object>, activeModelId: string } | Promise<{ models: Array<object>, activeModelId: string }>), nowMs?: number, allowStaleOnPoll?: boolean }} [options={}]
  * @returns {{ models: Array<object>, activeModelId: string, hydrating: boolean }}
  */
 export function getModelCatalogForState(options = {}) {
@@ -659,14 +685,16 @@ export function getModelCatalogForState(options = {}) {
   if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
     throw new TypeError('CRITICAL: options.nowMs must be a finite number when provided.');
   }
-  const discoverFn = options.discoverFn || discoverAvailableModels;
+  const discoverFn = options.discoverFn || (() => discoverAvailableModelsAsync());
+  const allowStaleOnPoll = options.allowStaleOnPoll === true;
 
   const snapshot = modelCatalogSnapshot;
-  if (!snapshot || nowMs - snapshot.at >= MODEL_CATALOG_SNAPSHOT_TTL_MS) {
+  const shouldRefresh = !snapshot || (!allowStaleOnPoll && nowMs - snapshot.at >= MODEL_CATALOG_SNAPSHOT_TTL_MS);
+  if (shouldRefresh) {
     scheduleHydrationTask('models:catalog', async () => {
-      // Let the pending HTTP response flush before the (CPU-bound) binary/brain scan runs.
+      // Let the pending HTTP response flush before discovery runs.
       await new Promise((resolve) => setImmediate(resolve));
-      const value = discoverFn();
+      const value = await discoverFn();
       if (!value || !Array.isArray(value.models) || typeof value.activeModelId !== 'string') {
         throw new TypeError('CRITICAL: model discovery returned an invalid catalog.');
       }

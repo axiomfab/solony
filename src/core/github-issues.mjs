@@ -1950,6 +1950,7 @@ export function rankIssueModelComplexity(modelTag) {
   else if (clean.includes('carbon')) familyRank = 60;
   else if (clean.includes('argon')) familyRank = 50;
   else if (clean.includes('sonnet')) familyRank = 45;
+  else if (clean.includes('helium')) familyRank = 40;
   else if (clean.includes('neon')) familyRank = 35;
   else if (clean.includes('gpt-oss')) familyRank = 30;
   else if (clean.includes('hydrogen')) familyRank = 20;

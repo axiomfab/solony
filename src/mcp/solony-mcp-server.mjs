@@ -10,7 +10,7 @@ import {
   setSessionProgress,
   updateSessionFields
 } from '../core/session-mutations.mjs';
-import { getAvailableModelsCatalog } from '../core/model-catalog.mjs';
+import { getAvailableModelsCatalog, getAvailableModelsCatalogAsync } from '../core/model-catalog.mjs';
 import {
   closeWorkspaceIssue,
   createWorkspaceIssue,
@@ -174,6 +174,23 @@ export function executeToolCall(name, args, context = {}) {
     case 'solony_get_available_models': {
       if (args.workspacePath !== undefined && (typeof args.workspacePath !== 'string' || !args.workspacePath.trim())) {
         throw new TypeError('CRITICAL: workspacePath must be a non-empty string when provided.');
+      }
+      if (args.refresh !== undefined && typeof args.refresh !== 'boolean') {
+        throw new TypeError('CRITICAL: options.refresh must be a boolean when provided.');
+      }
+      const hasSyncOverrides = context.binaryPath !== undefined || context.brainDir !== undefined || context.lsAddress === null;
+      const shouldUseLiveAsync = !hasSyncOverrides && (
+        Boolean(process.env.ANTIGRAVITY_LS_ADDRESS) ||
+        context.lsAddress !== undefined ||
+        context.requestFn !== undefined
+      );
+      if (shouldUseLiveAsync) {
+        return getAvailableModelsCatalogAsync({
+          ...(args.refresh !== undefined ? { refresh: /** @type {boolean} */ (args.refresh) } : {}),
+          ...(context.lsAddress !== undefined ? { lsAddress: context.lsAddress } : {}),
+          ...(context.csrfToken !== undefined ? { csrfToken: context.csrfToken } : {}),
+          ...(context.requestFn !== undefined ? { requestFn: context.requestFn } : {})
+        });
       }
       return getAvailableModelsCatalog({
         ...(args.refresh !== undefined ? { refresh: /** @type {boolean} */ (args.refresh) } : {}),

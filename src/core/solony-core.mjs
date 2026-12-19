@@ -202,7 +202,8 @@ export {
   buildSessionGitKey,
   buildProvisionalGitState,
   resolveSessionGitForRead,
-  getModelCatalogForState
+  getModelCatalogForState,
+  setModelCatalogSnapshot
 } from './state-hydration.mjs';
 
 export {
@@ -277,14 +278,21 @@ export {
 
 export {
   DEFAULT_AGY_MODELS,
+  LEGACY_AGY_MODELS,
   DEFAULT_ACTIVE_MODEL_ID,
+  MODEL_CATALOG_TTL_MS,
   DEFAULT_AGENTAPI_TIMEOUT_MS,
   discoverAvailableModels,
+  discoverAvailableModelsAsync,
+  fetchLiveLanguageServerModelsAsync,
+  parseBinaryModelLabels,
+  parseLanguageServerModelConfig,
   labelToModelId,
   formatModelDisplayLabel,
   resolveModelIdForTag,
   buildCanonicalModelTags,
   getAvailableModelsCatalog,
+  getAvailableModelsCatalogAsync,
   formatWorkerSessionTitle,
   syncAnnotationTitle,
   prepareWorkerLaunch,

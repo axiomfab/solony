@@ -2,29 +2,41 @@
   const root = typeof window !== 'undefined' ? window : globalThis;
 
   const FALLBACK_AGY_MODELS = [
+    { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+    { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+    { id: 'gemini-4-carbon-low', label: 'Gemini Carbon (Low)' },
+    { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+    { id: 'gemini-helium-xhigh', label: 'Gemini Helium (XHigh)' },
+    { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+    { id: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (High)' },
+    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini Hydrogen (XHigh)' },
+    { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini Hydrogen (Low)' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
     { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+    { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' }
+  ];
+
+  const LEGACY_AGY_MODELS = [
     { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
-    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-    { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
-    { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
-    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-    { id: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
     { id: 'gemini-4-argon-medium', label: 'Gemini 4 Argon (Medium)' },
     { id: 'gemini-4-argon-high', label: 'Gemini 4 Argon (High)' },
     { id: 'gemini-4-argon-low', label: 'Gemini 4 Argon (Low)' },
     { id: 'gemini-3.8-flash-medium', label: 'Gemini 3.8 Flash (Medium)' },
     { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
     { id: 'gemini-3.8-flash-low', label: 'Gemini 3.8 Flash (Low)' },
-    { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
-    { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
     { id: 'claude-opus-5-5-max', label: 'Claude Opus 5.5 (Max)' },
-    { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
-    { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
-    { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
     { id: 'claude-sonnet-5-5-max', label: 'Claude Sonnet 5.5 (Max)' },
-    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
     { id: 'openai/gpt-oss-120b-maas', label: 'GPT-OSS 120B (Medium)' }
   ];
 
@@ -420,6 +432,10 @@
     if (geminiMatch) {
       return { id, lower, kind: 'tiered', vendor: 'gemini', family: geminiMatch[2], version: parseModelVersionTuple(geminiMatch[1]), effort: geminiMatch[3] };
     }
+    const geminiUnversionedMatch = lower.match(/^gemini-([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$/);
+    if (geminiUnversionedMatch) {
+      return { id, lower, kind: 'tiered', vendor: 'gemini', family: geminiUnversionedMatch[1], version: [0], effort: geminiUnversionedMatch[2] };
+    }
     const claudeMatch = lower.match(/^claude-([a-z0-9]+)-(\d+(?:-\d+)*)-(low|medium|high|xhigh|max)$/);
     if (claudeMatch) {
       return { id, lower, kind: 'tiered', vendor: 'claude', family: claudeMatch[1], version: parseModelVersionTuple(claudeMatch[2]), effort: claudeMatch[3] };
@@ -453,80 +469,87 @@
     if (normalized === 'default') return 'default';
     if (availableModels.length === 0) return null;
 
-    const parsedEntries = availableModels.map(parseModalModelEntry).filter(Boolean);
-    const dashNormalized = normalized.replace(/_/g, '-');
-    const exact = parsedEntries.find((entry) => entry.lower === normalized)
-      || (dashNormalized !== normalized ? parsedEntries.find((entry) => entry.lower === dashNormalized) : null);
-    if (exact) return exact.id;
+    const resolveAgainst = (entries) => {
+      const dashNormalized = normalized.replace(/_/g, '-');
+      const exact = entries.find((entry) => entry.lower === normalized)
+        || (dashNormalized !== normalized ? entries.find((entry) => entry.lower === dashNormalized) : null);
+      if (exact) return exact.id;
 
-    if (dashNormalized === 'orchestrator' || dashNormalized === 'orchestrator-carbon') {
-      const orch = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === 'carbon');
-      return orch ? orch.id : null;
-    }
-    if (dashNormalized.startsWith('orchestrator-')) {
-      const targetVariant = dashNormalized.slice('orchestrator-'.length);
-      const orchVar = parsedEntries.find((e) => e.kind === 'orchestrator' && e.variant === targetVariant);
-      return orchVar ? orchVar.id : null;
-    }
-    if (dashNormalized === 'gpt-oss' || dashNormalized === 'gpt-oss-120b') {
-      const gpt = parsedEntries.find((e) => e.kind === 'gpt-oss');
-      return gpt ? gpt.id : null;
-    }
-
-    let baseFamily = dashNormalized;
-    let requestedEffort = null;
-    const effortMatch = dashNormalized.match(MODEL_EFFORT_SUFFIX_RE);
-    if (effortMatch) {
-      baseFamily = effortMatch[1];
-      requestedEffort = effortMatch[2];
-    }
-    let vendorFilter = null;
-    let requestedVersion = null;
-    const geminiVersionedMatch = baseFamily.match(/^gemini-(\d+(?:[.-]\d+)*)-([a-z0-9-]+)$/);
-    const claudeVersionedMatch = baseFamily.match(/^claude-([a-z0-9]+)-(\d+(?:[.-]\d+)*)$/);
-    if (geminiVersionedMatch) {
-      vendorFilter = 'gemini';
-      requestedVersion = parseModelVersionTuple(geminiVersionedMatch[1]);
-      baseFamily = geminiVersionedMatch[2];
-    } else if (claudeVersionedMatch) {
-      vendorFilter = 'claude';
-      requestedVersion = parseModelVersionTuple(claudeVersionedMatch[2]);
-      baseFamily = claudeVersionedMatch[1];
-    } else if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
-      vendorFilter = 'gemini';
-      baseFamily = baseFamily.slice(7);
-    } else if (baseFamily.startsWith('claude-') && baseFamily.length > 7) {
-      vendorFilter = 'claude';
-      baseFamily = baseFamily.slice(7);
-    }
-
-    const familyCandidates = parsedEntries.filter((entry) => (
-      entry.kind === 'tiered' &&
-      entry.family === baseFamily &&
-      (!vendorFilter || entry.vendor === vendorFilter) &&
-      (!requestedVersion || compareModelVersionTuples(entry.version, requestedVersion) === 0)
-    ));
-    if (familyCandidates.length === 0) return null;
-
-    if (requestedEffort) {
-      const withEffort = familyCandidates.filter((entry) => entry.effort === requestedEffort);
-      if (withEffort.length === 0) return null;
-      withEffort.sort((a, b) => compareModelVersionTuples(b.version, a.version));
-      return withEffort[0].id;
-    }
-
-    let latestVersion = familyCandidates[0].version;
-    for (let i = 1; i < familyCandidates.length; i += 1) {
-      if (compareModelVersionTuples(familyCandidates[i].version, latestVersion) > 0) {
-        latestVersion = familyCandidates[i].version;
+      if (dashNormalized === 'orchestrator' || dashNormalized === 'orchestrator-carbon') {
+        const orch = entries.find((e) => e.kind === 'orchestrator' && e.variant === 'carbon');
+        return orch ? orch.id : null;
       }
-    }
-    const latestPool = familyCandidates.filter((entry) => compareModelVersionTuples(entry.version, latestVersion) === 0);
-    for (const preferredEffort of MODEL_EFFORT_TIERS) {
-      const hit = latestPool.find((entry) => entry.effort === preferredEffort);
-      if (hit) return hit.id;
-    }
-    return latestPool[0].id;
+      if (dashNormalized.startsWith('orchestrator-')) {
+        const targetVariant = dashNormalized.slice('orchestrator-'.length);
+        const orchVar = entries.find((e) => e.kind === 'orchestrator' && e.variant === targetVariant);
+        return orchVar ? orchVar.id : null;
+      }
+      if (dashNormalized === 'gpt-oss' || dashNormalized === 'gpt-oss-120b') {
+        const gpt = entries.find((e) => e.kind === 'gpt-oss');
+        return gpt ? gpt.id : null;
+      }
+
+      let baseFamily = dashNormalized;
+      let requestedEffort = null;
+      const effortMatch = dashNormalized.match(MODEL_EFFORT_SUFFIX_RE);
+      if (effortMatch) {
+        baseFamily = effortMatch[1];
+        requestedEffort = effortMatch[2];
+      }
+      let vendorFilter = null;
+      let requestedVersion = null;
+      const geminiVersionedMatch = baseFamily.match(/^gemini-(\d+(?:[.-]\d+)*)-([a-z0-9-]+)$/);
+      const claudeVersionedMatch = baseFamily.match(/^claude-([a-z0-9]+)-(\d+(?:[.-]\d+)*)$/);
+      if (geminiVersionedMatch) {
+        vendorFilter = 'gemini';
+        requestedVersion = parseModelVersionTuple(geminiVersionedMatch[1]);
+        baseFamily = geminiVersionedMatch[2];
+      } else if (claudeVersionedMatch) {
+        vendorFilter = 'claude';
+        requestedVersion = parseModelVersionTuple(claudeVersionedMatch[2]);
+        baseFamily = claudeVersionedMatch[1];
+      } else if (baseFamily.startsWith('gemini-') && baseFamily.length > 7) {
+        vendorFilter = 'gemini';
+        baseFamily = baseFamily.slice(7);
+      } else if (baseFamily.startsWith('claude-') && baseFamily.length > 7) {
+        vendorFilter = 'claude';
+        baseFamily = baseFamily.slice(7);
+      }
+
+      const familyCandidates = entries.filter((entry) => (
+        entry.kind === 'tiered' &&
+        entry.family === baseFamily &&
+        (!vendorFilter || entry.vendor === vendorFilter) &&
+        (!requestedVersion || compareModelVersionTuples(entry.version, requestedVersion) === 0)
+      ));
+      if (familyCandidates.length === 0) return null;
+
+      if (requestedEffort) {
+        const withEffort = familyCandidates.filter((entry) => entry.effort === requestedEffort);
+        if (withEffort.length === 0) return null;
+        withEffort.sort((a, b) => compareModelVersionTuples(b.version, a.version));
+        return withEffort[0].id;
+      }
+
+      let latestVersion = familyCandidates[0].version;
+      for (let i = 1; i < familyCandidates.length; i += 1) {
+        if (compareModelVersionTuples(familyCandidates[i].version, latestVersion) > 0) {
+          latestVersion = familyCandidates[i].version;
+        }
+      }
+      const latestPool = familyCandidates.filter((entry) => compareModelVersionTuples(entry.version, latestVersion) === 0);
+      for (const preferredEffort of MODEL_EFFORT_TIERS) {
+        const hit = latestPool.find((entry) => entry.effort === preferredEffort);
+        if (hit) return hit.id;
+      }
+      return latestPool[0].id;
+    };
+
+    const parsedEntries = availableModels.map(parseModalModelEntry).filter(Boolean);
+    const direct = resolveAgainst(parsedEntries);
+    if (direct) return direct;
+    const legacyEntries = LEGACY_AGY_MODELS.map(parseModalModelEntry).filter(Boolean);
+    return resolveAgainst(legacyEntries);
   }
 
   function rankModalModelComplexity(modelTagOrId) {
@@ -545,6 +568,7 @@
     else if (clean.includes('carbon')) familyRank = 60;
     else if (clean.includes('argon')) familyRank = 50;
     else if (clean.includes('sonnet')) familyRank = 45;
+    else if (clean.includes('helium')) familyRank = 40;
     else if (clean.includes('neon')) familyRank = 35;
     else if (clean.includes('gpt-oss')) familyRank = 30;
     else if (clean.includes('hydrogen')) familyRank = 20;
