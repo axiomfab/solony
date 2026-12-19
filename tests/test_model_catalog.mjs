@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import '../sidecars/solony-panel/ui/chip-popovers.js';
 import '../sidecars/solony-panel/ui/chip-picker.js';
+import '../sidecars/solony-panel/ui/model-picker.js';
 import '../sidecars/solony-panel/ui/cards.js';
 import '../sidecars/solony-panel/ui/modals.js';
 
@@ -299,7 +300,7 @@ test('Inline Effort Picker (#206) - Happy Path: renders per-model supported effo
   const options = buildIssueModelPickerOptions(DEFAULT_AGY_MODELS, 'helium-xhigh');
   const helium = options.find((o) => o.tag === 'helium');
   const carbon = options.find((o) => o.tag === 'carbon');
-  const orchNeon = options.find((o) => o.tag === 'orchestrator-neon');
+  const orchGroup = options.find((o) => o.tag === 'orchestrator');
 
   assert.ok(helium);
   assert.equal(helium.isSelected, true);
@@ -312,9 +313,10 @@ test('Inline Effort Picker (#206) - Happy Path: renders per-model supported effo
   assert.ok(carbon);
   assert.deepEqual(carbon.tiers.map((t) => t.effort), ['low', 'medium', 'high']);
 
-  // Single-variant Orchestrators render without redundant tier pills
-  assert.ok(orchNeon);
-  assert.deepEqual(orchNeon.tiers, []);
+  // Orchestrator variants group cleanly into Neon | Carbon pills without raw slug clutter (#209)
+  assert.ok(orchGroup);
+  assert.equal(orchGroup.isVariantGroup, true);
+  assert.deepEqual(orchGroup.tiers.map((t) => t.tag), ['orchestrator-neon', 'orchestrator']);
 
   // Family-only tag (`neon`) highlights the default Medium tier pill
   const familyOnlyOptions = buildIssueModelPickerOptions(DEFAULT_AGY_MODELS, 'neon');
@@ -333,7 +335,7 @@ test('Inline Effort Picker (#206) - Happy Path: renders per-model supported effo
   // Rendered HTML includes effort tier pills, active state, and full model+effort tooltip
   const html = renderIssueModelPicker(206, 'helium-xhigh', DEFAULT_AGY_MODELS, { isOpen: true });
   assert.match(html, /Recommended model: Gemini Helium \(XHigh\) — click to change/);
-  assert.match(html, /class="issue-model-tier-pill is-selected"[^>]*data-issue-model-set="206" data-model-tag="helium-xhigh"/);
+  assert.match(html, /class="issue-model-tier-pill is-selected\b[^"]*"[^>]*data-issue-model-set="206" data-model-tag="helium-xhigh"/);
   assert.match(html, /data-issue-model-set="206" data-model-tag="neon-high"/);
   assert.doesNotMatch(html, /data-model-tag="carbon-xhigh"/);
 
@@ -362,6 +364,7 @@ test('Inline Effort Picker (#206) - Happy Path: renders per-model supported effo
     availableModels: DEFAULT_AGY_MODELS,
     activeModelId: 'gemini-4-neon-medium'
   });
-  assert.match(formHtml, /<option value="gemini-helium-xhigh" selected>/);
+  assert.match(formHtml, /id="inp-lw-model" value="gemini-helium-xhigh"/);
+  assert.match(formHtml, /id="lw-model-trigger-label">Gemini Helium \(XHigh\)<\/span>/);
   assert.match(formHtml, /⊙ From #206/);
 });

@@ -116,6 +116,21 @@
     return api;
   }
 
+  function getModelPicker() {
+    const api = (typeof window !== 'undefined' && window && window.SolonyModelPicker) || root.SolonyModelPicker;
+    return api && typeof api.renderModalModelComboboxHtml === 'function' ? api : null;
+  }
+
+  const modalCleanupByDoc = new WeakMap();
+  function registerModalCleanup(doc, fn) {
+    if (!doc || typeof fn !== 'function') return;
+    const prev = modalCleanupByDoc.get(doc);
+    if (typeof prev === 'function') {
+      try { prev(); } catch { /* ignore */ }
+    }
+    modalCleanupByDoc.set(doc, fn);
+  }
+
   function setModalWideMode(doc, isWide) {
     const cardEl = typeof doc.querySelector === 'function' ? doc.querySelector('.modal-card') : null;
     if (!cardEl || !cardEl.classList) return;
@@ -201,6 +216,11 @@
     const overlayEl = doc.getElementById('modal-overlay');
     if (!overlayEl) {
       throw new Error('CRITICAL: Modal overlay element (#modal-overlay) is missing.');
+    }
+    const prevCleanup = modalCleanupByDoc.get(doc);
+    if (typeof prevCleanup === 'function') {
+      modalCleanupByDoc.delete(doc);
+      try { prevCleanup(); } catch { /* ignore */ }
     }
     setModalWideMode(doc, false);
     setModalSubmittingState(doc, false, 'Confirm');
@@ -1095,6 +1115,19 @@
       placeholder: issuePickerPlaceholder
     });
 
+    const modelPicker = getModelPicker();
+    const useUnifiedModelPicker = Boolean(modelPicker && typeof params.modelOptionsHtml !== 'string');
+    const modelControlHtml = useUnifiedModelPicker
+      ? modelPicker.renderModalModelComboboxHtml({
+          pickerId: 'lw-model',
+          inputId: 'inp-lw-model',
+          availableModels: effectiveModels,
+          selectedModelId,
+          isPreselected: badgeState.isPreselected
+        })
+      : `<select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-model-preselected"' : ''}>${modelOptionsHtml}</select>`;
+    const modelLabelFor = useUnifiedModelPicker ? 'btn-lw-model-trigger' : 'inp-lw-model';
+
     return `
       ${errorHtml}
       <div class="form-group modal-top-title-group">
@@ -1136,10 +1169,10 @@
         <div class="modal-two-col-grid" style="margin-bottom:8px">
           <div class="form-group" style="min-width:0;margin-bottom:0">
             <div class="lw-model-label-row">
-              <label for="inp-lw-model">AI Model</label>
+              <label for="${modelLabelFor}">AI Model</label>
               <span id="lw-model-badge" class="${badgeState.className}" title="${escapeAttrHtml(badgeState.tooltip)}"${badgeActionAttrs}>${escapeAttrHtml(badgeState.text)}</span>
             </div>
-            <select id="inp-lw-model"${badgeState.isPreselected ? ' class="is-model-preselected"' : ''}>${modelOptionsHtml}</select>
+            ${modelControlHtml}
           </div>
           <div class="form-group" style="min-width:0;margin-bottom:0">
             <label for="inp-lw-mode">Execution Mode</label>
@@ -1386,6 +1419,7 @@
     let userEditedMode = false;
     let latestIssueRefs = initialIssues;
     let lwIssuePicker = null;
+    let lwModelPicker = null;
 
     const resolveEffectiveBundleForSelection = (selectedRefs) => {
       if (!Array.isArray(selectedRefs) || selectedRefs.length === 0) return null;
@@ -1597,6 +1631,9 @@
           currentModelSelect.classList.remove('is-model-preselected');
         }
       }
+      if (lwModelPicker && typeof lwModelPicker.setPreselected === 'function') {
+        lwModelPicker.setPreselected(badgeState.isPreselected);
+      }
 
       if (badgeEl) {
         badgeEl.textContent = badgeState.text;
@@ -1615,6 +1652,9 @@
           const reapplyRecommendedModel = () => {
             if (currentModelSelect) {
               currentModelSelect.value = recommendedInfo.modelId;
+            }
+            if (lwModelPicker && typeof lwModelPicker.setValue === 'function') {
+              lwModelPicker.setValue(recommendedInfo.modelId, true);
             }
             userEditedModel = false;
             syncModelRecommendationUi(latestIssueRefs);
@@ -1654,9 +1694,13 @@
         latestIssueRefs = nextIssueRefs;
         if (!userEditedModel) {
           const currentModelSelect = doc.getElementById('inp-lw-model');
+          const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, nextIssueRefs, effectiveModels);
+          const nextModelId = nextInfo ? nextInfo.modelId : defaultModelId;
           if (currentModelSelect) {
-            const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, nextIssueRefs, effectiveModels);
-            currentModelSelect.value = nextInfo ? nextInfo.modelId : defaultModelId;
+            currentModelSelect.value = nextModelId;
+          }
+          if (lwModelPicker && typeof lwModelPicker.setValue === 'function') {
+            lwModelPicker.setValue(nextModelId, true);
           }
         }
         if (!userEditedMode) {
@@ -1679,10 +1723,31 @@
       }
     });
 
+    const modelPickerApi = getModelPicker();
+    if (modelPickerApi && typeof modelPickerApi.mountModalModelPicker === 'function') {
+      lwModelPicker = modelPickerApi.mountModalModelPicker(doc, {
+        pickerId: 'lw-model',
+        inputId: 'inp-lw-model',
+        availableModels: effectiveModels,
+        onChange: () => {
+          userEditedModel = true;
+          syncModelRecommendationUi(latestIssueRefs);
+        }
+      });
+      registerModalCleanup(doc, () => {
+        if (lwModelPicker && typeof lwModelPicker.destroy === 'function') {
+          lwModelPicker.destroy();
+        }
+      });
+    }
+
     const modelSelect = doc.getElementById('inp-lw-model');
     if (modelSelect) {
       modelSelect.onchange = () => {
         userEditedModel = true;
+        if (lwModelPicker && typeof lwModelPicker.setValue === 'function') {
+          lwModelPicker.setValue(modelSelect.value, true);
+        }
         syncModelRecommendationUi(latestIssueRefs);
       };
     }
@@ -1702,9 +1767,12 @@
             lwIssuePicker.updateCatalog(issueCatalog);
             if (!userEditedModel) {
               const currentModelSelect = doc.getElementById('inp-lw-model');
-              if (currentModelSelect) {
-                const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, latestIssueRefs, effectiveModels);
-                if (nextInfo) currentModelSelect.value = nextInfo.modelId;
+              const nextInfo = resolveRecommendedModelDetailsForIssues(issueCatalog, latestIssueRefs, effectiveModels);
+              if (nextInfo) {
+                if (currentModelSelect) currentModelSelect.value = nextInfo.modelId;
+                if (lwModelPicker && typeof lwModelPicker.setValue === 'function') {
+                  lwModelPicker.setValue(nextInfo.modelId, true);
+                }
               }
             }
             if (!userEditedMode) {

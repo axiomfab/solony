@@ -3933,11 +3933,14 @@
     if (currentModelTag !== null && currentModelTag !== undefined && typeof currentModelTag !== 'string') {
       throw new TypeError('CRITICAL: currentModelTag must be a string, null, or undefined.');
     }
+    const rootObj = typeof window !== 'undefined' ? window : globalThis;
+    if (rootObj.SolonyModelPicker && typeof rootObj.SolonyModelPicker.buildUnifiedModelGroups === 'function') {
+      return rootObj.SolonyModelPicker.buildUnifiedModelGroups(availableModels, currentModelTag);
+    }
 
     const cleanCurrent = typeof currentModelTag === 'string'
       ? currentModelTag.trim().toLowerCase().replace(/^model:\s*/i, '')
       : '';
-    const rootObj = typeof window !== 'undefined' ? window : globalThis;
     let currentResolvedId = null;
     if (cleanCurrent && rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
       try {
@@ -4116,41 +4119,53 @@
     let menuHtml = '';
     if (isOpen) {
       const modelOptions = buildIssueModelPickerOptions(availableModels, cleanCurrent || null);
-      const optionRows = modelOptions.map((opt) => {
-        if (Array.isArray(opt.tiers) && opt.tiers.length > 0) {
-          const tierPills = opt.tiers.map((tier) => `
-            <button type="button" class="issue-model-tier-pill${tier.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${tier.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(tier.tag)}" title="${escapeHtml(tier.fullLabel)}" aria-label="${escapeHtml(tier.fullLabel)}">${escapeHtml(tier.shortLabel)}</button>
-          `).join('');
-          return `
-            <div class="issue-model-family-row${opt.isSelected ? ' is-selected' : ''}" role="group" aria-label="${escapeHtml(opt.label)}">
-              <button type="button" class="issue-model-family-btn${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}" title="${escapeHtml(opt.label)} (Default)">
-                <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
-                <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
-              </button>
-              <div class="issue-model-tier-group" role="presentation">${tierPills}</div>
-            </div>
-          `;
-        }
-        const tagBadge = opt.isLegacy ? 'legacy' : opt.tag;
-        return `
-          <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}${opt.isLegacy ? ' is-legacy' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}">
-            <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
-            <span class="issue-picker-option-tag">${escapeHtml(tagBadge)}</span>
-            <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
-          </button>
-        `;
-      }).join('');
+      const rootObj = typeof window !== 'undefined' ? window : globalThis;
       const isDefaultSelected = !cleanCurrent;
-      menuHtml = `
-        <div class="issue-inline-picker-menu issue-model-menu" data-issue-picker-menu="model:${escapeHtml(attrId)}" role="menu" aria-label="Set AI model for ${escapeHtml(issueKey)}">
-          ${optionRows}
-          <div class="issue-inline-picker-divider" role="separator"></div>
-          <button type="button" class="issue-inline-picker-option is-clear${isDefaultSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isDefaultSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="">
-            <span class="issue-picker-option-label">Default / Clear</span>
-            <span class="issue-picker-check" aria-hidden="true">${isDefaultSelected ? '✓' : ''}</span>
-          </button>
-        </div>
-      `;
+      if (rootObj.SolonyModelPicker && typeof rootObj.SolonyModelPicker.renderUnifiedModelMenuHtml === 'function') {
+        menuHtml = rootObj.SolonyModelPicker.renderUnifiedModelMenuHtml(modelOptions, {
+          surface: 'issue',
+          issueAttrId: attrId,
+          issueKey,
+          isOpen: true,
+          showClear: true,
+          isClearSelected: isDefaultSelected
+        });
+      } else {
+        const optionRows = modelOptions.map((opt) => {
+          if (Array.isArray(opt.tiers) && opt.tiers.length > 0) {
+            const tierPills = opt.tiers.map((tier) => `
+              <button type="button" class="issue-model-tier-pill${tier.isSelected ? ' is-selected' : ''} sol-model-tier-pill" role="menuitemradio" aria-checked="${tier.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(tier.tag)}" title="${escapeHtml(tier.fullLabel)}" aria-label="${escapeHtml(tier.fullLabel)}">${escapeHtml(tier.shortLabel)}</button>
+            `).join('');
+            return `
+              <div class="issue-model-family-row${opt.isSelected ? ' is-selected' : ''} sol-model-family-row" role="group" aria-label="${escapeHtml(opt.label)}">
+                <button type="button" class="issue-model-family-btn${opt.isSelected ? ' is-selected' : ''} sol-model-family-btn" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}" title="${escapeHtml(opt.label)} (Default)">
+                  <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
+                  <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
+                </button>
+                <div class="issue-model-tier-group sol-model-tier-group" role="presentation">${tierPills}</div>
+              </div>
+            `;
+          }
+          const badgeHtml = opt.isLegacy ? '<span class="sol-model-badge is-legacy">Legacy</span>' : '';
+          return `
+            <button type="button" class="issue-inline-picker-option sol-model-single-option${opt.isSelected ? ' is-selected' : ''}${opt.isLegacy ? ' is-legacy' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}">
+              <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
+              ${badgeHtml}
+              <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
+            </button>
+          `;
+        }).join('');
+        menuHtml = `
+          <div class="issue-inline-picker-menu issue-model-menu sol-model-menu" data-issue-picker-menu="model:${escapeHtml(attrId)}" role="menu" aria-label="Set AI model for ${escapeHtml(issueKey)}">
+            ${optionRows}
+            <div class="issue-inline-picker-divider" role="separator"></div>
+            <button type="button" class="issue-inline-picker-option is-clear${isDefaultSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${isDefaultSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="">
+              <span class="issue-picker-option-label">Default / Clear</span>
+              <span class="issue-picker-check" aria-hidden="true">${isDefaultSelected ? '✓' : ''}</span>
+            </button>
+          </div>
+        `;
+      }
     }
 
     return `
