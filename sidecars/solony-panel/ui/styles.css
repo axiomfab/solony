@@ -3222,6 +3222,11 @@ a.inline-pill-link.is-closed,
   line-height: 1.4;
 }
 
+.lw-branch-warning {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
 .archive-session-summary {
   font-size: var(--font-size-normal);
   color: var(--sol-text-primary);

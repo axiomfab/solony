@@ -108,7 +108,19 @@ function* mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAs
     );
   }
 
-  const baseBranch = yield* findBaseBranchSteps(root);
+  let baseBranch = null;
+  if (typeof sessionData.baseBranch === 'string' && sessionData.baseBranch.trim() && sessionData.baseBranch.trim() !== branchName) {
+    const recordedBase = sessionData.baseBranch.trim();
+    try {
+      yield { args: ['-C', root, 'rev-parse', '--verify', `refs/heads/${recordedBase}`], timeoutMs: 20_000 };
+      baseBranch = recordedBase;
+    } catch {
+      baseBranch = null;
+    }
+  }
+  if (!baseBranch) {
+    baseBranch = yield* findBaseBranchSteps(root);
+  }
   if (!baseBranch) {
     throw createGitActionError(
       GIT_ERROR_CODES.NO_BASE_BRANCH,
@@ -143,8 +155,9 @@ function* mergeSessionBranchSteps(canonicalRoot, conversationId, options, { isAs
     currentRootBranch = 'main';
   }
 
+  const isInPlaceSelfBranch = !sessionData.isLinkedWorktree && currentRootBranch === branchName;
   if (currentRootBranch !== baseBranch) {
-    if (!options.checkoutBaseBranch) {
+    if (!options.checkoutBaseBranch && !isInPlaceSelfBranch) {
       throw createGitActionError(
         GIT_ERROR_CODES.WRONG_BASE_BRANCH,
         `CRITICAL: Cannot merge into '${baseBranch}' because canonical root '${root}' is currently checked out on '${currentRootBranch}'.`,
@@ -499,4 +512,114 @@ export async function cleanupSessionWorktreeAsync(canonicalRoot, conversationId,
   }
   const runner = resolveExecFileFn(options);
   return runGitStepsAsync(cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { isAsync: true }), runner);
+}
+
+function validateReturnToBaseInputs(canonicalRoot, options) {
+  if (typeof canonicalRoot !== 'string' || !canonicalRoot.trim()) {
+    throw new TypeError('CRITICAL: canonicalRoot must be a non-empty string.');
+  }
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  if (options.baseBranch !== undefined && options.baseBranch !== null && typeof options.baseBranch !== 'string') {
+    throw new TypeError('CRITICAL: options.baseBranch must be a string or null when provided.');
+  }
+  if (options.strict !== undefined && typeof options.strict !== 'boolean') {
+    throw new TypeError('CRITICAL: options.strict must be a boolean when provided.');
+  }
+
+  const root = normalizePath(canonicalRoot);
+  if (!existsSync(root)) {
+    throw new Error(`CRITICAL: canonicalRoot does not exist: '${root}'.`);
+  }
+  return root;
+}
+
+function* returnCheckoutToBaseBranchSteps(canonicalRoot, options) {
+  const root = validateReturnToBaseInputs(canonicalRoot, options);
+  if (!existsSync(join(root, '.git'))) {
+    return { switched: false, reason: 'not_git_repo', previousBranch: null, currentBranch: null, baseBranch: null };
+  }
+
+  let baseBranch = null;
+  if (typeof options.baseBranch === 'string' && options.baseBranch.trim()) {
+    const candidate = options.baseBranch.trim();
+    try {
+      yield { args: ['-C', root, 'rev-parse', '--verify', `refs/heads/${candidate}`], timeoutMs: 20_000 };
+      baseBranch = candidate;
+    } catch {
+      baseBranch = null;
+    }
+  }
+  if (!baseBranch) {
+    baseBranch = yield* findBaseBranchSteps(root);
+  }
+  if (!baseBranch) {
+    return { switched: false, reason: 'no_base_branch', previousBranch: null, currentBranch: null, baseBranch: null };
+  }
+
+  let currentBranch = '';
+  try {
+    currentBranch = String(yield { args: ['-C', root, 'branch', '--show-current'], timeoutMs: 20_000 }).trim();
+  } catch {
+    currentBranch = '';
+  }
+
+  if (!currentBranch || currentBranch === 'HEAD') {
+    return { switched: false, reason: 'detached_head', previousBranch: currentBranch || 'HEAD', currentBranch: currentBranch || 'HEAD', baseBranch };
+  }
+  if (currentBranch === baseBranch || DEFAULT_BASE_BRANCHES.has(currentBranch)) {
+    return { switched: false, reason: 'already_on_base', previousBranch: currentBranch, currentBranch, baseBranch };
+  }
+
+  const dirtyPaths = yield* listDirtyRepoPathsSteps(root);
+  if (dirtyPaths.length > 0) {
+    if (options.strict === true) {
+      throw createGitActionError(
+        GIT_ERROR_CODES.DIRTY_CANONICAL_ROOT,
+        `CRITICAL: Cannot switch canonical root '${root}' from '${currentBranch}' back to '${baseBranch}' because it has ${dirtyPaths.length} uncommitted file(s).`,
+        { baseBranch, currentBranch, dirtyFiles: dirtyPaths }
+      );
+    }
+    return { switched: false, reason: 'dirty_worktree', previousBranch: currentBranch, currentBranch, baseBranch, dirtyFiles: dirtyPaths };
+  }
+
+  try {
+    yield { args: ['-C', root, 'checkout', baseBranch], pipeStderr: true, timeoutMs: 30_000 };
+  } catch (err) {
+    const detail = (err?.stderr || err?.stdout || err?.message || 'checkout failed').toString().trim().split(/\r?\n/)[0];
+    throw createGitActionError(
+      GIT_ERROR_CODES.GIT_ERROR,
+      `CRITICAL: Failed to switch canonical root '${root}' from '${currentBranch}' back to '${baseBranch}': ${detail}`,
+      { baseBranch, currentBranch }
+    );
+  }
+
+  return { switched: true, reason: 'switched', previousBranch: currentBranch, currentBranch: baseBranch, baseBranch };
+}
+
+/**
+ * Safely switches the canonical repository checkout from a feature branch back to its base branch
+ * (`options.baseBranch`, or auto-detected `main`/`master`) when the working tree is clean.
+ * Leaves dirty working trees untouched unless `options.strict === true` (which throws `DIRTY_CANONICAL_ROOT`).
+ * @param {string} canonicalRoot
+ * @param {{ baseBranch?: string|null, strict?: boolean }} [options={}]
+ * @returns {{ switched: boolean, reason: string, previousBranch: string|null, currentBranch: string|null, baseBranch: string|null, dirtyFiles?: string[] }}
+ */
+export function returnCheckoutToBaseBranch(canonicalRoot, options = {}) {
+  return runGitStepsSync(returnCheckoutToBaseBranchSteps(canonicalRoot, options));
+}
+
+/**
+ * Non-blocking variant of {@link returnCheckoutToBaseBranch} executing git subprocesses via async `execFile`.
+ * @param {string} canonicalRoot
+ * @param {{ baseBranch?: string|null, strict?: boolean, execFileFn?: Function }} [options={}]
+ * @returns {Promise<ReturnType<typeof returnCheckoutToBaseBranch>>}
+ */
+export async function returnCheckoutToBaseBranchAsync(canonicalRoot, options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError('CRITICAL: options must be a non-null plain object.');
+  }
+  const runner = resolveExecFileFn(options);
+  return runGitStepsAsync(returnCheckoutToBaseBranchSteps(canonicalRoot, options), runner);
 }

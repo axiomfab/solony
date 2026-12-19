@@ -615,5 +615,7 @@ export {
   mergeSessionBranch,
   mergeSessionBranchAsync,
   cleanupSessionWorktree,
-  cleanupSessionWorktreeAsync
+  cleanupSessionWorktreeAsync,
+  returnCheckoutToBaseBranch,
+  returnCheckoutToBaseBranchAsync
 } from './git-merge.mjs';

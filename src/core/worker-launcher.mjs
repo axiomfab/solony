@@ -4,15 +4,17 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readJsonSafe, writeFileAtomic } from './fs-atomic.mjs';
 import {
+  DEFAULT_BASE_BRANCHES,
   cleanupBrokenWorktreeDir,
   ensureGitExclude,
   ensureWorktree,
   ensureWorktreeAsync,
+  findBaseBranch,
   getGitMetadata,
   getGitMetadataAsync,
   normalizePath
 } from './git-resolver.mjs';
-import { gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
+import { findBaseBranchSteps, gitMetadataSteps, resolveExecFileFn, runGitStepsAsync } from './git-status-reader.mjs';
 import {
   ISSUE_BUNDLE_SLUG_RE,
   categorizeIssue,
@@ -312,7 +314,36 @@ function validateWorkerLaunchPlan(canonicalRoot, options) {
   };
 }
 
-function assembleWorkerLaunchResult(plan, worktreeInfo) {
+/**
+ * Detects whether a `current_branch` worker is being launched while the canonical repository
+ * `HEAD` is checked out on an unmerged feature branch rather than the repository's base branch.
+ * @param {object} gitMeta
+ * @param {string|null} [baseBranch='main']
+ * @returns {{ code: string, currentBranch: string, baseBranch: string, aheadCount: number, uncommittedFiles: number, message: string } | null}
+ */
+export function buildCurrentBranchLaunchWarning(gitMeta, baseBranch = 'main') {
+  if (!gitMeta || typeof gitMeta !== 'object' || Array.isArray(gitMeta)) {
+    throw new TypeError('CRITICAL: gitMeta must be a non-null plain object.');
+  }
+  if (baseBranch !== undefined && baseBranch !== null && typeof baseBranch !== 'string') {
+    throw new TypeError('CRITICAL: baseBranch must be a string or null when provided.');
+  }
+  const currentBranch = typeof gitMeta.branch === 'string' ? gitMeta.branch.trim() : '';
+  const resolvedBase = (typeof baseBranch === 'string' && baseBranch.trim()) ? baseBranch.trim() : 'main';
+  if (!currentBranch || DEFAULT_BASE_BRANCHES.has(currentBranch) || currentBranch === resolvedBase || gitMeta.isMerged === true) {
+    return null;
+  }
+  return {
+    code: 'UNMERGED_FEATURE_BRANCH',
+    currentBranch,
+    baseBranch: resolvedBase,
+    aheadCount: Math.max(0, Math.trunc(Number(gitMeta.aheadCount) || 0)),
+    uncommittedFiles: Math.max(0, Math.trunc(Number(gitMeta.uncommittedFiles) || 0)),
+    message: `Workspace HEAD is currently on unmerged feature branch '${currentBranch}' instead of '${resolvedBase}'.`
+  };
+}
+
+function assembleWorkerLaunchResult(plan, worktreeInfo, branchWarning = null) {
   const modePrefix = plan.executionMode === 'plan'
     ? '/plan '
     : (plan.executionMode === 'goal' ? '/goal ' : (plan.executionMode === 'boost' ? '/boost ' : ''));
@@ -338,7 +369,9 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
   }
   if (plan.model !== 'default') promptSections.push(`[Execution Model Preference: ${plan.model}]`);
   if (worktreeInfo.isLinkedWorktree) {
-    promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into main to the user via the Solony UI]`);
+    promptSections.push(`[Worktree Isolation: ${worktreeInfo.worktreePath} on branch ${worktreeInfo.branchName} — commit your changes to ${worktreeInfo.branchName}; leave merging into ${worktreeInfo.baseBranch || 'main'} to the user via the Solony UI]`);
+  } else if (plan.branchStrategy === 'current_branch' && branchWarning) {
+    promptSections.push(`[Current Branch Warning: Workspace HEAD is on unmerged feature branch '${branchWarning.currentBranch}' (base branch: '${branchWarning.baseBranch}') — avoid silently chaining independent work onto an unmerged feature branch without user confirmation]`);
   }
   promptSections.push('[Solony Progress Reporting: Mandatory — call solony_set_progress when starting work (IN_PROGRESS), at meaningful intermediate milestones (~every 10–20% or each completed sub-step) with a concise 1-sentence reason rather than only at start and end, and upon completion (100, COMPLETED) before concluding.]');
   if (plan.customInstructions) {
@@ -349,6 +382,7 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
     formattedTitle: plan.formattedTitle,
     prompt: promptSections.join('\n'),
     worktree: worktreeInfo,
+    ...(branchWarning ? { branchWarning } : {}),
     launchConfig: {
       ...(plan.issuesExplicit ? { issuesExplicit: true } : {}),
       ...(plan.bundle ? { bundle: plan.bundle } : {}),
@@ -357,6 +391,7 @@ function assembleWorkerLaunchResult(plan, worktreeInfo) {
       executionMode: plan.executionMode,
       model: plan.model,
       branchStrategy: plan.branchStrategy,
+      ...(worktreeInfo.baseBranch ? { baseBranch: worktreeInfo.baseBranch } : {}),
       customBranch: plan.customBranch
     }
   };
@@ -426,23 +461,26 @@ function ensureBranchWorktreeSync(root, branchName) {
  */
 export function prepareWorkerLaunch(canonicalRoot, options) {
   const plan = validateWorkerLaunchPlan(canonicalRoot, options);
+  const baseBranch = findBaseBranch(plan.root) || null;
   let worktreeInfo;
+  let branchWarning = null;
 
   if (plan.branchStrategy === 'isolated_worktree') {
     if (plan.preferredBranchName && !plan.bundle) {
-      worktreeInfo = ensureBranchWorktreeSync(plan.root, plan.preferredBranchName);
+      worktreeInfo = { ...ensureBranchWorktreeSync(plan.root, plan.preferredBranchName), baseBranch };
     } else {
       const wt = ensureWorktree(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle);
-      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, baseBranch, git: wt.git };
     }
   } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
-    worktreeInfo = ensureBranchWorktreeSync(plan.root, plan.customBranch);
+    worktreeInfo = { ...ensureBranchWorktreeSync(plan.root, plan.customBranch), baseBranch };
   } else {
     const meta = getGitMetadata(plan.root);
-    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, git: meta };
+    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, baseBranch, git: meta };
+    branchWarning = buildCurrentBranchLaunchWarning(meta, baseBranch);
   }
 
-  return assembleWorkerLaunchResult(plan, worktreeInfo);
+  return assembleWorkerLaunchResult(plan, worktreeInfo, branchWarning);
 }
 
 /**
@@ -455,23 +493,26 @@ export function prepareWorkerLaunch(canonicalRoot, options) {
 export async function prepareWorkerLaunchAsync(canonicalRoot, options) {
   const plan = validateWorkerLaunchPlan(canonicalRoot, options);
   const runner = resolveExecFileFn(options);
+  const baseBranch = (await runGitStepsAsync(findBaseBranchSteps(plan.root), runner)) || null;
   let worktreeInfo;
+  let branchWarning = null;
 
   if (plan.branchStrategy === 'isolated_worktree') {
     if (plan.preferredBranchName && !plan.bundle) {
-      worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.preferredBranchName), runner);
+      worktreeInfo = { ...(await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.preferredBranchName), runner)), baseBranch };
     } else {
       const wt = await ensureWorktreeAsync(plan.root, resolveIsolatedWorktreeKey(plan), plan.cleanPromptTitle, { execFileFn: runner });
-      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, git: wt.git };
+      worktreeInfo = { worktreePath: wt.worktreePath, branchName: wt.branchName, isLinkedWorktree: wt.isLinkedWorktree, baseBranch, git: wt.git };
     }
   } else if (plan.branchStrategy === 'custom_branch' && plan.customBranch) {
-    worktreeInfo = await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.customBranch), runner);
+    worktreeInfo = { ...(await runGitStepsAsync(ensureCustomBranchWorktreeSteps(plan.root, plan.customBranch), runner)), baseBranch };
   } else {
     const meta = await getGitMetadataAsync(plan.root, { execFileFn: runner });
-    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, git: meta };
+    worktreeInfo = { worktreePath: plan.root, branchName: meta.branch, isLinkedWorktree: false, baseBranch, git: meta };
+    branchWarning = buildCurrentBranchLaunchWarning(meta, baseBranch);
   }
 
-  return assembleWorkerLaunchResult(plan, worktreeInfo);
+  return assembleWorkerLaunchResult(plan, worktreeInfo, branchWarning);
 }
 
 
