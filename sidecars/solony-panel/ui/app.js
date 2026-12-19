@@ -70,6 +70,9 @@
   const pendingMinimizeIds = new Set();
   const ISSUE_REFRESH_COOLDOWN_MS = 10_000;
   const lastIssueRefreshAt = new Map();
+  const MODEL_CATALOG_CLIENT_TTL_MS = 8 * 60 * 1000;
+  let lastModelCatalogFetchAt = 0;
+  let modelCatalogFetchInFlight = null;
 
   function setPendingGitAction(convId, label) {
     pendingGitIds.add(convId);
@@ -748,8 +751,68 @@
     scheduleNext(200);
   }
 
+  function refreshModelCatalogIfNeeded(opts = {}) {
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
+    const now = Date.now();
+    if (!forceRefresh && lastModelCatalogFetchAt > 0 && (now - lastModelCatalogFetchAt) < MODEL_CATALOG_CLIENT_TTL_MS) {
+      return Promise.resolve(null);
+    }
+    if (modelCatalogFetchInFlight && !forceRefresh) {
+      return modelCatalogFetchInFlight;
+    }
+    const url = forceRefresh ? '/api/models?forceRefresh=1' : '/api/models';
+    const promise = apiCall(url, 'GET')
+      .then((catalog) => {
+        if (!catalog || !Array.isArray(catalog.models) || catalog.models.length === 0) return null;
+        lastModelCatalogFetchAt = Date.now();
+        if (!currentState) return catalog;
+        const prevSig = JSON.stringify({
+          models: currentState.availableModels || [],
+          activeModelId: currentState.activeModelId || ''
+        });
+        const nextActive = typeof catalog.activeModelId === 'string' && catalog.activeModelId
+          ? catalog.activeModelId
+          : currentState.activeModelId;
+        const nextSig = JSON.stringify({
+          models: catalog.models,
+          activeModelId: nextActive || ''
+        });
+        if (prevSig === nextSig) return catalog;
+        currentState.availableModels = catalog.models;
+        currentState.activeModelId = nextActive;
+        if (openIssuePickerKey && openIssuePickerKey.startsWith('model:')) {
+          render(true);
+        }
+        const lwSelect = document.getElementById('inp-lw-model');
+        if (lwSelect && lwSelect.tagName === 'SELECT') {
+          const prevVal = lwSelect.value;
+          const activeLabel = catalog.models.find((m) => m.id === nextActive)?.label || nextActive || 'Default';
+          const optsHtml = [
+            `<option value="default">Default (${escapeHtml(activeLabel)})</option>`,
+            ...catalog.models.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label || m.id)}</option>`)
+          ].join('');
+          lwSelect.innerHTML = optsHtml;
+          if (prevVal && (prevVal === 'default' || catalog.models.some((m) => m.id === prevVal))) {
+            lwSelect.value = prevVal;
+          }
+        }
+        return catalog;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (modelCatalogFetchInFlight === promise) {
+          modelCatalogFetchInFlight = null;
+        }
+      });
+    modelCatalogFetchInFlight = promise;
+    return promise;
+  }
+
   async function refresh(silent, opts = {}) {
     if (silent && isRefreshing) return;
+    if (!silent && !opts.isRetry && currentState) {
+      refreshModelCatalogIfNeeded({ forceRefresh: true });
+    }
     if (!currentState && !silent) {
       if (!opts.isRetry) {
         stopStartupLoadingTimers();
@@ -1914,6 +1977,7 @@
       launchWorkerBtn.onclick = () => {
         let launchedIssueNums = [];
         const launchOpts = resolveLaunchWorkspaceOptions(launchWorkerBtn);
+        refreshModelCatalogIfNeeded({ forceRefresh: false });
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,
@@ -2723,6 +2787,7 @@
         const bundleTitle = btn.getAttribute('data-bundle-title') || `Bundle ${bundleSlug}`;
         let launchedIssueKeys = [...bundleKeys];
         const launchOpts = resolveLaunchWorkspaceOptions(btn);
+        refreshModelCatalogIfNeeded({ forceRefresh: false });
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,
@@ -2851,6 +2916,41 @@
       menu.onclick = (e) => {
         e.stopPropagation();
       };
+      menu.onkeydown = (e) => {
+        const items = Array.from(menu.querySelectorAll('[role="menuitemradio"]:not(:disabled)'));
+        if (items.length === 0) return;
+        const idx = items.indexOf(document.activeElement);
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          const wrap = menu.closest('.issue-inline-picker-wrap');
+          const trigger = wrap ? wrap.querySelector('button[aria-haspopup="menu"]') : null;
+          openIssuePickerKey = null;
+          render(true);
+          if (trigger) {
+            const attr = trigger.getAttribute('data-issue-model-toggle') || trigger.getAttribute('data-issue-priority-toggle');
+            const sel = trigger.hasAttribute('data-issue-model-toggle')
+              ? `[data-issue-model-toggle="${attr}"]`
+              : `[data-issue-priority-toggle="${attr}"]`;
+            const nextTrigger = document.querySelector(sel);
+            if (nextTrigger && typeof nextTrigger.focus === 'function') nextTrigger.focus();
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          items[(idx + 1 + items.length) % items.length].focus();
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          items[(idx - 1 + items.length) % items.length].focus();
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          items[0].focus();
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          items[items.length - 1].focus();
+        }
+      };
     });
 
     document.querySelectorAll('[data-issue-priority-toggle]').forEach((btn) => {
@@ -2877,7 +2977,11 @@
         const key = `model:${parsed.attrId}`;
         openGitDropdownId = null;
         openOverflowMenuId = null;
-        openIssuePickerKey = openIssuePickerKey === key ? null : key;
+        const opening = openIssuePickerKey !== key;
+        openIssuePickerKey = opening ? key : null;
+        if (opening) {
+          refreshModelCatalogIfNeeded({ forceRefresh: false });
+        }
         render(true);
         adjustIssuePickerPlacement();
       };
@@ -2955,6 +3059,7 @@
         const issueTitle = btn.getAttribute('data-issue-title') || `Issue ${parsed.key}`;
         let launchedIssueKeys = [parsed.key];
         const launchOpts = resolveLaunchWorkspaceOptions(btn);
+        refreshModelCatalogIfNeeded({ forceRefresh: false });
         activeModalAction = promptLaunchWorkerSession({
           doc: document,
           issues: launchOpts.issues,

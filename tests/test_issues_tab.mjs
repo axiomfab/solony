@@ -508,7 +508,7 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
     issueId: '#108',
     tag: 'gemini_neon_medium',
     modelId: 'gemini-4-neon-medium',
-    modelLabel: 'Gemini 4 Neon (Medium)'
+    modelLabel: 'Gemini Neon (Medium)'
   });
   assert.equal(resolveRecommendedModelForIssues(rawIssues, ['#108'], neonModels), 'gemini-4-neon-medium');
   assert.equal(resolveRecommendedExecutionModeForIssues(rawIssues, ['#108']), 'plan');
@@ -520,7 +520,7 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
 
   const overriddenBadge = computeModelRecommendationBadgeState(details, 'gemini-4-hydrogen-low');
   assert.equal(overriddenBadge.mode, 'overridden');
-  assert.equal(overriddenBadge.text, '#108 recommends Gemini 4 Neon (Medium)');
+  assert.equal(overriddenBadge.text, '#108 recommends Gemini Neon (Medium)');
 
   // Launch modal opened from #108 preselects model + execution mode + badge and launches cleanly
   const doc = createModalDomHarness();
@@ -551,7 +551,7 @@ test('resolveRecommendedModelDetailsForIssues, resolveRecommendedExecutionModeFo
   // Override manually and click badge to re-apply
   doc.getElementById('inp-lw-model').value = 'gemini-4-hydrogen-low';
   doc.getElementById('inp-lw-model').onchange();
-  assert.equal(doc.getElementById('lw-model-badge').textContent, '#108 recommends Gemini 4 Neon (Medium)');
+  assert.equal(doc.getElementById('lw-model-badge').textContent, '#108 recommends Gemini Neon (Medium)');
   doc.getElementById('lw-model-badge').onclick();
   assert.equal(doc.getElementById('inp-lw-model').value, 'gemini-4-neon-medium');
 
@@ -671,8 +671,8 @@ test('Issues Tab UI (R66 / #108) - Happy Path: renders Issues tab, Open/Closed s
   assert.match(panelHtml, /id="issues-list-completed" class="roadmap-subsections issues-subsections hidden"/);
 
   // Model sparkle tooltips resolved from active worker / GitHub labels (`model:carbon` & `model:hydrogen-high`)
-  assert.match(panelHtml, /Model: Gemini 4 Carbon \(Medium\)/);
-  assert.match(panelHtml, /Recommended model: Gemini 4 Hydrogen \(High\)/);
+  assert.match(panelHtml, /Model: Gemini Carbon \(Medium\)/);
+  assert.match(panelHtml, /Recommended model: Gemini Hydrogen \(High\)/);
 
   // Type & custom label pills rendered without leaking `model:*` or `wave:*`
   assert.match(panelHtml, /issue-type-pill is-feature[^>]*>feature<\/span>/);
@@ -951,7 +951,7 @@ test('Issues Tab Bundle Grouping & + Bundle Worker Launch (#114) - Happy Path & 
   assert.match(bundleHtml, /data-issue-bundle-group="when-ui"/);
   assert.match(bundleHtml, /bundle:when-ui/);
   assert.match(bundleHtml, /1\/3/);
-  assert.match(bundleHtml, /Recommended model: Gemini 4 Carbon \(Medium\)/);
+  assert.match(bundleHtml, /Recommended model: Gemini Carbon \(Medium\)/);
   assert.match(bundleHtml, /data-new-sess-bundle="when-ui"[^>]*data-bundle-issues="121,122"/);
   assert.match(bundleHtml, /class="roadmap-sublist issue-bundle-sublist"/);
   assert.match(bundleHtml, /data-issue-row-number="121"/);
@@ -1181,7 +1181,7 @@ test('Issues Tab AI Sparkle States & Circular Progress Ring (#123) - Happy Path 
     state: 'OPEN',
     labels: ['model:carbon']
   }, { availableModels: DEFAULT_AGY_MODELS });
-  assert.match(taggedIdleHtml, /<span class="roadmap-model-icon" title="Recommended model: Gemini 4 Carbon \(Medium\)"/);
+  assert.match(taggedIdleHtml, /<span class="roadmap-model-icon" title="Recommended model: Gemini Carbon \(Medium\)"/);
   assert.doesNotMatch(taggedIdleHtml, /is-default|is-working/);
 
   // 3. Active working issue combines stationary blinking green sparkle + circular progress ring into one unified button
@@ -1272,13 +1272,13 @@ test('Unified Active-Worker Button (#124) - Happy Path: combined button, split t
     [{ conversationId: 'conv-id', title: 'Fix cache', model: 'gemini-4-carbon-medium' }],
     { availableModels: DEFAULT_AGY_MODELS }
   );
-  assert.equal(resolvedFromIdTooltip, 'Model: Gemini 4 Carbon (Medium)\nSession: Fix cache');
+  assert.equal(resolvedFromIdTooltip, 'Model: Gemini Carbon (Medium)\nSession: Fix cache');
 
   const fallbackTooltip = buildActiveWorkerSparkleTooltip(
     [{ conversationId: 'conv-fb', title: 'Fallback worker' }],
     { availableModels: DEFAULT_AGY_MODELS, recommendedModel: 'hydrogen' }
   );
-  assert.equal(fallbackTooltip, 'Model: Gemini 4 Hydrogen (Medium)\nSession: Fallback worker');
+  assert.equal(fallbackTooltip, 'Model: Gemini Hydrogen (Medium)\nSession: Fallback worker');
 
   const multiTooltip = buildActiveWorkerSparkleTooltip(
     [
@@ -1507,7 +1507,10 @@ test('Inline AI Model Picker (#127) - Happy Path: clickable Spark AI icon on idl
   // 1. buildIssueModelPickerOptions builds deduplicated canonical tags and marks selected model
   const opts = buildIssueModelPickerOptions(DEFAULT_AGY_MODELS, 'carbon');
   const tags = opts.map((o) => o.tag);
-  assert.ok(tags.includes('hydrogen') && tags.includes('carbon') && tags.includes('argon') && tags.includes('flash'));
+  assert.ok(tags.includes('neon') && tags.includes('carbon') && tags.includes('helium') && tags.includes('hydrogen'));
+  assert.ok(tags.includes('orchestrator-neon') && tags.includes('orchestrator'));
+  assert.equal(tags.includes('argon'), false, 'Retired argon model must not appear in default picker options');
+  assert.equal(tags.includes('flash'), false, 'Retired flash model must not appear in default picker options');
   assert.equal(new Set(tags).size, tags.length, 'Model picker tags must be deduplicated');
   assert.equal(opts.find((o) => o.tag === 'carbon')?.isSelected, true);
   assert.equal(opts.find((o) => o.tag === 'hydrogen')?.isSelected, false);

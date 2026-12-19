@@ -3280,7 +3280,7 @@ test('R11.2 (#37) Launch Worker Form Strategy Labels: removes internal .solony/w
   assert.match(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code title="\.solony\/worktrees\/worker-title">feat\/worker-title<\/code>/);
   assert.doesNotMatch(html, /id="lw-branch-preview"[^>]*>[\s\S]*?<code>\.solony\/worktrees\/worker-title<\/code>/);
   assert.match(html, /id="launch-worker-error"/);
-  assert.match(html, /<option value="gemini-pro-orchestrator-argon">Orchestrator \(Argon\)<\/option>/);
+  assert.match(html, /<option value="gemini-pro-orchestrator-neon">Orchestrator \(Neon\)<\/option>/);
 
   const withErrHtml = buildLaunchWorkerForm({
     title: 'Worker Title',
@@ -9088,6 +9088,41 @@ test('UI (#204) Untracked dropzone is always present when collapsed or empty, re
   assert.match(stylesCss, /#tab-panel-workers\.is-worker-dragging\s+#scratch-tray-grid\.is-collapsed\s*\{[\s\S]*display:\s*flex;/);
   assert.match(stylesCss, /#tab-panel-workers\.is-worker-dragging\s+#scratch-tray-grid\.is-collapsed:empty::after\s*\{[\s\S]*content:\s*attr\(data-drop-hint\)/);
 });
+
+test('Dynamic Model Catalog & Inline Effort Picker UI Wiring (#205, #206) - Happy Path', () => {
+  const appJs = fs.readFileSync(new URL('../sidecars/solony-panel/ui/app.js', import.meta.url), 'utf8');
+  const serverMjs = fs.readFileSync(new URL('../sidecars/solony-panel/server.mjs', import.meta.url), 'utf8');
+  const stylesCss = fs.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+
+  // Server wires async /api/models with forceRefresh support, startup pre-warm, and allowStaleOnPoll on /api/state
+  assert.match(serverMjs, /app\.api\('\/api\/models',\s*async/);
+  assert.match(serverMjs, /forceRefresh/);
+  assert.match(serverMjs, /getModelCatalogForState\(\{\s*allowStaleOnPoll:\s*true\s*\}\)/);
+
+  // Client wires lazy refresh on picker/modal open, forceRefresh on manual sync, and keyboard navigation
+  assert.match(appJs, /function refreshModelCatalogIfNeeded\(/);
+  assert.match(appJs, /\/api\/models\?forceRefresh=1/);
+  assert.match(appJs, /menu\.onkeydown\s*=/);
+
+  // Styles define effort tier pills using semantic --sol-* tokens (no hardcoded hex)
+  assert.match(stylesCss, /\.issue-model-tier-pill\s*\{[\s\S]*var\(--sol-bg-muted\)/);
+  assert.match(stylesCss, /\.issue-model-tier-pill\.is-selected\s*\{[\s\S]*var\(--sol-accent-soft\)/);
+
+  // Inline model picker renders effort pills and highlights exact selected effort tier
+  const models = [
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+    { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+    { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+    { id: 'gemini-helium-xhigh', label: 'Gemini Helium (XHigh)' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' }
+  ];
+  const html = globalThis.SolonyCards.renderIssueModelPicker(206, 'helium-high', models, { isOpen: true });
+  assert.match(html, /class="issue-model-family-row is-selected"/);
+  assert.match(html, /class="issue-model-tier-pill is-selected"[^>]*data-issue-model-set="206" data-model-tag="helium-high"/);
+  assert.match(html, /data-issue-model-set="206" data-model-tag="orchestrator-neon"/);
+  assert.match(html, /Recommended model: Gemini Helium \(High\) — click to change/);
+});
+
 
 
 

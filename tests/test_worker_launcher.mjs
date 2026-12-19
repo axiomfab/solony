@@ -66,16 +66,12 @@ test('discoverAvailableModels - Happy Path: discovers models from binary and det
 
     const res = discoverAvailableModels({ binaryPath: fakeBin, brainDir: join(tmpDir, 'brain') });
     assert.ok(Array.isArray(res.models));
-    assert.ok(res.models.length >= DEFAULT_AGY_MODELS.length);
-    assert.ok(res.models.some((m) => m.id === 'gemini-4-argon-medium' && m.label === 'Gemini 4 Argon (Medium)'));
-    assert.ok(res.models.some((m) => m.id === 'openai/gpt-oss-120b-maas' && m.label === 'GPT-OSS 120B (Medium)'));
-    assert.ok(res.models.some((m) => m.id === 'gemini-pro-orchestrator' && m.label === 'Orchestrator (Carbon)'));
-    assert.ok(res.models.some((m) => m.id === 'gemini-pro-orchestrator-argon' && m.label === 'Orchestrator (Argon)'));
-    assert.ok(res.models.some((m) => m.id === 'gemini-4-hydrogen-xhigh' && m.label === 'Gemini 4 Hydrogen (XHigh)'));
-    assert.ok(res.models.some((m) => m.id === 'gemini-4-hydrogen-medium' && m.label === 'Gemini 4 Hydrogen (Medium)'));
+    assert.equal(res.source, 'binary');
     assert.ok(res.models.some((m) => m.id === 'gemini-4-carbon-medium' && m.label === 'Gemini 4 Carbon (Medium)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-5.2-ultra-high' && m.label === 'Gemini 5.2 Ultra (High)'));
     assert.ok(res.models.some((m) => m.id === 'gemini-6-nova-low' && m.label === 'Gemini 6 Nova (Low)'));
+    assert.ok(res.models.some((m) => m.id === 'claude-opus-5-5-medium' && m.label === 'Claude Opus 5.5 (Medium)'));
+    assert.equal(res.models.some((m) => m.id === 'gemini-4-argon-medium'), false, 'binary scan replaces rather than merges stale models');
     assert.equal(res.activeModelId, 'claude-opus-5-5-medium');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -1187,8 +1183,9 @@ test('buildLaunchRequestSignature & createPreparedLaunchRegistry (R31 / #63) - H
 
 test('R37.3 (#79) Session model persistence, display formatting, and brain fallback detection - Happy Path & Failure Paths', async () => {
   // 1. formatModelDisplayLabel
-  assert.equal(formatModelDisplayLabel('gemini-4-carbon-medium'), 'Gemini 4 Carbon (Medium)');
-  assert.equal(formatModelDisplayLabel('gemini-4-neon-medium'), 'Gemini 4 Neon (Medium)');
+  assert.equal(formatModelDisplayLabel('gemini-4-carbon-medium'), 'Gemini Carbon (Medium)');
+  assert.equal(formatModelDisplayLabel('gemini-4-neon-medium'), 'Gemini Neon (Medium)');
+  assert.equal(formatModelDisplayLabel('gemini-helium-xhigh'), 'Gemini Helium (XHigh)');
   assert.equal(formatModelDisplayLabel('claude-opus-5-5-high'), 'Claude Opus 5.5 (High)');
   assert.equal(formatModelDisplayLabel('default'), '');
   assert.equal(formatModelDisplayLabel(null), '');
@@ -1231,7 +1228,7 @@ test('R37.3 (#79) Session model persistence, display formatting, and brain fallb
     });
     const preseeded = JSON.parse(readFileSync(join(repoDir, '.solony', 'sessions', 'conv-r37-launch.json'), 'utf8'));
     assert.equal(preseeded.model, 'gemini-4-neon-medium');
-    assert.equal(preseeded.modelLabel, 'Gemini 4 Neon (Medium)');
+    assert.equal(preseeded.modelLabel, 'Gemini Neon (Medium)');
 
     // 3. Fallback detection from transcript prompt & Model Selection switch
     clearBrainInspectorCache();

@@ -26,14 +26,21 @@ import { resolveWorkspaceTracker } from './issue-tracker.mjs';
 
 export {
   DEFAULT_AGY_MODELS,
+  LEGACY_AGY_MODELS,
   DEFAULT_ACTIVE_MODEL_ID,
+  MODEL_CATALOG_TTL_MS,
   clearModelCatalogCache,
   discoverAvailableModels,
+  discoverAvailableModelsAsync,
+  fetchLiveLanguageServerModelsAsync,
+  parseBinaryModelLabels,
+  parseLanguageServerModelConfig,
   labelToModelId,
   formatModelDisplayLabel,
   resolveModelIdForTag,
   buildCanonicalModelTags,
-  getAvailableModelsCatalog
+  getAvailableModelsCatalog,
+  getAvailableModelsCatalogAsync
 } from './model-catalog.mjs';
 
 export {

@@ -8,7 +8,7 @@ import {
   demoteSessionToScratch,
   detectWorkspaceMode,
   discoverAntigravityWorkspaces,
-  discoverAvailableModels,
+  discoverAvailableModelsAsync,
   dismissArchiveWrapUpJob,
   dispatchMergeConflictResolutionAsync,
   elevateSession,
@@ -17,6 +17,7 @@ import {
   getProgramPortfolioState,
   getProgramPortfolioStateAsync,
   getModelCatalogForState,
+  setModelCatalogSnapshot,
   getWorkspaceBoardState,
   GIT_UI_ACTIONS,
   initProgram,
@@ -129,7 +130,13 @@ function resolveTargetWorkspace(data) {
   return DEFAULT_WORKSPACE;
 }
 
-app.api('/api/models', () => discoverAvailableModels(), 'GET');
+app.api('/api/models', async (data) => {
+  const forceRefresh = data?.forceRefresh === '1' || data?.forceRefresh === 'true' || data?.forceRefresh === true
+    || data?.refresh === '1' || data?.refresh === 'true' || data?.refresh === true;
+  const catalog = await discoverAvailableModelsAsync({ forceRefresh });
+  setModelCatalogSnapshot(catalog);
+  return catalog;
+}, 'GET');
 
 /**
  * Builds the `/api/state` payload without blocking on `git`, `gh`, or model discovery (R33 / #66):
@@ -165,7 +172,7 @@ function buildStateSnapshot(wsPath, options = {}) {
 
   if (modeInfo.mode === 'PROGRAM') {
     resumeProgramArchiveWrapUps(modeInfo.canonicalRoot);
-    const modelCatalog = getModelCatalogForState();
+    const modelCatalog = getModelCatalogForState({ allowStaleOnPoll: true });
     const portfolio = getProgramPortfolioState(modeInfo.canonicalRoot, { hydration: 'background', issuesMode });
     const hydrationDetails = {
       git: Boolean(portfolio.hydrationDetails?.git),
@@ -188,7 +195,7 @@ function buildStateSnapshot(wsPath, options = {}) {
     } catch {
       // Non-fatal auto-resume scan error during state read
     }
-    const modelCatalog = getModelCatalogForState();
+    const modelCatalog = getModelCatalogForState({ allowStaleOnPoll: true });
     const board = getWorkspaceBoardState(modeInfo.canonicalRoot, { hydration: 'background', issuesMode });
     const hydrationDetails = {
       git: Boolean(board.hydrationDetails?.git),
@@ -275,7 +282,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
       label: 'Loading AI model catalog…',
       detail: ''
     });
-    const modelCatalog = getModelCatalogForState();
+    const modelCatalog = getModelCatalogForState({ allowStaleOnPoll: true });
     const hydrationDetails = {
       git: Boolean(portfolio.hydrationDetails?.git),
       issues: Boolean(portfolio.hydrationDetails?.issues),
@@ -331,7 +338,7 @@ async function buildStateSnapshotAsync(wsPath, options = {}) {
     });
     await yieldEventLoop();
 
-    const modelCatalog = getModelCatalogForState();
+    const modelCatalog = getModelCatalogForState({ allowStaleOnPoll: true });
     const hydrationDetails = {
       git: Boolean(board.hydrationDetails?.git),
       issues: Boolean(board.hydrationDetails?.issues),
@@ -1125,6 +1132,11 @@ app.run();
 // `/api/loading-status` respond immediately while recovery and initial hydration run asynchronously.
 setImmediate(() => {
   runStartupArchiveRecovery(DEFAULT_WORKSPACE);
+  discoverAvailableModelsAsync()
+    .then((catalog) => setModelCatalogSnapshot(catalog))
+    .catch((err) => {
+      console.warn(`[solony] startup model catalog pre-warm failed: ${err?.message || err}`);
+    });
   buildStateSnapshotAsync(DEFAULT_WORKSPACE).catch((err) => {
     console.warn(`[solony] startup state pre-warm skipped for '${DEFAULT_WORKSPACE}': ${err?.message || err}`);
   });

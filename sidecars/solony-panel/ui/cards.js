@@ -2654,6 +2654,17 @@
       return `Gemini ${geminiMatch[1]} ${variant} (${tier})`;
     }
 
+    const geminiUnversionedMatch = clean.match(/^gemini-([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$/i);
+    if (geminiUnversionedMatch) {
+      const variant = geminiUnversionedMatch[1]
+        .split('-')
+        .filter(Boolean)
+        .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+        .join(' ');
+      const tier = tierMap[geminiUnversionedMatch[2].toLowerCase()] || geminiUnversionedMatch[2];
+      return `Gemini ${variant} (${tier})`;
+    }
+
     return clean;
   }
 
@@ -3656,16 +3667,80 @@
     Object.freeze({ value: 'P2', label: 'P2', description: 'Medium', cls: 'is-p2' }),
     Object.freeze({ value: 'P3', label: 'P3', description: 'Low', cls: 'is-p3' })
   ]);
+  const EFFORT_TIER_ORDER = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+  const EFFORT_TIER_LABELS = Object.freeze({
+    low: Object.freeze({ label: 'Low', shortLabel: 'Low' }),
+    medium: Object.freeze({ label: 'Medium', shortLabel: 'Med' }),
+    high: Object.freeze({ label: 'High', shortLabel: 'High' }),
+    xhigh: Object.freeze({ label: 'XHigh', shortLabel: 'XHigh' }),
+    max: Object.freeze({ label: 'Max', shortLabel: 'Max' })
+  });
   const FALLBACK_MODEL_PICKER_OPTIONS = Object.freeze([
-    Object.freeze({ tag: 'hydrogen', label: 'Gemini 4 Hydrogen', resolvedModelId: 'gemini-4-hydrogen-medium' }),
-    Object.freeze({ tag: 'neon', label: 'Gemini 4 Neon', resolvedModelId: 'gemini-4-neon-medium' }),
-    Object.freeze({ tag: 'carbon', label: 'Gemini 4 Carbon', resolvedModelId: 'gemini-4-carbon-medium' }),
-    Object.freeze({ tag: 'argon', label: 'Gemini 4 Argon', resolvedModelId: 'gemini-4-argon-medium' }),
-    Object.freeze({ tag: 'flash', label: 'Gemini 3.8 Flash', resolvedModelId: 'gemini-3.8-flash-medium' }),
-    Object.freeze({ tag: 'opus', label: 'Claude Opus 5.5', resolvedModelId: 'claude-opus-5-5-medium' }),
-    Object.freeze({ tag: 'sonnet', label: 'Claude Sonnet 5.5', resolvedModelId: 'claude-sonnet-5-5-medium' }),
-    Object.freeze({ tag: 'orchestrator', label: 'Orchestrator (Carbon)', resolvedModelId: 'gemini-pro-orchestrator' }),
-    Object.freeze({ tag: 'gpt-oss', label: 'GPT-OSS 120B', resolvedModelId: 'openai/gpt-oss-120b-maas' })
+    Object.freeze({
+      tag: 'neon',
+      label: 'Gemini Neon',
+      resolvedModelId: 'gemini-4-neon-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'neon-low', modelId: 'gemini-4-neon-low', fullLabel: 'Gemini Neon (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'neon-medium', modelId: 'gemini-4-neon-medium', fullLabel: 'Gemini Neon (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'neon-high', modelId: 'gemini-4-neon-high', fullLabel: 'Gemini Neon (High)' }),
+        Object.freeze({ effort: 'xhigh', label: 'XHigh', shortLabel: 'XHigh', tag: 'neon-xhigh', modelId: 'gemini-4-neon-xhigh', fullLabel: 'Gemini Neon (XHigh)' })
+      ])
+    }),
+    Object.freeze({
+      tag: 'carbon',
+      label: 'Gemini Carbon',
+      resolvedModelId: 'gemini-4-carbon-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'carbon-low', modelId: 'gemini-4-carbon-low', fullLabel: 'Gemini Carbon (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'carbon-medium', modelId: 'gemini-4-carbon-medium', fullLabel: 'Gemini Carbon (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'carbon-high', modelId: 'gemini-4-carbon-high', fullLabel: 'Gemini Carbon (High)' })
+      ])
+    }),
+    Object.freeze({
+      tag: 'helium',
+      label: 'Gemini Helium',
+      resolvedModelId: 'gemini-helium-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'helium-low', modelId: 'gemini-helium-low', fullLabel: 'Gemini Helium (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'helium-medium', modelId: 'gemini-helium-medium', fullLabel: 'Gemini Helium (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'helium-high', modelId: 'gemini-helium-high', fullLabel: 'Gemini Helium (High)' }),
+        Object.freeze({ effort: 'xhigh', label: 'XHigh', shortLabel: 'XHigh', tag: 'helium-xhigh', modelId: 'gemini-helium-xhigh', fullLabel: 'Gemini Helium (XHigh)' })
+      ])
+    }),
+    Object.freeze({
+      tag: 'hydrogen',
+      label: 'Gemini Hydrogen',
+      resolvedModelId: 'gemini-4-hydrogen-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'hydrogen-low', modelId: 'gemini-4-hydrogen-low', fullLabel: 'Gemini Hydrogen (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'hydrogen-medium', modelId: 'gemini-4-hydrogen-medium', fullLabel: 'Gemini Hydrogen (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'hydrogen-high', modelId: 'gemini-4-hydrogen-high', fullLabel: 'Gemini Hydrogen (High)' }),
+        Object.freeze({ effort: 'xhigh', label: 'XHigh', shortLabel: 'XHigh', tag: 'hydrogen-xhigh', modelId: 'gemini-4-hydrogen-xhigh', fullLabel: 'Gemini Hydrogen (XHigh)' })
+      ])
+    }),
+    Object.freeze({ tag: 'orchestrator-neon', label: 'Orchestrator (Neon)', resolvedModelId: 'gemini-pro-orchestrator-neon', tiers: Object.freeze([]) }),
+    Object.freeze({ tag: 'orchestrator', label: 'Orchestrator (Carbon)', resolvedModelId: 'gemini-pro-orchestrator', tiers: Object.freeze([]) }),
+    Object.freeze({
+      tag: 'opus',
+      label: 'Claude Opus 5.5',
+      resolvedModelId: 'claude-opus-5-5-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'opus-low', modelId: 'claude-opus-5-5-low', fullLabel: 'Claude Opus 5.5 (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'opus-medium', modelId: 'claude-opus-5-5-medium', fullLabel: 'Claude Opus 5.5 (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'opus-high', modelId: 'claude-opus-5-5-high', fullLabel: 'Claude Opus 5.5 (High)' })
+      ])
+    }),
+    Object.freeze({
+      tag: 'sonnet',
+      label: 'Claude Sonnet 5.5',
+      resolvedModelId: 'claude-sonnet-5-5-medium',
+      tiers: Object.freeze([
+        Object.freeze({ effort: 'low', label: 'Low', shortLabel: 'Low', tag: 'sonnet-low', modelId: 'claude-sonnet-5-5-low', fullLabel: 'Claude Sonnet 5.5 (Low)' }),
+        Object.freeze({ effort: 'medium', label: 'Medium', shortLabel: 'Med', tag: 'sonnet-medium', modelId: 'claude-sonnet-5-5-medium', fullLabel: 'Claude Sonnet 5.5 (Medium)' }),
+        Object.freeze({ effort: 'high', label: 'High', shortLabel: 'High', tag: 'sonnet-high', modelId: 'claude-sonnet-5-5-high', fullLabel: 'Claude Sonnet 5.5 (High)' })
+      ])
+    })
   ]);
   const REDUNDANT_TYPE_LABELS = new Set(['bug', 'enhancement', 'feature', 'feat']);
 
@@ -3876,7 +3951,7 @@
     }
 
     const rawEntries = [];
-    const seenTags = new Set();
+    const entryByTag = new Map();
     const stripEffortSuffix = (lbl) => String(lbl || '').replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, '').trim();
 
     for (const m of availableModels) {
@@ -3886,6 +3961,7 @@
       const rawLabel = typeof m.label === 'string' && m.label.trim() ? m.label.trim() : formatModelDisplayLabel(id, availableModels);
       let tag = '';
       let displayLabel = '';
+      let effort = null;
 
       if (lower === 'gemini-pro-orchestrator') {
         tag = 'orchestrator';
@@ -3893,7 +3969,8 @@
       } else {
         const orchMatch = lower.match(/^gemini-pro-orchestrator-([a-z0-9._-]+)$/);
         const claudeMatch = lower.match(/^claude-([a-z]+)-\d+-\d+-(low|medium|high|xhigh|max)$/);
-        const geminiMatch = lower.match(/^gemini-[0-9.]+-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/);
+        const geminiVersionedMatch = lower.match(/^gemini-[0-9.]+-([a-z0-9-]+)-(low|medium|high|xhigh|max)$/);
+        const geminiUnversionedMatch = lower.match(/^gemini-([a-z][a-z0-9-]*)-(low|medium|high|xhigh|max)$/);
         if (orchMatch) {
           tag = `orchestrator-${orchMatch[1]}`;
           displayLabel = rawLabel || `Orchestrator (${orchMatch[1]})`;
@@ -3902,9 +3979,15 @@
           displayLabel = stripEffortSuffix(rawLabel) || 'GPT-OSS 120B';
         } else if (claudeMatch) {
           tag = claudeMatch[1];
+          effort = claudeMatch[2];
           displayLabel = stripEffortSuffix(rawLabel) || `Claude ${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
-        } else if (geminiMatch) {
-          tag = geminiMatch[1];
+        } else if (geminiVersionedMatch) {
+          tag = geminiVersionedMatch[1];
+          effort = geminiVersionedMatch[2];
+          displayLabel = stripEffortSuffix(rawLabel) || `Gemini ${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
+        } else if (geminiUnversionedMatch) {
+          tag = geminiUnversionedMatch[1];
+          effort = geminiUnversionedMatch[2];
           displayLabel = stripEffortSuffix(rawLabel) || `Gemini ${tag.charAt(0).toUpperCase()}${tag.slice(1)}`;
         } else {
           tag = lower;
@@ -3912,31 +3995,72 @@
         }
       }
 
-      if (!tag || seenTags.has(tag)) continue;
-      seenTags.add(tag);
-      let resolvedId = id;
-      if (rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
-        try {
-          resolvedId = rootObj.SolonyModals.resolveModelIdForTag(tag, availableModels) || id;
-        } catch {
-          resolvedId = id;
+      if (!tag) continue;
+      let group = entryByTag.get(tag);
+      if (!group) {
+        let resolvedId = id;
+        if (rootObj.SolonyModals && typeof rootObj.SolonyModals.resolveModelIdForTag === 'function') {
+          try {
+            resolvedId = rootObj.SolonyModals.resolveModelIdForTag(tag, availableModels) || id;
+          } catch {
+            resolvedId = id;
+          }
         }
+        group = { tag, label: displayLabel, resolvedModelId: resolvedId, tiers: [], _seenTiers: new Set() };
+        entryByTag.set(tag, group);
+        rawEntries.push(group);
       }
-      rawEntries.push({ tag, label: displayLabel, resolvedModelId: resolvedId });
+
+      if (effort && !group._seenTiers.has(effort)) {
+        group._seenTiers.add(effort);
+        const tierMeta = EFFORT_TIER_LABELS[effort] || { label: effort, shortLabel: effort };
+        group.tiers.push({
+          effort,
+          label: tierMeta.label,
+          shortLabel: tierMeta.shortLabel,
+          tag: `${tag}-${effort}`,
+          modelId: id,
+          fullLabel: rawLabel || `${group.label} (${tierMeta.label})`
+        });
+      }
+    }
+
+    for (const entry of rawEntries) {
+      delete entry._seenTiers;
+      entry.tiers.sort((a, b) => {
+        const ia = EFFORT_TIER_ORDER.indexOf(a.effort);
+        const ib = EFFORT_TIER_ORDER.indexOf(b.effort);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
     }
 
     const baseList = rawEntries.length > 0
       ? rawEntries
-      : FALLBACK_MODEL_PICKER_OPTIONS.map((item) => ({ ...item }));
+      : FALLBACK_MODEL_PICKER_OPTIONS.map((item) => ({
+          ...item,
+          tiers: Array.isArray(item.tiers) ? item.tiers.map((t) => ({ ...t })) : []
+        }));
 
     let matchedAny = false;
     const options = baseList.map((entry) => {
+      let selectedTier = null;
+      const tiers = (Array.isArray(entry.tiers) ? entry.tiers : []).map((t) => {
+        const tierSelected = Boolean(cleanCurrent) && (
+          t.tag.toLowerCase() === cleanCurrent
+          || (Boolean(currentResolvedId) && t.modelId && t.modelId.toLowerCase() === currentResolvedId.toLowerCase())
+        );
+        if (tierSelected) {
+          selectedTier = t.effort;
+        }
+        return { ...t, isSelected: tierSelected };
+      });
       const isSelected = Boolean(cleanCurrent) && (
-        entry.tag.toLowerCase() === cleanCurrent
+        Boolean(selectedTier)
+        || entry.tag.toLowerCase() === cleanCurrent
         || (Boolean(currentResolvedId) && entry.resolvedModelId && entry.resolvedModelId.toLowerCase() === currentResolvedId.toLowerCase())
       );
       if (isSelected) matchedAny = true;
-      return { ...entry, isSelected };
+      return { ...entry, tiers, selectedTier, isSelected, isLegacy: false };
     });
 
     if (cleanCurrent && !matchedAny) {
@@ -3945,7 +4069,10 @@
         tag: cleanCurrent,
         label: customLabel,
         resolvedModelId: currentResolvedId || null,
-        isSelected: true
+        tiers: [],
+        selectedTier: null,
+        isSelected: true,
+        isLegacy: true
       });
     }
 
@@ -3954,8 +4081,8 @@
 
   /**
    * Renders a clickable Spark AI model picker button for idle issue rows with an inline menu
-   * populated from `availableModels` / canonical tags plus `Default / Clear`.
-   * @param {number} issueNumber
+   * populated from `availableModels` (with per-model thinking/effort tier pills) plus `Default / Clear`.
+   * @param {number|string} issueNumber
    * @param {string|null|undefined} recommendedModel
    * @param {Array<{ id: string, label?: string }>} [availableModels=[]]
    * @param {{ isOpen?: boolean, isPending?: boolean }} [opts={}]
@@ -3989,13 +4116,30 @@
     let menuHtml = '';
     if (isOpen) {
       const modelOptions = buildIssueModelPickerOptions(availableModels, cleanCurrent || null);
-      const optionRows = modelOptions.map((opt) => `
-        <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}">
-          <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
-          <span class="issue-picker-option-tag">${escapeHtml(opt.tag)}</span>
-          <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
-        </button>
-      `).join('');
+      const optionRows = modelOptions.map((opt) => {
+        if (Array.isArray(opt.tiers) && opt.tiers.length > 0) {
+          const tierPills = opt.tiers.map((tier) => `
+            <button type="button" class="issue-model-tier-pill${tier.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${tier.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(tier.tag)}" title="${escapeHtml(tier.fullLabel)}" aria-label="${escapeHtml(tier.fullLabel)}">${escapeHtml(tier.shortLabel)}</button>
+          `).join('');
+          return `
+            <div class="issue-model-family-row${opt.isSelected ? ' is-selected' : ''}" role="group" aria-label="${escapeHtml(opt.label)}">
+              <button type="button" class="issue-model-family-btn${opt.isSelected ? ' is-selected' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}" title="${escapeHtml(opt.label)} (Default)">
+                <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
+                <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
+              </button>
+              <div class="issue-model-tier-group" role="presentation">${tierPills}</div>
+            </div>
+          `;
+        }
+        const tagBadge = opt.isLegacy ? 'legacy' : opt.tag;
+        return `
+          <button type="button" class="issue-inline-picker-option${opt.isSelected ? ' is-selected' : ''}${opt.isLegacy ? ' is-legacy' : ''}" role="menuitemradio" aria-checked="${opt.isSelected ? 'true' : 'false'}" data-issue-model-set="${escapeHtml(attrId)}" data-model-tag="${escapeHtml(opt.tag)}">
+            <span class="issue-picker-option-label">${escapeHtml(opt.label)}</span>
+            <span class="issue-picker-option-tag">${escapeHtml(tagBadge)}</span>
+            <span class="issue-picker-check" aria-hidden="true">${opt.isSelected ? '✓' : ''}</span>
+          </button>
+        `;
+      }).join('');
       const isDefaultSelected = !cleanCurrent;
       menuHtml = `
         <div class="issue-inline-picker-menu issue-model-menu" data-issue-picker-menu="model:${escapeHtml(attrId)}" role="menu" aria-label="Set AI model for ${escapeHtml(issueKey)}">
@@ -4051,6 +4195,7 @@
     else if (clean.includes('carbon')) familyRank = 60;
     else if (clean.includes('argon')) familyRank = 50;
     else if (clean.includes('sonnet')) familyRank = 45;
+    else if (clean.includes('helium')) familyRank = 40;
     else if (clean.includes('neon')) familyRank = 35;
     else if (clean.includes('gpt-oss')) familyRank = 30;
     else if (clean.includes('hydrogen')) familyRank = 20;
