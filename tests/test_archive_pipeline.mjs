@@ -18,6 +18,10 @@ import {
   collectIssueNumbersForClose,
   buildArchiveWrapUpPlan,
   isSessionAlreadyMergedOnBaseBranch,
+  resolveLeftoverFeatureBranch,
+  resolveSessionGitState,
+  mergeSessionBranch,
+  clearSessionGitStateCache,
   formatArchiveWrapUpProgressMessage,
   writeSessionArchiveProgress,
   executeArchiveWrapUpPipeline,
@@ -2345,5 +2349,232 @@ test('isSessionAlreadyMergedOnBaseBranch & idempotent retry after merge/prune - 
   } finally {
     clearArchiveWrapUpJobs();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #211: resolveLeftoverFeatureBranch, canonical main rejection, missing-worktree state healing, modal guard & real-git post-conflict wrap-up', async () => {
+  // 1. resolveLeftoverFeatureBranch: Happy Path & 2 Failure Paths
+  assert.equal(resolveLeftoverFeatureBranch(null), null);
+  assert.equal(resolveLeftoverFeatureBranch({ cleanedBranch: 'feat/issue-211' }), 'feat/issue-211');
+  assert.equal(
+    resolveLeftoverFeatureBranch({ worktreePath: 'C:/repo/.solony/worktrees/issue-211-fix' }),
+    'feat/issue-211-fix'
+  );
+  assert.equal(resolveLeftoverFeatureBranch({ cleanedBranch: 'main' }), null);
+  assert.throws(() => resolveLeftoverFeatureBranch(/** @type {any} */ ('feat/issue-211')), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a plain object, null, or undefined\./
+  });
+  assert.throws(() => resolveLeftoverFeatureBranch(/** @type {any} */ ([])), {
+    name: 'TypeError',
+    message: /CRITICAL: sessionData must be a plain object, null, or undefined\./
+  });
+
+  // 2. Canonical main session that never had a feature branch must NOT be treated as already merged
+  assert.equal(
+    isSessionAlreadyMergedOnBaseBranch({
+      git: { branch: 'main' },
+      isLinkedWorktree: false
+    }),
+    false
+  );
+  assert.equal(
+    isSessionAlreadyMergedOnBaseBranch({
+      git: { branch: 'main' },
+      isLinkedWorktree: false,
+      workspaceRoot: '/repo',
+      worktreePath: '/repo'
+    }),
+    false
+  );
+
+  // 3. Archive modal guard: stale isLinkedWorktree:true on main or worktreeMissing:true must not preselect merge/prune
+  await import('../sidecars/solony-panel/ui/chip-picker.js');
+  await import('../sidecars/solony-panel/ui/modals.js');
+  const modalDefaults = globalThis.SolonyModals.resolveArchiveWrapUpDefaults({
+    conversationId: 'conv-stale-wt',
+    tier: 'ATOMIC',
+    title: '[#211] Already merged',
+    isLinkedWorktree: true,
+    git: { branch: 'main', uncommittedFiles: 0, aheadCount: 1, isMerged: false }
+  });
+  assert.equal(modalDefaults.isLinkedWorktree, false);
+  assert.equal(modalDefaults.defaultMergeWorktree, false);
+  assert.equal(modalDefaults.defaultPruneWorktree, false);
+
+  // 4. Real-git end-to-end test: worker merged feat branch into main & removed worktree, leaving merged local branch
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-issue-211-'));
+  const bareOrigin = fs.mkdtempSync(path.join(os.tmpdir(), 'solony-issue-211-origin-'));
+  clearArchiveWrapUpJobs();
+  clearSessionGitStateCache();
+  try {
+    execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: bareOrigin, stdio: 'ignore' });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['remote', 'add', 'origin', bareOrigin], { cwd: tmpDir, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Base\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: tmpDir, stdio: 'ignore' });
+
+    initWorkspace(tmpDir, { workspaceId: 'issue-211-ws', name: 'Issue 211 WS', description: 'Test', issueTracker: 'github' });
+
+    // 4a. Failure Path: canonical main session that never had a feature branch still fails with NOT_FEATURE_BRANCH
+    const canonicalConvId = 'conv-canonical-main-211';
+    const canonicalSessionFile = path.join(tmpDir, '.solony', 'sessions', `${canonicalConvId}.json`);
+    fs.writeFileSync(
+      canonicalSessionFile,
+      JSON.stringify({
+        conversationId: canonicalConvId,
+        tier: 'ATOMIC',
+        title: '[#211] Canonical main session',
+        workspaceRoot: tmpDir.replace(/\\/g, '/'),
+        worktreePath: tmpDir.replace(/\\/g, '/'),
+        isLinkedWorktree: false,
+        git: { branch: 'main', uncommittedFiles: 0, aheadCount: 0, isMerged: false }
+      }, null, 2),
+      'utf8'
+    );
+    assert.throws(() => mergeSessionBranch(tmpDir, canonicalConvId), {
+      code: 'NOT_FEATURE_BRANCH'
+    });
+    await assert.rejects(
+      executeArchiveWrapUpPipelineAsync(tmpDir, {
+        conversationId: canonicalConvId,
+        mergeWorktree: true,
+        pruneWorktree: false,
+        pushRemote: false,
+        closeIssue: false
+      }),
+      { code: 'NOT_FEATURE_BRANCH' }
+    );
+
+    // 4b. Happy Path: worker resolves conflict, merges feature branch into main, and removes worktree directory
+    const wt = ensureWorktree(tmpDir, 'issue-211', 'Auto Resume');
+    fs.writeFileSync(path.join(wt.worktreePath, 'fix.txt'), 'resolved\n', 'utf8');
+    execFileSync('git', ['add', '-A'], { cwd: wt.worktreePath, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'fix: resolve conflict'], { cwd: wt.worktreePath, stdio: 'ignore' });
+
+    // Worker merges feature branch into main and removes worktree, leaving local feature branch intact
+    execFileSync('git', ['merge', '--no-ff', '-m', `Merge ${wt.branchName}`, wt.branchName], { cwd: tmpDir, stdio: 'ignore' });
+    execFileSync('git', ['worktree', 'remove', wt.worktreePath], { cwd: tmpDir, stdio: 'ignore' });
+    assert.equal(fs.existsSync(wt.worktreePath), false);
+
+    // Session JSON still has stale isLinkedWorktree: true paired with branch: 'main'
+    const convId = `conv-worker-merged-211-${Date.now()}`;
+    const sessionFile = path.join(tmpDir, '.solony', 'sessions', `${convId}.json`);
+    fs.writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        conversationId: convId,
+        tier: 'ATOMIC',
+        title: '[#211] Archive wrap-up auto-resume',
+        issues: ['#211'],
+        workspaceRoot: tmpDir.replace(/\\/g, '/'),
+        worktreePath: wt.worktreePath,
+        isLinkedWorktree: true,
+        git: { branch: 'main', uncommittedFiles: 0, aheadCount: 1, unpushedCommits: 1, isMerged: false }
+      }, null, 2),
+      'utf8'
+    );
+
+    // resolveSessionGitState detects missing worktree on main -> worktreeCleaned & worktreeMissing
+    const resolvedGit = resolveSessionGitState(JSON.parse(fs.readFileSync(sessionFile, 'utf8')));
+    assert.equal(resolvedGit.branch, 'main');
+    assert.equal(resolvedGit.worktreeCleaned, true);
+    assert.equal(resolvedGit.worktreeMissing, true);
+    assert.equal(resolvedGit.isMerged, true);
+
+    // Board state heals stale isLinkedWorktree to false so UI modal won't preselect merge/prune on main
+    clearSessionGitStateCache();
+    const board = getWorkspaceBoardState(tmpDir, { hydration: 'sync' });
+    const boardSess = board.atomicProjects.find((s) => s.conversationId === convId);
+    assert.ok(boardSess, 'session should appear on board');
+    assert.equal(boardSess.isLinkedWorktree, false);
+
+    // Auto-resume / retry with original requestOptions (mergeWorktree:true, pruneWorktree:true) succeeds end-to-end
+    const closedIssues = [];
+    const archivedIds = [];
+    const wrapRes = await executeArchiveWrapUpPipelineAsync(
+      tmpDir,
+      {
+        conversationId: convId,
+        mergeWorktree: true,
+        pruneWorktree: true,
+        pushRemote: true,
+        closeIssue: true,
+        issueNumbers: [211]
+      },
+      {
+        closeIssueFn: async (_root, params) => {
+          closedIssues.push(params.issueNumber);
+          return { number: params.issueNumber, state: 'CLOSED', ghClosed: true };
+        },
+        archiveFn: async (_root, id) => {
+          archivedIds.push(id);
+          return { archived: true, tier: 'ARCHIVED', conversationId: id };
+        }
+      }
+    );
+    assert.equal(wrapRes.tier, 'ARCHIVED');
+    assert.equal(wrapRes.archived, true);
+    assert.deepEqual(closedIssues, [211]);
+    assert.deepEqual(archivedIds, [convId]);
+
+    // Leftover merged local feature branch was cleanly deleted via `git branch -d`
+    const remainingBranches = execFileSync('git', ['branch', '--list', wt.branchName], { cwd: tmpDir, encoding: 'utf8' }).trim();
+    assert.equal(remainingBranches, '');
+
+    // Origin/main received the merged commit
+    const localMainSha = execFileSync('git', ['rev-parse', 'main'], { cwd: tmpDir, encoding: 'utf8' }).trim();
+    const originMainSha = execFileSync('git', ['rev-parse', 'main'], { cwd: bareOrigin, encoding: 'utf8' }).trim();
+    assert.equal(originMainSha, localMainSha);
+
+    // 4c. Happy Path: ALREADY_MERGED during merge step is also treated as idempotent
+    const convAlreadyMerged = 'conv-already-merged-211';
+    fs.writeFileSync(
+      path.join(tmpDir, '.solony', 'sessions', `${convAlreadyMerged}.json`),
+      JSON.stringify({
+        conversationId: convAlreadyMerged,
+        tier: 'ATOMIC',
+        title: '[#211] Already merged branch',
+        workspaceRoot: tmpDir.replace(/\\/g, '/'),
+        isLinkedWorktree: true,
+        git: { branch: 'feat/already-merged', uncommittedFiles: 0, aheadCount: 0, isMerged: true }
+      }, null, 2),
+      'utf8'
+    );
+    const alreadyMergedCalls = [];
+    const alreadyMergedRes = await executeArchiveWrapUpPipelineAsync(
+      tmpDir,
+      {
+        conversationId: convAlreadyMerged,
+        mergeWorktree: true,
+        pruneWorktree: false,
+        pushRemote: false,
+        closeIssue: false
+      },
+      {
+        mergeFn: async () => {
+          alreadyMergedCalls.push('merge');
+          const err = new Error(`CRITICAL: Branch 'feat/already-merged' for session '${convAlreadyMerged}' is already merged.`);
+          err.code = 'ALREADY_MERGED';
+          throw err;
+        },
+        archiveFn: async () => {
+          alreadyMergedCalls.push('archive');
+          return { status: 'ARCHIVED' };
+        }
+      }
+    );
+    assert.equal(alreadyMergedRes.status, 'ARCHIVED');
+    assert.deepEqual(alreadyMergedCalls, ['merge', 'archive']);
+  } finally {
+    clearArchiveWrapUpJobs();
+    clearSessionGitStateCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(bareOrigin, { recursive: true, force: true });
   }
 });

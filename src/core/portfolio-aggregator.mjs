@@ -405,8 +405,13 @@ function enrichSessionForRead(sess, gitStateCache, inMemoryArchiveJobs, hydratio
     ? (brainInfo.detectedModelLabel || (resolvedModel ? formatModelDisplayLabel(resolvedModel) : null) || storedModelLabel)
     : (storedModelLabel || brainInfo.detectedModelLabel || (resolvedModel ? formatModelDisplayLabel(resolvedModel) : null) || null);
 
+  const effectiveIsLinkedWorktree = Boolean(
+    sess.isLinkedWorktree && !liveGit.worktreeCleaned && !liveGit.worktreeMissing
+  );
+
   return {
     ...sess,
+    isLinkedWorktree: effectiveIsLinkedWorktree,
     ...(liveGit.cleanedBranch && !sess.cleanedBranch ? { cleanedBranch: liveGit.cleanedBranch } : {}),
     git: liveGit,
     summary: brainInfo.annotationTitle || healedSummary || brainInfo.summary,

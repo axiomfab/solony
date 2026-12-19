@@ -388,7 +388,16 @@ function* cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { 
   const { root, convId, sessionFile, sessionData } = validateCleanupInputs(canonicalRoot, conversationId, options);
   const liveGit = yield* sessionGitStateSteps(sessionData);
 
-  if ((Number(liveGit.uncommittedFiles) || 0) > 0) {
+  const wtPath = typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim()
+    ? normalizePath(sessionData.worktreePath)
+    : '';
+  const worktreeAlreadyGone = Boolean(
+    liveGit.worktreeMissing ||
+    liveGit.worktreeCleaned ||
+    (sessionData.isLinkedWorktree && (!wtPath || !existsSync(wtPath)))
+  );
+
+  if (!worktreeAlreadyGone && (Number(liveGit.uncommittedFiles) || 0) > 0) {
     throw new Error(`CRITICAL: Cannot clean up worktree for session '${convId}' because it has ${liveGit.uncommittedFiles} uncommitted file(s).`);
   }
   if (!liveGit.isMerged) {
@@ -396,9 +405,6 @@ function* cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { 
   }
 
   let worktreeRemoved = false;
-  const wtPath = typeof sessionData.worktreePath === 'string' && sessionData.worktreePath.trim()
-    ? normalizePath(sessionData.worktreePath)
-    : '';
 
   if (wtPath && wtPath.toLowerCase() !== root.toLowerCase()) {
     if (existsSync(wtPath)) {
@@ -425,7 +431,12 @@ function* cleanupSessionWorktreeSteps(canonicalRoot, conversationId, options, { 
   }
 
   const shouldDeleteBranch = options.deleteBranch !== false;
-  const branchName = liveGit.cleanedBranch || sessionData.cleanedBranch || liveGit.branch || sessionData.git?.branch || 'main';
+  const inferredWtSlugMatch = wtPath ? wtPath.match(/\/\.solony\/worktrees\/([^/]+)\/?$/i) : null;
+  const inferredWtBranch = inferredWtSlugMatch && inferredWtSlugMatch[1] ? `feat/${inferredWtSlugMatch[1]}` : '';
+  const candidateBranch = liveGit.cleanedBranch || sessionData.cleanedBranch || liveGit.branch || sessionData.git?.branch || 'main';
+  const branchName = (DEFAULT_BASE_BRANCHES.has(candidateBranch) && inferredWtBranch)
+    ? inferredWtBranch
+    : candidateBranch;
   let branchDeleted = false;
 
   if (shouldDeleteBranch && branchName && !DEFAULT_BASE_BRANCHES.has(branchName)) {
