@@ -208,7 +208,7 @@ export const TOOLS = Object.freeze([
         body: { type: ['string', 'null'], description: 'Optional markdown issue body.' },
         modelTag: {
           type: 'string',
-          description: 'Required execution model tag (e.g. "hydrogen", "neon", "carbon", "model:hydrogen", or exact model id) matching task complexity.'
+          description: 'Required execution model tag or exact model id from solony_get_available_models (base tag, effort-qualified "<tag>-<low|medium|high|xhigh|max>", "model:<tag>", or Orchestrator variant) matching task complexity and delegation scope.'
         },
         wave: {
           type: ['integer', 'string', 'null'],
@@ -244,7 +244,7 @@ export const TOOLS = Object.freeze([
         body: { type: ['string', 'null'], description: 'Updated markdown issue body.' },
         modelTag: {
           type: ['string', 'null'],
-          description: 'Updated execution model tag (e.g. "hydrogen", "neon", "carbon", or exact model id) when scope/complexity changes.'
+          description: 'Updated execution model tag or exact model id from solony_get_available_models (base tag, effort-qualified "<tag>-<low|medium|high|xhigh|max>", "model:<tag>", or Orchestrator variant) when scope/complexity changes.'
         },
         wave: {
           type: ['integer', 'string', 'null'],
