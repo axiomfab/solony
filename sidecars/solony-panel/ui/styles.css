@@ -4212,6 +4212,13 @@ button.issue-worker-badge.is-working:hover {
   max-height: 292px;
 }
 
+.sol-modal-model-menu.is-portaled {
+  position: fixed;
+  z-index: calc(var(--sol-z-modal) + 10);
+  margin: 0;
+  max-width: min(312px, calc(100vw - 16px));
+}
+
 .sol-modal-model-menu.opens-left {
   left: auto;
   right: 0;
