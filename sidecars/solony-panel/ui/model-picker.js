@@ -601,12 +601,72 @@
     let models = Array.isArray(opts.availableModels) ? opts.availableModels : [];
     let openState = false;
     let destroyed = false;
+    let portaled = false;
+    let cachedMenuEl = null;
 
     const getWrap = () => doc.getElementById(`${pickerId}-wrap`);
     const getInput = () => doc.getElementById(inputId);
     const getTrigger = () => doc.getElementById(triggerId);
     const getLabel = () => doc.getElementById(labelId);
-    const getMenu = () => doc.getElementById(menuId);
+    const getMenu = () => {
+      const found = doc.getElementById(menuId);
+      if (found) {
+        cachedMenuEl = found;
+        return found;
+      }
+      return cachedMenuEl;
+    };
+
+    const getViewport = () => {
+      const vw = (typeof window !== 'undefined' && window.innerWidth > 0)
+        ? window.innerWidth
+        : (doc.documentElement && doc.documentElement.clientWidth > 0 ? doc.documentElement.clientWidth : 0);
+      const vh = (typeof window !== 'undefined' && window.innerHeight > 0)
+        ? window.innerHeight
+        : (doc.documentElement && doc.documentElement.clientHeight > 0 ? doc.documentElement.clientHeight : 0);
+      return { width: vw, height: vh };
+    };
+
+    const clearFloatingStyles = (menuEl) => {
+      if (!menuEl || !menuEl.style) return;
+      menuEl.style.position = '';
+      menuEl.style.top = '';
+      menuEl.style.bottom = '';
+      menuEl.style.left = '';
+      menuEl.style.right = '';
+      menuEl.style.width = '';
+      menuEl.style.maxHeight = '';
+      menuEl.style.zIndex = '';
+    };
+
+    const portalMenuToBody = (menuEl) => {
+      if (!menuEl || portaled) return;
+      if (doc.body && typeof doc.body.appendChild === 'function' && menuEl.parentNode !== doc.body) {
+        doc.body.appendChild(menuEl);
+        portaled = true;
+        if (menuEl.classList && typeof menuEl.classList.add === 'function') {
+          menuEl.classList.add('is-portaled');
+        }
+      }
+    };
+
+    const restoreMenuFromBody = (menuEl, wrapEl) => {
+      if (!menuEl) return;
+      if (menuEl.classList && typeof menuEl.classList.remove === 'function') {
+        menuEl.classList.remove('is-portaled');
+      }
+      clearFloatingStyles(menuEl);
+      if (portaled) {
+        if (wrapEl && typeof wrapEl.appendChild === 'function' && wrapEl.isConnected !== false) {
+          wrapEl.appendChild(menuEl);
+        } else if (typeof menuEl.remove === 'function') {
+          menuEl.remove();
+        } else if (menuEl.parentNode && typeof menuEl.parentNode.removeChild === 'function') {
+          menuEl.parentNode.removeChild(menuEl);
+        }
+        portaled = false;
+      }
+    };
 
     const getValue = () => {
       const inp = getInput();
@@ -645,31 +705,140 @@
       bindMenuButtons(menuEl);
     };
 
-    const clampMenu = () => {
+    const positionMenu = () => {
       const menuEl = getMenu();
       if (!menuEl || !menuEl.classList) return;
+      const triggerEl = getTrigger();
+      const viewport = getViewport();
+      if (viewport.width <= 0 || viewport.height <= 0) return;
+
+      const pad = 8;
+      const gap = 4;
+
+      if (triggerEl && typeof triggerEl.getBoundingClientRect === 'function' && menuEl.style) {
+        const triggerRect = triggerEl.getBoundingClientRect();
+        const menuWidth = Math.min(
+          312,
+          Math.max(200, viewport.width - pad * 2),
+          Math.max(triggerRect.width || 0, 260)
+        );
+        const clampedLeft = Math.max(
+          pad,
+          Math.min(Math.round(triggerRect.left), Math.max(pad, Math.round(viewport.width - menuWidth - pad)))
+        );
+        const downTop = Math.max(pad, Math.round(triggerRect.bottom + gap));
+
+        menuEl.style.position = 'fixed';
+        menuEl.style.zIndex = '110';
+        menuEl.style.left = `${clampedLeft}px`;
+        menuEl.style.right = 'auto';
+        menuEl.style.width = `${Math.round(menuWidth)}px`;
+        menuEl.style.top = `${downTop}px`;
+        menuEl.style.bottom = 'auto';
+        menuEl.style.maxHeight = '320px';
+
+        let opensUp = false;
+        if (
+          root.SolonyPrimitives
+          && typeof root.SolonyPrimitives.clampFloatingElementToViewport === 'function'
+          && typeof menuEl.getBoundingClientRect === 'function'
+        ) {
+          try {
+            const clamped = root.SolonyPrimitives.clampFloatingElementToViewport(menuEl, viewport);
+            opensUp = Boolean(clamped && clamped.opensUp);
+          } catch {
+            // Fall back to space comparison below
+            const spaceBelow = viewport.height - triggerRect.bottom - gap - pad;
+            const spaceAbove = triggerRect.top - gap - pad;
+            opensUp = spaceBelow < 240 && spaceAbove > spaceBelow;
+          }
+        } else {
+          const spaceBelow = viewport.height - triggerRect.bottom - gap - pad;
+          const spaceAbove = triggerRect.top - gap - pad;
+          opensUp = spaceBelow < 240 && spaceAbove > spaceBelow;
+          if (opensUp) menuEl.classList.add('opens-up');
+          else menuEl.classList.remove('opens-up');
+        }
+
+        if (opensUp) {
+          const maxAbove = Math.max(120, Math.floor(triggerRect.top - gap - pad));
+          menuEl.style.top = 'auto';
+          menuEl.style.bottom = `${Math.max(pad, Math.round(viewport.height - triggerRect.top + gap))}px`;
+          menuEl.style.maxHeight = `${Math.min(320, maxAbove)}px`;
+        } else {
+          const maxBelow = Math.max(120, Math.floor(viewport.height - triggerRect.bottom - gap - pad));
+          menuEl.style.top = `${downTop}px`;
+          menuEl.style.bottom = 'auto';
+          menuEl.style.maxHeight = `${Math.min(320, maxBelow)}px`;
+        }
+        return;
+      }
+
       if (
         root.SolonyPrimitives
         && typeof root.SolonyPrimitives.clampFloatingElementToViewport === 'function'
         && typeof menuEl.getBoundingClientRect === 'function'
-        && typeof window !== 'undefined'
-        && window.innerWidth > 0
-        && window.innerHeight > 0
       ) {
         try {
-          root.SolonyPrimitives.clampFloatingElementToViewport(menuEl, {
-            width: window.innerWidth,
-            height: window.innerHeight
-          });
+          root.SolonyPrimitives.clampFloatingElementToViewport(menuEl, viewport);
         } catch {
           // Ignore clamping errors in headless/mocked environments
         }
       }
     };
 
+    const onViewportResize = () => {
+      if (!openState || destroyed) return;
+      positionMenu();
+    };
+
+    const onScroll = (e) => {
+      if (!openState || destroyed) return;
+      const menuEl = getMenu();
+      const target = e && e.target;
+      if (menuEl && target && (target === menuEl || (typeof menuEl.contains === 'function' && menuEl.contains(target)))) {
+        return;
+      }
+      const triggerEl = getTrigger();
+      const modalBody = doc.getElementById('modal-body');
+      if (
+        modalBody
+        && triggerEl
+        && typeof modalBody.getBoundingClientRect === 'function'
+        && typeof triggerEl.getBoundingClientRect === 'function'
+      ) {
+        const bodyRect = modalBody.getBoundingClientRect();
+        const trigRect = triggerEl.getBoundingClientRect();
+        if (trigRect.bottom < bodyRect.top || trigRect.top > bodyRect.bottom) {
+          close(false);
+          return;
+        }
+      }
+      positionMenu();
+    };
+
+    const attachFloatingListeners = () => {
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', onViewportResize);
+      }
+      if (typeof doc.addEventListener === 'function') {
+        doc.addEventListener('scroll', onScroll, true);
+      }
+    };
+
+    const detachFloatingListeners = () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', onViewportResize);
+      }
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('scroll', onScroll, true);
+      }
+    };
+
     const close = (restoreFocus = false) => {
       if (!openState) return;
       openState = false;
+      detachFloatingListeners();
       const menuEl = getMenu();
       const triggerEl = getTrigger();
       const wrapEl = getWrap();
@@ -677,6 +846,7 @@
         menuEl.classList.add('hidden');
         menuEl.classList.remove('opens-up', 'opens-left');
       }
+      restoreMenuFromBody(menuEl, wrapEl);
       if (wrapEl && wrapEl.classList) {
         wrapEl.classList.remove('is-open');
       }
@@ -696,6 +866,7 @@
       const menuEl = getMenu();
       const triggerEl = getTrigger();
       const wrapEl = getWrap();
+      portalMenuToBody(menuEl);
       if (menuEl && menuEl.classList) {
         menuEl.classList.remove('hidden');
       }
@@ -705,7 +876,8 @@
       if (triggerEl && typeof triggerEl.setAttribute === 'function') {
         triggerEl.setAttribute('aria-expanded', 'true');
       }
-      clampMenu();
+      positionMenu();
+      attachFloatingListeners();
       if (menuEl && typeof menuEl.querySelector === 'function') {
         const selectedItem = menuEl.querySelector('.sol-model-tier-pill.is-selected, [role="menuitemradio"].is-selected, [role="menuitemradio"]');
         if (selectedItem && typeof selectedItem.focus === 'function') {
@@ -799,7 +971,14 @@
     const onDocClick = (e) => {
       if (!openState || destroyed) return;
       const wrapEl = getWrap();
-      if (wrapEl && typeof wrapEl.contains === 'function' && e && e.target && wrapEl.contains(e.target)) {
+      const menuEl = getMenu();
+      const target = e && e.target;
+      if (
+        target && (
+          (wrapEl && typeof wrapEl.contains === 'function' && wrapEl.contains(target))
+          || (menuEl && typeof menuEl.contains === 'function' && menuEl.contains(target))
+        )
+      ) {
         return;
       }
       close(false);
@@ -823,6 +1002,12 @@
       if (destroyed) return;
       destroyed = true;
       close(false);
+      detachFloatingListeners();
+      const residualMenuEl = getMenu();
+      if (portaled && residualMenuEl) {
+        restoreMenuFromBody(residualMenuEl, null);
+      }
+      cachedMenuEl = null;
       if (typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('click', onDocClick);
       }

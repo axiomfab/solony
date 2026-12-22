@@ -9332,6 +9332,175 @@ test('Unified Model & Thinking-Level Selector (#209) - Failure Paths 1 & 2: stri
   });
 });
 
+test('Modal Model Picker Popover (#212) - body-portaled fixed positioning, upward flip, scroll handling, and cleanup', () => {
+  const picker = globalThis.SolonyModelPicker;
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...cls) => cls.forEach((c) => set.add(c)),
+      remove: (...cls) => cls.forEach((c) => set.delete(c)),
+      contains: (c) => set.has(c)
+    };
+  };
+
+  const bodyChildren = [];
+  const wrapChildren = [];
+  const bodyEl = {
+    appendChild: (node) => {
+      if (node.parentNode && node.parentNode._children) {
+        const idx = node.parentNode._children.indexOf(node);
+        if (idx !== -1) node.parentNode._children.splice(idx, 1);
+      }
+      node.parentNode = bodyEl;
+      bodyChildren.push(node);
+    },
+    removeChild: (node) => {
+      const idx = bodyChildren.indexOf(node);
+      if (idx !== -1) bodyChildren.splice(idx, 1);
+      if (node.parentNode === bodyEl) node.parentNode = null;
+    },
+    _children: bodyChildren
+  };
+  let wrapConnected = true;
+  const wrapEl = {
+    classList: makeClassList(),
+    get isConnected() { return wrapConnected; },
+    contains: (target) => target === wrapEl || wrapChildren.includes(target),
+    appendChild: (node) => {
+      if (node.parentNode && node.parentNode._children) {
+        const idx = node.parentNode._children.indexOf(node);
+        if (idx !== -1) node.parentNode._children.splice(idx, 1);
+      }
+      node.parentNode = wrapEl;
+      wrapChildren.push(node);
+    },
+    _children: wrapChildren
+  };
+
+  const inputEl = { value: 'gemini-4-neon-high', classList: makeClassList() };
+  const labelEl = { textContent: 'Gemini Neon (High)' };
+  let triggerRect = { left: 40, top: 460, bottom: 492, right: 300, width: 260, height: 32 };
+  let modalBodyRect = { top: 80, bottom: 520 };
+  const triggerAttrs = { 'aria-expanded': 'false' };
+  const triggerEl = {
+    classList: makeClassList(['sol-model-combobox-trigger']),
+    setAttribute: (k, v) => { triggerAttrs[k] = String(v); },
+    getAttribute: (k) => triggerAttrs[k] ?? null,
+    getBoundingClientRect: () => triggerRect,
+    focus: () => {}
+  };
+  const menuChild = { id: 'menu-child' };
+  const menuEl = {
+    classList: makeClassList(['hidden', 'sol-modal-model-menu']),
+    style: {},
+    parentNode: wrapEl,
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(val) { this._html = String(val || ''); },
+    contains: (target) => target === menuEl || target === menuChild,
+    remove: () => {
+      if (menuEl.parentNode && menuEl.parentNode._children) {
+        const idx = menuEl.parentNode._children.indexOf(menuEl);
+        if (idx !== -1) menuEl.parentNode._children.splice(idx, 1);
+      }
+      menuEl.parentNode = null;
+    },
+    getBoundingClientRect: () => {
+      const top = Number.parseFloat(menuEl.style.top) || 0;
+      const left = Number.parseFloat(menuEl.style.left) || 0;
+      const width = Number.parseFloat(menuEl.style.width) || 260;
+      const height = 280;
+      return { left, top, right: left + width, bottom: top + height, width, height };
+    },
+    querySelectorAll: () => [],
+    querySelector: () => null
+  };
+  wrapChildren.push(menuEl);
+
+  const modalBodyEl = {
+    getBoundingClientRect: () => modalBodyRect
+  };
+  const docListeners = new Map();
+  const mockDoc = {
+    body: bodyEl,
+    documentElement: { clientWidth: 420, clientHeight: 560 },
+    activeElement: null,
+    getElementById: (id) => ({
+      'lw-model-wrap': wrapConnected ? wrapEl : null,
+      'inp-lw-model': inputEl,
+      'btn-lw-model-trigger': triggerEl,
+      'lw-model-trigger-label': labelEl,
+      'lw-model-menu': menuEl.parentNode ? menuEl : null,
+      'modal-body': modalBodyEl
+    })[id] || null,
+    addEventListener: (ev, fn) => docListeners.set(ev, fn),
+    removeEventListener: (ev) => docListeners.delete(ev)
+  };
+
+  const ctrl = picker.mountModalModelPicker(mockDoc, {
+    pickerId: 'lw-model',
+    inputId: 'inp-lw-model',
+    availableModels: [
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' }
+    ]
+  });
+
+  // 1. Trigger near bottom of 560px viewport -> portals to body, uses fixed positioning, flips upward
+  ctrl.open();
+  assert.equal(ctrl.isOpen(), true);
+  assert.equal(bodyChildren.includes(menuEl), true);
+  assert.equal(wrapChildren.includes(menuEl), false);
+  assert.equal(menuEl.classList.contains('is-portaled'), true);
+  assert.equal(menuEl.classList.contains('opens-up'), true);
+  assert.equal(menuEl.style.position, 'fixed');
+  assert.equal(menuEl.style.zIndex, '110');
+  assert.equal(menuEl.style.top, 'auto');
+  assert.equal(menuEl.style.bottom, '104px');
+  assert.equal(menuEl.style.maxHeight, '320px');
+
+  // 2. Click inside portaled menu stays open; click outside closes & restores to wrapEl
+  const docClick = docListeners.get('click');
+  assert.equal(typeof docClick, 'function');
+  docClick({ target: menuChild });
+  assert.equal(ctrl.isOpen(), true);
+  docClick({ target: { id: 'outside' } });
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(bodyChildren.length, 0);
+  assert.equal(wrapChildren.includes(menuEl), true);
+  assert.equal(menuEl.classList.contains('is-portaled'), false);
+  assert.equal(menuEl.style.position, '');
+  assert.equal(menuEl.style.bottom, '');
+
+  // 3. Scroll inside menu keeps open; scrolling trigger out of #modal-body closes cleanly
+  ctrl.open();
+  const scrollFn = docListeners.get('scroll');
+  assert.equal(typeof scrollFn, 'function');
+  scrollFn({ target: menuChild });
+  assert.equal(ctrl.isOpen(), true);
+  triggerRect = { left: 40, top: 20, bottom: 52, right: 300, width: 260, height: 32 };
+  scrollFn({ target: modalBodyEl });
+  assert.equal(ctrl.isOpen(), false);
+  assert.equal(bodyChildren.length, 0);
+
+  // 4. Destroy while open when wrapEl is detached leaves zero orphaned nodes in document.body
+  triggerRect = { left: 40, top: 120, bottom: 152, right: 300, width: 260, height: 32 };
+  ctrl.open();
+  assert.equal(bodyChildren.includes(menuEl), true);
+  assert.equal(menuEl.classList.contains('opens-up'), false);
+  assert.equal(menuEl.style.top, '156px');
+  wrapConnected = false;
+  ctrl.destroy();
+  assert.equal(bodyChildren.length, 0);
+  assert.equal(docListeners.has('click'), false);
+  assert.equal(docListeners.has('scroll'), false);
+
+  // 5. CSS rule ensures fixed positioning & z-index above modal overlay
+  const stylesCss = fs.readFileSync(new URL('../sidecars/solony-panel/ui/styles.css', import.meta.url), 'utf8');
+  assert.match(stylesCss, /\.sol-modal-model-menu\.is-portaled\s*\{[\s\S]*position:\s*fixed;/);
+  assert.match(stylesCss, /\.sol-modal-model-menu\.is-portaled\s*\{[\s\S]*z-index:\s*calc\(var\(--sol-z-modal\)\s*\+\s*10\);/);
+});
+
 
 
 
